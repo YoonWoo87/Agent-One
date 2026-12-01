@@ -29,6 +29,15 @@ function completion(messages, dispatch) {
   return matching[0];
 }
 
+function transcriptText(trace, role) {
+  return trace.transcript.messages
+    .filter((message) => message.role === role)
+    .flatMap((message) => message.blocks)
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("\n");
+}
+
 const hash = createHash("sha256").update(readFileSync(fixturePath)).digest("hex");
 const completed = result("worker-final.json");
 const consumed = result("consumed-positive.json");
@@ -52,12 +61,7 @@ const queuedBeforeReplay = result("peek-after-replay.json");
 const queuedAfterReplay = result("peek-after-queued-replay.json");
 const report = completion(queuedBeforeReplay.messages, failedQuality);
 const trace = result("transcript-negative.json");
-const assistantText = trace.transcript.messages
-  .filter((message) => message.role === "assistant")
-  .flatMap((message) => message.blocks)
-  .filter((block) => block.type === "text")
-  .map((block) => block.text)
-  .join("\n");
+const assistantText = transcriptText(trace, "assistant");
 
 assert.ok(failedQuality.state === "succeeded" && failedQuality.stage === "settled", "Report Dispatch did not settle");
 assert.ok(report.id !== original.id && completion(queuedAfterReplay.messages, failedQuality).id === report.id,
@@ -68,5 +72,18 @@ assert.ok(trace.dispatchId === failedQuality.dispatchId && trace.source === "tra
   && assistantText.includes(hash) && assistantText.includes("QUALITY_VERDICT=FAIL"),
   "Exact Dispatch transcript does not independently show the failed quality check");
 
+const wakeDispatch = result("start-wake.json");
+const sentReply = result("reply-wake.json");
+const reply = readFileSync(join(evidenceDirectory, "reply-wake.txt"), "utf8");
+const workerMailbox = result("inbox-wake-dispatch.json");
+const wakeTranscript = result("transcript-wake-final.json");
+assert.ok(/^M01_WAKE_REPLY_[a-f0-9]{24}$/.test(reply), "Expected a distinct synthetic reply");
+assert.ok(sentReply.messageId && workerMailbox.messages.some((message) =>
+  message.id === sentReply.messageId && message.body.includes(reply)),
+  "Sent reply is missing from the exact worker mailbox");
+assert.ok(wakeTranscript.dispatchId === wakeDispatch.dispatchId && wakeTranscript.source === "transcript"
+  && transcriptText(wakeTranscript, "user").includes(reply),
+  "Orca did not deliver the reply to the original worker turn sequence");
+
 process.stdout.write("PASS: consumed mail remains in history, exact request replay preserves newer mail, "
-  + "and successful report submission carries failed quality.\n");
+  + "successful report submission carries failed quality, and the worker receives a native wake reply.\n");
