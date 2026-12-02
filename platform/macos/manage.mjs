@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -6,7 +7,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 
 const hex = /^[0-9a-f]{64}$/;
-const payloadPath = /^(?:platform\/macos\/(?:manage\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
+const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/runtime\/(?:runtime|mcp)\.mjs|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fileInside(root, relative) {
@@ -85,8 +86,9 @@ try {
   if (process.platform !== "darwin" || !installPath || !resolve(installPath).startsWith("/")) throw new Error("macOS root is required");
   if (action === "stage" && hex.test(value ?? "") && source) stage(privateRoot(resolve(installPath)), source, value);
   else if (action === "select" && hex.test(value ?? "")) select(privateRoot(resolve(installPath)), value, source ?? "orca");
-  else if (action === "status") {
+  else if (action === "status" || action === "run") {
     if (!existsSync(resolve(installPath))) {
+      if (action === "run") throw new Error("No selected release");
       console.log(JSON.stringify({ selected: null }));
       process.exit(0);
     }
@@ -99,7 +101,14 @@ try {
       if (realpathSync(release) !== release) throw new Error("Selected release is redirected");
       inspect(release, selected);
     }
-    console.log(JSON.stringify({ selected }));
+    if (action === "run") {
+      if (!selected || !value || !source) throw new Error("Expected selected release and private configuration");
+      const dir = join(root, "releases", selected);
+      const { manifest } = inspect(dir, selected);
+      if (!["operate.mjs","runtime.mjs"].every(name => manifest.files.some(f => f.path === "platform/macos/"+name))) throw new Error("Selected release does not supply operational entry");
+      const { operate } = await import(new URL("platform/macos/operate.mjs", pathToFileURL(dir+"/")));
+      await operate(value, source, process.argv.slice(6));
+    } else console.log(JSON.stringify({ selected }));
   } else throw new Error("Usage: manage.mjs stage|select|status <private-root> [digest] [package-dir|orca-executable]");
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : "Operation failed") + "\n");

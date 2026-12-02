@@ -17,9 +17,9 @@ for (const source of new Set([commit, sharedCommit])) {
   }
 }
 const paths = git(["ls-tree", "-r", "--name-only", commit, "--", "contracts", "packages/core",
-  "packages/orca-adapter", "platform/macos/manage.mjs", "platform/macos/bind-owner-nas.mts"])
+  "packages/orca-adapter", "platform/macos/manage.mjs", "platform/macos/operate.mjs", "platform/macos/runtime.mjs", "platform/macos/bind-owner-nas.mts"])
   .toString("utf8").trimEnd().split("\n")
-  .filter((path) => /^(?:platform\/macos\/(?:manage\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter))\/[a-z0-9-]+\.mts)$/.test(path));
+  .filter((path) => /^(?:platform\/macos\/(?:(?:manage|operate|runtime)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter))\/[a-z0-9-]+\.mts)$/.test(path));
 if (!paths.includes("platform/macos/manage.mjs") || !paths.includes("packages/core/goal-ledger.mts")) {
   throw new Error("Pinned commit does not contain the Mac runtime package");
 }
@@ -29,6 +29,9 @@ const sharedModules = [
   "packages/profile-binding/profile-ports.mts", "packages/profile-binding/role-run.mts",
   "profiles/roles.json", "skills/catalog/sources.json",
 ];
+if (paths.includes("platform/macos/runtime.mjs")) {
+  sharedModules.push("packages/runtime/runtime.mjs", "packages/runtime/mcp.mjs");
+}
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
   ...sharedModules, "profiles/roles"]).toString("utf8").split("\n")
   .filter((path) => sharedModules.includes(path) || /^profiles\/roles\/[a-z_]+\/SOUL\.template\.md$/.test(path));

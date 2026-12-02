@@ -1,0 +1,68 @@
+# Mac 배포와 운영
+
+한 프로젝트에는 한 소유자, 전용 비서, 독립 OT 비서, 로컬 SQLite 디렉터리 및 소유자의 NAS 보관 경로를 지정한다. Orca가 기본 채팅·작업 실행·워커·메모리를 담당한다. Agent-One은 두 비서의 표준입출력 MCP 도구와 읽기 전용 HTTP 뷰어로 실행된다.
+
+## 배포 파일
+
+검토한 커밋에서 `node release/bundle-macos.mjs <commit> <orca-version> <new-tar.gz>`를 실행한다. 출력된 배포 파일 SHA-256과 패키지 매니페스트 SHA-256을 인계한다. 배포 Mac에서 두 SHA를 대조하고 새 개인 디렉터리에 압축을 푼다. 압축 안의 Agent-One 디렉터리에는 package, release/prepare-macos-operations.mjs, 플랫폼 관리 명령과 이 운영서가 들어 있다. 이 디렉터리에서 아래 준비 명령의 PACKAGE는 package의 절대 경로다. 포함된 패키지를 사용할 때는 create-macos-package 명령을 생략한다.
+
+## 개인 설정
+
+Mac 계정만 접근 가능한 새 디렉터리(0700)에 config.json(0600)을 만든다. SQLite DB는 같은 디렉터리에 생긴다. 프로젝트·소유자가 다른 설정은 각각 별도 디렉터리에 둔다. 아래 예시는 배포할 컴퓨터에서 실제 값으로 채운다.
+
+```json
+{
+  "ownerId": "owner:local", "projectId": "project:agent-one", "libraryId": "library:projects",
+  "producerId": "bot:secretary", "evaluatorId": "bot:independent-ot",
+  "origin": "https://mac.example.ts.net:10443",
+  "orcaExecutable": "/absolute/path/to/orca",
+  "report": {"runId": "run_REPLACE", "senderHandle": "term_REPLACE"},
+  "nas": {"ownerId":"owner:local","libraryId":"library:projects","sinkId":"nas:projects",
+    "account":"dedicated-account","host":"approved-nas","share":"Projects","mountPoint":"/Volumes/Projects","project":"Agent-One"},
+  "viewer":{"port":18443,"login":"owner@example.invalid","passwordSha256":"REPLACE_WITH_64_HEX"}
+}
+```
+
+report에는 전용 Orca 보고용 Run ID와 그 코디네이터의 핸들을 넣는다. NAS 설정은 실제 SMB 마운트에 기록된 호스트·공유·계정과 일치해야 한다. viewer.login은 실제 개인 Tailscale 로그인이다. 강한 임의 비밀번호는 사용자에게만 전달하고 설정에는 해당 UTF-8 비밀번호의 SHA-256만 입력한다. NAS 계정의 암호는 운영체제 마운트가 관리한다.
+
+## 릴리스 준비
+
+```sh
+node release/create-macos-package.mjs "$PACKAGE" "$VERIFIED_COMMIT" "$(orca --version)"
+node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS"
+```
+
+변수에는 절대 경로와 검토한 판본을 사용한다. 선택된 설치물 안에서 모듈을 읽는다. 준비 명령은 로그인 항목, 봇 설정, 네트워크 경로를 활성화하지 않는다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
+
+## 운영 활성화
+
+운영 적용 승인 뒤 두 **서로 다른** Orca 봇에 각각 전용 명령을 등록한다. 아래 예시는 공백 없는 런처 경로 기준이다. 공백이 있으면 Orca 명령 문자열 안에서도 해당 실행 경로를 인용한다.
+
+```sh
+orca bot tools add "$LAUNCHERS/producer" --name agent-one --bot "$SECRETARY"
+orca bot tools add "$LAUNCHERS/evaluator" --name agent-one-ot --bot "$OT_BOT"
+"$LAUNCHERS/viewer"
+```
+
+뷰어는 설정한 IPv4 루프백 포트에만 바인딩한다. 별도 터미널에서 기존 Serve와 충돌하지 않는 승인된 사설 HTTPS 포트를 연결한다. 예시 포트가 이미 사용 중이면 적용을 중지한다.
+
+```sh
+tailscale serve --https=10443 http://127.0.0.1:18443
+```
+
+휴대폰은 Tailscale에 로그인하고 Orca 보고에 표시된 링크를 연다. HTTP Basic 이름은 agent-one이다. 뷰어는 Serve가 전달한 소유자 로그인과 별도 비밀번호를 모두 확인한다. 계속 실행할 운영 환경에는 준비 단계에서 생성한 viewer LaunchAgent plist가 있다. 지속 등록과 경로 상시화는 운영 활성화 때 해당 Mac 소유자가 승인한 범위에 적용한다.
+
+## 실제 업무
+
+1. 비서는 Orca native 워커 결과에서 실제 파일명과 바이트를 받아 submit으로 목표·판본·필수 시험과 함께 제출한다. 텍스트와 첨부는 모두 표준 Base64 바이트다. 같은 요청은 같은 goalId와 revision을 사용한다. 수정된 결과는 새 revision을 쓴다.
+2. 비서는 실제 확인한 각 필수 시험을 evidence로 제출하고 candidate를 독립 OT 비서에 전달한다. OT 비서는 inspect로 NAS 판본을 직접 읽어 검사하고 별도 evidence와 ot를 제출한다. OT 증거의 testId는 ot:로 시작한다. 각 도구의 구체적인 인자는 Orca 도구 스키마에서 확인할 수 있다.
+3. 비서는 확인한 미해결 결함 수와 candidate로 finish를 호출한다. decision.state가 accepted이고 report.delivery가 verified인 경우에 공식 완료와 원문 링크를 채팅으로 전달한다. unknown이면 같은 후보로 finish를 재호출해 원래 전송을 조회한다. 미결 보고를 새 요청으로 발송하지 않는다.
+4. 권한 회수 시 `"$LAUNCHERS/revoke" "$GOAL_ID" "$REVISION"`을 사용한다. 다음 열람에서 해당 판본을 차단한다.
+
+## 중지와 복구
+
+포그라운드 Serve와 viewer는 각 프로세스에서 종료한다. 지속 등록했다면 해당 viewer 서비스만 내린다. 전용 봇의 해당 도구만 Orca의 bot tools rm으로 해제한다. 새 판본 선택에는 관리 명령의 stage 및 select를 쓰며, 이전 판본으로 복귀할 때는 검증된 이전 매니페스트를 select한다. 뷰어와 MCP 프로세스는 선택된 판본을 시작 시 고정하므로 전환 후 재시작한다. 비공개 config 및 SQLite 디렉터리는 판본 간 보존한다.
+
+## 라이브러리 검색
+
+파일 검색이 필요할 때 비서의 `search` 도구에 현재 `libraryId`와 검색어를 전달합니다. 검색은 보관 영수증이 확인된 현재 프로젝트의 파일 이름과 원본 ID를 찾습니다. 색인을 갖춘 64 KiB 이하의 TXT, Markdown, CSV, JSON은 본문도 검색합니다. 기존 판본에 본문 색인이 없으면 파일 이름과 원본 ID를 검색할 수 있습니다. 해당 판본의 기존 제출값과 원본을 동일하게 재제출하면 NAS 영수증을 대조한 후 로컬 본문 색인을 채웁니다. 도구가 반환하는 링크는 같은 원문의 정확한 판본을 가리키며 철회한 판본은 검색에서도 빠집니다. `complete: false`이면 일부 원문을 확인하지 못했거나 요청 범위를 확인하지 못한 상태입니다.

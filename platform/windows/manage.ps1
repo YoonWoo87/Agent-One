@@ -1,12 +1,17 @@
 # 검토된 Windows 패키지를 설치하고 현재 계정의 실행과 롤백을 관리한다.
 #Requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('Install','Diagnose','Start','Rollback','EnableStartup','DisableStartup')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Install','Diagnose','Start','Rollback','EnableStartup','DisableStartup','Operate')][string]$Action,
     [Parameter(Mandatory)][string]$Root,
     [string]$Package,
     [string]$ManifestSha256,
     [string]$NodePath,
-    [string]$OrcaPath
+    [string]$OrcaPath,
+    [string]$ConfigPath,
+    [ValidateSet('producer','evaluator','viewer','doctor','revoke')][string]$Mode,
+    [string]$PortResolver,
+    [string]$GoalId,
+    [int]$Revision
 )
 $ErrorActionPreference='Stop'
 if(-not $IsWindows){throw 'Agent-One Windows manager requires Windows'}
@@ -85,6 +90,42 @@ function Task-Name {
     'Agent-One-'+[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).Substring(0,16)
 }
 
+function Resolve-PrivateConfig([string]$Path){
+    if(-not $Path -or -not [IO.Path]::IsPathFullyQualified($Path)){throw 'Use an absolute local configuration path'}
+    $full=[IO.Path]::GetFullPath($Path)
+    $drive=[IO.Path]::GetPathRoot($full)
+    if($drive -notmatch '^[A-Za-z]:\\$' -or [IO.DriveInfo]::new($drive).DriveType -ne 'Fixed'){
+        throw 'Use a local fixed drive for the private configuration and database'
+    }
+    $configDirectory=Split-Path -Parent $full
+    $installation=[IO.Path]::TrimEndingDirectorySeparator($rootPath)
+    if($configDirectory -ieq $installation -or $configDirectory.StartsWith($installation+'\',[StringComparison]::OrdinalIgnoreCase)){
+        throw 'Keep private state outside the release installation'
+    }
+    Confirm-PlainTree $configDirectory
+    $null=Confirm-PlainPath $full $false
+    $account=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $trusted=@($account,'S-1-5-18','S-1-5-32-544')
+    $paths=@($configDirectory,$full)
+    foreach($name in 'runtime.sqlite','runtime.sqlite-wal','runtime.sqlite-shm','runtime.sqlite-journal'){
+        $database=Join-Path $configDirectory $name
+        if(Test-Path -LiteralPath $database){
+            $null=Confirm-PlainPath $database $false
+            $paths+=$database
+        }
+    }
+    foreach($private in $paths){
+        $acl=Get-Acl -LiteralPath $private
+        $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+        $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if($owner -notin $trusted -or ($private -in @($configDirectory,$full) -and $owner -ne $account) -or
+            @($rules|Where-Object {$_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $trusted}).Count){
+            throw 'Configuration and database ACLs must be private to the Windows owner'
+        }
+    }
+    return $full
+}
+
 if($Action -eq 'Install'){
     if(-not $Package -or -not [IO.Path]::IsPathFullyQualified($Package)){throw 'Use an absolute candidate package directory'}
     $source=[IO.Path]::GetFullPath($Package)
@@ -156,6 +197,29 @@ switch($Action){
         Push-Location $directory
         try { & $NodePath $entry; $code=$LASTEXITCODE } finally { Pop-Location }
         exit $code
+    }
+    'Operate' {
+        if(!$Mode -or $release.entrypoint -cne 'platform/windows/operate.mjs'){
+            throw 'Select an operational release and an explicit runtime mode'
+        }
+        $privateConfig=Resolve-PrivateConfig $ConfigPath
+        $runtimeArgs=@($privateConfig,$Mode,$OrcaPath)
+        if($Mode -eq 'viewer'){
+            if(!$PortResolver -or -not [IO.Path]::IsPathFullyQualified($PortResolver)){
+                throw 'The registered Windows viewer port resolver is required'
+            }
+            $resolver=(Confirm-PlainPath $PortResolver $false).FullName
+            . $resolver
+            Assert-ProjectPortsAvailable -Project agent-one -Profile i02-windows
+            $runtimeArgs+=Get-ProjectPort -Project agent-one -Profile i02-windows -Service viewer
+        }
+        if($Mode -eq 'revoke'){
+            if(!$GoalId -or $Revision -lt 1){throw 'Revocation requires an explicit goal and revision'}
+            $runtimeArgs+=@($GoalId,$Revision)
+        }
+        $entry=Resolve-PackageFile $directory $release.entrypoint
+        & $NodePath $entry @runtimeArgs
+        exit $LASTEXITCODE
     }
     'EnableStartup' {
         $identity=[Security.Principal.WindowsIdentity]::GetCurrent().Name

@@ -5,7 +5,7 @@ import type { SourceLocator, ViewerCaller } from "../viewer/original-viewer.mts"
 export type IndexedArchive = {
   ownerId: OwnerId; projectId: string; libraryId: string;
   source: SourceLocator; aliases: readonly string[]; title: string;
-  excerpt: string; capturedAt: string; representation: "original" | "extract";
+  excerpt: string; capturedAt: string | null; representation: "original" | "extract";
 };
 type Query = { libraryId: string; text: string };
 type QueryPorts = {
@@ -26,7 +26,8 @@ export async function queryArchives(ports: QueryPorts, caller: ViewerCaller, que
     if (entry.ownerId !== scope.ownerId || entry.projectId !== scope.projectId || entry.libraryId !== libraryId) continue;
     if (![entry.source.sourceId, entry.title, entry.excerpt, ...entry.aliases]
       .some((field) => field.normalize("NFC").toLowerCase().includes(text))) continue;
-    if (await ports.allowsRecord(scope, entry)) results.push(structuredClone(entry));
+    const record = structuredClone(entry);
+    if (await ports.allowsRecord(scope, record)) results.push(record);
   }
   return await ports.allowsLibrary(scope, libraryId)
     ? { complete: true, results } : { complete: false, results: [] };
