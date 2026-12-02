@@ -6,7 +6,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 
 const hex = /^[0-9a-f]{64}$/;
-const payloadPath = /^(?:platform\/macos\/manage\.mjs|(?:contracts|packages\/(?:core|orca-adapter))\/[a-z0-9-]+\.mts)$/;
+const payloadPath = /^(?:platform\/macos\/(?:manage\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter))\/[a-z0-9-]+\.mts)$/;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fileInside(root, relative) {

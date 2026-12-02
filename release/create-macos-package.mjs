@@ -15,8 +15,9 @@ if (git(["rev-parse", "--verify", `${commit}^{commit}`]).toString("utf8").trim()
   throw new Error("Release commit is unavailable");
 }
 const paths = git(["ls-tree", "-r", "--name-only", commit, "--", "contracts", "packages/core",
-  "packages/orca-adapter", "platform/macos/manage.mjs"]).toString("utf8").trimEnd().split("\n")
-  .filter((path) => /^(?:platform\/macos\/manage\.mjs|(?:contracts|packages\/(?:core|orca-adapter))\/[a-z0-9-]+\.mts)$/.test(path));
+  "packages/orca-adapter", "platform/macos/manage.mjs", "platform/macos/bind-owner-nas.mts"])
+  .toString("utf8").trimEnd().split("\n")
+  .filter((path) => /^(?:platform\/macos\/(?:manage\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter))\/[a-z0-9-]+\.mts)$/.test(path));
 if (!paths.includes("platform/macos/manage.mjs") || !paths.includes("packages/core/goal-ledger.mts")) {
   throw new Error("Pinned commit does not contain the Mac runtime package");
 }
