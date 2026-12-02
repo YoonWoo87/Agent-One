@@ -17,10 +17,18 @@ export type WorkerLaunchBinding = {
   senderHandle: string;
   workspacePath: string;
   agent: string;
+  model?: string;
+  effort?: string;
 };
 
 function nativeId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(value);
+}
+
+function launchOption(value: unknown): value is string | undefined {
+  return value === undefined
+    || (typeof value === "string" && value.length > 0 && value.length <= 128 && !value.startsWith("-")
+      && !/[\s\u0000-\u001f\u007f]/.test(value));
 }
 
 export class WorkerLaunchStore implements ExecutionPortDraft {
@@ -30,6 +38,7 @@ export class WorkerLaunchStore implements ExecutionPortDraft {
 
   constructor(path: string, binding: WorkerLaunchBinding, call: CallOrca) {
     if (![binding.runId, binding.taskId, binding.senderHandle, binding.agent].every(nativeId)
+      || !launchOption(binding.model) || !launchOption(binding.effort)
       || !validArchiveReference(binding.workspacePath) || !isAbsolute(binding.workspacePath)) {
       throw new TypeError("Invalid Orca binding");
     }
@@ -65,9 +74,13 @@ export class WorkerLaunchStore implements ExecutionPortDraft {
       snapshot.operationRef, this.#fingerprint(snapshot), runId, taskId);
     if (reserved.changes === 0) return this.lookup(caller, snapshot);
     try {
-      const observed = result(await this.#call(["orchestration", "worker-start", "--environment", "local",
+      const args = ["orchestration", "worker-start", "--environment", "local",
         "--from", senderHandle, "--run", runId, "--task", taskId, "--worktree", `path:${workspacePath}`,
-        "--agent", agent, "--timeout-ms", "35000", "--json"]));
+        "--agent", agent];
+      if (this.#binding.model !== undefined) args.push("--model", this.#binding.model);
+      if (this.#binding.effort !== undefined) args.push("--effort", this.#binding.effort);
+      args.push("--timeout-ms", "35000", "--json");
+      const observed = result(await this.#call(args));
       if (observed?.runId === runId && observed.taskId === taskId && nativeId(observed.dispatchId)) {
         this.#record(caller, snapshot, observed.dispatchId, observed.model, observed.effort);
       }
@@ -129,6 +142,7 @@ export class WorkerLaunchStore implements ExecutionPortDraft {
     const { goalId, revision, candidateSha256 } = request.candidate;
     const { roleId, botId } = request.profile;
     return sha256(new TextEncoder().encode(JSON.stringify([runId, taskId, senderHandle, workspacePath, agent,
+      this.#binding.model ?? "", this.#binding.effort ?? "",
       this.#binding.caller.principalId, goalId, revision, candidateSha256, roleId, botId])));
   }
 

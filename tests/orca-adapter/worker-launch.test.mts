@@ -109,3 +109,57 @@ test("async start and recovery keep each project's originally authorized Dispatc
     right.close();
   }
 });
+
+test("worker-start carries bound model and effort flags and omits them when unbound", async () => {
+  const launches: string[][] = [];
+  const cli: CallOrca = async (args) => {
+    if (args[1] === "worker-start") launches.push([...args]);
+    return { ok: true, result: native };
+  };
+  const bound = new WorkerLaunchStore(":memory:", { ...binding, model: "gpt-6.2-sol", effort: "high" }, cli);
+  try {
+    assert.equal((await bound.start(caller, executionRequest)).kind, "ok");
+  } finally {
+    bound.close();
+  }
+  assert.deepEqual(launches[0], ["orchestration", "worker-start", "--environment", "local",
+    "--from", binding.senderHandle, "--run", binding.runId, "--task", binding.taskId,
+    "--worktree", `path:${binding.workspacePath}`, "--agent", binding.agent,
+    "--model", "gpt-6.2-sol", "--effort", "high", "--timeout-ms", "35000", "--json"]);
+  const plain = new WorkerLaunchStore(":memory:", binding, cli);
+  try {
+    assert.equal((await plain.start(caller, executionRequest)).kind, "ok");
+  } finally {
+    plain.close();
+  }
+  assert.deepEqual(launches[1], ["orchestration", "worker-start", "--environment", "local",
+    "--from", binding.senderHandle, "--run", binding.runId, "--task", binding.taskId,
+    "--worktree", `path:${binding.workspacePath}`, "--agent", binding.agent,
+    "--timeout-ms", "35000", "--json"]);
+});
+
+test("unsafe model or effort values are rejected and bound options join the fingerprint", async () => {
+  const cli: CallOrca = async () => ({ ok: true, result: native });
+  for (const options of [{ model: "gpt 6.2" }, { effort: "" }, { model: "--json" }, { effort: "high\n" }]) {
+    assert.throws(() => new WorkerLaunchStore(":memory:", { ...binding, ...options }, cli), TypeError);
+  }
+  const path = join(mkdtempSync(join(tmpdir(), "agent-one-worker-options-")), "options.sqlite");
+  let launches = 0;
+  const counted: CallOrca = async (args) => {
+    if (args[1] === "worker-start") launches++;
+    return { ok: true, result: native };
+  };
+  const first = new WorkerLaunchStore(path, { ...binding, model: "gpt-6.2-sol", effort: "high" }, counted);
+  try {
+    assert.equal((await first.start(caller, executionRequest)).kind, "ok");
+  } finally {
+    first.close();
+  }
+  const changed = new WorkerLaunchStore(path, { ...binding, model: "gpt-6.2-sol", effort: "low" }, counted);
+  try {
+    assert.equal((await changed.start(caller, executionRequest)).kind, "conflict");
+    assert.equal(launches, 1);
+  } finally {
+    changed.close();
+  }
+});
