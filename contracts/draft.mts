@@ -73,6 +73,7 @@ export type OutboxEntry = {
 
 export type ExperienceRecord = {
   ownerId: OwnerId;
+  roleId: ProfileBinding["roleId"];
   id: string;
   botId: string;
   scope: { kind: "project"; projectId: string } | { kind: "role" };

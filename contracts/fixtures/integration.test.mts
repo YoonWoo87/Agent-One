@@ -34,7 +34,7 @@ test("display names and legacy aliases cannot cross owner or change profile iden
 
 test("verified experience still requires matching source owner, bot and current scope", () => {
   const record: ExperienceRecord = {
-    ownerId: caller.ownerId, botId: identity.botId, id: "synthetic", statement: "synthetic",
+    ownerId: caller.ownerId, roleId: identity.roleId, botId: identity.botId, id: "synthetic", statement: "synthetic",
     scope: { kind: "project", projectId: caller.projectId }, source: manifest, state: "verified", evidenceId,
   };
   assert.equal(matchesExperienceScope(record, caller, identity, false), true);
@@ -43,4 +43,10 @@ test("verified experience still requires matching source owner, bot and current 
   assert.equal(matchesExperienceScope(record, caller, { ...identity, botId: "other" }, false), false);
   assert.equal(matchesExperienceScope({ ...record, state: "candidate" }, caller, identity, true), false);
   assert.equal(matchesExperienceScope({ ...record, scope: { kind: "role" } }, caller, identity, false), false);
+
+  const otherRole: ProfileIdentity = { ...identity, roleId: "ot" };
+  assert.equal(matchesExperienceScope(record, caller, otherRole, true), false);
+  const roleScoped: ExperienceRecord = { ...record, scope: { kind: "role" } };
+  assert.equal(matchesExperienceScope(roleScoped, caller, otherRole, true), false);
+  assert.equal(matchesExperienceScope(roleScoped, { ...caller, projectId: "other" }, identity, true), true);
 });

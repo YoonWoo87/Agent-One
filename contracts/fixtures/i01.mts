@@ -33,7 +33,8 @@ export const executionRequest: ExecutionRequest = {
   candidate, profile: { ownerId, roleId: profile.roleId, botId: profile.botId }, operationRef: "fixture:execution:1",
 };
 const experience: ExperienceRecord = {
-  ownerId, botId: profile.botId, id: "fixture:experience", scope: { kind: "project", projectId: caller.projectId },
+  ownerId, roleId: profile.roleId, botId: profile.botId, id: "fixture:experience",
+  scope: { kind: "project", projectId: caller.projectId },
   statement: "Hash the original bytes", source: candidate, state: "verified", evidenceId,
 };
 

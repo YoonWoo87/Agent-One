@@ -24,7 +24,7 @@ export function matchesExperienceScope(
   record: ExperienceRecord, caller: CallerContext, profile: ProfileIdentity, allowRoleReuse: boolean,
 ): boolean {
   return record.state === "verified" && caller.ownerId === profile.ownerId && record.ownerId === caller.ownerId
-    && record.source.ownerId === caller.ownerId && record.botId === profile.botId
+    && record.source.ownerId === caller.ownerId && record.roleId === profile.roleId && record.botId === profile.botId
     && (record.scope.kind === "project" ? record.scope.projectId === caller.projectId : allowRoleReuse);
 }
 
