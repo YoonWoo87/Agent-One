@@ -24,5 +24,19 @@ export const schema = `
     candidate INTEGER PRIMARY KEY REFERENCES core_candidate (sequence),
     reference TEXT NOT NULL UNIQUE, proof TEXT NOT NULL, report TEXT NOT NULL, report_hash TEXT NOT NULL
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS core_report_outbox (
+    candidate INTEGER PRIMARY KEY REFERENCES core_acceptance (candidate),
+    operation_ref TEXT NOT NULL UNIQUE,
+    route TEXT,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'unknown', 'verified')),
+    receipt TEXT,
+    CHECK (
+      (state = 'pending' AND route IS NULL AND receipt IS NULL)
+      OR (state = 'unknown' AND route IS NOT NULL AND receipt IS NULL)
+      OR (state = 'verified' AND route IS NOT NULL AND receipt IS NOT NULL)
+    )
+  ) STRICT;
+  INSERT OR IGNORE INTO core_report_outbox (candidate, operation_ref, state)
+    SELECT candidate, 'report:' || reference, 'pending' FROM core_acceptance;
   CREATE INDEX IF NOT EXISTS core_candidate_revision ON core_candidate (owner, project, goal, revision, sequence);
 `;

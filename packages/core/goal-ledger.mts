@@ -11,6 +11,11 @@ export type CoreActor = CallerContext & { permissions: readonly Permission[] };
 type Row = Record<string, SQLOutputValue>;
 type ArchiveProof = NonNullable<AcceptanceInput["archive"]>;
 export type CoreDecision = AcceptanceDecision | (Candidate & { state: "blocked"; reason: "blocking-defects" });
+export type ReportDispatch = { report: FixedReport; bytes: Uint8Array; operationRef: string };
+export type ReportClaim = ReportDispatch & (
+  | { action: "send" | "lookup" }
+  | { action: "done"; receiptRef: string }
+);
 
 function isPrincipal(value: unknown): value is CoreActor["principalId"] {
   return typeof value === "string" && validArchiveReference(value);
@@ -171,6 +176,8 @@ export class GoalLedger {
       const digest = sha256(new TextEncoder().encode(report));
       this.#db.prepare("INSERT INTO core_acceptance VALUES (?,?,?,?,?)")
         .run(current.sequence, acceptanceRef, proof, report, digest);
+      this.#db.prepare("INSERT INTO core_report_outbox (candidate, operation_ref, state) VALUES (?,?,'pending')")
+        .run(current.sequence, `report:${acceptanceRef}`);
       return { ...candidate, state: "accepted", acceptanceRef };
     });
   }
@@ -180,6 +187,48 @@ export class GoalLedger {
     const current = this.#requireCurrent(actor, candidate);
     const accepted = this.#acceptance(current.sequence);
     if (!accepted) return undefined;
+    return this.#report(candidate, accepted);
+  }
+
+  claimReport(actor: CoreActor, candidate: Candidate, route: string): ReportClaim {
+    this.#authorize(actor, candidate.ownerId, "accept");
+    if (!validArchiveReference(route)) throw new TypeError("Invalid report route");
+    return this.#write(() => {
+      const current = this.#requireCurrent(actor, candidate);
+      const accepted = this.#acceptance(current.sequence);
+      const row = this.#db.prepare("SELECT operation_ref, route, state, receipt FROM core_report_outbox WHERE candidate=?")
+        .get(current.sequence);
+      if (!accepted || !row) throw new CoreConflict("No accepted report");
+      const dispatch = { ...this.#report(candidate, accepted), operationRef: this.#text(row, "operation_ref") };
+      if (row.state === "pending") {
+        // Reserve the only send before any external effect. After a crash, lookup is the only safe action.
+        this.#db.prepare("UPDATE core_report_outbox SET route=?, state='unknown' WHERE candidate=?")
+          .run(route, current.sequence);
+        return { ...dispatch, action: "send" };
+      }
+      if (row.route !== route) throw new CoreConflict("Report already belongs to a different route");
+      if (row.state === "unknown") return { ...dispatch, action: "lookup" };
+      if (row.state === "verified") return { ...dispatch, action: "done", receiptRef: this.#text(row, "receipt") };
+      throw new Error("Invalid report outbox state");
+    });
+  }
+
+  confirmReport(actor: CoreActor, operationRef: string, route: string, receiptRef: string): void {
+    this.#authorize(actor, actor.ownerId, "accept");
+    if (![operationRef, route, receiptRef].every(validArchiveReference)) throw new TypeError("Invalid report receipt");
+    this.#write(() => {
+      const row = this.#db.prepare(`SELECT outbox.state, outbox.receipt
+        FROM core_report_outbox AS outbox JOIN core_candidate AS target ON target.sequence=outbox.candidate
+        WHERE target.owner=? AND target.project=? AND outbox.operation_ref=? AND outbox.route=?`)
+        .get(actor.ownerId, actor.projectId, operationRef, route);
+      if (row?.state === "verified" && row.receipt === receiptRef) return;
+      if (row?.state !== "unknown") throw new CoreConflict("Report receipt does not match its reservation");
+      this.#db.prepare("UPDATE core_report_outbox SET state='verified', receipt=? WHERE operation_ref=?")
+        .run(receiptRef, operationRef);
+    });
+  }
+
+  #report(candidate: Candidate, accepted: Row): { report: FixedReport; bytes: Uint8Array } {
     const bytes = new TextEncoder().encode(this.#text(accepted, "report"));
     const reportSha256 = sha256(bytes);
     if (reportSha256 !== accepted.report_hash) throw new Error("Stored report hash differs");
