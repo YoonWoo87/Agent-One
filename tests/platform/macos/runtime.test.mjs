@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { openRuntime } from "../../../platform/macos/runtime.mjs";
 import { createFilesystemArchivePort } from "../../../packages/library/filesystem-archive.mts";
 
@@ -38,4 +39,60 @@ test("installed runtime flow keeps independent assessment, exact archive links a
     runtime.revoke("goal",1);
     assert.equal((await viewer(new Request(links[0]))).status,404);
   } finally {runtime.close();}
+});
+
+test("archive events resume from durable originals and cannot replay after revocation", async () => {
+  const directory = mkdtempSync(join(realpathSync.native(tmpdir()), "agent-one-archive-replay-"));
+  const config = {ownerId:"owner", projectId:"project", libraryId:"library", producerId:"secretary",
+    evaluatorId:"ot", origin:"https://example.invalid", report:{runId:"run_test", senderHandle:"term_test"}};
+  const storage = createFilesystemArchivePort({ownerId:"owner", kind:"owner-nas", sinkId:"sink", root:directory},"owner");
+  let offline = true;
+  let captures = 0;
+  const archive = {
+    sink: storage.sink,
+    lookup: request => storage.lookup(request),
+    readOriginal: (...args) => storage.readOriginal(...args),
+    async capture(request, originals) {
+      captures++;
+      if (offline) return {state:"unknown", requestRef:request.requestRef};
+      return storage.capture(request, originals);
+    },
+  };
+  const deps = {archive, callOrca: async () => { throw new Error("Archive replay must not send reports"); }};
+  const request = {goalId:"replay", revision:1, objective:"Verify replay", requiredTestIds:["check"],
+    files:[{path:"original.txt", base64:Buffer.from("synthetic original").toString("base64")}]};
+  const selector = {goalId:request.goalId, revision:request.revision};
+  let runtime = openRuntime(config,directory,deps);
+  try {
+    const queued = await runtime.execute("producer","submit",request);
+    assert.equal(queued.state,"unknown");
+    assert.match(queued.eventId,/^[0-9a-f]{64}$/);
+    assert.equal(captures,1);
+    runtime.close();
+    runtime = openRuntime(config,directory,deps);
+
+    await assert.rejects(runtime.execute("evaluator","replay_archive",selector));
+    offline = false;
+    const recovered = await runtime.execute("producer","replay_archive",selector);
+    assert.equal(recovered.state,"archived");
+    assert.equal(recovered.eventId,queued.eventId);
+    assert.deepEqual(await runtime.execute("producer","replay_archive",selector),recovered);
+    assert.equal(captures,2);
+    const edition = await runtime.execute("evaluator","inspect",{...selector,file:"original.txt"});
+    assert.equal(edition.base64,request.files[0].base64);
+    const db = new DatabaseSync(join(directory,"runtime.sqlite"),{readOnly:true});
+    try {
+      const stored = db.prepare("SELECT event, originals FROM runtime_archive_events").get();
+      assert.equal(stored.originals,null);
+      assert.equal(JSON.parse(stored.event).kind,"archive.requested");
+    } finally { db.close(); }
+
+    const revoked = {...selector,goalId:"revoked"};
+    offline = true;
+    await runtime.execute("producer","submit",{...request,...revoked});
+    assert.equal(runtime.revoke(revoked.goalId,revoked.revision),1);
+    offline = false;
+    await assert.rejects(runtime.execute("producer","replay_archive",revoked),/No authorized archive event/);
+    assert.equal(captures,3);
+  } finally { runtime.close(); }
 });
