@@ -1,0 +1,342 @@
+{
+  "secretary": {
+    "roleId": "secretary",
+    "displayName": "비서",
+    "skills": [
+      {
+        "source": "orchestration",
+        "when": "모든 부모 목표의 배정·회신·재개"
+      },
+      {
+        "source": "grilling",
+        "when": "사용자가 결정할 범위 또는 성공 장면이 불명확"
+      },
+      {
+        "source": "requirements-author",
+        "when": "복수 계통의 체계 요구 작성·할당 또는 기준선 개정. 간단한 과제는 같은 필드의 경량 표현",
+        "mode": "orca_srs_view"
+      },
+      {
+        "source": "spec-kit-analyze",
+        "when": "계통 간 할당 초안과 설계·시험 뷰가 준비됨"
+      },
+      {
+        "source": "api-and-interface-design",
+        "when": "생산자·소비자 계약 변경"
+      },
+      {
+        "source": "grill-me-sequential",
+        "when": "다음 질문이 직전 답에 의존하는 집중 인터뷰"
+      }
+    ],
+    "requiredOutputs": [
+      "user_intent",
+      "project_id",
+      "baseline_id",
+      "roc",
+      "trace_matrix",
+      "system_str",
+      "next_owner_or_wake_event",
+      "final_report_receipt"
+    ]
+  },
+  "software_pm": {
+    "roleId": "software_pm",
+    "displayName": "개발 PM",
+    "skills": [
+      {
+        "source": "tdd",
+        "when": "소프트웨어 동작 변경"
+      },
+      {
+        "source": "systematic-debugging",
+        "when": "반복 실패 또는 여러 계통·환경 경계에 걸친 결함"
+      },
+      {
+        "source": "diagnosing-bugs",
+        "when": "재현 신호가 없는 오류 또는 성능 회귀"
+      },
+      {
+        "source": "requirements-author",
+        "when": "상위 요구에서 계통 SSRS와 시험 기준을 새로 분해·할당하거나 개정",
+        "mode": "orca_ssrs_view"
+      }
+    ],
+    "requiredOutputs": [
+      "ssrs",
+      "ssdd",
+      "subsystem_stp_std",
+      "candidate_id",
+      "red_green_evidence",
+      "subsystem_str"
+    ]
+  },
+  "ui_ux_pm": {
+    "roleId": "ui_ux_pm",
+    "displayName": "UI/UX PM",
+    "skills": [
+      {
+        "source": "ui-ux-pro-max",
+        "when": "새 화면 또는 큰 정보 구조 변경"
+      },
+      {
+        "source": "playwright-cli",
+        "when": "실사용 브라우저 단계의 새 증거가 필요하고 동등한 제품 시험이 없음"
+      },
+      {
+        "source": "frontend-design",
+        "when": "별도 시각 콘셉트 구현"
+      },
+      {
+        "source": "web-design-guidelines",
+        "when": "UI 코드 규칙 점검"
+      },
+      {
+        "source": "requirements-author",
+        "when": "상위 요구에서 계통 SSRS와 시험 기준을 새로 분해·할당하거나 개정",
+        "mode": "orca_ssrs_view"
+      },
+      {
+        "source": "impeccable",
+        "when": "기존 화면의 접근성·반응형·구현 상태에 대한 추가 기술 감수가 합의되고 동등한 검사로 부족한 경우",
+        "mode": "audit_report_only"
+      }
+    ],
+    "requiredOutputs": [
+      "ssrs",
+      "ssdd",
+      "subsystem_stp_std",
+      "user_journey",
+      "state_before_after",
+      "subsystem_str"
+    ]
+  },
+  "audit_pm": {
+    "roleId": "audit_pm",
+    "displayName": "감수·검증·감사 PM",
+    "skills": [
+      {
+        "source": "verification-before-completion",
+        "when": "제출된 완료 주장·실행 결과 감사"
+      },
+      {
+        "source": "code-review",
+        "when": "기준 SHA와 요구사항이 있는 코드 변경"
+      },
+      {
+        "source": "qa-only",
+        "when": "허용된 환경에서 예측하지 못한 웹 결함 탐색"
+      },
+      {
+        "source": "backtest-expert",
+        "when": "독립적으로 재계산한 백테스트 요약의 전략 판단 검토"
+      },
+      {
+        "source": "audit-xls",
+        "when": "Excel 재무 산출물 감사"
+      },
+      {
+        "source": "acceptance",
+        "when": "실행 원본을 로컬 시험 패키지로 묶음"
+      },
+      {
+        "source": "requirements-author",
+        "when": "감사 기능 자체의 SSRS를 할당받아 작성하는 경우. 자신이 작성한 기준의 독립 승인자는 별도 배정",
+        "mode": "orca_ssrs_view"
+      },
+      {
+        "source": "promptfoo-evals",
+        "when": "역할 스킬 신규 선발·업데이트 비교 또는 공급자 구성 변경 때만",
+        "mode": "non_redteam_local_evaluation"
+      }
+    ],
+    "requiredOutputs": [
+      "scope",
+      "claim_to_evidence",
+      "spec_findings",
+      "standards_findings",
+      "failures_and_unknowns",
+      "retest_conditions"
+    ]
+  },
+  "quant_pm": {
+    "roleId": "quant_pm",
+    "displayName": "퀀트·모델 PM",
+    "skills": [
+      {
+        "source": "quant-research",
+        "when": "정량 연구·당시 시점 검증·백테스트 설계"
+      },
+      {
+        "source": "backtest-validation",
+        "when": "도구의 지표 정의가 합의된 산식과 맞는 비용·민감도 시험"
+      },
+      {
+        "source": "requirements-author",
+        "when": "상위 요구에서 계통 SSRS와 시험 기준을 새로 분해·할당하거나 개정",
+        "mode": "orca_ssrs_view"
+      }
+    ],
+    "requiredOutputs": [
+      "ssrs",
+      "ssdd",
+      "subsystem_stp_std",
+      "dataset_fingerprint",
+      "asof_contract",
+      "population_counts",
+      "independent_expected_values",
+      "subsystem_str"
+    ]
+  },
+  "ot": {
+    "roleId": "ot",
+    "displayName": "독립 OT",
+    "skills": [
+      {
+        "source": "product-acceptance",
+        "when": "접수 시 ROC 운용 시나리오 고정·통합 후보 수신 시 최종 판정"
+      },
+      {
+        "source": "playwright-cli",
+        "when": "브라우저 진입점의 고정 시나리오"
+      },
+      {
+        "source": "acceptance",
+        "when": "로컬 증거 패키지 생성"
+      }
+    ],
+    "requiredOutputs": [
+      "roc_id",
+      "baseline_id",
+      "candidate_id",
+      "environment",
+      "independent_evaluator",
+      "expected",
+      "observed",
+      "evidence_refs",
+      "verdict",
+      "retest_conditions"
+    ]
+  },
+  "wiki": {
+    "roleId": "wiki",
+    "displayName": "도서관봇",
+    "skills": [
+      {
+        "source": "obsidian-markdown",
+        "when": "현재 소유자의 개인 library 수집·지식정제에서 허가된 관리 노트를 새로 만들거나 수정"
+      },
+      {
+        "source": "obsidian-bases",
+        "when": "프로젝트·기준일·상태·상충·미결 자료의 관리 보기 생성"
+      },
+      {
+        "source": "qmd",
+        "when": "기본 정확 ID·별칭·본문 검색이 놓치는 실제 질문이 있어 같은 표본으로 평가",
+        "mode": "scoped_local_retrieval_only"
+      },
+      {
+        "source": "requirements-author",
+        "when": "Wiki 기능 SSRS를 새로 작성하거나 개정"
+      }
+    ],
+    "requiredOutputs": [
+      "operation_mode",
+      "owner_id_internal",
+      "library_id",
+      "topic_kind",
+      "project_id",
+      "project_scope",
+      "access_scope",
+      "authorized_audience",
+      "snapshot_id",
+      "baseline_or_as_of",
+      "disposition_when_ingesting",
+      "source_manifest",
+      "note_links_when_writing",
+      "atomic_claims",
+      "evidence_spans",
+      "claim_statuses",
+      "limitations",
+      "query_execution_status",
+      "private_staging_receipt_when_preparing_share",
+      "nas_binding_id",
+      "owner_device_scope",
+      "evidence_bundle",
+      "source_revision_and_passage_locators",
+      "current_vs_captured_version_state",
+      "requested_report_depth",
+      "search_execution_complete",
+      "user_question_resolved",
+      "resolution_status",
+      "source_representation",
+      "source_authority_or_origin",
+      "bounded_lookup_delivered",
+      "answer_status",
+      "scan_complete",
+      "next_allowed_action",
+      "capture_policy_version",
+      "capture_requirement",
+      "selection_disposition",
+      "capture_status",
+      "nas_storage_receipt_when_required",
+      "curation_status",
+      "next_owner_or_event"
+    ]
+  },
+  "technical_research": {
+    "roleId": "technical_research",
+    "displayName": "기술조사봇",
+    "skills": [
+      {
+        "source": "research-brief",
+        "when": "공식 문서·표준·논문·코드에서 기술 질문의 답과 적용 버전·조건을 검증",
+        "mode": "primary_source_research_method"
+      },
+      {
+        "source": "grounded-citations",
+        "when": "인용 ID·URL·원문 구절의 기계 검사를 같은 표본으로 평가하고 보조 파일과 작업별 대장을 준비한 경우",
+        "mode": "experimental_evidence_ledger_with_per_claim_validation"
+      },
+      {
+        "source": "tavily-research",
+        "when": "다수의 기술 하위 질문이 있고 승인된 Tavily 연결·고정 의존성·공유 실행 예산이 준비된 경우",
+        "mode": "optional_parallel_research_method"
+      },
+      {
+        "source": "tavily-search",
+        "when": "사전 준비된 Tavily MCP 또는 CLI로 검색·원문 추출을 수행하는 경우",
+        "mode": "preprovisioned_retrieval_adapter"
+      },
+      {
+        "source": "web-search",
+        "when": "사전 준비된 고정 버전 가상환경에서 지역·기간별 검색이 필요하고 자동 패키지 설치 코드를 제거한 경우",
+        "mode": "existing_search_adapter_no_runtime_install"
+      },
+      {
+        "source": "requirements-author",
+        "when": "기술조사 기능 또는 Wiki 인계 계약의 SSRS를 신규 작성·개정할 때",
+        "mode": "subsystem_requirements_authoring"
+      },
+      {
+        "source": "grilling",
+        "when": "조사 목적·범위·수용 조건에 중요한 모호성이 있고, 기존 결정이나 허용된 사실 조사로 해소되지 않는 경우",
+        "mode": "clarification_proposal_via_secretary"
+      }
+    ],
+    "requiredOutputs": [
+      "research_questions",
+      "research_scope",
+      "version_or_as_of",
+      "claims",
+      "sources",
+      "gaps",
+      "manifest",
+      "research_report",
+      "evidence_refs",
+      "research_status",
+      "private_staging_receipt",
+      "clarification_packet_when_needed"
+    ]
+  }
+}
