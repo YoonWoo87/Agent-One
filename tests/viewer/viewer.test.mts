@@ -118,3 +118,72 @@ test("query checks authorization before catalog access and withholds revoked ent
   authorized = true;
   assert.deepEqual(await queryArchives(controls, caller, { libraryId: "fixture", text: "alias" }), { complete: true, results: [] });
 });
+
+test("intake uses the request and caller that entered the authorization check", async () => {
+  const supplied = structuredClone(request);
+  const actor = { ...caller };
+  const event = { ...manifest, eventId: "fixture:pending", kind: "archive.requested" as const };
+  const metadata = { candidate: manifest, projectId: caller.projectId, sourceId: "fixture", sourceKind: "report", required: true };
+  const waiting = Promise.withResolvers<void>();
+  const archive = createSyntheticArchivePort();
+  const intake = ingestArchiveEvent({
+    async authorizeMetadata(context) {
+      await waiting.promise;
+      return context.projectId === caller.projectId ? "allow" : "deny";
+    },
+    async assess() { return { action: "AUTO_KEEP", policyVersion: "fixture-v1", reason: "approved" }; },
+    async readApprovedOriginals() { return originals; },
+    archive,
+  }, actor, event, metadata, supplied);
+
+  actor.projectId = "other";
+  supplied.requestRef = "fixture:interleaved";
+  waiting.resolve();
+
+  assert.equal((await intake).action, "AUTO_KEEP");
+  assert.equal((await archive.lookup(request)).state, "verified");
+});
+
+test("intake holds originals when approval is revoked before capture", async () => {
+  const event = { ...manifest, eventId: "fixture:revoked", kind: "archive.requested" as const };
+  const metadata = { candidate: manifest, projectId: caller.projectId, sourceId: "fixture", sourceKind: "report", required: true };
+  const archive = createSyntheticArchivePort();
+  let allowed = true;
+  const result = await ingestArchiveEvent({
+    async authorizeMetadata() { return allowed ? "allow" : "deny"; },
+    async assess() { return { action: "AUTO_KEEP", policyVersion: "fixture-v1", reason: "approved" }; },
+    async readApprovedOriginals() {
+      allowed = false;
+      return originals;
+    },
+    archive,
+  }, caller, event, metadata, request);
+
+  assert.equal(result.action, "HOLD");
+  assert.equal((await archive.lookup(request)).state, "unknown");
+});
+
+test("query returns the record that was checked during concurrent catalog changes", async () => {
+  const entry: IndexedArchive = { ownerId: caller.ownerId, projectId: caller.projectId, libraryId: "fixture",
+    source: { ...item }, aliases: ["Alias"], title: "Title", excerpt: "Visible excerpt",
+    capturedAt: "2026-12-02", representation: "extract" };
+  const authorizedEntry = structuredClone(entry);
+  const reachedCheck = Promise.withResolvers<void>();
+  const finishCheck = Promise.withResolvers<void>();
+  const results = queryArchives({
+    async allowsLibrary() { return true; },
+    async list() { return [entry]; },
+    async allowsRecord() {
+      reachedCheck.resolve();
+      await finishCheck.promise;
+      return true;
+    },
+  }, caller, { libraryId: "fixture", text: "alias" });
+
+  await reachedCheck.promise;
+  entry.projectId = "other";
+  entry.excerpt = "Private text";
+  finishCheck.resolve();
+
+  assert.deepEqual(await results, { complete: true, results: [authorizedEntry] });
+});

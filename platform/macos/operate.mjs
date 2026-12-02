@@ -2,51 +2,10 @@ import { readFileSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createInterface } from "node:readline";
+import { serveTools } from "../../packages/runtime/mcp.mjs";
 import { execFileSync } from "node:child_process";
 import { withMacSmbMount } from "./bind-owner-nas.mts";
 import { openRuntime } from "./runtime.mjs";
-
-const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","FAIL","UNPROVEN","NOT_RUN"]};
-const strings={type:"array",items:string};
-const candidate={goalId:string,revision:integer,candidateSha256:string};
-const object=(properties)=>({type:"object",properties,required:Object.keys(properties),additionalProperties:false});
-const tools={
-  submit:["producer","Archive original bytes for a goal revision. Retry with identical inputs. A receipt alone does not accept the goal.",
-    object({goalId:string,revision:integer,objective:string,requiredTestIds:strings,files:{type:"array",items:object({path:string,base64:string})}})],
-  inspect:["evaluator","Read one exact archived original for independent testing.",
-    object({goalId:string,revision:integer,file:string})],
-  evidence:["both","Record observed evidence. Independent evaluator evidence uses an ot: test ID.",
-    object({...candidate,id:string,testId:string,expected:string,observed:string,sourceRef:string,verdict})],
-  ot:["evaluator","Record an independent operational verdict citing the recorded evaluator evidence IDs.",
-    object({...candidate,verdict,evidenceIds:strings})],
-  finish:["producer","Check the independent verdict and NAS receipt, reconcile the official Orca report and return exact original links.",
-    object({...candidate,unresolved:integer})],
-};
-
-async function serveTools(runtime,role) {
-  const available=Object.entries(tools).filter(([,t])=>t[0]===role || t[0]==="both");
-  for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity})) {
-    let msg;
-    const send=(value)=>process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:msg?.id??null,...value})+"\n");
-    try {
-      msg=JSON.parse(line);
-      if (!Object.hasOwn(msg,"id")) continue;
-      if (msg.method==="initialize") {
-        const offered=msg.params?.protocolVersion;
-        send({result:{protocolVersion:["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].includes(offered)?offered:"2025-06-18",
-          capabilities:{tools:{}},serverInfo:{name:"agent-one",version:"1.0.0"}}});
-      } else if(msg.method==="ping") send({result:{}});
-      else if(msg.method==="tools/list") send({result:{tools:available.map(([name,[,description,inputSchema]])=>({name,description,inputSchema}))}});
-      else if(msg.method==="tools/call" && available.some(([name])=>name===msg.params?.name)) {
-        try {
-          const value=await runtime.execute(role,msg.params.name,msg.params.arguments);
-          send({result:{content:[{type:"text",text:JSON.stringify(value)}]}});
-        } catch(error) { send({result:{isError:true,content:[{type:"text",text:error.message}]}}); }
-      } else send({error:{code:-32601,message:"Unknown method or tool"}});
-    } catch {send({error:{code:-32600,message:"Invalid request"}});}
-  }
-}
 
 export async function operate(configPath,mode,extra=[]) {
   const path=resolve(configPath), directory=dirname(path);

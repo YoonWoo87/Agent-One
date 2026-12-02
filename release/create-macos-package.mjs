@@ -29,6 +29,9 @@ const sharedModules = [
   "packages/profile-binding/profile-ports.mts", "packages/profile-binding/role-run.mts",
   "profiles/roles.json", "skills/catalog/sources.json",
 ];
+if (paths.includes("platform/macos/runtime.mjs")) {
+  sharedModules.push("packages/runtime/runtime.mjs", "packages/runtime/mcp.mjs");
+}
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
   ...sharedModules, "profiles/roles"]).toString("utf8").split("\n")
   .filter((path) => sharedModules.includes(path) || /^profiles\/roles\/[a-z_]+\/SOUL\.template\.md$/.test(path));

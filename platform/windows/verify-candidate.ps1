@@ -46,12 +46,17 @@ try {
     $verified=($setup-join '')|ConvertFrom-Json
     if(-not ($verified.verifiedStart -and $verified.corruptionRejected -and $verified.rollback -and
         $verified.startupManualRun -and $verified.testTaskReclaimed)){throw 'Test startup or rollback evidence is incomplete'}
+    $operationTest=& pwsh -NoProfile -File tests/platform/windows/operate-smoke.ps1 -NodePath $NodePath -OrcaPath $OrcaPath
+    if($LASTEXITCODE -ne 0){throw 'Windows operational launcher test failed'}
+    $operation=($operationTest-join '')|ConvertFrom-Json
+    if(-not ($operation.activeReleaseVerified -and $operation.standardInputPreserved -and
+        $operation.publicConfigRejected -and $operation.viewerPortResolverRequired)){throw 'Operational launcher evidence is incomplete'}
     if((git rev-parse HEAD) -ne $commit -or (git status --porcelain=v1)){throw 'Windows input changed during verification'}
 
     $proof=[ordered]@{
         candidateCommit=$commit;contractCommit=$contract;verification='local-candidate'
         platform=$runtime.platform;arch=$runtime.arch;nodeVersion=$runtime.node;orcaVersion=$orca
-        nodeTests=$testCount;strictTypes=$true;filesystem=$true;installation=$verified
+        nodeTests=$testCount;strictTypes=$true;filesystem=$true;installation=$verified;operationalLauncher=$operation
     }
     $bytes=[Text.Encoding]::UTF8.GetBytes(($proof|ConvertTo-Json -Depth 8))
     $safe=[IO.File]::Open($ReceiptPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)

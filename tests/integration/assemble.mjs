@@ -25,7 +25,7 @@ function exportFiles(commit, roots) {
     writeFileSync(output, git(["show", `${commit}:${path}`]), { flag: "wx" });
   }
 }
-exportFiles(mac, ["contracts", "packages/core", "packages/orca-adapter", "platform/macos", "release",
+exportFiles(mac, ["contracts", "packages/core", "packages/orca-adapter", "packages/runtime", "platform/macos", "release",
   "tests/core", "tests/orca-adapter", "tests/platform/macos", "tests/release", "tests/integration"]);
 exportFiles(windows, ["packages/library", "packages/profile-binding", "packages/viewer", "profiles", "skills",
   "platform/windows", "tests/platform/windows", "tests/library", "tests/profile-binding", "tests/viewer"]);
