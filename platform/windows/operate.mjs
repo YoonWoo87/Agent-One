@@ -85,13 +85,12 @@ async function operate(configPath, mode, orcaExecutable, extra) {
   const config = { ...JSON.parse(readFileSync(configPath, "utf8").replace(/^\uFEFF/u, "")), orcaExecutable };
   const archive = bindWindowsOwnerNas({ ownerId: config.ownerId, libraryId: config.libraryId }, config.nas);
   if (archive.kind !== "ok") throw new Error("Windows owner NAS binding unavailable");
-  const runtime = openRuntime(config, dirname(configPath), { archive: archive.value, environment: "windows-native" });
+  const runtime = openRuntime(config, dirname(configPath), {
+    archive: archive.value, environment: "windows-native", publicOriginal,
+  });
   try {
     if (mode === "producer" || mode === "evaluator") {
-      await serveTools({ async execute(...args) {
-        const result = await runtime.execute(...args);
-        return Array.isArray(result.links) ? { ...result, links: result.links.map(publicOriginal) } : result;
-      } }, mode);
+      await serveTools(runtime, mode);
     } else if (mode === "viewer") {
       await runViewer(config, runtime, Number(extra[0]));
     } else if (mode === "doctor") {

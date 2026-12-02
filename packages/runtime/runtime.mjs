@@ -19,7 +19,8 @@ export function openRuntime(config, directory, dependencies = {}) {
   if (!/^run_[a-z0-9]+$/i.test(config.report?.runId ?? "") || !/^term_[a-z0-9_-]+$/i.test(config.report?.senderHandle ?? "")
     || (!dependencies.callOrca && !(typeof config.orcaExecutable === "string" && isAbsolute(config.orcaExecutable))))
     throw new Error("Invalid Orca report route or executable");
-  const { archive, environment } = dependencies;
+  const { archive, environment, publicOriginal = (url) => url } = dependencies;
+  const originalLink = (locator) => publicOriginal(sourceUrl(origin, locator));
   if (environment !== "macos-native" && environment !== "windows-native") throw new Error("Unknown operational environment");
   if (!archive || archive.sink.ownerId !== ownerId) throw new Error("NAS binding unavailable");
   const path = join(directory, "runtime.sqlite");
@@ -44,7 +45,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   };
   function links(request) {
     const m = request.manifest;
-    return m.files.map(({path:file}) => sourceUrl(origin,{sourceId:m.goalId,revision:m.revision,manifestSha256:m.manifestSha256,file}));
+    return m.files.map(({path:file}) => originalLink({sourceId:m.goalId,revision:m.revision,manifestSha256:m.manifestSha256,file}));
   }
   function transaction(change) {
     db.exec("BEGIN IMMEDIATE");
@@ -205,7 +206,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     return {
       complete: searchResult.complete && available,
       results: searchResult.results.filter(({ source }) => current(source)).map((record) => ({
-        ...record, excerpt: record.excerpt.slice(0, 240), url: sourceUrl(origin, record.source),
+        ...record, excerpt: record.excerpt.slice(0, 240), url: originalLink(record.source),
       })),
     };
   }

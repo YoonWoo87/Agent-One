@@ -17,7 +17,15 @@ test("operational search uses the persisted, authorized archive across launches"
   const archive = createFilesystemArchivePort({
     ownerId: "owner", kind: "owner-nas", sinkId: "sink", root: scratch.path,
   }, "owner");
-  const dependencies = { archive, environment: "windows-native", callOrca: async () => assert.fail("Search does not call Orca") };
+  const dependencies = {
+    archive, environment: "windows-native",
+    publicOriginal(link) {
+      const url = new URL(link);
+      url.pathname = "/agent-one-i02" + url.pathname;
+      return url.href;
+    },
+    callOrca: async () => assert.fail("Search does not call Orca"),
+  };
   const search = { libraryId: "library", text: "보관한 본문" };
   const source = {
     goalId: "goal", revision: 1, objective: "Verify search", requiredTestIds: ["bytes"],
@@ -35,6 +43,7 @@ test("operational search uses the persisted, authorized archive across launches"
     assert.equal(result.complete, true);
     assert.equal(result.results.length, 1);
     assert.equal(result.results[0].title, "보고서.txt");
+    assert.equal(new URL(result.results[0].url).pathname, "/agent-one-i02/original");
     assert.equal(result.results[0].url, links.find((link) => new URL(link).searchParams.get("file") === "보고서.txt"));
     assert.equal((await runtime.execute("producer", "search", { ...search, text: "별첨" })).results[0].title, "별첨.dat");
     assert.deepEqual(await runtime.execute("producer", "search", { ...search, libraryId: "other" }), { complete: false, results: [] });
