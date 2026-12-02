@@ -5,7 +5,7 @@ import type { SourceLocator, ViewerCaller } from "../viewer/original-viewer.mts"
 export type IndexedArchive = {
   ownerId: OwnerId; projectId: string; libraryId: string;
   source: SourceLocator; aliases: readonly string[]; title: string;
-  excerpt: string; capturedAt: string; representation: "original" | "extract";
+  excerpt: string; capturedAt: string | null; representation: "original" | "extract";
 };
 type Query = { libraryId: string; text: string };
 type QueryPorts = {

@@ -7,6 +7,8 @@ const object=(properties)=>({type:"object",properties,required:Object.keys(prope
 const tools={
   submit:["producer","Archive original bytes for a goal revision. Retry with identical inputs. A receipt alone does not accept the goal.",
     object({goalId:string,revision:integer,objective:string,requiredTestIds:strings,files:{type:"array",items:object({path:string,base64:string})}})],
+  search:["producer","Find authorized archived text and filenames in this project's library.",
+    object({libraryId:string,text:string})],
   inspect:["evaluator","Read one exact archived original for independent testing.",
     object({goalId:string,revision:integer,file:string})],
   evidence:["both","Record observed evidence. Independent evaluator evidence uses an ot: test ID.",
