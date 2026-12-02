@@ -1,12 +1,15 @@
 // 양쪽 설치물이 같은 운영 원장과 보관·보고 흐름을 실행한다.
 import { DatabaseSync } from "node:sqlite";
-import { buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
+import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { GoalLedger } from "../../packages/core/goal-ledger.mts";
 import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
+import { queryArchives } from "../../packages/library/archive-query.mts";
 import { createOriginalViewer, sourceUrl } from "../../packages/viewer/original-viewer.mts";
 import { localOrca } from "../../packages/orca-adapter/cli.mts";
 import { recoverReportMail } from "../../packages/orca-adapter/report-mail.mts";
 import { isAbsolute, join } from "node:path";
+
+const indexableText = (path, size) => size <= 65_536 && /\.(?:txt|md|csv|json)$/iu.test(path);
 
 export function openRuntime(config, directory, dependencies = {}) {
   const { ownerId, projectId, libraryId, producerId, evaluatorId, origin } = config;
@@ -27,7 +30,9 @@ export function openRuntime(config, directory, dependencies = {}) {
       receipt TEXT, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,goal,revision)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_archive_events(scope TEXT, event_id TEXT, goal TEXT, revision INTEGER,
       producer TEXT NOT NULL, event TEXT NOT NULL, originals TEXT,
-      PRIMARY KEY(scope,event_id), UNIQUE(scope,goal,revision)) STRICT;`);
+      PRIMARY KEY(scope,event_id), UNIQUE(scope,goal,revision)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_search_text(scope TEXT, goal TEXT, revision INTEGER,
+      text_by_path TEXT NOT NULL, PRIMARY KEY(scope,goal,revision)) STRICT;`);
   const scope = JSON.stringify([ownerId, projectId, libraryId]);
   const producer = { ownerId, projectId, principalId: producerId, permissions: ["manage","produce","read","accept"] };
   const evaluator = { ownerId, projectId, principalId: evaluatorId, permissions: ["evaluate","read"] };
@@ -58,7 +63,13 @@ export function openRuntime(config, directory, dependencies = {}) {
   const clearOriginals = db.prepare(
     "UPDATE runtime_archive_events SET originals=NULL WHERE scope=? AND goal=? AND revision=?"
   );
-  async function replayArchive({goalId, revision}) {
+  function pendingOriginals(eventId) {
+    const pending = db.prepare("SELECT originals FROM runtime_archive_events WHERE scope=? AND event_id=?")
+      .get(scope, eventId)?.originals;
+    return typeof pending === "string"
+      ? new Map(JSON.parse(pending).map(([path, base64]) => [path, Buffer.from(base64, "base64")])) : undefined;
+  }
+  async function replayArchive({goalId, revision}, submittedOriginals) {
     const queued = eventFor(goalId, revision);
     const current = row(goalId, revision);
     if (!queued || queued.producer !== producer.principalId || !current || current.revoked) {
@@ -83,10 +94,9 @@ export function openRuntime(config, directory, dependencies = {}) {
       }),
       async readApprovedOriginals() {
         if (!authorized()) throw new Error("Archive approval changed");
-        const pending = db.prepare("SELECT originals FROM runtime_archive_events WHERE scope=? AND event_id=?")
-          .get(scope, eventId)?.originals;
-        if (typeof pending !== "string") throw new Error("Pending originals are unavailable");
-        return new Map(JSON.parse(pending).map(([path, base64]) => [path, Buffer.from(base64, "base64")]));
+        const originals = pendingOriginals(eventId);
+        if (!originals) throw new Error("Pending originals are unavailable");
+        return originals;
       },
     }, producer, event, {
       candidate, sourceId: goalId, sourceKind: "worker-result", required: true, projectId,
@@ -98,6 +108,13 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (!authorized()) return false;
       db.prepare("UPDATE runtime_editions SET receipt=? WHERE scope=? AND goal=? AND revision=?")
         .run(JSON.stringify(result.archive.receipt), scope, goalId, revision);
+      const originals = submittedOriginals ?? pendingOriginals(eventId);
+      if (originals && archiveFilesMatch(request.manifest, originals)) {
+        const indexedText = request.manifest.files.filter(({ path, size }) => indexableText(path, size))
+          .map(({ path }) => [path, originals.get(path).toString("utf8")]);
+        db.prepare("INSERT INTO runtime_search_text VALUES(?,?,?,?) ON CONFLICT DO NOTHING")
+          .run(scope, goalId, revision, JSON.stringify(indexedText));
+      }
       clearOriginals.run(scope, goalId, revision);
       return true;
     });
@@ -135,11 +152,67 @@ export function openRuntime(config, directory, dependencies = {}) {
         VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
         .run(scope, idempotencyKey, goalId, revision, producer.principalId, JSON.stringify(event), originals);
     });
-    return replayArchive({goalId, revision});
+    return replayArchive({goalId, revision}, bytes);
+  }
+  async function search({libraryId: requestedLibrary, text}) {
+    if (typeof text !== "string" || text.length > 256 || !text.trim() || requestedLibrary !== libraryId) {
+      return { complete: false, results: [] };
+    }
+    let available = true;
+    const observations = new Map();
+    const current = (source) => {
+      const record = edition(source.sourceId, source.revision);
+      return record?.request.manifest.manifestSha256 === source.manifestSha256
+        && archiveReceiptMatches(record.request, archive.sink, record.receipt) ? record : undefined;
+    };
+    const searchResult = await queryArchives({
+      allowsLibrary: async (caller, library) => caller.principalId === producerId && library === libraryId,
+      list: async () => {
+        const indexed = [];
+        const rows = db.prepare(`SELECT edition.goal, edition.revision, search.text_by_path
+          FROM runtime_editions AS edition LEFT JOIN runtime_search_text AS search USING(scope,goal,revision)
+          WHERE edition.scope=? AND edition.receipt IS NOT NULL AND edition.revoked=0
+          ORDER BY edition.goal, edition.revision`).all(scope);
+        for (const { goal, revision, text_by_path } of rows) {
+          const record = edition(goal, revision);
+          if (!record || !archiveReceiptMatches(record.request, archive.sink, record.receipt)) continue;
+          const { manifest } = record.request;
+          const textByPath = new Map(JSON.parse(text_by_path ?? "[]"));
+          for (const file of manifest.files) {
+            if (text_by_path === null && indexableText(file.path, file.size)) available = false;
+            const source = { sourceId: goal, revision, manifestSha256: manifest.manifestSha256, file: file.path };
+            indexed.push({
+              ownerId, projectId, libraryId, source, title: file.path, aliases: [],
+              excerpt: textByPath.get(file.path) ?? "", capturedAt: null, representation: "original",
+            });
+          }
+        }
+        return indexed;
+      },
+      allowsRecord: async (_, record) => {
+        const registered = current(record.source);
+        if (!registered) return false;
+        const key = registered.request.requestRef;
+        if (!observations.has(key)) observations.set(key, await archive.lookup(registered.request));
+        const observed = observations.get(key);
+        if (observed.state === "verified" && observed.receipt.receiptRef === registered.receipt.receiptRef) {
+          return Boolean(current(record.source));
+        }
+        if (current(record.source)) available = false;
+        return false;
+      },
+    }, producer, { libraryId: requestedLibrary, text });
+    return {
+      complete: searchResult.complete && available,
+      results: searchResult.results.filter(({ source }) => current(source)).map((record) => ({
+        ...record, excerpt: record.excerpt.slice(0, 240), url: sourceUrl(origin, record.source),
+      })),
+    };
   }
   async function execute(role, action, input) {
     if (action==="submit" && role==="producer") return submit(input);
     if (action==="replay_archive" && role==="producer") return replayArchive(input);
+    if (action==="search" && role==="producer") return search(input);
     const current=edition(input.goalId,input.revision);
     if (!current) throw new Error("No available edition");
     const {goalId,revision,candidateSha256}=current.request.manifest;
@@ -176,6 +249,8 @@ export function openRuntime(config, directory, dependencies = {}) {
         const result = db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?")
           .run(scope, goal, revision);
         clearOriginals.run(scope, goal, revision);
+        db.prepare("DELETE FROM runtime_search_text WHERE scope=? AND goal=? AND revision=?")
+          .run(scope, goal, revision);
         return result.changes;
       });
     },
