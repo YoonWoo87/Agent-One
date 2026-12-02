@@ -3,6 +3,8 @@ import { dirname, resolve } from "node:path";
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createInterface } from "node:readline";
+import { execFileSync } from "node:child_process";
+import { withMacSmbMount } from "./bind-owner-nas.mts";
 import { openRuntime } from "./runtime.mjs";
 
 const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","FAIL","UNPROVEN","NOT_RUN"]};
@@ -59,9 +61,18 @@ export async function operate(configPath,mode,extra=[]) {
   try {
     if (mode==="producer" || mode==="evaluator") return await serveTools(runtime,mode);
     if (mode==="revoke") { console.log(JSON.stringify({revoked:runtime.revoke(extra[0],Number(extra[1]))})); return; }
-    if(mode!=="viewer") throw new Error("Choose producer, evaluator, viewer or revoke");
+    if(!["viewer","doctor"].includes(mode)) throw new Error("Choose producer, evaluator, viewer, doctor or revoke");
     const {port,login,passwordSha256}=config.viewer;
     if(!Number.isInteger(port)||port<1||port>65535||typeof login!=="string"||!login.trim()||!/^[0-9a-f]{64}$/.test(passwordSha256)) throw new Error("Invalid viewer configuration");
+    if(mode==="doctor") {
+      await withMacSmbMount(config.nas,async()=>true);
+      const status=JSON.parse(execFileSync(config.orcaExecutable,["status","--json"],{encoding:"utf8",timeout:15000}));
+      if(status.ok!==true) throw new Error("Orca runtime unavailable");
+      const run=JSON.parse(execFileSync(config.orcaExecutable,["orchestration","inbox","--terminal","run:"+config.report.runId,"--limit","1","--json"],{encoding:"utf8",timeout:15000}));
+      if(run.ok!==true || !Array.isArray(run.result?.messages)) throw new Error("Report inbox unavailable");
+      console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable",database:"open",viewerConfig:"valid"}));
+      return;
+    }
     const expected=Buffer.from(passwordSha256,"hex");
     const viewer=runtime.viewer(async req=>{
       if(req.headers.get("tailscale-user-login")!==login)return null;

@@ -28,7 +28,7 @@ node release/create-macos-package.mjs "$PACKAGE" "$VERIFIED_COMMIT" "$(orca --ve
 node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS"
 ```
 
-변수에는 절대 경로와 검토한 판본을 사용한다. 선택된 설치물 안에서 모듈을 읽는다. 준비 명령은 로그인 항목, 봇 설정, 네트워크 경로를 활성화하지 않는다. 런처 디렉터리는 새 경로여야 한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
+변수에는 절대 경로와 검토한 판본을 사용한다. 선택된 설치물 안에서 모듈을 읽는다. 준비 명령은 로그인 항목, 봇 설정, 네트워크 경로를 활성화하지 않는다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
 
 ## 운영 활성화
 
