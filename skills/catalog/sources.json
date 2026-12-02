@@ -1,0 +1,236 @@
+{
+  "orchestration": {
+    "kind": "runtime-guide",
+    "repository": "stablyai/orca",
+    "revision": "f926bce8c5576b3c9aa6fb553fa20495d83a3e67",
+    "path": "skill-guides/orchestration.md",
+    "source_url": "https://github.com/stablyai/orca/blob/f926bce8c5576b3c9aa6fb553fa20495d83a3e67/skill-guides/orchestration.md"
+  },
+  "grilling": {
+    "kind": "skill",
+    "repository": "mattpocock/skills",
+    "revision": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+    "path": "skills/productivity/grilling/SKILL.md",
+    "source_url": "https://github.com/mattpocock/skills/blob/fe3b143d813e0d9f0b22531e4e4c5f239745d643/skills/productivity/grilling/SKILL.md"
+  },
+  "tdd": {
+    "kind": "skill",
+    "repository": "mattpocock/skills",
+    "revision": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+    "path": "skills/engineering/tdd/SKILL.md",
+    "source_url": "https://github.com/mattpocock/skills/blob/fe3b143d813e0d9f0b22531e4e4c5f239745d643/skills/engineering/tdd/SKILL.md"
+  },
+  "diagnosing-bugs": {
+    "kind": "skill",
+    "repository": "mattpocock/skills",
+    "revision": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+    "path": "skills/engineering/diagnosing-bugs/SKILL.md",
+    "source_url": "https://github.com/mattpocock/skills/blob/fe3b143d813e0d9f0b22531e4e4c5f239745d643/skills/engineering/diagnosing-bugs/SKILL.md"
+  },
+  "code-review": {
+    "kind": "skill",
+    "repository": "mattpocock/skills",
+    "revision": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+    "path": "skills/engineering/code-review/SKILL.md",
+    "source_url": "https://github.com/mattpocock/skills/blob/fe3b143d813e0d9f0b22531e4e4c5f239745d643/skills/engineering/code-review/SKILL.md"
+  },
+  "systematic-debugging": {
+    "kind": "skill",
+    "repository": "obra/superpowers",
+    "revision": "22f0b463e7a5e579904dd6211a520321035526f7",
+    "path": "skills/systematic-debugging/SKILL.md",
+    "source_url": "https://github.com/obra/superpowers/blob/22f0b463e7a5e579904dd6211a520321035526f7/skills/systematic-debugging/SKILL.md"
+  },
+  "verification-before-completion": {
+    "kind": "skill",
+    "repository": "obra/superpowers",
+    "revision": "22f0b463e7a5e579904dd6211a520321035526f7",
+    "path": "skills/verification-before-completion/SKILL.md",
+    "source_url": "https://github.com/obra/superpowers/blob/22f0b463e7a5e579904dd6211a520321035526f7/skills/verification-before-completion/SKILL.md"
+  },
+  "spec-kit-analyze": {
+    "kind": "command-template",
+    "repository": "github/spec-kit",
+    "revision": "5ee5bb425d447f7a9cf126a2ffa59e5dc705871f",
+    "path": "templates/commands/analyze.md",
+    "source_url": "https://github.com/github/spec-kit/blob/5ee5bb425d447f7a9cf126a2ffa59e5dc705871f/templates/commands/analyze.md"
+  },
+  "api-and-interface-design": {
+    "kind": "skill",
+    "repository": "addyosmani/agent-skills",
+    "revision": "e997ac5b9a74eab332d5e9793bb38a38c8cfdd74",
+    "path": "skills/api-and-interface-design/SKILL.md",
+    "source_url": "https://github.com/addyosmani/agent-skills/blob/e997ac5b9a74eab332d5e9793bb38a38c8cfdd74/skills/api-and-interface-design/SKILL.md"
+  },
+  "ui-ux-pro-max": {
+    "kind": "skill",
+    "repository": "nextlevelbuilder/ui-ux-pro-max-skill",
+    "revision": "8dcc92c1970fa40d204dcdcce42bda9862371501",
+    "path": ".claude/skills/ui-ux-pro-max/SKILL.md",
+    "source_url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/8dcc92c1970fa40d204dcdcce42bda9862371501/.claude/skills/ui-ux-pro-max/SKILL.md"
+  },
+  "playwright-cli": {
+    "kind": "skill",
+    "repository": "microsoft/playwright-cli",
+    "revision": "bca79d3697a752a0b7fbfaeb09bcff18b9dab0a2",
+    "path": "skills/playwright-cli/SKILL.md",
+    "source_url": "https://github.com/microsoft/playwright-cli/blob/bca79d3697a752a0b7fbfaeb09bcff18b9dab0a2/skills/playwright-cli/SKILL.md"
+  },
+  "web-design-guidelines": {
+    "kind": "skill",
+    "repository": "vercel-labs/agent-skills",
+    "revision": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
+    "path": "skills/web-design-guidelines/SKILL.md",
+    "source_url": "https://github.com/vercel-labs/agent-skills/blob/5a37a6329fbad3666c3207392a6a7c0110e92efb/skills/web-design-guidelines/SKILL.md"
+  },
+  "frontend-design": {
+    "kind": "skill",
+    "repository": "snetdori/my-skills",
+    "revision": "1be5394eca8fa177d4471348c0affcbaa7f55a8c",
+    "path": "skills/frontend-design/SKILL.md",
+    "source_url": "https://github.com/snetdori/my-skills/blob/1be5394eca8fa177d4471348c0affcbaa7f55a8c/skills/frontend-design/SKILL.md"
+  },
+  "grill-me-sequential": {
+    "kind": "skill",
+    "repository": "snetdori/skills",
+    "revision": "e3b90b5238f38cdea5996e16861dcae28ef52eda",
+    "path": "skills/productivity/grill-me/SKILL.md",
+    "source_url": "https://github.com/snetdori/skills/blob/e3b90b5238f38cdea5996e16861dcae28ef52eda/skills/productivity/grill-me/SKILL.md"
+  },
+  "qa-only": {
+    "kind": "skill",
+    "repository": "garrytan/gstack",
+    "revision": "98c278f0e466d84b682096f0d215c1beaa5bc5aa",
+    "path": "qa-only/SKILL.md",
+    "source_url": "https://github.com/garrytan/gstack/blob/98c278f0e466d84b682096f0d215c1beaa5bc5aa/qa-only/SKILL.md"
+  },
+  "quant-research": {
+    "kind": "skill",
+    "repository": "quantskills/skill-quant-research",
+    "revision": "457cc945d3f9ec587bae637c05e3b9c1e59b5428",
+    "path": "SKILL.md",
+    "source_url": "https://github.com/quantskills/skill-quant-research/blob/457cc945d3f9ec587bae637c05e3b9c1e59b5428/SKILL.md"
+  },
+  "backtest-expert": {
+    "kind": "skill",
+    "repository": "tradermonty/claude-trading-skills",
+    "revision": "7dbb808417af25a379027cb43231418effe8f4cd",
+    "path": "skills/backtest-expert/SKILL.md",
+    "source_url": "https://github.com/tradermonty/claude-trading-skills/blob/7dbb808417af25a379027cb43231418effe8f4cd/skills/backtest-expert/SKILL.md"
+  },
+  "backtest-validation": {
+    "kind": "skill",
+    "repository": "artheras/skills",
+    "revision": "cfebefa586b77010604ed0b1244d8d8921b583b5",
+    "path": "skills/backtest-validation/SKILL.md",
+    "source_url": "https://github.com/artheras/skills/blob/cfebefa586b77010604ed0b1244d8d8921b583b5/skills/backtest-validation/SKILL.md"
+  },
+  "audit-xls": {
+    "kind": "skill",
+    "repository": "anthropics/financial-services",
+    "revision": "18162e3e891fc005e5e44523e392e73a1a202da8",
+    "path": "plugins/vertical-plugins/financial-analysis/skills/audit-xls/SKILL.md",
+    "source_url": "https://github.com/anthropics/financial-services/blob/18162e3e891fc005e5e44523e392e73a1a202da8/plugins/vertical-plugins/financial-analysis/skills/audit-xls/SKILL.md"
+  },
+  "acceptance": {
+    "kind": "skill",
+    "repository": "lobehub/acceptance",
+    "revision": "d4aefaa79afdef7047b560aed0eb4b2efc0918dd",
+    "path": "skills/acceptance/SKILL.md",
+    "source_url": "https://github.com/lobehub/acceptance/blob/d4aefaa79afdef7047b560aed0eb4b2efc0918dd/skills/acceptance/SKILL.md"
+  },
+  "product-acceptance": {
+    "kind": "skill",
+    "repository": "bateau84/skills",
+    "revision": "ffc3a8e8c0705a06cc2381cc750c98ef386c05eb",
+    "path": "skills/product-acceptance/SKILL.md",
+    "source_url": "https://github.com/bateau84/skills/blob/ffc3a8e8c0705a06cc2381cc750c98ef386c05eb/skills/product-acceptance/SKILL.md"
+  },
+  "requirements-author": {
+    "kind": "skill",
+    "repository": "microsoft/hve-core",
+    "revision": "c7a549ff68d2ad96257e36abe0e724cada063002",
+    "path": ".github/skills/project-planning/requirements-author/SKILL.md",
+    "source_url": "https://github.com/microsoft/hve-core/blob/c7a549ff68d2ad96257e36abe0e724cada063002/.github/skills/project-planning/requirements-author/SKILL.md"
+  },
+  "impeccable": {
+    "kind": "skill",
+    "repository": "pbakaus/impeccable",
+    "revision": "d0a9235405a0e7878f6dc674679806d580fd5d8e",
+    "path": ".agents/skills/impeccable/SKILL.md",
+    "source_url": "https://github.com/pbakaus/impeccable/blob/d0a9235405a0e7878f6dc674679806d580fd5d8e/.agents/skills/impeccable/SKILL.md"
+  },
+  "promptfoo-evals": {
+    "kind": "skill",
+    "repository": "promptfoo/promptfoo",
+    "revision": "4993336bbd6ebc2c79201e82b92b7fd6645a4984",
+    "path": "plugins/promptfoo/skills/promptfoo-evals/SKILL.md",
+    "source_url": "https://github.com/promptfoo/promptfoo/blob/4993336bbd6ebc2c79201e82b92b7fd6645a4984/plugins/promptfoo/skills/promptfoo-evals/SKILL.md"
+  },
+  "obsidian-markdown": {
+    "kind": "skill",
+    "repository": "obsidianmd/obsidian-skills",
+    "revision": "9c9560a870fd490b0e1a847f2c8401a50e2d931d",
+    "path": "plugins/obsidian/skills/obsidian-markdown/SKILL.md",
+    "source_url": "https://github.com/obsidianmd/obsidian-skills/blob/9c9560a870fd490b0e1a847f2c8401a50e2d931d/plugins/obsidian/skills/obsidian-markdown/SKILL.md"
+  },
+  "obsidian-bases": {
+    "kind": "skill",
+    "repository": "obsidianmd/obsidian-skills",
+    "revision": "9c9560a870fd490b0e1a847f2c8401a50e2d931d",
+    "path": "plugins/obsidian/skills/obsidian-bases/SKILL.md",
+    "source_url": "https://github.com/obsidianmd/obsidian-skills/blob/9c9560a870fd490b0e1a847f2c8401a50e2d931d/plugins/obsidian/skills/obsidian-bases/SKILL.md"
+  },
+  "qmd": {
+    "kind": "skill",
+    "repository": "tobi/qmd",
+    "revision": "8be0c42395c02ff73bce6d6c2e67d7905b0a771c",
+    "path": "skills/qmd/SKILL.md",
+    "source_url": "https://github.com/tobi/qmd/blob/8be0c42395c02ff73bce6d6c2e67d7905b0a771c/skills/qmd/SKILL.md"
+  },
+  "research-brief": {
+    "kind": "skill",
+    "repository": "chann/skills",
+    "revision": "7ddfdc4377d7b478b5fa3bf7e6e14252874c1f5b",
+    "path": "research-brief/skills/research-brief/SKILL.md",
+    "source_url": "https://github.com/chann/skills/blob/7ddfdc4377d7b478b5fa3bf7e6e14252874c1f5b/research-brief/skills/research-brief/SKILL.md"
+  },
+  "grounded-citations": {
+    "kind": "skill",
+    "repository": "NousResearch/hermes-agent",
+    "revision": "c700d85c43541e6193a042262a98867c6c7c2d16",
+    "path": "skills/research/grounded-citations/SKILL.md",
+    "source_url": "https://github.com/NousResearch/hermes-agent/blob/c700d85c43541e6193a042262a98867c6c7c2d16/skills/research/grounded-citations/SKILL.md",
+    "supporting_paths": [
+      "skills/research/grounded-citations/scripts/sources.py",
+      "skills/research/grounded-citations/scripts/_hermes_home.py"
+    ]
+  },
+  "tavily-research": {
+    "kind": "skill",
+    "repository": "tavily-ai/skills",
+    "revision": "ec39437f3b4abe9b3ae52604f2c95cb852927ce6",
+    "path": "skills/tasks/tavily-research/SKILL.md",
+    "source_url": "https://github.com/tavily-ai/skills/blob/ec39437f3b4abe9b3ae52604f2c95cb852927ce6/skills/tasks/tavily-research/SKILL.md",
+    "supporting_paths": [
+      "skills/tasks/tavily-research/references/researcher.md"
+    ]
+  },
+  "tavily-search": {
+    "kind": "skill",
+    "repository": "tavily-ai/skills",
+    "revision": "ec39437f3b4abe9b3ae52604f2c95cb852927ce6",
+    "path": "skills/core/tavily-search/SKILL.md",
+    "source_url": "https://github.com/tavily-ai/skills/blob/ec39437f3b4abe9b3ae52604f2c95cb852927ce6/skills/core/tavily-search/SKILL.md"
+  },
+  "web-search": {
+    "kind": "skill",
+    "repository": "snetdori/my-skills",
+    "revision": "1be5394eca8fa177d4471348c0affcbaa7f55a8c",
+    "path": "skills/web-search/SKILL.md",
+    "source_url": "https://github.com/snetdori/my-skills/blob/1be5394eca8fa177d4471348c0affcbaa7f55a8c/skills/web-search/SKILL.md",
+    "supporting_paths": [
+      "skills/web-search/scripts/search.py"
+    ]
+  }
+}
