@@ -20,7 +20,7 @@ test("I01 synthetic assembly connects Core, Windows library and profiles through
 }, async () => {
   const { createFilesystemArchivePort } = await import(library.href);
   const { createProfilePorts } = await import(profiles.href);
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "agent-one-i01-"));
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "agent-one-i01-"));
   const database = join(root, "ledger.sqlite");
   const goals = new GoalLedger(database);
   let experience = new ExperienceLedger(database, goals);
