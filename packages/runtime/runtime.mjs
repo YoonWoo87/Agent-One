@@ -2,6 +2,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { GoalLedger } from "../../packages/core/goal-ledger.mts";
+import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
 import { createOriginalViewer, sourceUrl } from "../../packages/viewer/original-viewer.mts";
 import { localOrca } from "../../packages/orca-adapter/cli.mts";
 import { recoverReportMail } from "../../packages/orca-adapter/report-mail.mts";
@@ -23,7 +24,10 @@ export function openRuntime(config, directory, dependencies = {}) {
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS runtime_editions(scope TEXT, goal TEXT, revision INTEGER, request TEXT NOT NULL,
-      receipt TEXT, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,goal,revision)) STRICT;`);
+      receipt TEXT, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,goal,revision)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_archive_events(scope TEXT, event_id TEXT, goal TEXT, revision INTEGER,
+      producer TEXT NOT NULL, event TEXT NOT NULL, originals TEXT,
+      PRIMARY KEY(scope,event_id), UNIQUE(scope,goal,revision)) STRICT;`);
   const scope = JSON.stringify([ownerId, projectId, libraryId]);
   const producer = { ownerId, projectId, principalId: producerId, permissions: ["manage","produce","read","accept"] };
   const evaluator = { ownerId, projectId, principalId: evaluatorId, permissions: ["evaluate","read"] };
@@ -36,6 +40,69 @@ export function openRuntime(config, directory, dependencies = {}) {
   function links(request) {
     const m = request.manifest;
     return m.files.map(({path:file}) => sourceUrl(origin,{sourceId:m.goalId,revision:m.revision,manifestSha256:m.manifestSha256,file}));
+  }
+  function transaction(change) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const value = change();
+      db.exec("COMMIT");
+      return value;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  const eventFor = (goal, revision) => db.prepare(
+    "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
+  ).get(scope, goal, revision);
+  const clearOriginals = db.prepare(
+    "UPDATE runtime_archive_events SET originals=NULL WHERE scope=? AND goal=? AND revision=?"
+  );
+  async function replayArchive({goalId, revision}) {
+    const queued = eventFor(goalId, revision);
+    const current = row(goalId, revision);
+    if (!queued || queued.producer !== producer.principalId || !current || current.revoked) {
+      throw new Error("No authorized archive event");
+    }
+    const event = JSON.parse(queued.event);
+    const {eventId, ownerId, candidateSha256} = event;
+    const candidate = {ownerId, goalId, revision, candidateSha256};
+    const request = JSON.parse(current.request);
+    // This is also safe after a crash between enqueue and the initial Core candidate write.
+    ledger.recordCandidate(producer, candidate, environment);
+    const authorized = () => {
+      const latest = row(goalId, revision);
+      return latest && !latest.revoked && latest.request === current.request
+        && ledger.isCurrentArchiveCandidate(producer, candidate);
+    };
+    const result = await ingestArchiveEvent({
+      archive,
+      authorizeMetadata: async () => authorized() ? "allow" : "deny",
+      assess: async () => ({
+        action: "AUTO_KEEP", policyVersion: "agent-one.intake.v1", reason: "Required candidate originals",
+      }),
+      async readApprovedOriginals() {
+        if (!authorized()) throw new Error("Archive approval changed");
+        const pending = db.prepare("SELECT originals FROM runtime_archive_events WHERE scope=? AND event_id=?")
+          .get(scope, eventId)?.originals;
+        if (typeof pending !== "string") throw new Error("Pending originals are unavailable");
+        return new Map(JSON.parse(pending).map(([path, base64]) => [path, Buffer.from(base64, "base64")]));
+      },
+    }, producer, event, {
+      candidate, sourceId: goalId, sourceKind: "worker-result", required: true, projectId,
+    }, request);
+    if (result.archive?.state !== "verified") {
+      return {...(result.archive ?? {state:"held", reason:result.reason}), eventId};
+    }
+    const recorded = transaction(() => {
+      if (!authorized()) return false;
+      db.prepare("UPDATE runtime_editions SET receipt=? WHERE scope=? AND goal=? AND revision=?")
+        .run(JSON.stringify(result.archive.receipt), scope, goalId, revision);
+      clearOriginals.run(scope, goalId, revision);
+      return true;
+    });
+    if (!recorded) return {state:"held", reason:"Archive approval changed", eventId};
+    return {state:"archived", candidate, links:links(request), eventId};
   }
   async function submit({goalId,revision,objective,requiredTestIds,files}) {
     if (!Array.isArray(files) || files.length === 0 || !Array.isArray(requiredTestIds) || !requiredTestIds.length)
@@ -55,17 +122,24 @@ export function openRuntime(config, directory, dependencies = {}) {
     const request = {manifest:buildArchiveManifest({...candidate,idempotencyKey,files:entries}),requestRef:idempotencyKey};
     const serialized = JSON.stringify(request);
     ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
-    db.prepare("INSERT INTO runtime_editions(scope,goal,revision,request) VALUES(?,?,?,?) ON CONFLICT DO NOTHING").run(scope,goalId,revision,serialized);
-    const current=row(goalId,revision);
-    if (current.request!==serialized || current.revoked) throw new Error("Revision changed or revoked");
-    ledger.recordCandidate(producer,candidate,environment);
-    const saved=await archive.capture(request,bytes);
-    if (saved.state!=="verified") return saved;
-    db.prepare("UPDATE runtime_editions SET receipt=? WHERE scope=? AND goal=? AND revision=?").run(JSON.stringify(saved.receipt),scope,goalId,revision);
-    return {state:"archived",candidate,links:links(request)};
+    const event = {...candidate, eventId:idempotencyKey, kind:"archive.requested"};
+    transaction(() => {
+      db.prepare("INSERT INTO runtime_editions(scope,goal,revision,request) VALUES(?,?,?,?) ON CONFLICT DO NOTHING")
+        .run(scope, goalId, revision, serialized);
+      const current = row(goalId, revision);
+      if (current.request !== serialized || current.revoked) throw new Error("Revision changed or revoked");
+      // Existing installations seed the event on identical resubmission; verified bytes stay on NAS.
+      const originals = current.receipt ? null
+        : JSON.stringify([...bytes].map(([path, data]) => [path, data.toString("base64")]));
+      db.prepare(`INSERT INTO runtime_archive_events(scope,event_id,goal,revision,producer,event,originals)
+        VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+        .run(scope, idempotencyKey, goalId, revision, producer.principalId, JSON.stringify(event), originals);
+    });
+    return replayArchive({goalId, revision});
   }
   async function execute(role, action, input) {
     if (action==="submit" && role==="producer") return submit(input);
+    if (action==="replay_archive" && role==="producer") return replayArchive(input);
     const current=edition(input.goalId,input.revision);
     if (!current) throw new Error("No available edition");
     const {goalId,revision,candidateSha256}=current.request.manifest;
@@ -97,7 +171,14 @@ export function openRuntime(config, directory, dependencies = {}) {
     throw new Error("Action unavailable to this role");
   }
   return {execute, close(){db.close();ledger.close();},
-    revoke(goal,revision){return db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?").run(scope,goal,revision).changes;},
+    revoke(goal, revision) {
+      return transaction(() => {
+        const result = db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?")
+          .run(scope, goal, revision);
+        clearOriginals.run(scope, goal, revision);
+        return result.changes;
+      });
+    },
     viewer(authenticate){return createOriginalViewer({authenticate,resolve:async (_,loc)=>edition(loc.sourceId,loc.revision),
       allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(edition(e.sourceId,e.request.manifest.revision)),
       sourceArchive:()=>archive});}};

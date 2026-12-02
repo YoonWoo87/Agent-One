@@ -85,6 +85,13 @@ export class GoalLedger {
     });
   }
 
+  isCurrentArchiveCandidate(actor: CoreActor, candidate: Candidate): boolean {
+    this.#authorize(actor, candidate.ownerId, "produce");
+    if (this.#goal(actor, candidate.goalId)?.revision !== candidate.revision) return false;
+    const current = this.#candidate(actor, candidate);
+    return current?.producer === actor.principalId && current.hash === candidate.candidateSha256;
+  }
+
   recordEvidence(actor: CoreActor, evidence: Evidence): void {
     const permission = evidence.testId.startsWith("ot:") ? "evaluate" : "produce";
     this.#authorize(actor, evidence.ownerId, permission);
