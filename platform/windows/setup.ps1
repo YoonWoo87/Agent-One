@@ -11,11 +11,18 @@ param(
     [string]$OrcaBots=(Join-Path $HOME '.orca/bots'),
     [string]$Manager=(Join-Path $PSScriptRoot 'manage.ps1'),
     [hashtable]$BotNames=@{},
-    [string]$OwnerSettings
+    [string]$OwnerSettings,
+    [string]$ReportWorkspace,
+    [string]$ProvisioningBot,
+    [ValidateRange(0,600)][int]$ApprovalWaitSeconds=0,
+    [string]$PortResolver,
+    [securestring]$ViewerPassword
 )
 $ErrorActionPreference='Stop'
 if(!$IsWindows){throw 'Windows is required'}
 . (Join-Path $PSScriptRoot 'release-files.ps1')
+. (Join-Path $PSScriptRoot 'setup-orca.ps1')
+. (Join-Path $PSScriptRoot 'setup-readiness.ps1')
 $pwsh=(Get-Process -Id $PID).Path
 $Root=[IO.Path]::GetFullPath($Root)
 $ConfigPath=[IO.Path]::GetFullPath($ConfigPath)
@@ -37,10 +44,17 @@ function Read-JsonFile([string]$Path){
     $null=Confirm-PlainPath $Path $false
     [IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable
 }
-function Initialize-PrivateConfig($Bindings){
+function Get-SetupFingerprint([string]$Text){
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant()
+}
+function Initialize-PrivateConfig($Bindings,$Report){
     $inputs=Read-JsonFile $OwnerSettings
     if(!$inputs.ownerId -or !$inputs.projectId -or !$inputs.libraryId -or !$inputs.origin -or
-        !$inputs.nas -or !$inputs.report -or !$inputs.viewer){throw 'The owner setup inputs are incomplete'}
+        !$inputs.nas -or !$Report -or !$inputs.viewer){throw 'The owner setup inputs are incomplete'}
+    if(!$inputs.viewer.passwordSha256 -and $ViewerPassword){
+        $inputs.viewer.passwordSha256=Get-SetupViewerDigest $ViewerPassword
+    }
+    if($inputs.viewer.passwordSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'Provide the private viewer password or its approved digest'}
     $folder=Split-Path -Parent $ConfigPath
     $drive=[IO.Path]::GetPathRoot($folder)
     $installation=[IO.Path]::TrimEndingDirectorySeparator($Root)
@@ -68,7 +82,7 @@ function Initialize-PrivateConfig($Bindings){
     $written=[ordered]@{
         ownerId=$inputs.ownerId; projectId=$inputs.projectId; libraryId=$inputs.libraryId; origin=$inputs.origin
         producerId=$Bindings.secretary.id; evaluatorId=$Bindings.ot.id
-        report=$inputs.report; nas=$inputs.nas; viewer=$inputs.viewer
+        report=$Report; nas=$inputs.nas; viewer=$inputs.viewer
     }
     $temporary=Join-Path $folder ('.agent-one-'+[guid]::NewGuid().ToString('N'))
     try {
@@ -99,16 +113,20 @@ function Get-ToolBinding($Bot,[string]$Tool){
     @($current.own | Where-Object name -CEQ $Tool)
 }
 function Confirm-ToolBinding($Binding,[string]$Mode){
-    $suffix=' -NoProfile -NonInteractive -File '+$Manager+' -Action Operate -Root '+$Root+
+    $suffix=' -Action Operate -Root '+$Root+
         ' -NodePath '+$NodePath+' -OrcaPath '+$OrcaPath+' -ConfigPath '+$ConfigPath+' -Mode '+$Mode
     if(@($Binding).Count -ne 1 -or $Binding.remote -or !$Binding.detail.EndsWith($suffix,[StringComparison]::OrdinalIgnoreCase)){
         throw "The existing Orca $Mode tool differs from the Agent-One binding"
     }
-    $launcher=$Binding.detail.Substring(0,$Binding.detail.Length-$suffix.Length)
-    if(![IO.Path]::IsPathFullyQualified($launcher) -or [IO.Path]::GetFileName($launcher) -ine 'pwsh.exe'){
+    $prefix=$Binding.detail.Substring(0,$Binding.detail.Length-$suffix.Length)
+    $parts=$prefix -split ' -NoProfile -NonInteractive -File ',2
+    if($parts.Count -ne 2 -or ![IO.Path]::IsPathFullyQualified($parts[0]) -or [IO.Path]::GetFileName($parts[0]) -ine 'pwsh.exe' -or
+        ![IO.Path]::IsPathFullyQualified($parts[1])){
         throw 'The existing Agent-One tool does not use a local PowerShell executable'
     }
-    $null=Confirm-PlainPath $launcher $false
+    $null=Confirm-PlainPath $parts[0] $false
+    $null=Confirm-PlainPath $parts[1] $false
+    if((Hash-File $parts[1]) -cne (Hash-File $Manager)){throw 'The existing Orca tool uses a different Windows manager'}
 }
 
 if($Package -or $ManifestSha256){
@@ -128,17 +146,42 @@ foreach($role in $BotNames.Keys){
     if(!$names.Contains($role)){throw 'Unknown Agent-One role in the bot name mapping'}
     $names[$role]=$BotNames[$role]
 }
-$bots=(Invoke-Orca @('bot','list')).bots
-$selected=@{}
-foreach($role in $names.Keys){
-    $matches=@($bots | Where-Object {$_.name -ceq $names[$role] -and !$_.paused})
-    if($matches.Count -gt 1){throw "Ambiguous Orca bot for $role"}
-    if($matches.Count -eq 1){$selected[$role]=$matches[0]}
+if(@($names.Values | Sort-Object -Unique).Count -ne $names.Count -or
+    @($names.Values | Where-Object {$_ -isnot [string] -or !$_ -or $_.Length -gt 80 -or $_ -match '[\x00-\x1f]'}).Count){
+    throw 'Use one distinct local bot name per role'
 }
+$selected=Get-SetupBots
 $missing=@($names.Keys | Where-Object {!$selected.ContainsKey($_)})
+$report=$null
 if($missing.Count){
-    [pscustomobject]@{status='waiting_for_bots'; roles=$missing} | ConvertTo-Json -Compress
-    return
+    $anchor=$selected.secretary
+    if($ProvisioningBot){
+        $anchors=@((Invoke-Orca @('bot','list')).bots | Where-Object {$_.name -ceq $ProvisioningBot -and !$_.paused})
+        if($anchors.Count -ne 1){throw 'Select one active local provisioning bot'}
+        $anchor=$anchors[0]
+    }
+    if(!$anchor){
+        [pscustomobject]@{status='waiting_for_seed_bot';roles=$missing;bot=$names.secretary} | ConvertTo-Json -Compress
+        return
+    }
+    $report=Get-SetupReport
+    if(!$report){
+        [pscustomobject]@{status='waiting_for_report_route';roles=$missing} | ConvertTo-Json -Compress
+        return
+    }
+    $approval=Request-SetupBots $report $anchor $missing
+    if($approval -eq 'waiting_for_bot_approval' -and $ApprovalWaitSeconds){
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Seconds ([Math]::Min(3,$ApprovalWaitSeconds))
+            $selected=Get-SetupBots
+            $missing=@($names.Keys | Where-Object {!$selected.ContainsKey($_)})
+        } while($missing.Count -and $timer.Elapsed.TotalSeconds -lt $ApprovalWaitSeconds)
+    }
+    if($missing.Count){
+        [pscustomobject]@{status=$approval;roles=$missing;bot=$anchor.name} | ConvertTo-Json -Compress
+        return
+    }
 }
 if(@($selected.Values.id | Sort-Object -Unique).Count -ne $names.Count){throw 'Each role needs a different local bot'}
 if(!(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){
@@ -146,13 +189,20 @@ if(!(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){
         [pscustomobject]@{status='waiting_for_private_config'} | ConvertTo-Json -Compress
         return
     }
-    Initialize-PrivateConfig $selected
+    if(!$report){$report=Get-SetupReport}
+    if(!$report){
+        [pscustomobject]@{status='waiting_for_report_route'} | ConvertTo-Json -Compress
+        return
+    }
+    Confirm-SetupReport $report
+    Initialize-PrivateConfig $selected $report
 }
 $doctor=Invoke-Manager @('-Action','Operate','-Mode','doctor','-ConfigPath',$ConfigPath)
 $config=Read-JsonFile $ConfigPath
 if($config.producerId -cne $selected.secretary.id -or $config.evaluatorId -cne $selected.ot.id){
     throw 'The selected BISEO and OT IDs must match the verified private configuration'
 }
+Confirm-SetupReport $config.report
 
 Confirm-PlainTree $OrcaBots
 if(!$SkillStage){
@@ -177,10 +227,17 @@ if($homes.Count -ne $names.Count){throw 'A selected bot has no verified local ho
 foreach($role in $names.Keys){
     Confirm-PlainTree $homes[$selected[$role].id]
 }
-foreach($role in 'secretary','ot'){
-    $tool=if($role -eq 'secretary'){'agent-one'}else{'agent-one-ot'}
+foreach($role in $names.Keys){
+    $tool=if($role -eq 'secretary'){'agent-one'}elseif($role -eq 'ot'){'agent-one-ot'}
+    $registry=Invoke-Orca @('bot','tools','--bot',$selected[$role].id)
+    $own=@($registry.own | Where-Object name -CIn @('agent-one','agent-one-ot'))
+    $inherited=@($registry.inherited | Where-Object name -CIn @('agent-one','agent-one-ot'))
+    if($inherited.Count -or @($own | Where-Object name -CNE $tool).Count){
+        throw "An Agent-One MCP is exposed outside its dedicated Orca role $role"
+    }
+    if(!$tool){continue}
     $mode=if($role -eq 'secretary'){'producer'}else{'evaluator'}
-    $binding=Get-ToolBinding $selected[$role] $tool
+    $binding=$own
     if($binding){Confirm-ToolBinding $binding $mode}
     if(!$binding){
         $commandArgs=@($pwsh,$Manager,$Root,$NodePath,$OrcaPath,$ConfigPath)
@@ -264,5 +321,25 @@ $results=foreach($role in $names.Keys){
     [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
 }
-$status=if($results.unavailableSkills){'skills_pending'}else{'roles_configured'}
-[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;roles=@($results)} | ConvertTo-Json -Depth 8 -Compress
+$readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; viewer='pending'}
+$status='skills_pending'
+if(!$results.unavailableSkills){
+    Test-SetupMcp 'producer' @('submit','replay_archive','search','evidence','finish')
+    Test-SetupMcp 'evaluator' @('inspect','evidence','ot')
+    $readiness.producerMcp='verified'
+    $readiness.evaluatorMcp='verified'
+    $status='waiting_for_viewer_verification'
+    if($ViewerPassword){
+        if((Get-SetupViewerDigest $ViewerPassword) -cne $config.viewer.passwordSha256){
+            throw 'The viewer password does not match the configured digest'
+        }
+        if($PortResolver){
+            $port=Start-SetupViewer $PortResolver
+            Confirm-SetupServe $config $port
+        }
+        Test-SetupViewer $config $ViewerPassword
+        $readiness.viewer='verified'
+        $status='ready'
+    }
+}
+[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results)} | ConvertTo-Json -Depth 8 -Compress

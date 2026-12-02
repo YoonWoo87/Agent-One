@@ -24,8 +24,31 @@ function Write-Text([string]$File,[string]$Text){
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $File))
     [IO.File]::WriteAllText($File,$Text)
 }
+function Invoke-WebRequest {
+    param($Uri,$Method,$TimeoutSec,$MaximumRedirection,[switch]$SkipHttpErrorCheck,$ErrorAction,$Headers)
+    if($Uri.Host -ne 'example.invalid' -or $Method -ne 'Head' -or $MaximumRedirection -ne 0 -or !$SkipHttpErrorCheck){
+        throw 'The viewer setup used a different transport'
+    }
+    if(!$Headers){return @{StatusCode=401;Headers=@{'WWW-Authenticate'='Basic realm="Agent-One"'}}}
+    if($Headers.Authorization -cne 'Basic YWdlbnQtb25lOmZpeHR1cmU='){throw 'The mock viewer received a different authorization'}
+    @{StatusCode=404;Headers=@{'X-Content-Type-Options'='nosniff'}}
+}
 try {
-    Write-Text (Join-Path $source $entry) 'console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable"}));'
+    Write-Text (Join-Path $source $entry) @'
+// 설정 시험에서 MCP 권한 목록과 진단의 출력을 보낸다.
+const mode = process.argv[3];
+const names = {
+    producer: ["submit","replay_archive","search","evidence","finish"],
+    evaluator: ["inspect","evidence","ot"],
+};
+if (mode === "doctor") {
+    console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable"}));
+} else {
+    console.log(JSON.stringify({id:1,result:{serverInfo:{name:"agent-one"}}}));
+    const tools = process.env.AGENT_ONE_FIXTURE_DENY_MCP ? [] : names[mode];
+    console.log(JSON.stringify({id:2,result:{tools:tools.map(name => ({name}))}}));
+}
+'@
     $catalog=@{tdd=@{revision=('a'*40)}}
     Write-Text (Join-Path $source 'skills/catalog/sources.json') ($catalog | ConvertTo-Json -Depth 4)
     $roles=[ordered]@{}
@@ -49,6 +72,48 @@ if(($args[0..1] -join ' ') -eq 'bot list'){
     @{ok=$true;result=@{bots=$list}} | ConvertTo-Json -Depth 4 -Compress
     exit 0
 }
+$terminalFile=Join-Path $PSScriptRoot 'terminal.json'
+$runFile=Join-Path $PSScriptRoot 'run.json'
+$terminal=@{handle='term_fixture'; title=($args | Where-Object {$_ -like 'Agent-One reports *'} | Select-Object -First 1); connected=$true}
+$run=@{id='run_fixture';coordinator_handle='term_fixture';objective='Agent-One setup and reports'}
+switch($args[0..1] -join ' '){
+    'terminal list' {
+        $rows=@()
+        if(Test-Path $terminalFile){$rows+=Get-Content $terminalFile -Raw | ConvertFrom-Json}
+        @{ok=$true;result=@{terminals=$rows}} | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+    'terminal create' {
+        if(Test-Path $terminalFile){throw 'Duplicate report terminal'}
+        $terminal | ConvertTo-Json | Set-Content $terminalFile
+        @{ok=$true;result=@{terminal=$terminal}} | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+    'orchestration run-current' {
+        $current=if(Test-Path $runFile){$run}
+        @{ok=$true;result=@{run=$current}} | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+    'orchestration run-create' {
+        if(Test-Path $runFile){throw 'Duplicate report Run'}
+        $run | ConvertTo-Json | Set-Content $runFile
+        @{ok=$true;result=@{run=$run}} | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+    'orchestration run-show' {
+        $run=Get-Content $runFile -Raw | ConvertFrom-Json
+        @{ok=$true;result=@{run=$run}} | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+    'orchestration send' {
+        $sent=Join-Path $PSScriptRoot 'sent.txt'
+        if(Test-Path $sent){throw 'Duplicate provision request'}
+        $bodyPath=$args[[array]::IndexOf($args,'--body-file')+1]
+        Get-Content -LiteralPath $bodyPath -Raw | Set-Content -LiteralPath $sent
+        @{ok=$true;result=@{message=@{id='msg_fixture'}}} | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+}
 $selector=$args[[array]::IndexOf($args,'--bot')+1]
 $path=Join-Path $PSScriptRoot ($selector+'.json')
 if($args[2] -eq 'add'){
@@ -59,7 +124,8 @@ $own=if(Test-Path $path){Get-Content $path -Raw | ConvertFrom-Json}
 @{ok=$true;result=@{own=@($own)}} | ConvertTo-Json -Depth 4 -Compress
 exit 0
 '@
-    Write-Text $ownerInputs '{"ownerId":"owner","projectId":"project","libraryId":"library","origin":"https://example.invalid","report":{"runId":"run_fixture"},"nas":{"uncRoot":"unused"},"viewer":{"login":"fixture"}}'
+    $viewerHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('fixture'))).ToLowerInvariant()
+    Write-Text $ownerInputs ('{"ownerId":"owner","projectId":"project","libraryId":"library","origin":"https://example.invalid","nas":{"uncRoot":"unused"},"viewer":{"login":"fixture","passwordSha256":"'+$viewerHash+'"}}')
     $skill=Join-Path $stage 'tdd/SKILL.md'
     Write-Text $skill (@('---','name: tdd','description: 합성 스킬','---') -join [Environment]::NewLine)
     $fingerprint=(Get-FileHash $skill).Hash.ToLowerInvariant()
@@ -71,19 +137,37 @@ exit 0
         ContractRef='fixture:setup';NodeVersion=((& $NodePath --version).TrimStart('v'));OrcaVersion='1.0.0'}
     $candidate=& (Join-Path $repo 'platform/windows/package-release.ps1') @pack | ConvertFrom-Json
     $options=@{Root=$runtime;ConfigPath=$config;OrcaBots=$bots;OrcaPath=$orca;NodePath=$NodePath;SkillStage=$stage}
+    Write-Text $listFile '[]'
     $waiting=& $setup @options -Package $package -ManifestSha256 $candidate.manifestSha256 | ConvertFrom-Json
-    if($waiting.status -ne 'waiting_for_bots' -or $waiting.roles[0] -ne 'technical_research'){throw 'Missing bot was not reported'}
+    if($waiting.status -ne 'waiting_for_seed_bot' -or $waiting.roles.Count -ne 8){throw 'Missing anchor bot was not reported'}
+    Write-Text $listFile (ConvertTo-Json -InputObject $botList[0..6] -Depth 4)
+    $waiting=& $setup @options | ConvertFrom-Json
+    if($waiting.status -ne 'waiting_for_report_route'){throw 'Missing report route was not reported'}
+    $firstOffer=& $setup @options -ReportWorkspace $scratch.FullName | ConvertFrom-Json
+    $retryOffer=& $setup @options -ReportWorkspace $scratch.FullName | ConvertFrom-Json
+    $sent=Get-Content -LiteralPath (Join-Path $scratch.FullName 'sent.txt') -Raw
+    if($firstOffer.status -ne 'waiting_for_bot_approval' -or $retryOffer.status -ne $firstOffer.status -or
+        $retryOffer.roles[0] -ne 'technical_research' -or $sent -notmatch 'technical_research' -or $sent -match 'software_pm'){
+        throw 'The missing bot offer did not safely resume'
+    }
     Write-Text $listFile (ConvertTo-Json -InputObject $botList -Depth 4)
     $waiting=& $setup @options | ConvertFrom-Json
     if($waiting.status -ne 'waiting_for_private_config'){throw 'Missing private configuration was not reported'}
-    $first=& $setup @options -OwnerSettings $ownerInputs | ConvertFrom-Json
-    $second=& $setup @options | ConvertFrom-Json
-    if($first.status -ne 'roles_configured' -or $second.status -ne 'roles_configured' -or $second.roles.Count -ne 8 -or
+    $first=& $setup @options -OwnerSettings $ownerInputs -ReportWorkspace $scratch.FullName | ConvertFrom-Json
+    $pwdSecure=ConvertTo-SecureString 'fixture' -AsPlainText -Force
+    $second=& $setup @options -ViewerPassword $pwdSecure | ConvertFrom-Json
+    if($first.status -ne 'waiting_for_viewer_verification' -or $second.status -ne 'ready' -or $second.roles.Count -ne 8 -or
         @($second.roles.ownTool | Where-Object {$_}).Count -ne 2 -or @($second.roles.skills).Count -ne 8){
         throw 'Role installation or repeat setup differs'
     }
     $configured=Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
-    if($configured.producerId -ne 'bot_secretary' -or $configured.evaluatorId -ne 'bot_ot'){throw 'Private role bindings differ'}
+    if($configured.producerId -ne 'bot_secretary' -or $configured.evaluatorId -ne 'bot_ot' -or
+        $configured.report.runId -ne 'run_fixture'){throw 'Private role or report bindings differ'}
+    $env:AGENT_ONE_FIXTURE_DENY_MCP='1'
+    $refused=$false
+    try {$null=& $setup @options -ViewerPassword $pwdSecure} catch {$refused=$_.Exception.Message -like '*capability list*'}
+    finally {Remove-Item Env:AGENT_ONE_FIXTURE_DENY_MCP}
+    if(!$refused){throw 'The setup accepted a broken MCP'}
     [IO.File]::AppendAllText($skill,'tampered')
     $refused=$false
     try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*bytes differ*'}
@@ -105,4 +189,5 @@ exit 0
     }
     $scratch.Delete($true)
 }
-[pscustomobject]@{roles=8;tools=2;repeat=$true;tamperRejected=$true;ownerConfigGenerated=$true;fixtureReclaimed=$true} | ConvertTo-Json -Compress
+[pscustomobject]@{roles=8;tools=2;offerDeduplicated=$true;reportCreated=$true;viewerAuthRequired=$true;mcpFailureRejected=$true;
+    repeat=$true;tamperRejected=$true;ownerConfigGenerated=$true;fixtureReclaimed=$true} | ConvertTo-Json -Compress
