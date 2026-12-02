@@ -217,10 +217,11 @@ export function createFilesystemArchivePort(
       const bytes = new Map([...files].map(([path, data]) => [path, Buffer.from(data)]));
       const slot = slotFor(snapshot);
       const manifest = snapshot.manifest;
+      const contentsMatch = archiveFilesMatch(manifest, bytes);
       try {
         let claim = await readClaim(snapshot, slot);
         if (claim && !sameRequest(claim, snapshot)) return conflict();
-        if (!archiveFilesMatch(manifest, bytes)) {
+        if (!contentsMatch) {
           return claim ? conflict() : denied("Originals and attachments differ from the manifest");
         }
 
@@ -262,7 +263,8 @@ export function createFilesystemArchivePort(
         // On lost responses or uncertain SMB failures only the original request is read back.
         // Its incomplete or missing state must never be promoted to a receipt.
       }
-      return lookup(snapshot);
+      const observed = await lookup(snapshot);
+      return !contentsMatch && (observed.state === "verified" || observed.state === "pending") ? conflict() : observed;
     },
   };
 }

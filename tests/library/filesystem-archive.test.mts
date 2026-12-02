@@ -1,6 +1,7 @@
 // W02 파일시스템 보관의 재조회, 충돌, 권한과 불완전 기록 처리를 확인한다.
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -153,4 +154,32 @@ test("long archive paths can stage and publish an exact revision", async (t) => 
   const slot = await onlySlot(root);
   assert.ok(join(slot, "revision", "originals", "첨부", "원본.txt").length > 260);
   assert.deepEqual(await portAt(root).lookup(request), result);
+});
+
+
+test("a transient claim read failure does not verify different submitted bytes", async (t) => {
+  const root = await scratch(t);
+  const port = portAt(root);
+  const initial = await port.capture(request, originals);
+  assert.equal(initial.state, "verified");
+  const changed = new Map(originals);
+  changed.set("보고서.txt", new TextEncoder().encode("different bytes"));
+
+  const fs = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const stat = fs.lstat;
+  let reads = 0;
+  const stub = t.mock.method(fs, "lstat", async (path: string) => {
+    if (path === root && ++reads === 1) throw Object.assign(new Error("injected read failure"), { code: "EIO" });
+    return stat(path);
+  });
+  syncBuiltinESMExports();
+  try {
+    const replay = await port.capture(request, changed);
+    assert.ok(reads >= 2, "the original request was read again");
+    assert.equal(replay.state, "conflict");
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await portAt(root).lookup(request), initial);
 });
