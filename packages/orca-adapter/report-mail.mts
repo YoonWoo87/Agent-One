@@ -8,6 +8,7 @@ export type ReportRoute = {
   projectId: string;
   runId: string;
   senderHandle: string;
+  origin?: {botId:string; chatId:string};
 };
 
 // The route must come from authenticated owner/project configuration, never from a worker result.
@@ -20,7 +21,10 @@ export async function recoverReportMail(
     || !/^run_[a-z0-9]+$/i.test(route.runId) || !/^term_[a-z0-9_-]+$/i.test(route.senderHandle)) {
     throw new CoreDenied("Invalid report mailbox binding");
   }
-  const target = `run:${route.runId}`;
+  if (route.origin && ![route.origin.botId,route.origin.chatId].every(id=>/^[a-z0-9-]{12,128}$/i.test(id))) {
+    throw new CoreDenied("Invalid secretary chat binding");
+  }
+  const target = route.origin ? "orca_session_id:"+route.origin.chatId : `run:${route.runId}`;
   const binding = JSON.stringify([target, route.senderHandle]);
   const dispatch = ledger.claimReport(actor, candidate, binding);
   if (dispatch.action === "done") {
@@ -30,7 +34,8 @@ export async function recoverReportMail(
   if (dispatch.action === "send") {
     try {
       await call(["orchestration", "send", "--environment", "local", "--from", route.senderHandle,
-        "--to", target, "--type", "status", "--subject", subject, "--body-file", "-", "--json"], dispatch.bytes);
+        ...(route.origin ? ["--to","bot:"+route.origin.botId,"--chat",route.origin.chatId,"--run",route.runId] : ["--to",target]),
+        "--type", "status", "--subject", subject, "--body-file", "-", "--json"], dispatch.bytes);
     } catch {
       // Transports can lose the response after storing the message. Only inspect the mailbox below.
     }
@@ -45,7 +50,7 @@ async function lookupStoredMail(
   dispatch: ReportDispatch, call: CallOrca, route: ReportRoute, target: string, subject: string,
 ): Promise<string | undefined> {
   try {
-    const mailbox = result(await call(["orchestration", "inbox", "--environment", "local", "--terminal", target,
+    const mailbox = result(await call(["orchestration", "inbox", "--environment", "local", ...(route.origin ? ["--run",route.runId] : ["--terminal",target]),
       "--limit", "100", "--full", "--json"]));
     if (!Array.isArray(mailbox?.messages)) return;
     const entries: unknown[] = mailbox.messages;

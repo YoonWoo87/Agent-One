@@ -30,7 +30,7 @@ const sharedModules = [
   "profiles/roles.json", "skills/catalog/sources.json",
 ];
 if (paths.includes("platform/macos/runtime.mjs")) {
-  sharedModules.push("packages/runtime/runtime.mjs", "packages/runtime/mcp.mjs");
+  sharedModules.push("packages/runtime/runtime.mjs", "packages/runtime/mcp.mjs","packages/runtime/assignments.mjs");
 }
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
   ...sharedModules, "profiles/roles"]).toString("utf8").split("\n")

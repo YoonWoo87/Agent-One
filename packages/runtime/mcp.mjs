@@ -4,9 +4,23 @@ const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","F
 const strings={type:"array",items:string};
 const candidate={goalId:string,revision:integer,candidateSha256:string};
 const object=(properties)=>({type:"object",properties,required:Object.keys(properties),additionalProperties:false});
+const baseline={goalId:string,revision:integer,objective:string,requiredTestIds:strings};
+const files={type:"array",items:object({path:string,base64:string})};
+const assignment={goalId:string,revision:integer,assignmentId:string};
 const tools={
+  assign_role:["producer","Dispatch one registered goal assignment to its approved native role with the pinned primary skill.",object({...assignment,role:string,skill:string,instructions:string})],
+  assign_rework:["producer","Link a failed observation on the current candidate to a specialist repair assignment.",object({...assignment,role:string,skill:string,instructions:string,candidateSha256:string,evidenceId:string,supersedes:string})],
+  wait_role:["producer","Wait briefly for the assigned bot in its original Orca chat. Resume the same assignment if still waiting.",object(assignment)],
+  collect_role:["producer","Read the original native role handoff. A reply is work output and requires independent verification.",object(assignment)],
+  propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],
+  verify_experience:["evaluator","Verify a scoped lesson against accepted evidence.",object({role:string,id:string,evidenceId:string})],
+  withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
+  register_chat_goal:["producer","Bind the registered goal to its originating secretary chat for final reporting.",object({...baseline,chatId:string})],
+  register_goal:["producer","Record the approved objective and acceptance tests before assigning work.",object(baseline)],
+  goal_status:["producer","Resume a goal by reading its current baseline, build and evidence history.",object({goalId:string})],
+  replace_candidate:["producer","Submit a corrected build against the same baseline. Specify the superseded candidate hash.",object({...baseline,previousCandidateSha256:string,files})],
   submit:["producer","Archive original bytes for a goal revision. Retry with identical inputs. A receipt alone does not accept the goal.",
-    object({goalId:string,revision:integer,objective:string,requiredTestIds:strings,files:{type:"array",items:object({path:string,base64:string})}})],
+    object({...baseline,files})],
   replay_archive:["producer","Resume a previously authorized archive event without supplying the source again.",
     object({goalId:string,revision:integer})],
   search:["producer","Find authorized archived text and filenames in this project's library.",

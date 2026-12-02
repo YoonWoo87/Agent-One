@@ -28,8 +28,8 @@ export class CoreDenied extends Error {}
 export class GoalLedger {
   readonly #db: DatabaseSync;
 
-  constructor(path: string) {
-    this.#db = new DatabaseSync(path);
+  constructor(path: string | DatabaseSync) {
+    this.#db = typeof path === "string" ? new DatabaseSync(path) : path;
     try {
       this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
       this.#db.exec(schema);
@@ -128,8 +128,25 @@ export class GoalLedger {
       if (prior?.value === value) return;
       this.#requireOpen(current.sequence);
       if (prior) throw new CoreConflict("Independent verdict already exists for this candidate");
+      if (ot.verdict==="PASS") {
+        const evidence=this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=?").all(current.sequence)
+          .map(row=>this.#json<Evidence>(row));
+        if (this.#openFailedTests(actor,ot,evidence,ot.evidenceIds).length) {
+          throw new CoreConflict("Failed tests require current, cited retest evidence before OT passes");
+        }
+      }
       this.#db.prepare("INSERT INTO core_ot VALUES (?,?)").run(current.sequence, value);
     });
+  }
+
+  #openFailedTests(actor: CoreActor, candidate: Candidate, current: Evidence[], citations?: readonly EvidenceId[]) {
+    const previous = this.#db.prepare(`SELECT DISTINCT json_extract(e.value,'$.testId') AS test
+      FROM core_evidence e JOIN core_candidate c ON c.sequence=e.candidate
+      WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?
+      AND json_extract(e.value,'$.verdict')='FAIL'`).all(actor.ownerId,actor.projectId,candidate.goalId,candidate.revision);
+    return previous.filter(({test}) => !current.some(e=>e.testId===test && e.verdict==="PASS"
+        && (!e.testId.startsWith("ot:") || citations?.includes(e.id)))
+      || current.some(e=>e.testId===test && e.verdict!=="PASS"));
   }
 
   recordDefectReview(actor: CoreActor, candidate: Candidate, unresolved: number): void {
@@ -145,6 +162,7 @@ export class GoalLedger {
 
   async evaluate(
     caller: CoreActor, target: Candidate, archive?: ArchiveProof & { port: ArchivePort },
+    originals?: readonly string[], readyForAcceptance?: () => boolean,
   ): Promise<CoreDecision> {
     const actor = structuredClone(caller);
     const candidate = { ...target };
@@ -170,16 +188,20 @@ export class GoalLedger {
       const ot = otRow ? this.#json<OtVerdict>(otRow) : undefined;
       const blocked = assessmentBlock({ goal, candidate, producerId: current.producer, evidence, ot }, archiveVerified);
       if (blocked) return blocked;
+      // A failed test on a superseded build still needs its own passing rerun.
+      if (this.#openFailedTests(actor,candidate,evidence,ot?.evidenceIds).length) {
+        return { ...candidate, state: "blocked", reason: "blocking-defects" };
+      }
       const defects = this.#db.prepare("SELECT unresolved FROM core_defect_review WHERE candidate=?")
         .get(current.sequence);
-      if (defects?.unresolved !== 0) return { ...candidate, state: "blocked", reason: "blocking-defects" };
+      if (defects?.unresolved !== 0 || (readyForAcceptance && !readyForAcceptance())) return { ...candidate, state: "blocked", reason: "blocking-defects" };
 
       const acceptanceRef = randomUUID();
       const proof = JSON.stringify({ evidenceIds: evidence.map(({ id }) => id), ot,
         archive: archiveVerified ? proofSnapshot?.receipt : null, acceptedBy: actor.principalId });
       const report = JSON.stringify({
         goalId: candidate.goalId, revision: candidate.revision, candidateSha256: candidate.candidateSha256,
-        objective: goal.objective, acceptanceRef, verdict: "PASS",
+        objective: goal.objective, acceptanceRef, verdict: "PASS", ...(originals ? { originals } : {}),
       });
       const digest = sha256(new TextEncoder().encode(report));
       this.#db.prepare("INSERT INTO core_acceptance VALUES (?,?,?,?,?)")
@@ -307,6 +329,7 @@ export class GoalLedger {
   #json<T>(row: Row): T { return JSON.parse(this.#text(row, "value")); }
 
   #write<T>(operation: () => T): T {
+    if (this.#db.isTransaction) return operation();
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const result = operation();

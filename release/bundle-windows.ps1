@@ -37,7 +37,7 @@ try {
     $files=@(git ls-tree -r --name-only $Commit -- contracts packages platform/windows profiles skills |
         Where-Object {$_ -match '^(contracts/[^/]+\.mts|packages/.+\.m?ts|packages/.+\.mjs|platform/windows/(bind-owner-nas\.mts|operate\.mjs)|profiles/roles\.json|profiles/roles/[a-z_]+/SOUL\.template\.md|skills/catalog/sources\.json)$'})
     if($LASTEXITCODE -ne 0 -or $entrypoint -cnotin $files){throw 'Commit does not contain the Windows operational entrypoint'}
-    foreach($required in 'packages/runtime/runtime.mjs','packages/runtime/mcp.mjs'){
+    foreach($required in 'packages/runtime/runtime.mjs','packages/runtime/mcp.mjs','packages/runtime/assignments.mjs'){
         if($required -cnotin $files){throw 'The reviewed common operational runtime must be included before packaging'}
     }
 

@@ -54,7 +54,7 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 
 ## 실제 업무
 
-1. 비서는 Orca native 워커 결과에서 실제 파일명과 바이트를 받아 submit으로 목표·판본·필수 시험과 함께 제출한다. 텍스트와 첨부는 모두 표준 Base64 바이트다. 같은 요청은 같은 goalId와 revision을 사용한다. 수정된 결과는 새 revision을 쓴다.
+1. 비서는 원래 대화에서 register_chat_goal로 기준선을 고정한다. 비서는 Orca native 워커 결과에서 실제 파일명과 바이트를 받아 submit으로 목표·판본·필수 시험과 함께 제출한다. 텍스트와 첨부는 모두 표준 Base64 바이트다. 같은 요청은 같은 goalId와 revision을 사용한다. 요구 변경은 새 revision, 같은 요구의 수정본은 직전 후보 해시와 replace_candidate를 쓴다.
 2. 비서는 실제 확인한 각 필수 시험을 evidence로 제출하고 candidate를 독립 OT 비서에 전달한다. OT 비서는 inspect로 NAS 판본을 직접 읽어 검사하고 별도 evidence와 ot를 제출한다. OT 증거의 testId는 ot:로 시작한다. 각 도구의 구체적인 인자는 Orca 도구 스키마에서 확인할 수 있다.
 3. 비서는 확인한 미해결 결함 수와 candidate로 finish를 호출한다. decision.state가 accepted이고 report.delivery가 verified인 경우에 공식 완료와 원문 링크를 채팅으로 전달한다. unknown이면 같은 후보로 finish를 재호출해 원래 전송을 조회한다. 미결 보고를 새 요청으로 발송하지 않는다.
 4. 권한 회수 시 `"$LAUNCHERS/revoke" "$GOAL_ID" "$REVISION"`을 사용한다. 다음 열람에서 해당 판본을 차단한다.
@@ -66,3 +66,11 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 ## 라이브러리 검색
 
 파일 검색이 필요할 때 비서의 `search` 도구에 현재 `libraryId`와 검색어를 전달합니다. 검색은 보관 영수증이 확인된 현재 프로젝트의 파일 이름과 원본 ID를 찾습니다. 색인을 갖춘 64 KiB 이하의 TXT, Markdown, CSV, JSON은 본문도 검색합니다. 기존 판본에 본문 색인이 없으면 파일 이름과 원본 ID를 검색할 수 있습니다. 해당 판본의 기존 제출값과 원본을 동일하게 재제출하면 NAS 영수증을 대조한 후 로컬 본문 색인을 채웁니다. 도구가 반환하는 링크는 같은 원문의 정확한 판본을 가리키며 철회한 판본은 검색에서도 빠집니다. `complete: false`이면 일부 원문을 확인하지 못했거나 요청 범위를 확인하지 못한 상태입니다.
+
+## 목표 접수와 역할 배정
+
+개인 config.json의 `roleProfiles`는 소유자가 승인한 native 봇 ID와 역할의 배열이다. 각 항목에 ownerId, roleId, botId, displayName, provider, model, effort, memoryRef, projectRevision, permissionRef와 skills를 둔다. skills는 스킬 이름을 키로 하고 승인된 원전의 로컬 절대 경로 path와 SHA-256 sha256을 값으로 둔다. 모델·effort 필드는 요청 설정이다. 실제 적용값은 native 증거에서 확인한다. 개인 원전과 바인딩은 로컬에 보관한다. 기존 제출·검색만 쓰는 설치는 roleProfiles 없이 동작한다.
+
+사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
+
+FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지정한다. 수정 후보를 replace_candidate로 제출하고 원래 시험을 다시 수행한다. 독립 검수는 재시험한 ot: 증거를 인용한다. 권한 철회는 그 목표 판본의 과거 후보 링크까지 차단한다. 운영 전에는 격리 설치에서 첫 접수·반려·재검수·보고를 확인한다. 복귀 시 모든 writer를 정지하고 전환 직전 일관된 DB 백업과 검증된 설치판을 한 쌍으로 복원한다. 이후에 들어온 업무는 별도로 보존해 재조정한다.

@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import test from "node:test";
+import { sha256 } from "../../contracts/archive-v1.mts";
+import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
+import { openRuntime } from "../../packages/runtime/runtime.mjs";
+
+test("secretary resumes one goal, routes rework and accepts only the retested replacement", async () => {
+  using scratch=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-flow-"));
+  const skillPath=join(scratch.path,"skill.md");
+  const skill=Buffer.from("Synthetic red/green workflow");
+  writeFileSync(skillPath,skill);
+  const profile={ownerId:"owner",roleId:"software_pm",botId:"synthetic-bot-01",provider:"codex",
+    model:"fixture",effort:"fixture",displayName:"Engineer",memoryRef:"fixture",permissionRef:"grant",
+    projectRevision:"baseline",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}};
+  const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
+    origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,{...profile,roleId:"secretary",botId:"synthetic-secretary-01"}]};
+  const chats=[],reports=[];
+  let visible=false;
+  const archive=createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
+  const deps={archive,environment:"macos-native",callOrca:async(args,bytes)=>{
+    const arg=name=>args[args.indexOf(name)+1];
+    if(args[1]==="task-create")return {ok:true,result:{task:{id:"task_fixture"+chats.length,run_id:"run_test"}}};
+    if(args[1]==="send" && arg("--type")==="handoff"){
+      chats.push({id:"synthetic-chat-"+chats.length,title:arg("--subject"),body:Buffer.from(bytes).toString()});
+      throw Error("Lost send receipt");
+    }
+    if(args[1]==="chats" && arg("--bot")==="synthetic-secretary-01")return {ok:true,result:{chats:[{id:"synthetic-origin-chat"}]}};
+    if(args[1]==="chats")return {ok:true,result:{chats:visible?chats:[]}};
+    if(args[1]==="read"){
+      const chat=chats.find(c=>args.includes("orca_session_id:"+c.id));
+      return {ok:true,result:{state:"done",entries:[{role:"user",text:chat.title+"\n"+chat.body},
+        {kind:"message",role:"assistant",text:JSON.parse(chat.body).defect ? JSON.stringify(Object.fromEntries(JSON.parse(chat.body).profile.lock.requiredOutputs.map(k=>[k,"fixture"]))) : '{"candidate_id":"fixture"}'}]}};
+    }
+    if(args[1]==="send")reports.push({id:"msg_fixture",type:"status",run_id:"run_test",from_handle:"term_test",
+      to_handle:"orca_session_id:"+arg("--chat"),subject:arg("--subject"),body:Buffer.from(bytes).toString()});
+    return {ok:true,result:{messages:reports}};
+  }};
+  let rt=openRuntime(config,scratch.path,deps);
+  const producer=(name,args)=>rt.execute("producer",name,args);
+  const evaluator=(name,args)=>rt.execute("evaluator",name,args);
+  const goal={goalId:"ui-save",revision:1,objective:"Preserve the saved value after reopening",requiredTestIds:["save"]};
+  const job={goalId:goal.goalId,revision:1,assignmentId:"develop",role:"software_pm",skill:"tdd",instructions:"Test saving a synthetic value."};
+  const files=text=>[{path:"result.txt",base64:Buffer.from(text).toString("base64")}];
+  const evidence=(who,candidate,testId,verdict)=>who("evidence",{...candidate,id:testId,testId,verdict,
+    sourceRef:"result.txt",expected:"saved",observed:verdict==="PASS"?"saved":"lost"});
+  try {
+    await assert.rejects(producer("assign_role",job),/Register/);
+    await producer("register_chat_goal",{...goal,chatId:"synthetic-origin-chat"});
+    await producer("register_goal",goal);
+    await assert.rejects(producer("assign_role",{...job,role:"technical_research"}),/direct owner/);
+    assert.equal((await producer("assign_role",job)).state,"unknown");
+    rt.close(); rt=openRuntime(config,scratch.path,deps);
+    visible=true;
+    assert.equal((await producer("assign_role",job)).outputReview.state,"missing");
+    assert.equal(chats.length,1);
+    const a=await producer("submit",{...goal,files:files("lost")});
+    await evidence(producer,a.candidate,"save","PASS");
+    await evidence(evaluator,a.candidate,"ot:reopen","FAIL");
+    assert.equal((await producer("finish",{...a.candidate,unresolved:0})).state,"blocked");
+    assert.equal(reports.length,0);
+    assert.equal((await producer("collect_role",job)).state,"stale");
+    await producer("assign_rework",{...job,assignmentId:"repair",supersedes:"develop",candidateSha256:a.candidate.candidateSha256,evidenceId:"ot:reopen",instructions:"Retest the reopen failure against this build."});
+    const input={...goal,previousCandidateSha256:a.candidate.candidateSha256,files:files("saved")};
+    const b=await producer("replace_candidate",input);
+    assert.deepEqual(await producer("replace_candidate",input),b);
+    await assert.rejects(producer("replace_candidate",{...input,files:files("late")}),/stale/);
+    await assert.rejects(evidence(evaluator,a.candidate,"ot:old","PASS"),/mismatch/);
+    await evidence(producer,b.candidate,"save","PASS");
+    await evidence(evaluator,b.candidate,"ot:other","PASS");
+    await assert.rejects(evaluator("ot",{...b.candidate,verdict:"PASS",evidenceIds:["ot:other"]}),/retest/);
+    assert.equal((await producer("finish",{...b.candidate,unresolved:0})).state,"blocked");
+    await evidence(evaluator,b.candidate,"ot:reopen","PASS");
+    await evaluator("ot",{...b.candidate,verdict:"PASS",evidenceIds:["ot:reopen"]});
+    const result=await producer("finish",{...b.candidate,unresolved:0});
+    assert.equal(result.report.delivery,"verified");
+    rt.close(); rt=openRuntime(config,scratch.path,deps);
+    assert.equal((await producer("finish",{...b.candidate,unresolved:0})).report.receiptRef,result.report.receiptRef);
+    assert.equal(reports.length,1);
+    assert.equal((await producer("goal_status",goal)).officialReport.delivery,"verified");
+    assert.deepEqual(JSON.parse(reports[0].body).originals,b.links);
+    const lesson={...b.candidate,role:"software_pm",id:"reopen",statement:"Reload saved state before accepting."};
+    await producer("propose_experience",lesson);
+    await evaluator("verify_experience",{...lesson,evidenceId:"ot:reopen"});
+    const next={...goal,goalId:"next"};
+    await producer("register_goal",next);
+    await producer("assign_role",{...job,goalId:next.goalId});
+    assert.equal(JSON.parse(chats.at(-1).body).profile.experiences[0].id,"reopen");
+    await producer("withdraw_experience",{...lesson,reason:"Superseded by a new contract"});
+    await producer("assign_role",{...job,goalId:next.goalId,assignmentId:"again"});
+    assert.deepEqual(JSON.parse(chats.at(-1).body).profile.experiences,[]);
+    const view=rt.viewer(async()=>({ownerId:"owner",projectId:"project",principalId:"secretary"}));
+    assert.equal(await (await view(new Request(a.links[0]))).text(),"lost");
+    assert.equal(await (await view(new Request(b.links[0]))).text(),"saved");
+    await assert.rejects(producer("replace_candidate",{...input,previousCandidateSha256:b.candidate.candidateSha256,files:files("after acceptance")}));
+    rt.revoke(goal.goalId,1);
+    assert.equal((await view(new Request(a.links[0]))).status,404);
+    assert.equal((await view(new Request(b.links[0]))).status,404);
+  } finally {rt.close();}
+});
