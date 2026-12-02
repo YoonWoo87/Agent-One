@@ -15,7 +15,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
   const profile={ownerId:"owner",roleId:"software_pm",botId:"synthetic-bot-01",provider:"codex",
     model:"fixture",effort:"fixture",displayName:"Engineer",memoryRef:"fixture",permissionRef:"grant",
     projectRevision:"baseline",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}};
-  const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
+  const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",librarianId:"wiki",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,{...profile,roleId:"secretary",botId:"synthetic-secretary-01"}]};
   const chats=[],reports=[];
   let visible=false;
@@ -94,9 +94,14 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     const view=rt.viewer(async()=>({ownerId:"owner",projectId:"project",principalId:"secretary"}));
     assert.equal(await (await view(new Request(a.links[0]))).text(),"lost");
     assert.equal(await (await view(new Request(b.links[0]))).text(),"saved");
+    const historical = new URL(a.links[0]).searchParams;
+    const original = {libraryId:"library", sourceId:historical.get("source"), revision:1,
+      manifestSha256:historical.get("manifest"), file:"result.txt"};
+    assert.equal((await rt.execute("librarian","read_original",original)).text, "lost");
     await assert.rejects(producer("replace_candidate",{...input,previousCandidateSha256:b.candidate.candidateSha256,files:files("after acceptance")}));
     rt.revoke(goal.goalId,1);
     assert.equal((await view(new Request(a.links[0]))).status,404);
     assert.equal((await view(new Request(b.links[0]))).status,404);
+    await assert.rejects(rt.execute("librarian","read_original",original), /No authorized library original/);
   } finally {rt.close();}
 });

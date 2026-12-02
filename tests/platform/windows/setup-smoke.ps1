@@ -40,8 +40,9 @@ import { readFileSync } from "node:fs";
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const mode = process.argv[3];
 const names = {
-    producer: ["submit","replay_archive","search","evidence","finish"],
-    evaluator: ["inspect","evidence","ot"],
+    producer: ["submit","replay_archive","search","evidence","finish","register_goal","register_chat_goal","goal_status",
+        "assign_role","assign_rework","wait_role","collect_role","replace_candidate","propose_experience","withdraw_experience"],
+    evaluator: ["inspect","evidence","ot","verify_experience"],
     librarian: ["search","read_original"],
 };
 if (config.checkpointCapture) names.producer.push("checkpoint", "replay_checkpoint");
@@ -54,6 +55,7 @@ if (mode === "doctor") {
 }
 '@
     Write-Text (Join-Path $source 'packages/library/checkpoints.mjs') '// 이 배포 시험의 체크포인트 지원 표식이다.'
+    Write-Text (Join-Path $source 'packages/runtime/assignments.mjs') '// 이 배포 시험의 역할 배정 지원 표식이다.'
     $catalog=@{tdd=@{revision=('a'*40)}}
     Write-Text (Join-Path $source 'skills/catalog/sources.json') ($catalog | ConvertTo-Json -Depth 4)
     $roles=[ordered]@{}
@@ -170,6 +172,10 @@ exit 0
     if($configured.producerId -ne 'bot_secretary' -or $configured.evaluatorId -ne 'bot_ot' -or
         $configured.librarianId -ne 'bot_wiki' -or !$configured.checkpointCapture -or
         $configured.report.runId -ne 'run_fixture'){throw 'Private role or report bindings differ'}
+    $software=$configured.roleProfiles | Where-Object roleId -CEQ 'software_pm'
+    if($configured.roleProfiles.Count -ne 8 -or $software.botId -cne 'bot_software_pm' -or
+        $software.skills.tdd.sha256 -cne $fingerprint -or
+        ![IO.Path]::IsPathFullyQualified($software.skills.tdd.path)){throw 'The role assignment pins differ'}
     $env:AGENT_ONE_FIXTURE_DENY_MCP='1'
     $refused=$false
     try {$null=& $setup @options -ViewerPassword $pwdSecure} catch {$refused=$_.Exception.Message -like '*capability list*'}

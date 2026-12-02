@@ -61,10 +61,8 @@ export function negotiateOrcaCommand(args: Arguments, help: string): string[] {
       adapted.splice(index, 2, "--run", adapted[index + 1]!.slice(4));
     }
   }
-  const missing = adapted.filter((arg, index) => arg.startsWith("--") && (
-    index === 0 || knownOptions.has(arg)
-  ) && !flags.has(arg));
-  if (!help.startsWith("orca ") || missing.length) {
+  const missing = adapted.filter(arg => knownOptions.has(arg) && !flags.has(arg));
+  if (help.split(/\r?\n/u, 1)[0]?.trim() !== "orca " + command || missing.length) {
     throw new Error(`Unsupported local Orca contract for ${command}${missing.length ? ": " + missing.join(", ") : ""}`);
   }
   return adapted;

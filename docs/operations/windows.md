@@ -77,6 +77,8 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 비서와 OT에는 서로 다른 Orca 봇 식별자를 씁니다. Windows가 같은 NAS·공유·계정으로 연결돼 있어야 합니다. 유휴 SMB 세션이 닫혔다면 해당 Windows 계정에서 기존 승인 UNC 폴더의 메타데이터를 연 뒤 진단을 다시 실행합니다. 비밀번호는 사설 방법으로 전달하고 설정에는 임의의 강한 비밀번호의 SHA-256만 넣습니다. 전용 보고 Run과 발신 핸들을 확인한 뒤 진단을 실행합니다.
 
+매니페스트의 Orca 버전은 패키지를 준비한 버전입니다. 설치된 버전이 바뀌면 현재 로컬 CLI의 지원 옵션을 조회해 같은 세션과 Run을 가리키는 호출 형식을 선택합니다. `Operate -Mode doctor`는 현재 런타임 도달과 실제 보고 수신함을 확인합니다. 새 CLI가 필요한 명령 계약을 제공하지 않으면 해당 Orca 작업을 보류하고 확인할 명령을 표시합니다. 서명된 설치 패키지의 무결성 검사와 개인 설정은 유지됩니다.
+
 ```powershell
 & $Manager -Action Operate @Runtime -ConfigPath $Config -Mode doctor
 & $Manager -Action Operate @Runtime -ConfigPath $Config -Mode producer
@@ -108,6 +110,8 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 ## 목표 접수와 역할 배정
 
 개인 config.json의 `roleProfiles`는 소유자가 승인한 native 봇 ID와 역할의 배열이다. 각 항목에 ownerId, roleId, botId, displayName, provider, model, effort, memoryRef, projectRevision, permissionRef와 skills를 둔다. skills는 스킬 이름을 키로 하고 승인된 원전의 로컬 절대 경로 path와 SHA-256 sha256을 값으로 둔다. 모델·effort 필드는 요청 설정이다. 실제 적용값은 native 증거에서 확인한다. 개인 원전과 바인딩은 로컬에 보관한다. 기존 제출·검색만 쓰는 설치는 roleProfiles 없이 동작한다.
+
+첫 설정 명령은 선택한 봇 및 검증된 스킬로 아직 없는 roleProfiles를 생성합니다. 이때 모델과 effort 요청은 해당 봇의 기존 기본값을 따릅니다.
 
 사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
 

@@ -36,6 +36,8 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 ## 운영 활성화
 
+매니페스트의 Orca 버전은 패키지를 준비한 버전입니다. 버전이 바뀌면 현재 로컬 CLI의 지원 옵션에서 같은 세션과 Run을 가리키는 호출 형식을 선택합니다. `doctor`로 런타임 도달과 보고 수신함을 확인합니다. 필요한 명령 계약을 확인할 수 없는 Orca 작업은 보류합니다.
+
 운영 적용 승인 뒤 두 **서로 다른** Orca 봇에 각각 전용 명령을 등록한다. 아래 예시는 공백 없는 런처 경로 기준이다. 공백이 있으면 Orca 명령 문자열 안에서도 해당 실행 경로를 인용한다.
 
 ```sh
@@ -43,6 +45,8 @@ orca bot tools add "$LAUNCHERS/producer" --name agent-one --bot "$SECRETARY"
 orca bot tools add "$LAUNCHERS/evaluator" --name agent-one-ot --bot "$OT_BOT"
 "$LAUNCHERS/viewer"
 ```
+
+도서관봇을 사용하는 프로젝트는 개인 설정에 비서·OT와 다른 `librarianId`를 지정하고 해당 봇에 `"$LAUNCHERS/librarian"`을 등록합니다. 이 도구는 `search`, `read_original`을 제공합니다. 사용자 동의 범위에서 `"checkpointCapture": true`를 설정하면 비서가 결정·중간 산출물을 제출 전에 보존할 수 있고, 기록된 관리 시험의 PASS·FAIL 요약은 자동으로 보관합니다.
 
 뷰어는 설정한 IPv4 루프백 포트에만 바인딩한다. 별도 터미널에서 기존 Serve와 충돌하지 않는 승인된 사설 HTTPS 포트를 연결한다. 예시 포트가 이미 사용 중이면 적용을 중지한다.
 
