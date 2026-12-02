@@ -72,7 +72,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return { runId: run.id, senderHandle };
   }
   async function assign(a) {
-    if (!validArchiveReference(a.assignmentId) || !validArchiveReference(a.instructions) || a.instructions.length>4000)
+    const instructions = a.instructions;
+    if (!validArchiveReference(a.assignmentId) || typeof instructions !== "string" || !instructions.trim()
+      || !instructions.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions)
+      || instructions.length > 4000)
       throw Error("Invalid assignment");
     if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
     const b=binding(a.role), goal=baseline(a);

@@ -61,7 +61,8 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     const goal = {goalId:"release-check",revision:1,objective:"Verify the published release",requiredTestIds:["signature"]};
     await assert.rejects(producer("register_chat_goal",{...goal,chatId:"wrong-native-chat"}),/current authenticated/);
     await producer("register_chat_goal",{...goal,chatId:chat});
-    const job = {goalId:goal.goalId,revision:1,assignmentId:"verify",role:"software_pm",skill:"tdd",instructions:"Read the release."};
+    const job = {goalId:goal.goalId,revision:1,assignmentId:"verify",role:"software_pm",skill:"tdd",
+      instructions:"Read the release.\nRecord verifiable results."};
     const assigned = await producer("assign_role",job);
     assert.equal(assigned.outputReview.state,"present");
     assert.equal(assigned.taskSettled,true);
