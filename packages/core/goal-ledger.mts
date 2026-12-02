@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { confirmOwnerArchive, sha256, validArchiveReference, type ArchivePort } from "../../contracts/archive-v1.mts";
-import { isSha256, type Candidate, type Evidence, type GoalContract, type GoalId, type OtVerdict } from "../../contracts/draft.mts";
+import { isSha256, type Candidate, type Evidence, type EvidenceId, type GoalContract, type GoalId, type OtVerdict } from "../../contracts/draft.mts";
 import type { AcceptanceDecision, AcceptanceInput, CallerContext, FixedReport } from "../../contracts/integration-draft.mts";
 import { assessmentBlock, sameCandidate } from "./assessment.mts";
 import { schema } from "./schema.mts";
@@ -188,6 +188,17 @@ export class GoalLedger {
     const accepted = this.#acceptance(current.sequence);
     if (!accepted) return undefined;
     return this.#report(candidate, accepted);
+  }
+
+  hasAcceptedEvidence(actor: CoreActor, candidate: Candidate, evidenceId: EvidenceId): boolean {
+    this.#authorize(actor, candidate.ownerId, "evaluate");
+    const row = this.#db.prepare(`SELECT evidence.value
+      FROM core_candidate AS source JOIN core_acceptance AS acceptance ON source.sequence=acceptance.candidate
+      JOIN core_evidence AS evidence ON evidence.candidate=source.sequence
+      WHERE source.owner=? AND source.project=? AND source.goal=? AND source.revision=? AND source.hash=?
+        AND evidence.id=?`).get(actor.ownerId, actor.projectId, candidate.goalId, candidate.revision,
+      candidate.candidateSha256, evidenceId);
+    return !!row && this.#json<Evidence>(row).verdict === "PASS";
   }
 
   claimReport(actor: CoreActor, candidate: Candidate, route: string): ReportClaim {
