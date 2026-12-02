@@ -15,6 +15,10 @@ export type WindowsOwnerNasBinding = LibraryScope & {
   credentialRef: string;
   smbAccount: string;
 };
+type ConnectionFailure = { state: "unknown" | "denied"; reason: string };
+type WindowsOwnerArchivePort = FilesystemArchivePort & {
+  probe(): Promise<{ state: "ready" } | ConnectionFailure>;
+};
 
 const inspectConnection = promisify(execFile);
 const smbQuery = [
@@ -38,7 +42,7 @@ function uncParts(root: string): string[] | undefined {
 // Select the binding from trusted local settings after authenticating the owner and authorizing their library.
 export function bindWindowsOwnerNas(
   caller: LibraryScope, configured: Readonly<WindowsOwnerNasBinding> | undefined,
-): BoundaryResult<FilesystemArchivePort> {
+): BoundaryResult<WindowsOwnerArchivePort> {
   if (![caller.ownerId, caller.libraryId].every(validArchiveReference)) {
     return { kind: "denied", reason: "An authenticated owner and authorized library are required" };
   }
@@ -58,11 +62,8 @@ export function bindWindowsOwnerNas(
   const powershell = win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const archive = createFilesystemArchivePort({ ownerId, sinkId, root: uncRoot, kind: "owner-nas" }, ownerId);
 
-  async function check(request: ArchiveRequest): Promise<Exclude<ArchiveResult, { state: "verified" }> | undefined> {
-    if (request?.manifest?.ownerId !== ownerId || !validArchiveReference(request.requestRef)) {
-      return { state: "denied", reason: "Archive request is invalid for the owner binding" };
-    }
-    const unknown = { state: "unknown" as const, requestRef: request.requestRef, reason: "Windows NAS binding could not be verified" };
+  async function probe(): Promise<{ state: "ready" } | ConnectionFailure> {
+    const unknown = { state: "unknown" as const, reason: "Windows NAS binding could not be verified" };
     try {
       const { stdout } = await inspectConnection(powershell, ["-NoProfile", "-NonInteractive", "-Command", smbQuery], {
         env: { ...process.env, AGENT_ONE_SMB_SERVER: server, AGENT_ONE_SMB_SHARE: share },
@@ -82,11 +83,22 @@ export function bindWindowsOwnerNas(
     } catch {
       return unknown;
     }
-    return undefined;
+    return { state: "ready" };
+  }
+
+  async function check(request: ArchiveRequest): Promise<Exclude<ArchiveResult, { state: "verified" }> | undefined> {
+    if (request?.manifest?.ownerId !== ownerId || !validArchiveReference(request.requestRef)) {
+      return { state: "denied", reason: "Archive request is invalid for the owner binding" };
+    }
+    const connection = await probe();
+    if (connection.state === "ready") return undefined;
+    if (connection.state === "denied") return { state: "denied", reason: connection.reason };
+    return { state: "unknown", requestRef: request.requestRef, reason: connection.reason };
   }
 
   return { kind: "ok", value: {
     sink: archive.sink,
+    probe,
     async lookup(request) {
       const snapshot = structuredClone(request);
       return await check(snapshot) ?? await archive.lookup(snapshot);
