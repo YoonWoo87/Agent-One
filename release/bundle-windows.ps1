@@ -46,7 +46,11 @@ try {
         CoreCommit=$Commit;ContractRef=$contract;NodeVersion=$NodeVersion;OrcaVersion=$OrcaVersion}
     $package=& $packager @build | ConvertFrom-Json
     if($package.status -ne 'packaged'){throw 'Windows package creation failed'}
-    foreach($file in 'platform/windows/manage.ps1','platform/windows/release-files.ps1','docs/operations/windows.md'){
+    $distributionFiles=@('platform/windows/manage.ps1','platform/windows/release-files.ps1','docs/operations/windows.md')
+    $setupFiles=@('platform/windows/setup.ps1','platform/windows/stage-skills.mjs')
+    $setupPresent=@($setupFiles | Where-Object { Test-Path -LiteralPath (Join-Path $tree $_) -PathType Leaf })
+    if($setupPresent.Count -notin @(0,$setupFiles.Count)){throw 'The Windows setup files must be bundled together'}
+    foreach($file in $distributionFiles+$setupPresent){
         $target=Join-Path $dist $file
         $null=[IO.Directory]::CreateDirectory((Split-Path -Parent $target))
         [IO.File]::Copy((Join-Path $tree $file),$target,$false)

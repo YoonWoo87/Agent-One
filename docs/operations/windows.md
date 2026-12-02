@@ -10,6 +10,26 @@ pwsh -NoProfile -File release/bundle-windows.ps1 -Commit $Commit -NodeVersion $N
 
 배포자는 검토한 커밋과 ZIP 및 매니페스트 SHA-256을 승인된 경로로 전달합니다. 설치할 Windows에서 ZIP의 해시를 먼저 확인하고 새 폴더에 압축을 풉니다. 동봉된 `manifest.sha256`도 승인된 값과 대조한 뒤 설치합니다.
 
+## Orca 첫 설정
+
+다운로드한 ZIP에서 `platform/windows/setup.ps1`을 실행하면 검증판 설치, 개인 설정 검사, 역할 지침과 고정 스킬 배치, 전용 MCP 등록과 읽기 확인을 이어서 합니다. 아래의 개인 설정에는 본인의 NAS, 기존 Orca 보고 수신함과 사설 뷰어 연결을 지정합니다. Orca에서 역할별 봇을 미리 만들거나 비서의 생성 카드에서 승인합니다. 같은 이름의 로컬 봇은 다시 만들지 않습니다. 표시 이름이 다른 경우 `-BotNames @{secretary='내 비서'}`처럼 명시할 수 있습니다.
+
+```powershell
+$Package = Join-Path $Distribution 'package'
+$Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
+& (Join-Path $Distribution 'platform/windows/setup.ps1') @Runtime -ConfigPath $Config -Package $Package -ManifestSha256 $ManifestSha256
+```
+
+새 사용자라면 아래 설정 예에서 `producerId`와 `evaluatorId`를 뺀 소유자 입력 JSON을 준비해 `-OwnerSettings`로 넘길 수 있습니다. 설정 스크립트가 Orca의 실제 봇 ID를 읽고 Windows의 소유자 전용 폴더에 `-ConfigPath` 파일을 생성합니다. 이미 개인 설정이 있으면 재사용합니다. 역할 지침은 현재 선택된 봇에 적용되므로 기존 봇을 재사용하기 전에 대상 이름을 확인합니다.
+
+재실행 시 같은 지침·스킬 파일과 도구 등록을 재사용합니다. `waiting_for_bots` 또는 `waiting_for_private_config`가 표시되면 소유자 설정을 마친 후 같은 명령을 실행합니다. `skills_pending`이면 출력의 역할별 `unavailableSkills`를 봅니다. 다운로드에 GitHub 비공개 저장소 접근이 필요한 경우 현재 계정의 GitHub CLI 로그인을 사용합니다. 내려받기 실패를 해결한 뒤 새 절대 경로를 `-SkillStage`에 전달해 원전을 다시 준비할 수 있습니다.
+
+`roles_configured`이면 각 봇의 **봇 설정 → 스킬**에 역할별 스킬이 표시됩니다. **봇 설정 → 도구**에서는 BISEO의 `agent-one`과 독립 OT의 `agent-one-ot`를 확인합니다. 다른 역할은 계획된 스킬과 Orca 공용 도구를 사용합니다. 도서관은 개인 원본 조회가 필요한 경우 승인된 프로젝트 범위로 BISEO의 검색에 위임합니다. 스킬마다 명시된 외부 연결과 실행 환경을 확인한 뒤 사용합니다.
+
+개인 설정과 뷰어의 HTTPS 연결은 아래 절차를 따릅니다. 첫 설정 출력에는 원문 업로드, 보고 발신, 휴대폰 접속의 실사용 판정이 포함되지 않습니다.
+
+## 개별 설치 명령
+
 ```powershell
 $Manager = Join-Path $Distribution 'platform/windows/manage.ps1'
 $Package = Join-Path $Distribution 'package'
