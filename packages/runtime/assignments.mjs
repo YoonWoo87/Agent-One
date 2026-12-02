@@ -50,7 +50,7 @@ export function openAssignments({db, config, scope, call, producer, experiences}
       if (!prior || prior.role!==a.role || prior.assignment===a.assignmentId) throw Error("Original assignment does not match repair role");
     }
     const pin=b.skills?.[a.skill];
-    if (!pin || !isAbsolute(pin.path)) throw Error("No approved skill pin");
+    if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
     const candidateSha256=anchor(a,goal);
     const candidate={ownerId:producer.ownerId,goalId:a.goalId,revision:a.revision,candidateSha256};
     const identity={ownerId:producer.ownerId,roleId:a.role,botId:b.botId};
@@ -62,7 +62,7 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     const snapshot=JSON.stringify({lock,experiences:memories.value});
     const title="Agent-One "+randomUUID();
     const body=JSON.stringify({goal:JSON.parse(goal),assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,
-      anchor:candidateSha256,profile:JSON.parse(snapshot),returnFormat:"Reply in this chat with one JSON object containing the requiredOutputs fields. Report missing evidence explicitly."});
+      anchor:candidateSha256,profile:JSON.parse(snapshot),returnFormat:"Reply in this chat with one JSON object containing the requiredOutputs fields as meaningful strings or structured documents. Report missing evidence explicitly."});
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
     if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
     const {runId,senderHandle}=config.report;
@@ -115,7 +115,19 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     const {lock}=JSON.parse(row.snapshot);
     let outputs={};
     try { outputs=JSON.parse(reply); } catch { /* Free-form replies remain visible for rework. */ }
-    return checkRoleOutputs(lock,lock.candidate,outputs && typeof outputs==="object" ? outputs : {});
+    // Native PMs may return a document inline instead of a string reference.
+    // Presence is an intake check; independent evidence still decides acceptance.
+    function hasContent(value) {
+      if (typeof value==="string") return Boolean(value.trim());
+      if (typeof value==="number" || typeof value==="boolean") return true;
+      return value!==null && typeof value==="object" && Object.values(value).some(hasContent);
+    }
+    const documents=Object.fromEntries(lock.requiredOutputs.map(name=>{
+      const value=outputs?.[name];
+      if (value!==null && typeof value==="object" && hasContent(value)) return [name,JSON.stringify(value)];
+      return [name,typeof value==="string"?value:""];
+    }));
+    return checkRoleOutputs(lock,lock.candidate,documents);
   }
   async function response(row, chat, reply) {
     const review=reviewReply(row,reply);
