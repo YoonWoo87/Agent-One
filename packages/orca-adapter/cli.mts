@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 type Arguments = readonly string[];
 export type CallOrca = (args: Arguments, bytes?: Uint8Array) => Promise<unknown>;
 
-export function localOrca(executable: string): CallOrca {
+export function localOrca(executable: string, timeoutMs = 15_000): CallOrca {
   return (args, bytes) => new Promise((resolve, reject) => {
     const child = spawn(executable, [...args], { stdio: ["pipe", "pipe", "ignore"] });
     const chunks: Buffer[] = [];
@@ -11,7 +11,7 @@ export function localOrca(executable: string): CallOrca {
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error("Orca request timed out"));
-    }, 15_000);
+    }, timeoutMs);
     child.once("error", (error) => {
       clearTimeout(timer);
       reject(error);
