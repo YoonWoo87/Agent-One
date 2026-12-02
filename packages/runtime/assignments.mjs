@@ -132,9 +132,15 @@ export function openAssignments({db, config, scope, call, producer, experiences}
   async function response(row, chat, reply) {
     const review=reviewReply(row,reply);
     let taskSettled=Boolean(row.task_settled);
+    const status=review.state==="present"?"completed":"blocked";
+    if (taskSettled) {
+      try {
+        const list=await call(["orchestration","task-list","--environment","local","--run",row.run,"--full","--json"]);
+        taskSettled=list?.ok && list.result.tasks.some(t=>t.id===row.native_task && t.status===status);
+      } catch { return {state:"replied",chat,reply,outputReview:review,taskSettled:false}; }
+    }
     if (!taskSettled) {
       try {
-        const status=review.state==="present"?"completed":"blocked";
         const update=await call(["orchestration","task-update","--environment","local","--run",row.run,
           "--from",row.sender,"--id",row.native_task,"--status",status,"--result","Agent-One role output: "+review.state,"--full","--json"]);
         if (update?.ok && update.result?.task?.id===row.native_task && update.result.task.status===status) {
