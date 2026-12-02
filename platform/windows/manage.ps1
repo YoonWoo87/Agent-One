@@ -8,7 +8,7 @@ param(
     [string]$NodePath,
     [string]$OrcaPath,
     [string]$ConfigPath,
-    [ValidateSet('producer','evaluator','viewer','doctor','revoke')][string]$Mode,
+    [ValidateSet('producer','evaluator','librarian','viewer','doctor','revoke')][string]$Mode,
     [string]$PortResolver,
     [string]$GoalId,
     [int]$Revision

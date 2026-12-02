@@ -4,6 +4,7 @@ import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256,
 import { GoalLedger } from "../../packages/core/goal-ledger.mts";
 import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
 import { queryArchives } from "../../packages/library/archive-query.mts";
+import { checkpointPrefix, openCheckpoints } from "../../packages/library/checkpoints.mjs";
 import { createOriginalViewer, sourceUrl } from "../../packages/viewer/original-viewer.mts";
 import { localOrca } from "../../packages/orca-adapter/cli.mts";
 import { recoverReportMail } from "../../packages/orca-adapter/report-mail.mts";
@@ -12,10 +13,13 @@ import { isAbsolute, join } from "node:path";
 const indexableText = (path, size) => size <= 65_536 && /\.(?:txt|md|csv|json)$/iu.test(path);
 
 export function openRuntime(config, directory, dependencies = {}) {
-  const { ownerId, projectId, libraryId, producerId, evaluatorId, origin } = config;
+  const { ownerId, projectId, libraryId, producerId, evaluatorId, librarianId, origin } = config;
   if (![ownerId, projectId, libraryId, producerId, evaluatorId].every(validArchiveReference)
     || producerId === evaluatorId || new URL(origin).origin !== origin || !origin.startsWith("https://"))
     throw new Error("Invalid project identity or viewer origin");
+  if (librarianId !== undefined && (!validArchiveReference(librarianId) || [producerId, evaluatorId].includes(librarianId))) {
+    throw new Error("Librarian requires a distinct local bot identity");
+  }
   if (!/^run_[a-z0-9]+$/i.test(config.report?.runId ?? "") || !/^term_[a-z0-9_-]+$/i.test(config.report?.senderHandle ?? "")
     || (!dependencies.callOrca && !(typeof config.orcaExecutable === "string" && isAbsolute(config.orcaExecutable))))
     throw new Error("Invalid Orca report route or executable");
@@ -58,6 +62,13 @@ export function openRuntime(config, directory, dependencies = {}) {
       throw error;
     }
   }
+  const checkpoints = openCheckpoints({
+    db, scope, ownerId, projectId, archive, transaction, indexableText,
+    revokedEdition: (goal, revision) => Boolean(row(goal, revision)?.revoked),
+  });
+  const published = (sourceId, revision) => edition(sourceId, revision) ?? checkpoints.find(sourceId, revision);
+  const librarian = librarianId ? { ownerId, projectId, principalId: librarianId } : undefined;
+  const checkpointCapture = config.checkpointCapture === true;
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
   ).get(scope, goal, revision);
@@ -123,6 +134,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     return {state:"archived", candidate, links:links(request), eventId};
   }
   async function submit({goalId,revision,objective,requiredTestIds,files}) {
+    if (typeof goalId === "string" && goalId.startsWith(checkpointPrefix)) throw new Error("Reserved checkpoint identity");
     if (!Array.isArray(files) || files.length === 0 || !Array.isArray(requiredTestIds) || !requiredTestIds.length)
       throw new Error("Files and required test IDs are required");
     const bytes = new Map();
@@ -155,27 +167,28 @@ export function openRuntime(config, directory, dependencies = {}) {
     });
     return replayArchive({goalId, revision}, bytes);
   }
-  async function search({libraryId: requestedLibrary, text}) {
+  async function search(caller, {libraryId: requestedLibrary, text}) {
     if (typeof text !== "string" || text.length > 256 || !text.trim() || requestedLibrary !== libraryId) {
       return { complete: false, results: [] };
     }
     let available = true;
     const observations = new Map();
     const current = (source) => {
-      const record = edition(source.sourceId, source.revision);
+      const record = published(source.sourceId, source.revision);
       return record?.request.manifest.manifestSha256 === source.manifestSha256
         && archiveReceiptMatches(record.request, archive.sink, record.receipt) ? record : undefined;
     };
     const searchResult = await queryArchives({
-      allowsLibrary: async (caller, library) => caller.principalId === producerId && library === libraryId,
+      allowsLibrary: async (actor, library) => [producerId, librarianId].includes(actor.principalId) && library === libraryId,
       list: async () => {
         const indexed = [];
         const rows = db.prepare(`SELECT edition.goal, edition.revision, search.text_by_path
           FROM runtime_editions AS edition LEFT JOIN runtime_search_text AS search USING(scope,goal,revision)
           WHERE edition.scope=? AND edition.receipt IS NOT NULL AND edition.revoked=0
           ORDER BY edition.goal, edition.revision`).all(scope);
+        rows.push(...checkpoints.rows());
         for (const { goal, revision, text_by_path } of rows) {
-          const record = edition(goal, revision);
+          const record = published(goal, revision);
           if (!record || !archiveReceiptMatches(record.request, archive.sink, record.receipt)) continue;
           const { manifest } = record.request;
           const textByPath = new Map(JSON.parse(text_by_path ?? "[]"));
@@ -183,7 +196,8 @@ export function openRuntime(config, directory, dependencies = {}) {
             if (text_by_path === null && indexableText(file.path, file.size)) available = false;
             const source = { sourceId: goal, revision, manifestSha256: manifest.manifestSha256, file: file.path };
             indexed.push({
-              ownerId, projectId, libraryId, source, title: file.path, aliases: [],
+              ownerId, projectId, libraryId, source, title: file.path,
+              aliases: record.checkpoint ? [record.checkpoint.goalId, record.checkpoint.kind] : [],
               excerpt: textByPath.get(file.path) ?? "", capturedAt: null, representation: "original",
             });
           }
@@ -202,18 +216,52 @@ export function openRuntime(config, directory, dependencies = {}) {
         if (current(record.source)) available = false;
         return false;
       },
-    }, producer, { libraryId: requestedLibrary, text });
+    }, caller, { libraryId: requestedLibrary, text });
+    const results = [];
+    for (const record of searchResult.results) {
+      const verified = current(record.source);
+      if (verified) results.push({
+        ...record, excerpt: record.excerpt.slice(0, 240), url: originalLink(record.source),
+        ...(verified.checkpoint ? { checkpoint: verified.checkpoint } : {}),
+      });
+    }
     return {
       complete: searchResult.complete && available,
-      results: searchResult.results.filter(({ source }) => current(source)).map((record) => ({
-        ...record, excerpt: record.excerpt.slice(0, 240), url: originalLink(record.source),
-      })),
+      results,
     };
   }
+  async function readLibraryOriginal({ libraryId: requestedLibrary, sourceId, revision, manifestSha256, file }) {
+    const reject = () => { throw new Error("No authorized library original"); };
+    if (requestedLibrary !== libraryId) return reject();
+    const record = published(sourceId, revision);
+    const metadata = record?.request.manifest.files.find((entry) => entry.path === file);
+    if (!metadata || record.request.manifest.manifestSha256 !== manifestSha256
+      || !archiveReceiptMatches(record.request, archive.sink, record.receipt)) return reject();
+    const url = originalLink({ sourceId, revision, manifestSha256, file });
+    const text = indexableText(file, metadata.size);
+    const bytes = text ? await archive.readOriginal(record.request, record.receipt, file) : undefined;
+    const observed = text ? undefined : await archive.lookup(record.request);
+    const current = published(sourceId, revision);
+    if (current?.receipt.receiptRef !== record.receipt.receiptRef
+      || current.request.manifest.manifestSha256 !== manifestSha256) return reject();
+    if (!text) {
+      if (observed.state !== "verified" || observed.receipt.receiptRef !== record.receipt.receiptRef) return reject();
+      return { state: "link_only", url };
+    }
+    if (!bytes) return reject();
+    return { state: "available", text: Buffer.from(bytes).toString("utf8"), url };
+  }
   async function execute(role, action, input) {
+    if (role === "librarian") {
+      if (librarian && action === "search") return search(librarian, input);
+      if (librarian && action === "read_original") return readLibraryOriginal(input);
+      throw new Error("Action unavailable to the read-only librarian");
+    }
     if (action==="submit" && role==="producer") return submit(input);
     if (action==="replay_archive" && role==="producer") return replayArchive(input);
-    if (action==="search" && role==="producer") return search(input);
+    if (action==="search" && role==="producer") return search(producer, input);
+    if (checkpointCapture && role === "producer" && action === "checkpoint") return checkpoints.capture(input);
+    if (checkpointCapture && role === "producer" && action === "replay_checkpoint") return checkpoints.replay(input);
     const current=edition(input.goalId,input.revision);
     if (!current) throw new Error("No available edition");
     const {goalId,revision,candidateSha256}=current.request.manifest;
@@ -228,6 +276,19 @@ export function openRuntime(config, directory, dependencies = {}) {
       const actor=role==="producer"?producer:evaluator;
       ledger.recordEvidence(actor,{...candidate,id:input.id,testId:input.testId,submittedBy:actor.principalId,
         environment,verdict:input.verdict,expected:input.expected,observed:input.observed,sourceRef:input.sourceRef});
+      if (checkpointCapture && ["PASS", "FAIL"].includes(input.verdict)) {
+        const checkpointId = sha256(Buffer.from(JSON.stringify([actor.principalId, input.id])));
+        const summary = Buffer.from(JSON.stringify({ testId: input.testId, verdict: input.verdict, candidateSha256 }));
+        const checkpoint = { goalId, revision, kind: "test_finished", checkpointId };
+        try {
+          const receipt = await checkpoints.capture({
+            ...checkpoint, files: [{ path: `test-${checkpointId.slice(0, 12)}.json`, base64: summary.toString("base64") }],
+          });
+          return { state: "recorded", checkpoint: { ...checkpoint, ...receipt } };
+        } catch {
+          return { state: "recorded", checkpoint: { ...checkpoint, state: "unproven" } };
+        }
+      }
       return {state:"recorded"};
     }
     if (action==="ot" && role==="evaluator") {
@@ -244,7 +305,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     throw new Error("Action unavailable to this role");
   }
-  return {execute, close(){db.close();ledger.close();},
+  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), close(){db.close();ledger.close();},
     revoke(goal, revision) {
       return transaction(() => {
         const result = db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?")
@@ -252,10 +313,10 @@ export function openRuntime(config, directory, dependencies = {}) {
         clearOriginals.run(scope, goal, revision);
         db.prepare("DELETE FROM runtime_search_text WHERE scope=? AND goal=? AND revision=?")
           .run(scope, goal, revision);
-        return result.changes;
+        return result.changes + checkpoints.revoke(goal, revision);
       });
     },
-    viewer(authenticate){return createOriginalViewer({authenticate,resolve:async (_,loc)=>edition(loc.sourceId,loc.revision),
-      allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(edition(e.sourceId,e.request.manifest.revision)),
+    viewer(authenticate){return createOriginalViewer({authenticate,resolve:async (_,loc)=>published(loc.sourceId,loc.revision),
+      allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(published(e.sourceId,e.request.manifest.revision)),
       sourceArchive:()=>archive});}};
 }

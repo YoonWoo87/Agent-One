@@ -89,7 +89,7 @@ async function operate(configPath, mode, orcaExecutable, extra) {
     archive: archive.value, environment: "windows-native", publicOriginal,
   });
   try {
-    if (mode === "producer" || mode === "evaluator") {
+    if (["producer", "evaluator", "librarian"].includes(mode)) {
       await serveTools(runtime, mode);
     } else if (mode === "viewer") {
       await runViewer(config, runtime, Number(extra[0]));
@@ -107,7 +107,7 @@ async function operate(configPath, mode, orcaExecutable, extra) {
       const [goal, revision] = extra;
       console.log(JSON.stringify({ revoked: runtime.revoke(goal, Number(revision)) }));
     } else {
-      throw new Error("Choose producer, evaluator, viewer, doctor or revoke");
+      throw new Error("Choose producer, evaluator, librarian, viewer, doctor or revoke");
     }
   } finally {
     runtime.close();

@@ -36,11 +36,15 @@ function Invoke-WebRequest {
 try {
     Write-Text (Join-Path $source $entry) @'
 // 설정 시험에서 MCP 권한 목록과 진단의 출력을 보낸다.
+import { readFileSync } from "node:fs";
+const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const mode = process.argv[3];
 const names = {
     producer: ["submit","replay_archive","search","evidence","finish"],
     evaluator: ["inspect","evidence","ot"],
+    librarian: ["search","read_original"],
 };
+if (config.checkpointCapture) names.producer.push("checkpoint", "replay_checkpoint");
 if (mode === "doctor") {
     console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable"}));
 } else {
@@ -49,6 +53,7 @@ if (mode === "doctor") {
     console.log(JSON.stringify({id:2,result:{tools:tools.map(name => ({name}))}}));
 }
 '@
+    Write-Text (Join-Path $source 'packages/library/checkpoints.mjs') '// 이 배포 시험의 체크포인트 지원 표식이다.'
     $catalog=@{tdd=@{revision=('a'*40)}}
     Write-Text (Join-Path $source 'skills/catalog/sources.json') ($catalog | ConvertTo-Json -Depth 4)
     $roles=[ordered]@{}
@@ -155,13 +160,15 @@ exit 0
     if($waiting.status -ne 'waiting_for_private_config'){throw 'Missing private configuration was not reported'}
     $first=& $setup @options -OwnerSettings $ownerInputs -ReportWorkspace $scratch.FullName | ConvertFrom-Json
     $pwdSecure=ConvertTo-SecureString 'fixture' -AsPlainText -Force
-    $second=& $setup @options -ViewerPassword $pwdSecure | ConvertFrom-Json
+    $second=& $setup @options -ViewerPassword $pwdSecure -EnableLibraryCheckpoints | ConvertFrom-Json
     if($first.status -ne 'waiting_for_viewer_verification' -or $second.status -ne 'ready' -or $second.roles.Count -ne 8 -or
-        @($second.roles.ownTool | Where-Object {$_}).Count -ne 2 -or @($second.roles.skills).Count -ne 8){
+        @($second.roles.ownTool | Where-Object {$_}).Count -ne 3 -or
+        $second.readiness.librarianMcp -ne 'verified' -or @($second.roles.skills).Count -ne 8){
         throw 'Role installation or repeat setup differs'
     }
     $configured=Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
     if($configured.producerId -ne 'bot_secretary' -or $configured.evaluatorId -ne 'bot_ot' -or
+        $configured.librarianId -ne 'bot_wiki' -or !$configured.checkpointCapture -or
         $configured.report.runId -ne 'run_fixture'){throw 'Private role or report bindings differ'}
     $env:AGENT_ONE_FIXTURE_DENY_MCP='1'
     $refused=$false
@@ -189,5 +196,5 @@ exit 0
     }
     $scratch.Delete($true)
 }
-[pscustomobject]@{roles=8;tools=2;offerDeduplicated=$true;reportCreated=$true;viewerAuthRequired=$true;mcpFailureRejected=$true;
+[pscustomobject]@{roles=8;tools=3;offerDeduplicated=$true;reportCreated=$true;viewerAuthRequired=$true;mcpFailureRejected=$true;
     repeat=$true;tamperRejected=$true;ownerConfigGenerated=$true;fixtureReclaimed=$true} | ConvertTo-Json -Compress

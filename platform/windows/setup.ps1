@@ -16,7 +16,8 @@ param(
     [string]$ProvisioningBot,
     [ValidateRange(0,600)][int]$ApprovalWaitSeconds=0,
     [string]$PortResolver,
-    [securestring]$ViewerPassword
+    [securestring]$ViewerPassword,
+    [switch]$EnableLibraryCheckpoints
 )
 $ErrorActionPreference='Stop'
 if(!$IsWindows){throw 'Windows is required'}
@@ -84,13 +85,22 @@ function Initialize-PrivateConfig($Bindings,$Report){
         producerId=$Bindings.secretary.id; evaluatorId=$Bindings.ot.id
         report=$Report; nas=$inputs.nas; viewer=$inputs.viewer
     }
+    if($libraryUpgrade){
+        $written.librarianId=$Bindings.wiki.id
+        $written.checkpointCapture=[bool]$EnableLibraryCheckpoints -or ($inputs.checkpointCapture -is [bool] -and $inputs.checkpointCapture)
+    }
+    Write-PrivateConfig $written $false
+}
+function Write-PrivateConfig($Value,[bool]$Replace){
+    $folder=Split-Path -Parent $ConfigPath
+    $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $temporary=Join-Path $folder ('.agent-one-'+[guid]::NewGuid().ToString('N'))
     try {
-        [IO.File]::WriteAllText($temporary,($written | ConvertTo-Json -Depth 6))
+        [IO.File]::WriteAllText($temporary,($Value | ConvertTo-Json -Depth 10))
         $fileAcl=Get-Acl -LiteralPath $temporary
         $fileAcl.SetOwner($owner)
         Set-Acl -LiteralPath $temporary -AclObject $fileAcl
-        [IO.File]::Move($temporary,$ConfigPath,$false)
+        [IO.File]::Move($temporary,$ConfigPath,$Replace)
     } finally {[IO.File]::Delete($temporary)}
 }
 function Set-VerifiedFile([string]$Path,[byte[]]$Bytes){
@@ -126,7 +136,10 @@ function Confirm-ToolBinding($Binding,[string]$Mode){
     }
     $null=Confirm-PlainPath $parts[0] $false
     $null=Confirm-PlainPath $parts[1] $false
-    if((Hash-File $parts[1]) -cne (Hash-File $Manager)){throw 'The existing Orca tool uses a different Windows manager'}
+    $boundHash=Hash-File $parts[1]
+    $priorCompatible=$Mode -in @('producer','evaluator') -and
+        $boundHash -ceq '7996e81297a7a3b274de30dd1262cf21b8c8129265651cf28066c1b9a1cfbf1b'
+    if(!$priorCompatible -and $boundHash -cne (Hash-File $Manager)){throw 'The existing Orca tool uses a different Windows manager'}
 }
 
 if($Package -or $ManifestSha256){
@@ -135,6 +148,8 @@ if($Package -or $ManifestSha256){
 }
 $installed=Invoke-Manager @('-Action','Diagnose')
 $release=Join-Path $Root ('releases/'+$installed.active)
+$libraryUpgrade=Test-Path -LiteralPath (Join-Path $release 'packages/library/checkpoints.mjs') -PathType Leaf
+if(!$libraryUpgrade -and $EnableLibraryCheckpoints){throw 'Install a verified release with checkpoint support first'}
 $roles=Read-JsonFile (Join-Path $release 'profiles/roles.json')
 $catalog=Read-JsonFile (Join-Path $release 'skills/catalog/sources.json')
 $names=[ordered]@{
@@ -203,6 +218,19 @@ if($config.producerId -cne $selected.secretary.id -or $config.evaluatorId -cne $
     throw 'The selected BISEO and OT IDs must match the verified private configuration'
 }
 Confirm-SetupReport $config.report
+if($config.librarianId -and $config.librarianId -cne $selected.wiki.id){
+    throw 'The selected library bot differs from the verified private configuration'
+}
+if($EnableLibraryCheckpoints -and (!$config.librarianId -or $config.checkpointCapture -ne $true)){
+    $config.librarianId=$selected.wiki.id
+    $config.checkpointCapture=$true
+    Write-PrivateConfig $config $true
+}
+$toolBindings=@{
+    secretary=@{name='agent-one';mode='producer'}
+    ot=@{name='agent-one-ot';mode='evaluator'}
+}
+if($libraryUpgrade -and $config.librarianId){$toolBindings.wiki=@{name='agent-one-library';mode='librarian'}}
 
 Confirm-PlainTree $OrcaBots
 if(!$SkillStage){
@@ -228,15 +256,16 @@ foreach($role in $names.Keys){
     Confirm-PlainTree $homes[$selected[$role].id]
 }
 foreach($role in $names.Keys){
-    $tool=if($role -eq 'secretary'){'agent-one'}elseif($role -eq 'ot'){'agent-one-ot'}
+    $tool=$toolBindings[$role].name
     $registry=Invoke-Orca @('bot','tools','--bot',$selected[$role].id)
-    $own=@($registry.own | Where-Object name -CIn @('agent-one','agent-one-ot'))
-    $inherited=@($registry.inherited | Where-Object name -CIn @('agent-one','agent-one-ot'))
+    $toolNames=@('agent-one','agent-one-ot','agent-one-library')
+    $own=@($registry.own | Where-Object name -CIn $toolNames)
+    $inherited=@($registry.inherited | Where-Object name -CIn $toolNames)
     if($inherited.Count -or @($own | Where-Object name -CNE $tool).Count){
         throw "An Agent-One MCP is exposed outside its dedicated Orca role $role"
     }
     if(!$tool){continue}
-    $mode=if($role -eq 'secretary'){'producer'}else{'evaluator'}
+    $mode=$toolBindings[$role].mode
     $binding=$own
     if($binding){Confirm-ToolBinding $binding $mode}
     if(!$binding){
@@ -265,15 +294,24 @@ $results=foreach($role in $names.Keys){
     if($role -eq 'secretary'){
         $text+=[Environment]::NewLine+'Agent-One의 목표 제출·수락·검색은 봇 전용 agent-one 도구를 사용한다. 현재 승인된 개인 라이브러리 ID는 '+$config.libraryId+
             ' 이다. 검색 결과는 영수증과 반환된 정확한 판본을 근거로 보고한다.'+[Environment]::NewLine
+        if($toolBindings.wiki){
+            $text+='간단한 검색은 직접 처리하고, 여러 판본이나 상충 출처를 비교해야 하면 '+$names.wiki+
+                '에 라이브러리 ID와 질의를 전달한다. 판본·근거·한계와 원문 링크를 돌려받아 보고한다.'+[Environment]::NewLine
+        }
+        if($libraryUpgrade -and $config.checkpointCapture -eq $true){
+            $text+='승인된 프로젝트에서 결정 확정과 중간 판본 수신 시, 다음 단계로 넘어가기 전에 허용된 요약·파일만 checkpoint로 보관한다. 같은 사건의 재시도에는 동일 ID를 사용하고 held 상태는 replay_checkpoint로 이어간다. 시험 로그 원문이나 다른 앱 자료는 자동 첨부하지 않는다.'+[Environment]::NewLine
+        }
     } elseif($role -eq 'ot'){
         $text+=[Environment]::NewLine+'독립 판정은 봇 전용 agent-one-ot 도구를 사용한다. 생산자와 다른 봇으로 현재 후보와 원본을 검토하고 독립 판정 근거를 기록한다.'+[Environment]::NewLine
     } elseif($role -eq 'wiki'){
-        $text+=[Environment]::NewLine+'Agent-One 보관·판본 검색이 필요한 경우 BISEO에 현재 프로젝트의 승인된 자료 범위로 조회를 위임한다. 반환된 원본과 영수증을 근거로 정리한다.'+[Environment]::NewLine
+        $wikiSearch='현재 프로젝트 원본 검색은 BISEO를 통해 조회한다.'
+        if($toolBindings.wiki){$wikiSearch='비서가 위임한 판본 비교는 agent-one-library에서 검색하고 고정 원문을 읽어 검토한다. 승인된 라이브러리 ID는 '+$config.libraryId+' 이다.'}
+        $text+=[Environment]::NewLine+$wikiSearch+' 반환된 정확한 판본·원문 링크와 자료의 한계를 비서에게 보고한다.'+[Environment]::NewLine
     }
     $soul=Join-Path $botHome 'SOUL.md'
     Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
 
-    $tool=if($role -eq 'secretary'){'agent-one'}elseif($role -eq 'ot'){'agent-one-ot'}else{$null}
+    $tool=$toolBindings[$role].name
     $available=[Collections.Generic.List[string]]::new()
     $unavailable=[Collections.Generic.List[string]]::new()
     foreach($skill in $roles[$role].skills){
@@ -321,11 +359,17 @@ $results=foreach($role in $names.Keys){
     [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
 }
-$readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; viewer='pending'}
+$readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; librarianMcp='disabled'; viewer='pending'}
 $status='skills_pending'
 if(!$results.unavailableSkills){
-    Test-SetupMcp 'producer' @('submit','replay_archive','search','evidence','finish')
+    $producerTools=@('submit','replay_archive','search','evidence','finish')
+    if($libraryUpgrade -and $config.checkpointCapture -eq $true){$producerTools+=@('checkpoint','replay_checkpoint')}
+    Test-SetupMcp 'producer' $producerTools
     Test-SetupMcp 'evaluator' @('inspect','evidence','ot')
+    if($toolBindings.wiki){
+        Test-SetupMcp 'librarian' @('search','read_original')
+        $readiness.librarianMcp='verified'
+    }
     $readiness.producerMcp='verified'
     $readiness.evaluatorMcp='verified'
     $status='waiting_for_viewer_verification'
