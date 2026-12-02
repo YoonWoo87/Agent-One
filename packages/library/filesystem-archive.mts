@@ -116,9 +116,14 @@ async function verifyOriginals(root: string, manifest: ArchiveManifest): Promise
   let fileCount = 0;
   async function verify(directory: string, prefix: string): Promise<void> {
     await requireDirectory(directory);
+    const names = new Set<string>();
     for (const entry of await readdir(directory, { withFileTypes: true })) {
-      const relative = prefix + entry.name;
-      const path = join(directory, entry.name);
+      // macOS SMB directory listings can return decomposed Unicode names.
+      const normalized = entry.name.normalize("NFC");
+      if (names.has(normalized)) throw new Error("Duplicate normalized archive entry");
+      names.add(normalized);
+      const relative = prefix + normalized;
+      const path = join(directory, normalized);
       if (directories.has(relative) && entry.isDirectory()) {
         await verify(path, relative + "/");
         continue;

@@ -1,5 +1,6 @@
 // W02 파일시스템 보관의 재조회, 충돌, 권한과 불완전 기록 처리를 확인한다.
 import assert from "node:assert/strict";
+import fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -182,4 +183,34 @@ test("a transient claim read failure does not verify different submitted bytes",
     syncBuiltinESMExports();
   }
   assert.deepEqual(await portAt(root).lookup(request), initial);
+});
+
+test("Mac SMB decomposed listings work but canonically duplicate entries are rejected", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const root = await scratch(t);
+  const port = portAt(root);
+  const list = fsPromises.readdir;
+  let duplicate = false;
+  const stub = t.mock.method(fsPromises, "readdir", async (path: string, options?: { withFileTypes: true }) => {
+    if (!options?.withFileTypes) return list(path);
+    const entries = await list(path, options);
+    return entries.flatMap((entry) => {
+      if (entry.name !== "보고서.txt") return [entry];
+      const decomposed = Object.assign(Object.create(Object.getPrototypeOf(entry)), entry,
+        { name: entry.name.normalize("NFD") });
+      return duplicate ? [decomposed, entry] : [decomposed];
+    });
+  });
+  syncBuiltinESMExports();
+  try {
+    const stored = await port.capture(request, originals);
+    assert.ok(stored.state === "verified");
+    assert.deepEqual(await port.lookup(request), stored);
+    duplicate = true;
+    assert.equal((await port.lookup(request)).state, "unknown");
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
