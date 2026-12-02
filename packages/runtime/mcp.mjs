@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","FAIL","UNPROVEN","NOT_RUN"]};
 const strings={type:"array",items:string};
 const candidate={goalId:string,revision:integer,candidateSha256:string};
+const checkpoint={goalId:string,revision:integer,kind:{enum:["decision","interim","test_finished"]},checkpointId:string};
 const object=(properties)=>({type:"object",properties,required:Object.keys(properties),additionalProperties:false});
 const baseline={goalId:string,revision:integer,objective:string,requiredTestIds:strings};
 const files={type:"array",items:object({path:string,base64:string})};
@@ -25,6 +26,11 @@ const tools={
     object({goalId:string,revision:integer})],
   search:["producer","Find authorized archived text and filenames in this project's library.",
     object({libraryId:string,text:string})],
+  read_original:["librarian","Read a verified pinned small text original for comparison. Other formats return a private link.",
+    object({libraryId:string,sourceId:string,revision:integer,manifestSha256:string,file:string})],
+  checkpoint:["producer","Preserve approved milestone files before final submission. Keep the same checkpoint ID on retries.",
+    object({...checkpoint,files:{type:"array",items:object({path:string,base64:string})}})],
+  replay_checkpoint:["producer","Resume an approved checkpoint after the NAS becomes available.",object(checkpoint)],
   inspect:["evaluator","Read one exact archived original for independent testing.",
     object({goalId:string,revision:integer,file:string})],
   evidence:["both","Record observed evidence. Independent evaluator evidence uses an ot: test ID.",
@@ -36,7 +42,12 @@ const tools={
 };
 
 export async function serveTools(runtime,role) {
-  const available=Object.entries(tools).filter(([,t])=>t[0]===role || t[0]==="both");
+  if (role === "librarian" && !runtime.hasLibrarian) throw new Error("No read-only librarian binding");
+  const available=Object.entries(tools).filter(([name,t])=>{
+    if (role === "librarian") return name === "search" || name === "read_original";
+    if (name === "checkpoint" || name === "replay_checkpoint") return role === "producer" && runtime.checkpointCapture;
+    return t[0]===role || t[0]==="both";
+  });
   for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity})) {
     let msg;
     const send=(value)=>process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:msg?.id??null,...value})+"\n");

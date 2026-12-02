@@ -30,7 +30,9 @@ run("select",root,digest,config.orcaExecutable);
 const manager=join(realpathSync(root),"releases",digest,"platform/macos/manage.mjs");
 const quote=(value)=>"'"+value.replaceAll("'","'\"'\"'")+"'";
 mkdirSync(destination,{mode:0o700});
-for (const mode of ["producer","evaluator","viewer","revoke","doctor"]) {
+const modes = ["producer","evaluator","viewer","revoke","doctor"];
+if (config.librarianId && manifest.files.some(entry=>entry.path==="packages/library/checkpoints.mjs")) modes.push("librarian");
+for (const mode of modes) {
   const args=[process.execPath,manager,"run",realpathSync(root),configFile,mode].map(quote).join(" ");
   writeFileSync(join(destination,mode), '#!/bin/sh\nexec '+args+' "$@"\n',{mode:0o700,flag:"wx"});
 }

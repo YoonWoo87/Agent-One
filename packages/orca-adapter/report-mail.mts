@@ -26,6 +26,12 @@ export async function recoverReportMail(
   }
   const target = route.origin ? "orca_session_id:"+route.origin.chatId : `run:${route.runId}`;
   const binding = JSON.stringify([target, route.senderHandle]);
+  const send = ["orchestration", "send", "--environment", "local", "--from", route.senderHandle,
+    ...(route.origin ? ["--to","bot:"+route.origin.botId,"--chat",route.origin.chatId,"--run",route.runId] : ["--to",target]),
+    "--type", "status", "--body-file", "-", "--json"];
+  if (ledger.reportDeliveryState(actor, candidate) === "pending") {
+    await call.prepare?.([...send, "--subject", "Agent-One"]);
+  }
   const dispatch = ledger.claimReport(actor, candidate, binding);
   if (dispatch.action === "done") {
     return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
@@ -33,9 +39,7 @@ export async function recoverReportMail(
   const subject = `Agent-One ${dispatch.operationRef}`;
   if (dispatch.action === "send") {
     try {
-      await call(["orchestration", "send", "--environment", "local", "--from", route.senderHandle,
-        ...(route.origin ? ["--to","bot:"+route.origin.botId,"--chat",route.origin.chatId,"--run",route.runId] : ["--to",target]),
-        "--type", "status", "--subject", subject, "--body-file", "-", "--json"], dispatch.bytes);
+      await call([...send, "--subject", subject], dispatch.bytes);
     } catch {
       // Transports can lose the response after storing the message. Only inspect the mailbox below.
     }

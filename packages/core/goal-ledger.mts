@@ -231,6 +231,12 @@ export class GoalLedger {
     return !!row && this.#json<Evidence>(row).verdict === "PASS";
   }
 
+  reportDeliveryState(actor: CoreActor, candidate: Candidate): unknown {
+    this.#authorize(actor, candidate.ownerId, "accept");
+    const current = this.#requireCurrent(actor, candidate);
+    return this.#db.prepare("SELECT state FROM core_report_outbox WHERE candidate=?").get(current.sequence)?.state;
+  }
+
   claimReport(actor: CoreActor, candidate: Candidate, route: string): ReportClaim {
     this.#authorize(actor, candidate.ownerId, "accept");
     if (!validArchiveReference(route)) throw new TypeError("Invalid report route");

@@ -19,7 +19,7 @@ test("Mac private install selects verified bytes and returns to a staged previou
   function make(version, n) {
     const directory = join(scratch, "candidate-" + n);
     const paths = ["platform/macos/manage.mjs", "packages/core/goal-ledger.mts"];
-    if (n === "2") paths.push("platform/macos/bind-owner-nas.mts", "packages/runtime/assignments.mjs");
+    if (n === "2") paths.push("platform/macos/bind-owner-nas.mts", "packages/runtime/assignments.mjs", "packages/library/checkpoints.mjs");
     const files = paths.map((path) => {
       const target = join(directory, path);
       mkdirSync(dirname(target), { recursive: true });
@@ -38,18 +38,18 @@ test("Mac private install selects verified bytes and returns to a staged previou
   };
   const one = make("1.4.282", "1");
   const two = make("1.4.282", "2");
-  const wrong = make("9.9.999", "3");
+  const otherVersion = make("1.4.285", "3");
   assert.equal(status(), null);
   assert.equal(existsSync(root), false);
-  for (const item of [one, two, wrong]) run("stage", root, item.expected, item.directory);
+  for (const item of [one, two, otherVersion]) run("stage", root, item.expected, item.directory);
   run("stage", root, one.expected, one.directory);
   assert.equal(status(), null);
   run("select", root, one.expected, cli);
   run("select", root, two.expected, cli);
   assert.equal(status(), two.expected);
   assert.equal(existsSync(join(root, "releases", two.expected, "platform/macos/bind-owner-nas.mts")), true);
-  assert.equal(command("select", root, wrong.expected, cli).status, 1);
-  assert.equal(status(), two.expected);
+  run("select", root, otherVersion.expected, cli);
+  assert.equal(status(), otherVersion.expected);
   run("select", root, one.expected, cli);
   assert.equal(status(), one.expected);
 

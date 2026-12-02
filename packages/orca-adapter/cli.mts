@@ -1,11 +1,25 @@
 import { spawn } from "node:child_process";
+import { stat } from "node:fs/promises";
 
 type Arguments = readonly string[];
-export type CallOrca = (args: Arguments, bytes?: Uint8Array) => Promise<unknown>;
+export type CallOrca = ((args: Arguments, bytes?: Uint8Array) => Promise<unknown>) & {
+  prepare?: (args: Arguments) => Promise<Arguments>;
+};
 
 export function localOrca(executable: string, timeoutMs = 15_000): CallOrca {
-  return (args, bytes) => new Promise((resolve, reject) => {
-    const child = spawn(executable, [...args], { stdio: ["pipe", "pipe", "ignore"] });
+  return async (args, bytes) => {
+    try {
+      return JSON.parse(await runOrca(executable, args, timeoutMs, bytes));
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new Error("Orca did not return a JSON receipt");
+    }
+  };
+}
+
+function runOrca(executable: string, args: Arguments, timeoutMs: number, bytes?: Uint8Array): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, [...args], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     const chunks: Buffer[] = [];
     let size = 0;
     const timer = setTimeout(() => {
@@ -28,15 +42,78 @@ export function localOrca(executable: string, timeoutMs = 15_000): CallOrca {
     });
     child.once("close", () => {
       clearTimeout(timer);
-      try {
-        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        resolve(parsed);
-      } catch {
-        reject(new Error("Orca did not return a JSON receipt"));
-      }
+      resolve(Buffer.concat(chunks).toString("utf8"));
     });
     child.stdin.end(bytes);
   });
+}
+
+// Select an equivalent supported invocation before sending any operation.
+export function negotiateOrcaCommand(args: Arguments, help: string): string[] {
+  const command = cliCommand(args).join(" ");
+  const flags = new Set([...help.matchAll(/(?<![\w-])--[a-z][a-z-]*(?![\w-])/gu)].map(match => match[0]));
+  const adapted = [...args];
+  if (command === "agent read" && !adapted[2]?.startsWith("--") && flags.has("--id")) adapted.splice(2, 0, "--id");
+  if (command === "orchestration inbox" && !flags.has("--terminal") && flags.has("--run")) {
+    const index = adapted.indexOf("--terminal");
+    if (index >= 0 && /^run_[a-z0-9]+$/i.test(adapted[index + 1]?.slice(4) ?? "")
+      && adapted[index + 1]?.startsWith("run:") && !adapted.includes("--run")) {
+      adapted.splice(index, 2, "--run", adapted[index + 1]!.slice(4));
+    }
+  }
+  const missing = adapted.filter((arg, index) => arg.startsWith("--") && (
+    index === 0 || knownOptions.has(arg)
+  ) && !flags.has(arg));
+  if (!help.startsWith("orca ") || missing.length) {
+    throw new Error(`Unsupported local Orca contract for ${command}${missing.length ? ": " + missing.join(", ") : ""}`);
+  }
+  return adapted;
+}
+
+const knownOptions = new Set([
+  "--environment", "--json", "--full", "--limit", "--run", "--from", "--terminal",
+  "--task-title", "--spec-file", "--bot", "--to", "--task-id", "--chat", "--type",
+  "--subject", "--body-file", "--id", "--status", "--result",
+]);
+
+function cliCommand(args: Arguments): string[] {
+  return args.slice(0, args[0] === "status" ? 1 : 2);
+}
+
+export function compatibleOrca(executable: string, timeoutMs = 15_000): CallOrca {
+  const call = localOrca(executable, timeoutMs);
+  let executableIdentity = "";
+  const help = new Map<string, Promise<string>>();
+  const prepare = async (args: Arguments) => {
+    const file = await stat(executable);
+    const identity = `${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+    if (identity !== executableIdentity) {
+      executableIdentity = identity;
+      help.clear();
+    }
+    const command = cliCommand(args);
+    const key = command.join(" ");
+    let contract = help.get(key);
+    if (!contract) {
+      contract = runOrca(executable, [...command, "--help"], timeoutMs);
+      help.set(key, contract);
+    }
+    try {
+      return negotiateOrcaCommand(args, await contract);
+    } catch (error) {
+      if (help.get(key) === contract) help.delete(key);
+      throw error;
+    }
+  };
+  return Object.assign(async (args: Arguments, bytes?: Uint8Array) => call(await prepare(args), bytes), { prepare });
+}
+
+export async function probeOrcaReportRoute(call: CallOrca, runId: string): Promise<void> {
+  const status = result(await call(["status", "--environment", "local", "--json"]));
+  if (!isRecord(status?.runtime) || status.runtime.reachable !== true) throw new Error("Local Orca runtime unavailable");
+  const inbox = result(await call(["orchestration", "inbox", "--environment", "local", "--terminal",
+    "run:" + runId, "--limit", "1", "--full", "--json"]));
+  if (!Array.isArray(inbox?.messages)) throw new Error("Orca report inbox unavailable");
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

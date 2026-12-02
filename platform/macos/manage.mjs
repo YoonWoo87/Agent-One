@@ -7,7 +7,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 
 const hex = /^[0-9a-f]{64}$/;
-const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/runtime\/(?:runtime|mcp|assignments)\.mjs|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
+const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/library\/checkpoints\.mjs|packages\/runtime\/(?:runtime|mcp|assignments)\.mjs|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fileInside(root, relative) {
@@ -75,7 +75,7 @@ function select(root, expected, executable) {
   if (realpathSync(directory) !== directory) throw new Error("Staged release is redirected");
   const { manifest } = inspect(directory, expected);
   const orcaVersion = execFileSync(executable, ["--version"], { encoding: "utf8", timeout: 5000 }).trim();
-  if (orcaVersion !== manifest.orcaVersion) throw new Error("Installed Orca version is not verified for this candidate");
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u.test(orcaVersion)) throw new Error("Unable to identify the installed Orca CLI");
   const pointer = join(root, ".selection-" + randomUUID());
   writeFileSync(pointer, expected + "\n", { flag: "wx", mode: 0o600 });
   renameSync(pointer, join(root, "selected"));

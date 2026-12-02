@@ -1,4 +1,4 @@
-// Native bot handoffs. A reservation survives loss of the send receipt.
+// Orca 역할 배정과 응답 유실 이후의 원래 요청을 추적한다.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -66,6 +66,9 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
     if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
     const {runId,senderHandle}=config.report;
+    const createTask=["orchestration","task-create","--environment","local","--from",senderHandle,
+      "--run",runId,"--task-title",title,"--spec-file","-","--full","--json"];
+    await call.prepare?.(createTask);
     const fresh=db.prepare(`INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,bot,title,body,input,snapshot,run,sender,defect,supersedes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
         SELECT 1 FROM core_candidate c JOIN core_acceptance ac ON ac.candidate=c.sequence
         WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?)
@@ -78,8 +81,7 @@ export function openAssignments({db, config, scope, call, producer, experiences}
       throw Error("Goal is accepted or superseded");
     }
     try {
-      const created=await call(["orchestration","task-create","--environment","local","--from",senderHandle,
-        "--run",runId,"--task-title",title,"--spec-file","-","--full","--json"],Buffer.from(body));
+      const created=await call(createTask,Buffer.from(body));
       const task=created?.result?.task;
       if (created?.ok && task?.run_id===runId && /^task_[a-z0-9]+$/i.test(task.id)) {
         db.prepare("UPDATE runtime_assignment SET native_task=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
@@ -98,12 +100,14 @@ export function openAssignments({db, config, scope, call, producer, experiences}
       task=hits[0].id;
     }
     if (anchor(a,baseline(a))!==JSON.parse(row.snapshot).lock.candidate.candidateSha256) return false;
+    const send=["orchestration","send","--environment","local","--to","bot:"+row.bot,
+      "--run",row.run,"--from",row.sender,"--task-id",task,"--chat","new","--type","handoff",
+      "--subject",row.title,"--body-file","-","--json"];
+    await call.prepare?.(send);
     const claim=db.prepare("UPDATE runtime_assignment SET native_task=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0")
       .run(task,...key(a));
     if (claim.changes) {
-      const receipt=await call(["orchestration","send","--environment","local","--to","bot:"+row.bot,
-        "--run",row.run,"--from",row.sender,"--task-id",task,"--chat","new","--type","handoff",
-        "--subject",row.title,"--body-file","-","--json"],Buffer.from(row.body));
+      const receipt=await call(send,Buffer.from(row.body));
       if (receipt?.ok && /^msg_[a-z0-9]+$/i.test(receipt.result?.messageId)) {
         db.prepare("UPDATE runtime_assignment SET message=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
           .run(receipt.result.messageId,...key(a));

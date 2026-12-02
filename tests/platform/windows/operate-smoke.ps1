@@ -41,10 +41,13 @@ const [config, mode, orca] = process.argv.slice(2);
 console.log(JSON.stringify({ mode, orca, config: JSON.parse(readFileSync(config)), input: JSON.parse(readFileSync(0, "utf8")) }));
 '@)
     $packageArgs=@{Source=$source;Output=$package;Entrypoint=$entry;Files=@($entry);CoreCommit=('a'*40);
-        ContractRef='fixture:operate';NodeVersion=((& $NodePath --version)-join '').TrimStart('v');OrcaVersion=((& $OrcaPath --version)-join '').Trim()}
+        ContractRef='fixture:operate';NodeVersion=((& $NodePath --version)-join '').TrimStart('v');OrcaVersion='1.4.285'}
     $manifest=& $packager @packageArgs | ConvertFrom-Json
     $setup=Invoke-Operation @('-Action','Install','-Package',$package,'-ManifestSha256',$manifest.manifestSha256) '{}'
     if($setup.code){throw $setup.error}
+    $diagnosis=Invoke-Operation @('-Action','Diagnose') '{}'
+    $observed=((& $OrcaPath --version)-join '').Trim()
+    if($diagnosis.code -or ($diagnosis.output | ConvertFrom-Json).installedOrca -cne $observed){throw 'The runtime rejected the active Orca build'}
 
     $null=[IO.Directory]::CreateDirectory($private)
     $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User
