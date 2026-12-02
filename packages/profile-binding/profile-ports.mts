@@ -37,7 +37,7 @@ type ProfileDependencies = {
   bindings: readonly ProfileBinding[];
   aliases?: readonly LegacyBotAlias[];
   authorize(caller: CallerContext, identity: ProfileIdentity): Promise<{ roleReuse: boolean } | false>;
-  readExperiences(caller: CallerContext, identity: ProfileIdentity): Promise<readonly ExperienceRecord[]>;
+  readExperiences(caller: CallerContext, identity: ProfileIdentity, roleReuse: boolean): Promise<readonly ExperienceRecord[]>;
 };
 
 export function createProfilePorts(dependencies: ProfileDependencies): {
@@ -87,9 +87,10 @@ export function createProfilePorts(dependencies: ProfileDependencies): {
         // Until an independently authorized method source is available, OT receives no prior task results.
         if (access.binding.roleId === "ot") return { kind: "ok", value: [] };
         try {
-          const records = await dependencies.readExperiences({ ...access.caller }, { ...access.identity });
+          const roleReuse = access.grant.roleReuse === true;
+          const records = await dependencies.readExperiences({ ...access.caller }, { ...access.identity }, roleReuse);
           return { kind: "ok", value: records.filter((record) =>
-            matchesExperienceScope(record, access.caller, access.binding, access.grant.roleReuse)).map(
+            matchesExperienceScope(record, access.caller, access.binding, roleReuse)).map(
             (record) => structuredClone(record),
           ) };
         } catch {

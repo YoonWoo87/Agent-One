@@ -76,11 +76,13 @@ test("authorized same-role reuse is explicit and stored records are not mutable 
   const record: ExperienceRecord = { ...original, scope: { kind: "role" } };
   const ports = createProfilePorts({
     bindings: [profile],
-    async authorize() { return { roleReuse: true }; },
-    async readExperiences() { return [record]; },
+    async authorize(context) { return { roleReuse: context.projectId === "allowed-other" }; },
+    async readExperiences(_caller, _profile, roleReuse) { return roleReuse ? [record] : []; },
   });
   const result = await ports.experiences.listVerified({ ...caller, projectId: "allowed-other" }, profile);
   assert.equal(result.kind, "ok");
+  assert.deepEqual(await ports.experiences.listVerified({ ...caller, projectId: "unapproved-other" }, profile),
+    { kind: "ok", value: [] });
   result.value[0].statement = "attempted client edit";
   assert.notEqual(record.statement, "attempted client edit");
   const emitted = await ports.profiles.resolve(caller, profile);
