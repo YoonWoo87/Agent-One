@@ -11,8 +11,10 @@ if (process.platform !== "darwin" || !destination || !/^[0-9a-f]{40}$/.test(comm
 const root = resolve(import.meta.dirname, "..");
 const output = resolve(destination);
 const git = (args) => execFileSync("git", args, { cwd: root, maxBuffer: 8 * 1024 * 1024 });
-if (git(["rev-parse", "--verify", `${commit}^{commit}`]).toString("utf8").trim() !== commit) {
-  throw new Error("Release commit is unavailable");
+for (const source of new Set([commit, sharedCommit])) {
+  if (git(["rev-parse", "--verify", `${source}^{commit}`]).toString("utf8").trim() !== source) {
+    throw new Error("Release commit is unavailable");
+  }
 }
 const paths = git(["ls-tree", "-r", "--name-only", commit, "--", "contracts", "packages/core",
   "packages/orca-adapter", "platform/macos/manage.mjs", "platform/macos/bind-owner-nas.mts"])
