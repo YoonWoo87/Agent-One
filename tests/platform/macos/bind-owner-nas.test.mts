@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { request, originals, syntheticSink } from "../../../contracts/fixtures/archive.mts";
 import { bindMacOwnerNas, mountMatches, type MacOwnerNasBinding } from "../../../platform/macos/bind-owner-nas.mts";
@@ -38,4 +41,60 @@ test("wrong or missing mount never invokes the storage port", async () => {
   assert.equal((await absent.value.capture(request, originals)).state, "unknown");
   assert.equal((await absent.value.lookup(request)).state, "unknown");
   assert.equal(calls, 0);
+});
+
+test("disconnect and same-volume folder replacement do not expose a verified receipt", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const project = binding.mountPoint + "/" + binding.project;
+  let active = true;
+  let inode = 200;
+  let mode: "disconnect" | "replace" | "valid" = "disconnect";
+  let captures = 0;
+  let closes = 0;
+  const entry = (path: string) => ({
+    dev: path === "/Volumes" ? 1 : 20,
+    ino: path === project ? inode : 100,
+    isDirectory: () => true,
+  });
+  const mocks = [
+    t.mock.method(childProcess, "execFileSync", () => active ? mounted : ""),
+    t.mock.method(fs, "lstat", async (path: string) => entry(path)),
+    t.mock.method(fs, "realpath", async (path: string) => path),
+    t.mock.method(fs, "open", async (path: string) => {
+      const pinned = entry(path);
+      return { async stat() { return pinned; }, async close() { closes++; } };
+    }),
+  ];
+  syncBuiltinESMExports();
+  try {
+    const bound = bindMacOwnerNas(scope, binding, (sink) => ({
+      sink,
+      async capture() {
+        captures++;
+        if (mode === "disconnect") active = false;
+        if (mode === "replace") inode++;
+        const { version, goalId, revision, candidateSha256, idempotencyKey, manifestSha256 } = request.manifest;
+        return { state: "verified", receipt: { version, goalId, revision, candidateSha256,
+          idempotencyKey, manifestSha256, sink, requestRef: request.requestRef, receiptRef: "fixture:receipt" } };
+      },
+      async lookup() { return { state: "unknown", requestRef: request.requestRef, reason: "fixture" }; },
+      async readOriginal() { return undefined; },
+    }));
+    assert.ok(bound.kind === "ok");
+    assert.equal((await bound.value.capture(request, originals)).state, "unknown");
+    assert.equal((await bound.value.capture(request, originals)).state, "unknown");
+    assert.equal(captures, 1, "missing mount must not attempt another write");
+
+    active = true;
+    mode = "replace";
+    assert.equal((await bound.value.capture(request, originals)).state, "unknown");
+    mode = "valid";
+    assert.equal((await bound.value.capture(request, originals)).state, "verified");
+    assert.equal(captures, 3);
+    assert.equal(closes, 6, "both directory handles close after each started operation");
+  } finally {
+    for (const mock of mocks) mock.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

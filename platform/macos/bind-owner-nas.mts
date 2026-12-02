@@ -42,7 +42,8 @@ function validMount(configured: MacMount): boolean {
     && /^[a-z0-9.-]+$/i.test(configured.host) && validArchiveReference(configured.account);
 }
 
-export async function withMacSmbMount<T>(configured: MacMount, use: (device: number) => Promise<T>): Promise<T> {
+export async function withMacSmbMount<T>(configuration: MacMount, use: (device: number) => Promise<T>): Promise<T> {
+  const configured = structuredClone(configuration);
   if (process.platform !== "darwin" || !validMount(configured)) throw new MountUnavailable();
   const check = () => {
     const output = execFileSync("/sbin/mount", ["-t", "smbfs"], { encoding: "utf8", timeout: 5000 });
@@ -82,9 +83,21 @@ export function bindMacOwnerNas(
   const port = create({ ownerId: caller.ownerId, sinkId: binding.sinkId, kind: "owner-nas", root }, caller.ownerId);
   async function observe<T>(use: () => Promise<T>): Promise<T> {
     return withMacSmbMount(binding, async (device) => {
-      const entry = await lstat(root);
-      if (!entry.isDirectory() || entry.dev !== device || await realpath(root) !== root) throw new MountUnavailable();
-      return use();
+      const project = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        const pinned = await project.stat();
+        const checkProject = async () => {
+          const entry = await lstat(root);
+          if (!entry.isDirectory() || entry.dev !== device || entry.dev !== pinned.dev
+            || entry.ino !== pinned.ino || await realpath(root) !== root) throw new MountUnavailable();
+        };
+        await checkProject();
+        const output = await use();
+        await checkProject();
+        return output;
+      } finally {
+        await project.close();
+      }
     });
   }
   async function access(request: ArchiveRequest, use: (snapshot: ArchiveRequest) => Promise<ArchiveResult>): Promise<ArchiveResult> {
