@@ -28,7 +28,7 @@ function exportFiles(commit, roots) {
 exportFiles(mac, ["contracts", "packages/core", "packages/orca-adapter", "platform/macos", "release",
   "tests/core", "tests/orca-adapter", "tests/platform/macos", "tests/release", "tests/integration"]);
 exportFiles(windows, ["packages/library", "packages/profile-binding", "packages/viewer", "profiles", "skills",
-  "tests/library", "tests/profile-binding", "tests/viewer"]);
+  "platform/windows", "tests/platform/windows", "tests/library", "tests/profile-binding", "tests/viewer"]);
 console.log(JSON.stringify({ mac, windows, platform: process.platform, arch: process.arch, temporaryAssembly: work }));
 const execution = spawnSync(process.execPath, ["--test", "contracts/fixtures/*.test.mts",
   "tests/**/*.test.mts", "tests/**/*.test.mjs"], { cwd: work, stdio: "inherit" });
