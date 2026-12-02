@@ -9,6 +9,7 @@ import {
 } from "../../contracts/archive-v1.mts";
 import type { OwnerId } from "../../contracts/draft.mts";
 
+export type FilesystemArchivePort = ArchivePort & { readOriginal(request: ArchiveRequest, receipt: ArchiveReceipt, path: string): Promise<Uint8Array | undefined> };
 type ArchiveBinding = Readonly<ArchiveSink> & { readonly root: string };
 class UnsafeArchivePath extends Error {}
 
@@ -150,7 +151,7 @@ const unknown = (request: ArchiveRequest): ArchiveResult => ({
 
 export function createFilesystemArchivePort(
   binding: ArchiveBinding, authorizedOwnerId: OwnerId,
-): ArchivePort {
+): FilesystemArchivePort {
   if (binding.ownerId !== authorizedOwnerId
     || !validArchiveReference(binding.ownerId) || !validArchiveReference(binding.sinkId)
     || (binding.kind !== "synthetic" && binding.kind !== "owner-nas") || !isAbsolute(binding.root)) {
@@ -211,6 +212,30 @@ export function createFilesystemArchivePort(
   return {
     sink,
     lookup,
+    async readOriginal(request, receipt, path) {
+      if (!valid(request)) return undefined;
+      const snapshot = structuredClone(request);
+      const expected = structuredClone(receipt);
+      try {
+        if (!archiveReceiptMatches(snapshot, sink, expected)) return undefined;
+        const observed = await lookup(snapshot);
+        if (observed.state !== "verified" || observed.receipt.receiptRef !== expected.receiptRef) return undefined;
+        const file = snapshot.manifest.files.find((entry) => entry.path === path);
+        if (!file) return undefined;
+        let parent = join(slotFor(snapshot), "revision", "originals");
+        await requireDirectory(parent);
+        const parts = file.path.split("/");
+        const name = parts.pop()!;
+        for (const part of parts) {
+          parent = join(parent, part);
+          await requireDirectory(parent);
+        }
+        const bytes = await readPlain(join(parent, name), file.size);
+        return bytes.byteLength === file.size && sha256(bytes) === file.sha256 ? bytes : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     async capture(request, files) {
       if (!valid(request)) return denied("Invalid request for this owner and sink");
       const snapshot = structuredClone(request);
