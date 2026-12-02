@@ -44,19 +44,7 @@ export type OtVerdict = Candidate & {
   evidenceIds: readonly [EvidenceId, ...EvidenceId[]];
 };
 
-export type ArchiveManifest = Candidate & {
-  idempotencyKey: string;
-  manifestSha256: Sha256;
-  files: readonly [{ path: string; sha256: Sha256; size: number }, ...{ path: string; sha256: Sha256; size: number }[]];
-};
-
-export type ArchiveReceipt = Candidate & {
-  idempotencyKey: string;
-  manifestSha256: Sha256;
-} & (
-  | { state: "verified"; sink: "synthetic" | "owner-nas"; receiptRef: string }
-  | { state: "pending" | "unknown" | "denied"; reason: string }
-);
+export type { ArchiveManifest, ArchivePort, ArchiveReceipt, ArchiveRequest, ArchiveResult } from "./archive-v1.mts";
 
 export type OfficialReport = Candidate & {
   acceptanceRef: string;
