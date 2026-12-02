@@ -1,0 +1,87 @@
+// 인증된 Orca 채팅의 Run 배정과 원래 대화에서 확인한 보고를 검증한다.
+import assert from "node:assert/strict";
+import { mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { sha256 } from "../../contracts/archive-v1.mts";
+import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
+import { openRuntime } from "../../packages/runtime/runtime.mjs";
+
+test("uses authenticated chat ownership, accepts correlated native replies, and verifies one assistant report", async () => {
+  using scratch = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "agent-one-chat-"));
+  const chat = "native-secretary-chat";
+  const roleChat = "native-software-chat";
+  const skill = Buffer.from("Release review fixture");
+  const skillPath = join(scratch.path, "SKILL.md");
+  writeFileSync(skillPath, skill);
+  const profile = {ownerId:"owner",roleId:"software_pm",botId:"native-software-bot",provider:"codex",model:"default",
+    effort:"default",displayName:"Software PM",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture",
+    skills:{tdd:{path:skillPath,sha256:sha256(skill)}}};
+  const run = {id:"run_native",objective:"Agent-One project"};
+  let title, body, finalText, reply, chatMessageRole = "user";
+  let runCreates = 0, sendCount = 0;
+  const config = {ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
+    origin:"https://example.invalid",report:{runId:"run_terminal",senderHandle:"term_legacy"},
+    roleProfiles:[profile,{...profile,roleId:"secretary",botId:"native-secretary-bot"}]};
+  const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
+  const rt = openRuntime(config,scratch.path,{archive,environment:"windows-native",nativeSession:chat,callOrca:async(args,bytes)=>{
+    const arg = name => args[args.indexOf(name)+1];
+    if (args[1] === "run-current") return {ok:true,result:{run:null}};
+    if (args[1] === "run-create") { runCreates++; return {ok:true,result:{run}}; }
+    if (args[1] === "task-create" || args[1] === "task-update" || args[1] === "send") {
+      assert.equal(args.includes("--from"), false);
+      assert.equal(arg("--run"), run.id);
+    }
+    if (args[1] === "task-create" || args[1] === "task-update") return {ok:true,result:{task:{
+      id:"task_native",run_id:run.id,status:args[1] === "task-create"?"ready":arg("--status")
+    }}};
+    if (args[1] === "send") {
+      sendCount++; title = arg("--subject"); body = Buffer.from(bytes).toString();
+      reply = JSON.stringify(Object.fromEntries(JSON.parse(body).profile.lock.requiredOutputs.map(key=>[key, "Observed release evidence"])));
+      return {ok:true,result:{messageId:"msg_original"}};
+    }
+    if (args[1] === "chats") return {ok:true,result:{chats:arg("--bot") === "native-secretary-bot" ?
+      [{id:chat}] : [{id:roleChat,title}]}};
+    if (args[1] === "inbox") return {ok:true,result:{messages:[
+      {run_id:run.id,from_handle:"orca_session_id:unrelated-chat",to_handle:"run:"+run.id,type:"status",body:reply,payload:{requestId:"msg_original"}},
+      {run_id:run.id,from_handle:"orca_session_id:"+roleChat,to_handle:"run:"+run.id,type:"status",body:reply,payload:'{"requestId":"msg_original"}'},
+    ]}};
+    if (args[1] === "read") {
+      const entries = args.includes("orca_session_id:"+roleChat) ?
+        [{kind:"message",role:"user",text:title+"\n"+body},{kind:"message",role:"assistant",text:"NO_REPLY"}] :
+        finalText ? [{kind:"message",role:chatMessageRole,text:finalText}] : [];
+      return {ok:true,result:{state:"done",entries}};
+    }
+    throw new Error("Unexpected Orca request");
+  }});
+  const producer = (name,args) => rt.execute("producer",name,args);
+  const evaluator = (name,args) => rt.execute("evaluator",name,args);
+  try {
+    const goal = {goalId:"release-check",revision:1,objective:"Verify the published release",requiredTestIds:["signature"]};
+    await assert.rejects(producer("register_chat_goal",{...goal,chatId:"wrong-native-chat"}),/current authenticated/);
+    await producer("register_chat_goal",{...goal,chatId:chat});
+    const job = {goalId:goal.goalId,revision:1,assignmentId:"verify",role:"software_pm",skill:"tdd",instructions:"Read the release."};
+    const assigned = await producer("assign_role",job);
+    assert.equal(assigned.outputReview.state,"present");
+    assert.equal(assigned.taskSettled,true);
+    const {candidate} = await producer("submit",{...goal,files:[{path:"report.txt",base64:"b2s="}]});
+    const result = { ...candidate,expected:"verified",observed:"verified",sourceRef:"report.txt",verdict:"PASS" };
+    await producer("evidence",{...result,id:"primary",testId:"signature"});
+    await evaluator("evidence",{...result,id:"independent",testId:"ot:signature"});
+    await evaluator("ot",{...candidate,verdict:"PASS",evidenceIds:["independent"]});
+    const finish = () => producer("finish",{...candidate,unresolved:0});
+    const first = await finish();
+    assert.equal(first.decision.state,"accepted");
+    assert.equal(first.report.delivery,"unknown");
+    finalText = first.report.chatReply;
+    assert.equal((await finish()).report.delivery,"unknown");
+    chatMessageRole = "assistant";
+    const receipt = (await finish()).report;
+    assert.equal(receipt.delivery,"verified");
+    assert.match(receipt.receiptRef,/^chat:native-secretary-chat:/);
+    assert.equal((await finish()).report.receiptRef,receipt.receiptRef);
+    assert.equal(runCreates,1);
+    assert.equal(sendCount,1);
+  } finally { rt.close(); }
+});

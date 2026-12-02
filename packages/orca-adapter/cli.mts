@@ -71,7 +71,7 @@ export function negotiateOrcaCommand(args: Arguments, help: string): string[] {
 const knownOptions = new Set([
   "--environment", "--json", "--full", "--limit", "--run", "--from", "--terminal",
   "--task-title", "--spec-file", "--bot", "--to", "--task-id", "--chat", "--type",
-  "--subject", "--body-file", "--id", "--status", "--result",
+  "--subject", "--body-file", "--id", "--status", "--result", "--objective",
 ]);
 
 function cliCommand(args: Arguments): string[] {

@@ -9,7 +9,7 @@ import { queryArchives } from "../../packages/library/archive-query.mts";
 import { checkpointPrefix, openCheckpoints } from "../../packages/library/checkpoints.mjs";
 import { createOriginalViewer, sourceUrl } from "../../packages/viewer/original-viewer.mts";
 import { compatibleOrca } from "../../packages/orca-adapter/cli.mts";
-import { recoverReportMail } from "../../packages/orca-adapter/report-mail.mts";
+import { recoverNativeChatReport, recoverReportMail } from "../../packages/orca-adapter/report-mail.mts";
 import { isAbsolute, join } from "node:path";
 
 const indexableText = (path, size) => size <= 65_536 && /\.(?:txt|md|csv|json)$/iu.test(path);
@@ -48,8 +48,11 @@ export function openRuntime(config, directory, dependencies = {}) {
   const producer = { ownerId, projectId, principalId: producerId, permissions: ["manage","produce","read","accept"] };
   const evaluator = { ownerId, projectId, principalId: evaluatorId, permissions: ["evaluate","read"] };
   const callOrca = dependencies.callOrca ?? compatibleOrca(config.orcaExecutable);
+  const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
+  const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
+    .get(scope, goalId, revision);
   const experiences = new ExperienceLedger(path,ledger);
-  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca});
+  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor, nativeSession});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -325,6 +328,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       const {goalId,revision,objective,requiredTestIds,chatId}=input;
       const bot=assignments.binding("secretary").botId;
       if (!/^[a-z0-9-]{12,128}$/i.test(chatId)) throw Error("Invalid origin chat");
+      if (nativeSession && chatId !== nativeSession) throw Error("Use the current authenticated secretary chat");
       const result=await callOrca(["bot","chats","--environment","local","--bot",bot,"--json"]);
       if (!result?.ok || !result.result.chats.some(chat=>chat.id===chatId)) throw Error("Chat outside secretary binding");
       return transaction(()=>{
@@ -408,10 +412,10 @@ export function openRuntime(config, directory, dependencies = {}) {
       const decision=await ledger.evaluate(producer,candidate,{...current,port:archive},links(current.request),
         ()=>!row(goalId,revision)?.revoked && assignments.unfinished(goalId,revision).length===0);
       if (decision.state!=="accepted") return decision;
-      const origin=db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
-        .get(scope,goalId,revision);
-      const report=await recoverReportMail(ledger,producer,candidate,{...config.report,origin,ownerId,projectId},
-        callOrca);
+      const origin=originFor(goalId,revision);
+      const report=assignments.isNativeGoal(goalId,revision)
+        ? await recoverNativeChatReport(ledger,producer,candidate,origin.chatId,callOrca)
+        : await recoverReportMail(ledger,producer,candidate,{...config.report,origin,ownerId,projectId},callOrca);
       return {decision,report,links:links(current.request)};
     }
     throw new Error("Action unavailable to this role");

@@ -11,6 +11,32 @@ export type ReportRoute = {
   origin?: {botId:string; chatId:string};
 };
 
+export async function recoverNativeChatReport(
+  ledger: GoalLedger, context: CoreActor, candidate: Candidate, chatId: string, call: CallOrca,
+): Promise<OfficialReport & { chatReply?: string }> {
+  if (!/^[a-z0-9-]{12,128}$/i.test(chatId)) throw new CoreDenied("Invalid secretary chat binding");
+  const target = "orca_session_id:" + chatId;
+  const route = JSON.stringify([target, "assistant-reply"]);
+  const read = ["agent", "read", target, "--environment", "local", "--limit", "100", "--json"];
+  const dispatch = ledger.claimReport(context, candidate, route);
+  if (dispatch.action === "done") return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
+  const stored = JSON.parse(new TextDecoder().decode(dispatch.bytes));
+  const chatReply = [
+    "Agent-One 공식 수락 " + dispatch.report.acceptanceRef,
+    stored.objective,
+    "후보 " + candidate.candidateSha256,
+    ...stored.originals ?? [],
+  ].join("\n");
+  const trace = result(await call(read));
+  if (Array.isArray(trace?.entries) && trace.entries.some(entry => isRecord(entry) && entry.kind === "message"
+    && entry.role === "assistant" && typeof entry.text === "string" && entry.text.trim() === chatReply)) {
+    const receiptRef = "chat:" + chatId + ":" + sha256(new TextEncoder().encode(chatReply));
+    ledger.confirmReport(context, dispatch.operationRef, route, receiptRef);
+    return { ...dispatch.report, delivery: "verified", receiptRef };
+  }
+  return { ...dispatch.report, delivery: "unknown", requestRef: dispatch.operationRef, chatReply };
+}
+
 // The route must come from authenticated owner/project configuration, never from a worker result.
 export async function recoverReportMail(
   ledger: GoalLedger, context: CoreActor, candidate: Candidate, destination: ReportRoute, call: CallOrca,
