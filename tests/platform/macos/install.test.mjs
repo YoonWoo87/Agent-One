@@ -19,7 +19,7 @@ test("Mac private install selects verified bytes and returns to a staged previou
   function make(version, n) {
     const directory = join(scratch, "candidate-" + n);
     const paths = ["platform/macos/manage.mjs", "packages/core/goal-ledger.mts"];
-    if (n === "2") paths.push("platform/macos/bind-owner-nas.mts");
+    if (n === "2") paths.push("platform/macos/bind-owner-nas.mts", "packages/runtime/assignments.mjs");
     const files = paths.map((path) => {
       const target = join(directory, path);
       mkdirSync(dirname(target), { recursive: true });
