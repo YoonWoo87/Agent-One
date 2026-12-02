@@ -122,8 +122,10 @@ export function openAssignments({db, config, scope, call, producer, experiences}
       if (typeof value==="number" || typeof value==="boolean") return true;
       return value!==null && typeof value==="object" && Object.values(value).some(hasContent);
     }
+    const wrapper=outputs?.requiredOutputs;
+    const fields=wrapper && typeof wrapper==="object" && !Array.isArray(wrapper) ? wrapper : outputs;
     const documents=Object.fromEntries(lock.requiredOutputs.map(name=>{
-      const value=outputs?.[name];
+      const value=fields?.[name];
       if (value!==null && typeof value==="object" && hasContent(value)) return [name,JSON.stringify(value)];
       return [name,typeof value==="string"?value:""];
     }));
@@ -157,7 +159,11 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     let row=get(a);
     if (!row || binding(row.role).botId!==row.bot) throw Error("Assignment binding unavailable");
     const fresh=()=>anchor(a,baseline(a))===JSON.parse(row.snapshot).lock.candidate.candidateSha256;
-    if (!fresh()) return {state:"stale"};
+    if (!fresh()) {
+      // A retained reply can settle its original native task, never a newer build.
+      if (row.reply!==null) await response(row,row.chat,row.reply);
+      return {state:"stale"};
+    }
     if (row.reply!==null) return response(row,row.chat,row.reply);
     if (!row.sending) {
       try { if (!await deliver(a,row)) return {state:"unknown"}; } catch { /* Inspect chat after an uncertain send. */ }

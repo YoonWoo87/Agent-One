@@ -32,7 +32,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     if(args[1]==="read"){
       const chat=chats.find(c=>args.includes("orca_session_id:"+c.id));
       return {ok:true,result:{state:"done",entries:[{role:"user",text:chat.title+"\n"+chat.body},
-        {kind:"message",role:"assistant",text:JSON.parse(chat.body).defect ? JSON.stringify(Object.fromEntries(JSON.parse(chat.body).profile.lock.requiredOutputs.map(k=>[k,{evidence:["fixture"]}]))) : '{"candidate_id":"fixture","ssrs":{"empty":[]},"ssdd":{}}'}]}};
+        {kind:"message",role:"assistant",text:JSON.parse(chat.body).defect ? JSON.stringify({requiredOutputs:Object.fromEntries(JSON.parse(chat.body).profile.lock.requiredOutputs.map(k=>[k,{evidence:["fixture"]}]))}) : '{"candidate_id":"fixture","ssrs":{"empty":[]},"ssdd":{}}'}]}};
     }
     if(args[1]==="send")reports.push({id:"msg_fixture",type:"status",run_id:"run_test",from_handle:"term_test",
       to_handle:"orca_session_id:"+arg("--chat"),subject:arg("--subject"),body:Buffer.from(bytes).toString()});
