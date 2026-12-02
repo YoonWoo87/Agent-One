@@ -31,13 +31,13 @@ try {
     $orca=((& $OrcaPath --version)-join '').Trim()
     if($LASTEXITCODE -ne 0 -or -not $orca){throw 'Could not read the real Orca CLI version'}
     $inputs=@('contracts/fixtures/*.test.mts','tests/library/*.test.mts','tests/profile-binding/*.test.mts',
-        'tests/viewer/*.test.mts','platform/windows/storage-smoke.test.mjs')
+        'tests/viewer/*.test.mts','tests/platform/windows/*.test.mts','platform/windows/storage-smoke.test.mjs')
     $tap=& $NodePath --test --test-reporter=tap @inputs
     if($LASTEXITCODE -ne 0){$tap;throw 'Windows candidate Node tests failed'}
     $counts=@($tap|Where-Object {$_ -match '^# tests \d+$'})
     if($counts.Count -ne 1){throw 'Windows candidate test count unavailable'}
     $testCount=[int]($counts[0] -replace '^# tests ','')
-    $ts=@(Get-ChildItem contracts,packages,tests -Recurse -File -Filter '*.mts'|Select-Object -ExpandProperty FullName)
+    $ts=@(Get-ChildItem contracts,packages,tests,platform/windows -Recurse -File -Filter '*.mts'|Select-Object -ExpandProperty FullName)
     & $NodePath $TscPath --strict --noEmit --target esnext --module nodenext --allowImportingTsExtensions --typeRoots $NodeTypeRoots --types node @ts
     if($LASTEXITCODE -ne 0){throw 'Windows candidate strict types failed'}
     & (Join-Path $PSScriptRoot 'filesystem-smoke.ps1')
