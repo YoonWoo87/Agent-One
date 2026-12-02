@@ -1,0 +1,115 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempDisposableSync,realpathSync,writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { sha256 } from "../../contracts/archive-v1.mts";
+import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
+import { openRuntime } from "../../packages/runtime/runtime.mjs";
+
+test("secretary receives correlated native mail, recovers a blocked PM and keeps the owner's original chat", async () => {
+  using tmp=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"secretary-mail-"));
+  const bytes=Buffer.from("synthetic skill"), path=join(tmp.path,"skill.md");
+  writeFileSync(path,bytes);
+  const binding=role=>({ownerId:"owner",roleId:role,botId:"synthetic-bot-"+role.replaceAll("_","-"),provider:"codex",model:"fixture",
+    effort:"fixture",displayName:role,memoryRef:"fixture",permissionRef:"grant",projectRevision:"r1",skills:{[role==="wiki"?"obsidian-markdown":"tdd"]:{path,sha256:sha256(bytes)}}});
+  const cfg={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
+    origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:["secretary","software_pm","wiki","ot"].map(binding)};
+  const chats=[],mail=[];
+  const origin="synthetic-secretary-chat";
+  const deps={archive:createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:tmp.path},"owner"),
+    environment:"macos-native",callOrca:async(args,body)=>{
+      const arg=flag=>args[args.indexOf(flag)+1];
+      switch(args[1]){
+        case "task-create":return {ok:true,result:{task:{id:"task_fixture"+chats.length,run_id:"run_test"}}};
+        case "chats":return {ok:true,result:{chats:arg("--bot")===binding("secretary").botId?[{id:origin}]:chats}};
+        case "send":{
+          if(arg("--type")==="status"){
+            mail.push({id:"msg_official",run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+arg("--chat"),
+              type:"status",subject:arg("--subject"),body:Buffer.from(body).toString()});
+            return {ok:true,result:{messageId:"msg_official"}};
+          }
+          if(arg("--subject").startsWith("Resume ")){
+            mail.push({id:"msg_wake",run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+arg("--chat"),
+              type:arg("--type"),subject:arg("--subject"),body:Buffer.from(body).toString()});
+            throw Error("Wake stored, response lost");
+          }
+          const id="synthetic-worker-chat-"+chats.length, request="msg_request"+chats.length;
+          chats.push({id,title:arg("--subject")});
+          mail.push({id:request,run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+id,
+            type:"handoff",subject:arg("--subject"),body:Buffer.from(body).toString()});
+          return {ok:true,result:{messageId:request}};
+        }
+        case "read":return {ok:true,result:{state:"done",entries:[{kind:"message",role:"assistant",text:"NO_REPLY"}]}};
+        case "inbox":return {ok:true,result:{messages:mail}};
+        case "task-update":return {ok:true,result:{task:{id:arg("--id"),status:arg("--status")}}};
+        default:return {ok:true,result:{tasks:[]}};
+      }
+    }};
+  const rt=openRuntime(cfg,tmp.path,deps),call=(name,args)=>rt.execute("producer",name,args);
+  const goal={goalId:"flow",revision:1,objective:"Deliver exact bytes",requiredTestIds:["exact-bytes"]};
+  const pm={goalId:"flow",revision:1,assignmentId:"pm",role:"software_pm",skill:"tdd",instructions:"Deliver report.txt"};
+  try {
+    await call("register_chat_goal",{...goal,chatId:origin});
+    await call("assign_role",pm);
+    const request=mail[0];
+    const reply={id:"msg_reply1",run_id:"run_test",type:"status",to_handle:"run:run_test",from_handle:"orca_session_id:"+chats[0].id,
+      thread_id:request.id,payload:JSON.stringify({requestId:request.id,botAnswer:{}}),
+      body:JSON.stringify({subsystem_str:{status:"BLOCKED",blocker:"No approved path"}})};
+    mail.push({...reply,id:"msg_impostor",from_handle:"orca_session_id:wrong-worker"});
+    assert.notEqual((await call("collect_role",pm)).state,"replied");
+    mail.push(reply);
+    await Promise.all([rt.reconcileWakes(),rt.reconcileWakes()]);
+    await rt.reconcileWakes();
+    const wakes=mail.filter(m=>m.id==="msg_wake");
+    assert.equal(wakes.length,1);
+    assert.equal(wakes[0].to_handle,"orca_session_id:"+origin);
+    assert.equal(JSON.parse(wakes[0].body).assignmentId,pm.assignmentId);
+    const result=await call("collect_role",pm);
+    assert.equal(result.state,"replied");
+    assert.equal(result.outputReview.state,"blocked");
+    assert.equal(request.from_handle,"term_test");
+    await call("reassign_role",{...pm,assignmentId:"pm-inline",supersedes:"pm",instructions:"Return Base64 inline"});
+    assert.equal(chats.length,2);
+    await call("reassign_role",{...pm,assignmentId:"pm-inline",supersedes:"pm",instructions:"Return Base64 inline"});
+    assert.equal(chats.length,2);
+    await assert.rejects(call("reassign_role",{...pm,assignmentId:"redundant",supersedes:"pm"}));
+    const file={path:"report.txt",base64:Buffer.from("FLOW-8IPNUC\n").toString("base64")};
+    async function completeHandoff(job,outputs,extra={}) {
+      const sent=mail.filter(m=>m.type==="handoff" && m.body.includes('"assignment":"'+job.assignmentId+'"')).at(-1);
+      const spec=JSON.parse(sent.body);
+      const report={disposition:"ready",requiredOutputs:Object.fromEntries(spec.profile.lock.requiredOutputs.map(k=>[k,outputs])),...extra};
+      mail.push({...reply,id:"msg_done"+chats.length,from_handle:sent.to_handle,thread_id:sent.id,
+        payload:JSON.stringify({requestId:sent.id,botAnswer:{}}),body:JSON.stringify(report)});
+      const collected=await call("collect_role",job);
+      assert.equal(collected.outputReview.state,"present");
+      return JSON.parse(collected.reply);
+    }
+    const recovered=await completeHandoff({...pm,assignmentId:"pm-inline"},"synthetic PM evidence",{files:[file]});
+    const archived=await call("submit",{...goal,files:recovered.files});
+    assert.equal(archived.state,"archived");
+    const {candidate}=archived;
+    const wiki={...pm,role:"wiki",skill:"obsidian-markdown",assignmentId:"wiki-source",instructions:"Look up the stored source"};
+    const lookup=await call("search",{libraryId:"library",text:"FLOW-8IPNUC"});
+    assert.equal(lookup.complete,true);
+    assert.equal(lookup.results.length,1);
+    await call("assign_role",wiki);
+    const stage=JSON.parse(mail.at(-1).body).stageRecord;
+    assert.equal(stage.candidate,candidate.candidateSha256);
+    assert.ok(stage.assignments.some(a=>a.assignment==="pm-inline" && a.supersedes==="pm" && a.replied));
+    await completeHandoff(wiki,lookup.results[0].url);
+    const read=await rt.execute("evaluator","inspect",{...goal,file:file.path});
+    assert.equal(read.base64,file.base64);
+    const observation={...candidate,sourceRef:file.path,expected:"FLOW-8IPNUC plus LF",
+      observed:Buffer.from(read.base64,"base64").toString(),verdict:"PASS"};
+    await call("evidence",{...observation,id:"bytes",testId:"exact-bytes"});
+    assert.notEqual((await call("finish",{...candidate,unresolved:0})).decision?.state,"accepted");
+    await rt.execute("evaluator","evidence",{...observation,id:"ot:bytes",testId:"ot:bytes"});
+    await rt.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:["ot:bytes"]});
+    const end=await call("finish",{...candidate,unresolved:0});
+    assert.equal(end.decision.state,"accepted");
+    assert.equal(end.report.delivery,"verified");
+    assert.equal((await call("finish",{...candidate,unresolved:0})).report.receiptRef,end.report.receiptRef);
+    assert.equal(mail.filter(m=>m.id==="msg_official").length,1);
+  } finally {rt.close();}
+});

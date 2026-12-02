@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { dirname, isAbsolute } from "node:path";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
-import { serveTools } from "../../packages/runtime/mcp.mjs";
+import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
 
 const viewerMount = "/agent-one-i02";
 
@@ -63,6 +63,7 @@ async function runViewer(config, runtime, port) {
       response.end();
     }
   });
+  let stopWakes;
   const stop = () => server.close();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
@@ -70,9 +71,10 @@ async function runViewer(config, runtime, port) {
     await new Promise((resolve, reject) => {
       server.once("close", resolve);
       server.once("error", reject);
-      server.listen(port, "127.0.0.1");
+      server.listen(port, "127.0.0.1", () => { stopWakes = startWakeReconciliation(runtime); });
     });
   } finally {
+    await stopWakes?.();
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
   }

@@ -11,6 +11,9 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment_wake (
+    scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,receipt TEXT,
+    PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);
   const bindings = config.roleProfiles ?? [];
   if (new Set(bindings.map(b=>b.botId)).size!==bindings.length) throw Error("Each native bot must have one role binding");
   const ports = createProfilePorts({bindings,
@@ -34,6 +37,15 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     return db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
       .get(producer.ownerId,producer.projectId,a.goalId,a.revision)?.hash ?? sha256(Buffer.from(goal));
   }
+  function predecessor(a) {
+    const prior=get({...a,assignmentId:a.supersedes});
+    if (!prior || prior.assignment===a.assignmentId || (a.defect && prior.role!==a.role)) throw Error("Invalid predecessor");
+    const stale=anchor(a,baseline(a))!==JSON.parse(prior.snapshot).lock.candidate.candidateSha256;
+    if (!a.defect && !stale && (!prior.reply || reviewReply(prior,prior.reply).state==="present"))
+      throw Error("Collect a blocked or incomplete handoff before reassigning");
+    if (db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
+        .get(scope,a.goalId,a.revision,a.supersedes)) throw Error("Assignment already replaced");
+  }
   async function assign(a) {
     if (!validArchiveReference(a.assignmentId) || !validArchiveReference(a.instructions) || a.instructions.length>4000)
       throw Error("Invalid assignment");
@@ -45,10 +57,7 @@ export function openAssignments({db, config, scope, call, producer, experiences}
       if (old.input!==input) throw Error("Assignment ID reused");
       return collect(a);
     }
-    if (a.supersedes) {
-      const prior=get({...a,assignmentId:a.supersedes});
-      if (!prior || prior.role!==a.role || prior.assignment===a.assignmentId) throw Error("Original assignment does not match repair role");
-    }
+    if (a.supersedes) predecessor(a);
     const pin=b.skills?.[a.skill];
     if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
     const candidateSha256=anchor(a,goal);
@@ -61,18 +70,24 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
     const snapshot=JSON.stringify({lock,experiences:memories.value});
     const title="Agent-One "+randomUUID();
-    const body=JSON.stringify({goal:JSON.parse(goal),assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,
-      anchor:candidateSha256,profile:JSON.parse(snapshot),returnFormat:"Reply in this chat with one JSON object containing the requiredOutputs fields as meaningful strings or structured documents. Report missing evidence explicitly."});
+    const origin=db.prepare("SELECT chat FROM runtime_origin WHERE scope=? AND goal=? AND revision=?").get(scope,a.goalId,a.revision);
+    const replyTo=origin && "orca_session_id:"+origin.chat;
+    const stageRecord=a.role==="wiki" ? {goal:JSON.parse(goal),assignments:list(a.goalId,a.revision),
+      candidate:db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
+        .get(producer.ownerId,producer.projectId,a.goalId,a.revision)?.hash ?? null} : undefined;
+    const body=JSON.stringify({goal:JSON.parse(goal),assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,
+      anchor:candidateSha256,profile:JSON.parse(snapshot),returnFormat:"Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source."});
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
     if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
     const {runId,senderHandle}=config.report;
     const fresh=db.prepare(`INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,bot,title,body,input,snapshot,run,sender,defect,supersedes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
         SELECT 1 FROM core_candidate c JOIN core_acceptance ac ON ac.candidate=c.sequence
         WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?)
+        AND NOT EXISTS(SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?)
         AND (SELECT max(revision) FROM core_goal WHERE owner=? AND project=? AND goal=?)=?
         ON CONFLICT DO NOTHING`)
       .run(...key(a),a.role,b.botId,title,body,input,snapshot,runId,senderHandle,a.defect ? JSON.stringify(a.defect) : null,a.supersedes??null,producer.ownerId,producer.projectId,a.goalId,a.revision,
-        producer.ownerId,producer.projectId,a.goalId,a.revision);
+        scope,a.goalId,a.revision,a.supersedes??null,producer.ownerId,producer.projectId,a.goalId,a.revision);
     if (!fresh.changes) {
       if (get(a)) return assign(a);
       throw Error("Goal is accepted or superseded");
@@ -123,7 +138,11 @@ export function openAssignments({db, config, scope, call, producer, experiences}
       return value!==null && typeof value==="object" && Object.values(value).some(hasContent);
     }
     const wrapper=outputs?.requiredOutputs;
-    const fields=wrapper && typeof wrapper==="object" && !Array.isArray(wrapper) ? wrapper : outputs;
+    const fields=wrapper && typeof wrapper==="object" && !Array.isArray(wrapper) ? wrapper : (outputs ?? {});
+    // Older bots reported the outcome inside role-specific output documents.
+    const blocker=[outputs?.disposition,fields.subsystem_str?.status,fields.capture_status?.status]
+      .find(value=>typeof value==="string" && ["blocked","needs_owner","fail","unproven","not_run"].includes(value.toLowerCase()));
+    if (blocker) return {state:"blocked",reason:outputs.reason ?? fields.subsystem_str?.blocker ?? blocker};
     const documents=Object.fromEntries(lock.requiredOutputs.map(name=>{
       const value=fields?.[name];
       if (value!==null && typeof value==="object" && hasContent(value)) return [name,JSON.stringify(value)];
@@ -154,6 +173,59 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     }
     return {state:"replied",chat,reply,outputReview:review,taskSettled};
   }
+  async function findChat(row) {
+    if (row.chat) return row.chat;
+    const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
+    const matches=list?.ok && list.result.chats.filter(c=>c.title===row.title || c.title?.endsWith(": "+row.title));
+    if (matches?.length===1 && /^[a-z0-9-]{12,128}$/i.test(matches[0].id)) return matches[0].id;
+  }
+
+  async function mailboxReply(row, chat) {
+    const worker="orca_session_id:"+chat, sender=row.sender, target="run:"+row.run;
+    const matching=async (recipient,predicate)=>{
+      for (const limit of [100,500]) {
+        const data=await call(["orchestration","inbox","--environment","local","--run",row.run,"--terminal",recipient,
+          "--full","--limit",String(limit),"--json"]);
+        if (!data?.ok || !Array.isArray(data.result.messages)) return [];
+        const hits=data.result.messages.filter(predicate);
+        if (hits.length || data.result.messages.length<limit) return hits;
+      }
+      return [];
+    };
+    let request=row.message;
+    if (!request) {
+      const outgoing=await matching(worker,m=>m.run_id===row.run && m.type==="handoff" && m.from_handle===sender
+        && m.to_handle===worker && m.subject===row.title && m.body===row.body);
+      if (outgoing.length!==1 || !/^msg_[a-z0-9]+$/i.test(outgoing[0].id)) return;
+      request=outgoing[0].id;
+    }
+    const answers=await matching(target,m=>{
+      if (m.run_id!==row.run || m.type!=="status" || m.from_handle!==worker || m.to_handle!==target
+        || m.thread_id!==request || typeof m.body!=="string" || !m.body.trim()) return false;
+      try {
+        const payload=typeof m.payload==="string"?JSON.parse(m.payload):m.payload;
+        return payload?.requestId===request && Boolean(payload.botAnswer);
+      } catch { return false; }
+    });
+    if (!answers.length) return;
+    const required=JSON.parse(row.snapshot).lock.requiredOutputs;
+    let replies=answers.filter(m=>{
+      try {
+        const out=JSON.parse(m.body);
+        return ["ready","blocked","needs_owner"].includes(out.disposition)
+          || required.some(name=>Object.hasOwn(out.requiredOutputs ?? out,name));
+      } catch { return false; }
+    });
+    if (!replies.length) {
+      // An acceptance can precede the answer. Prose from a finished chat still needs the secretary's judgment.
+      const trace=await call(["agent","read","--environment","local",worker,"--limit","1","--json"]);
+      if (!trace?.ok || trace.result.state!=="done") return;
+      replies=answers;
+    }
+    const distinct=new Set(replies.map(m=>m.body));
+    if (distinct.size>1) return {conflict:true};
+    if (distinct.size===1) return {body:replies[0].body};
+  }
   async function collect(a) {
     baseline(a);
     let row=get(a);
@@ -171,12 +243,17 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     }
     let chat=row.chat;
     try {
-      if (!chat) {
-        const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
-        const matches=list.ok && list.result.chats.filter(c=>c.title===row.title || c.title?.endsWith(": "+row.title));
-        if (matches?.length===1 && /^[a-z0-9-]{12,128}$/i.test(matches[0].id)) chat=matches[0].id;
-      }
+      chat=await findChat(row);
       if (chat) {
+        const mail=await mailboxReply(row,chat).catch(()=>undefined);
+        if (mail?.conflict) return {state:"conflict",reason:"Different outcomes for the same handoff. Review the original replies before proceeding."};
+        if (mail) {
+          if (!fresh()) return {state:"stale"};
+          db.prepare("UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?) WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+            .run(chat,mail.body,...key(a));
+          const stored=get(a);
+          return response(stored,chat,stored.reply);
+        }
         const trace=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]);
         const entries=trace?.result?.entries ?? [];
         const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
@@ -186,14 +263,17 @@ export function openAssignments({db, config, scope, call, producer, experiences}
           if (!fresh()) return {state:"stale"};
           db.prepare("UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?) WHERE scope=? AND goal=? AND revision=? AND assignment=?")
             .run(chat,reply,...key(a));
-          return reply ? response(row,chat,reply) : {state:"waiting",chat};
+          return reply ? response(row,chat,get(a).reply) : {state:"waiting",chat};
         }
       }
     } catch { /* Incomplete history is never proof of completion. */ }
     return {state:row.message?"sent":"unknown",message:row.message};
   }
   function list(goalId,revision) {
-    return db.prepare("SELECT assignment,role,native_task,message,chat,defect,reply IS NOT NULL AS replied FROM runtime_assignment WHERE scope=? AND goal=? AND revision=?")
+    return db.prepare(`SELECT a.assignment,a.role,a.native_task,a.message,a.chat,a.defect,a.supersedes,a.reply IS NOT NULL AS replied,
+      CASE WHEN w.receipt IS NOT NULL THEN 'verified' WHEN w.rowid IS NOT NULL THEN 'unknown' END AS wake
+      FROM runtime_assignment a LEFT JOIN runtime_assignment_wake w USING(scope,goal,revision,assignment)
+      WHERE a.scope=? AND a.goal=? AND a.revision=?`)
       .all(scope,goalId,revision);
   }
   function unfinished(goal,revision) {
@@ -211,5 +291,44 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     }
     return result;
   }
-  return {assign,collect,wait,list,unfinished,binding};
+  // The existing host process replays pending wakes. Never consume a bot's inbox.
+  async function reconcileWakes() {
+    const rows=db.prepare(`SELECT a.*,o.bot AS secretary,o.chat AS origin,w.rowid AS claimed FROM runtime_assignment a
+      JOIN runtime_origin o USING(scope,goal,revision)
+      LEFT JOIN runtime_assignment_wake w USING(scope,goal,revision,assignment)
+      WHERE a.scope=? AND a.sending=1 AND json_extract(a.body,'$.replyTo') IS NOT NULL
+      AND w.receipt IS NULL AND (a.reply IS NULL OR w.rowid IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM runtime_assignment newer WHERE newer.scope=a.scope AND newer.goal=a.goal
+        AND newer.revision=a.revision AND newer.supersedes=a.assignment)
+      AND NOT EXISTS (SELECT 1 FROM runtime_editions edition WHERE edition.scope=a.scope AND edition.goal=a.goal AND edition.revision=a.revision AND edition.revoked=1)
+      AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=? AND newer.project=?
+        AND newer.goal=a.goal AND newer.revision>a.revision)`).all(scope,producer.ownerId,producer.projectId);
+    for (const row of rows) {
+      try {
+        const origin={bot:row.secretary,chat:row.origin};
+        if (origin.bot!==binding("secretary").botId || JSON.parse(row.body).replyTo!=="orca_session_id:"+origin.chat) continue;
+        const subject="Resume "+row.title;
+        const body=JSON.stringify({action:"collect_role",goalId:row.goal,revision:row.revision,assignmentId:row.assignment,
+          instruction:"Resume this goal. Collect its authenticated reply, decide on repair, an owner question or independent verification. This notification is not completion evidence."});
+        const params=[scope,row.goal,row.revision,row.assignment];
+        const target="orca_session_id:"+origin.chat;
+        if (!row.claimed) {
+          const chat=await findChat(row);
+          if (!chat || !await mailboxReply(row,chat)) continue;
+          const claim=db.prepare(`INSERT INTO runtime_assignment_wake SELECT ?,?,?,?,NULL WHERE EXISTS(
+            SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=? AND reply IS NULL)
+            ON CONFLICT DO NOTHING`).run(...params,...params);
+          if (!claim.changes) continue;
+          await call(["orchestration","send","--environment","local","--from",row.sender,"--to","bot:"+origin.bot,
+            "--chat",origin.chat,"--run",row.run,"--type","handoff","--subject",subject,"--body-file","-","--json"],Buffer.from(body));
+        }
+        const inbox=await call(["orchestration","inbox","--environment","local","--terminal",target,"--run",row.run,"--limit","100","--full","--json"]);
+        const hits=inbox?.ok && inbox.result.messages.filter(m=>m.type==="handoff" && m.subject===subject && m.body===body &&
+          m.from_handle===row.sender && m.run_id===row.run && m.to_handle===target && /^msg_[a-z0-9]+$/i.test(m.id));
+        if (hits?.length===1) db.prepare("UPDATE runtime_assignment_wake SET receipt=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+          .run(hits[0].id,...params);
+      } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
+    }
+  }
+  return {assign,collect,wait,list,unfinished,binding,reconcileWakes};
 }

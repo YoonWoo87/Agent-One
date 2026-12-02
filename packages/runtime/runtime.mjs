@@ -248,6 +248,10 @@ export function openRuntime(config, directory, dependencies = {}) {
   }
   async function execute(role, action, input) {
     if (action==="assign_role" && role==="producer") return assignments.assign({...input,defect:undefined,supersedes:undefined});
+    if (action==="reassign_role" && role==="producer") {
+      if (!validArchiveReference(input.supersedes)) throw Error("Specify the blocked assignment");
+      return assignments.assign({...input,defect:undefined});
+    }
     if (action==="assign_rework" && role==="producer") {
       const {goalId,revision,candidateSha256,evidenceId}=input;
       const failed=db.prepare(`SELECT e.value FROM core_candidate c JOIN core_evidence e ON e.candidate=c.sequence
@@ -353,7 +357,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     throw new Error("Action unavailable to this role");
   }
-  return {execute, close(){experiences.close();ledger.close();},
+  return {execute, reconcileWakes:assignments.reconcileWakes, close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       return transaction(() => {
         const result = db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?")

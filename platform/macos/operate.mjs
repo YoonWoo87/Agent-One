@@ -2,7 +2,7 @@ import { readFileSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { serveTools } from "../../packages/runtime/mcp.mjs";
+import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
 import { execFileSync } from "node:child_process";
 import { withMacSmbMount } from "./bind-owner-nas.mts";
 import { openRuntime } from "./runtime.mjs";
@@ -17,6 +17,7 @@ export async function operate(configPath,mode,extra=[]) {
   process.umask(0o077);
   const config=JSON.parse(readFileSync(path,"utf8"));
   const runtime=openRuntime(config,directory);
+  let stopWakes;
   try {
     if (mode==="producer" || mode==="evaluator") return await serveTools(runtime,mode);
     if (mode==="revoke") { console.log(JSON.stringify({revoked:runtime.revoke(extra[0],Number(extra[1]))})); return; }
@@ -54,7 +55,7 @@ export async function operate(configPath,mode,extra=[]) {
       server.once("error",fail);
       server.once("close",()=>{process.off("SIGTERM",stop);process.off("SIGINT",stop);done();});
       process.once("SIGTERM",stop);process.once("SIGINT",stop);
-      server.listen(port,"127.0.0.1");
+      server.listen(port,"127.0.0.1",()=>{stopWakes=startWakeReconciliation(runtime);});
     });
-  } finally {runtime.close();}
+  } finally {await stopWakes?.();runtime.close();}
 }
