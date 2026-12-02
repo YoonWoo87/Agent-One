@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "upstream": "stablyai/orca",
+  "examinedStableTag": "v1.4.282",
+  "runtime": [
+    {
+      "platform": "darwin",
+      "arch": "arm64",
+      "node": "26.13.0",
+      "orca": "1.4.282",
+      "scope": "p0-and-synthetic-native",
+      "evidence": "M01, M04, M05"
+    },
+    {
+      "platform": "win32",
+      "arch": "x64",
+      "node": "26.13.0",
+      "orca": "1.4.285",
+      "scope": "p0-and-windows-candidate",
+      "evidence": "PR #20, PR #23"
+    }
+  ]
+}

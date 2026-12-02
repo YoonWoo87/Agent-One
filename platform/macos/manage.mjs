@@ -1,0 +1,107 @@
+import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import {
+  copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+const hex = /^[0-9a-f]{64}$/;
+const payloadPath = /^(?:platform\/macos\/(?:manage\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+function fileInside(root, relative) {
+  const path = join(root, relative);
+  if (!lstatSync(path).isFile() || realpathSync(path) !== path) throw new Error("Package entry is not a plain file");
+  return path;
+}
+
+function inspect(directory, expected) {
+  if (!hex.test(expected ?? "")) throw new Error("Expected a trusted manifest SHA-256");
+  const root = realpathSync(directory);
+  const manifestBytes = readFileSync(fileInside(root, "manifest.json"));
+  if (digest(manifestBytes) !== expected) throw new Error("Release manifest SHA-256 mismatch");
+  const manifest = JSON.parse(manifestBytes.toString("utf8"));
+  if (manifest.schema !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch
+    || manifest.nodeVersion !== process.versions.node || !/^\d+\.\d+\.\d+$/.test(manifest.orcaVersion)
+    || !/^[0-9a-f]{40}$/.test(manifest.commit) || !Array.isArray(manifest.files)
+    || !manifest.files.some(({ path }) => path === "platform/macos/manage.mjs")
+    || !manifest.files.some(({ path }) => path === "packages/core/goal-ledger.mts")) {
+    throw new Error("Release manifest is incompatible");
+  }
+  const paths = new Set();
+  for (const { path, sha256 } of manifest.files) {
+    if (!payloadPath.test(path) || !hex.test(sha256) || paths.has(path)) throw new Error("Invalid package layout");
+    paths.add(path);
+    if (digest(readFileSync(fileInside(root, path))) !== sha256) throw new Error("Release file SHA-256 mismatch");
+  }
+  return { root, manifestBytes, manifest };
+}
+
+function privateRoot(path) {
+  if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077)) {
+    throw new Error("A private user-owned installation root is required");
+  }
+  return realpathSync(path);
+}
+
+function stage(root, directory, expected) {
+  const source = inspect(directory, expected);
+  const releases = join(root, "releases");
+  if (!existsSync(releases)) mkdirSync(releases, { mode: 0o700 });
+  if (realpathSync(releases) !== releases) throw new Error("Release directory is redirected");
+  const target = join(releases, expected);
+  if (existsSync(target)) {
+    if (realpathSync(target) !== target) throw new Error("Release directory is redirected");
+    inspect(target, expected);
+    return;
+  }
+  const temporary = mkdtempSync(join(releases, ".stage-"));
+  for (const { path } of source.manifest.files) {
+    const targetFile = join(temporary, path);
+    mkdirSync(dirname(targetFile), { recursive: true });
+    copyFileSync(fileInside(source.root, path), targetFile);
+  }
+  writeFileSync(join(temporary, "manifest.json"), source.manifestBytes, { flag: "wx", mode: 0o600 });
+  inspect(temporary, expected);
+  renameSync(temporary, target);
+}
+
+function select(root, expected, executable) {
+  if (!hex.test(expected ?? "")) throw new Error("Expected a staged release SHA-256");
+  const directory = join(root, "releases", expected);
+  if (realpathSync(directory) !== directory) throw new Error("Staged release is redirected");
+  const { manifest } = inspect(directory, expected);
+  const orcaVersion = execFileSync(executable, ["--version"], { encoding: "utf8", timeout: 5000 }).trim();
+  if (orcaVersion !== manifest.orcaVersion) throw new Error("Installed Orca version is not verified for this candidate");
+  const pointer = join(root, ".selection-" + randomUUID());
+  writeFileSync(pointer, expected + "\n", { flag: "wx", mode: 0o600 });
+  renameSync(pointer, join(root, "selected"));
+}
+
+const [action, installPath, value, source] = process.argv.slice(2);
+try {
+  if (process.platform !== "darwin" || !installPath || !resolve(installPath).startsWith("/")) throw new Error("macOS root is required");
+  if (action === "stage" && hex.test(value ?? "") && source) stage(privateRoot(resolve(installPath)), source, value);
+  else if (action === "select" && hex.test(value ?? "")) select(privateRoot(resolve(installPath)), value, source ?? "orca");
+  else if (action === "status") {
+    if (!existsSync(resolve(installPath))) {
+      console.log(JSON.stringify({ selected: null }));
+      process.exit(0);
+    }
+    const root = privateRoot(resolve(installPath));
+    const pointer = join(root, "selected");
+    const selected = existsSync(pointer) ? readFileSync(fileInside(root, "selected"), "utf8").trim() : null;
+    if (selected) {
+      if (!hex.test(selected)) throw new Error("Invalid selected release");
+      const release = join(root, "releases", selected);
+      if (realpathSync(release) !== release) throw new Error("Selected release is redirected");
+      inspect(release, selected);
+    }
+    console.log(JSON.stringify({ selected }));
+  } else throw new Error("Usage: manage.mjs stage|select|status <private-root> [digest] [package-dir|orca-executable]");
+} catch (error) {
+  process.stderr.write((error instanceof Error ? error.message : "Operation failed") + "\n");
+  process.exitCode = 1;
+}

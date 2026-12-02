@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { sha256 } from "../../contracts/archive-v1.mts";
+import { createSyntheticArchivePort, isSyntheticOwner, originals, request, syntheticSink } from "../../contracts/fixtures/archive.mts";
+import { acceptanceInput, caller } from "../../contracts/fixtures/i01.mts";
+import { CoreConflict, CoreDenied, GoalLedger, type CoreActor } from "../../packages/core/goal-ledger.mts";
+
+const { candidate, goal, evidence, ot } = acceptanceInput;
+const actor: CoreActor = { ...caller, permissions: ["manage", "produce", "accept", "read"] };
+const evaluator: CoreActor = { ...caller, principalId: ot.evaluatorId, permissions: ["evaluate"] };
+const [workerEvidence, otEvidence] = evidence;
+
+function populate(ledger: GoalLedger) {
+  ledger.recordGoal(actor, goal, 0);
+  ledger.recordCandidate(actor, candidate, workerEvidence.environment);
+  ledger.recordEvidence(actor, workerEvidence);
+  ledger.recordEvidence(evaluator, otEvidence);
+  ledger.recordOt(evaluator, ot);
+  ledger.recordDefectReview(actor, candidate, 0);
+}
+
+async function archiveProof() {
+  // This in-memory service stands in for an authorized NAS service in the test.
+  const port = createSyntheticArchivePort({ ...syntheticSink, kind: "owner-nas" });
+  const stored = await port.capture(request, originals);
+  assert.ok(stored.state === "verified");
+  return { port, request, receipt: stored.receipt };
+}
+
+test("a reopened SQLite ledger prepares one fixed report after every acceptance gate passes", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "agent-one-core-test-")), "goal.sqlite");
+  const first = new GoalLedger(path);
+  populate(first);
+  first.close();
+
+  const next = new GoalLedger(path);
+  try {
+    populate(next);
+    assert.equal(next.readReport(actor, candidate), undefined);
+    const archive = await archiveProof();
+    const [left, right] = await Promise.all([next.evaluate(actor, candidate, archive), next.evaluate(actor, candidate, archive)]);
+    assert.deepEqual(left, right);
+    assert.ok(left.state === "accepted");
+    const fixed = next.readReport(actor, candidate);
+    assert.ok(fixed);
+    assert.equal(fixed.report.acceptanceRef, left.acceptanceRef);
+    assert.equal(fixed.report.reportSha256, sha256(fixed.bytes));
+    assert.equal(fixed.report.delivery, "pending");
+    assert.throws(() => next.recordEvidence(actor, { ...workerEvidence, observed: "changed" }), CoreConflict);
+  } finally {
+    next.close();
+  }
+
+  const reopened = new GoalLedger(path);
+  try {
+    assert.equal(reopened.readReport(actor, candidate)?.report.delivery, "pending");
+    assert.deepEqual(await reopened.evaluate(actor, candidate, await archiveProof()),
+      { ...candidate, state: "accepted", acceptanceRef: reopened.readReport(actor, candidate)?.report.acceptanceRef });
+  } finally {
+    reopened.close();
+  }
+});
+
+test("stop on missing evidence, failed evidence, and an evaluator who is the producer", async () => {
+  const ledger = new GoalLedger(":memory:");
+  try {
+    ledger.recordGoal(actor, goal, 0);
+    ledger.recordCandidate(actor, candidate, workerEvidence.environment);
+    assert.deepEqual(await ledger.evaluate(actor, candidate), { ...candidate, state: "blocked", reason: "evidence" });
+    assert.throws(() => ledger.recordOt({ ...actor, permissions: ["evaluate"] }, { ...ot, evaluatorId: actor.principalId }), CoreDenied);
+    assert.throws(() => ledger.recordEvidence(evaluator, workerEvidence), CoreDenied);
+    ledger.recordEvidence(actor, { ...workerEvidence, verdict: "FAIL" });
+    assert.deepEqual(await ledger.evaluate(actor, candidate, await archiveProof()),
+      { ...candidate, state: "blocked", reason: "evidence" });
+    assert.equal(ledger.readReport(actor, candidate), undefined);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("reject missing OT, synthetic sink, uncorroborated receipt and open defects", async () => {
+  const ledger = new GoalLedger(":memory:");
+  try {
+    ledger.recordGoal(actor, goal, 0);
+    ledger.recordCandidate(actor, candidate, workerEvidence.environment);
+    ledger.recordEvidence(actor, workerEvidence);
+    const archive = await archiveProof();
+    assert.deepEqual(await ledger.evaluate(actor, candidate, archive), { ...candidate, state: "blocked", reason: "independent-ot" });
+    ledger.recordEvidence(evaluator, otEvidence);
+    ledger.recordOt(evaluator, ot);
+    const synthetic = createSyntheticArchivePort();
+    const syntheticResult = await synthetic.capture(request, originals);
+    assert.ok(syntheticResult.state === "verified");
+    for (const unverified of [undefined, { ...archive, receipt: { ...archive.receipt, receiptRef: "forged" } },
+      { port: synthetic, request, receipt: syntheticResult.receipt }]) {
+      assert.deepEqual(await ledger.evaluate(actor, candidate, unverified),
+        { ...candidate, state: "blocked", reason: "required-archive" });
+    }
+    assert.deepEqual(await ledger.evaluate(actor, candidate, archive), { ...candidate, state: "blocked", reason: "blocking-defects" });
+    ledger.recordDefectReview(actor, candidate, 1);
+    assert.deepEqual(await ledger.evaluate(actor, candidate, archive), { ...candidate, state: "blocked", reason: "blocking-defects" });
+    assert.equal(ledger.readReport(actor, candidate), undefined);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("a superseded candidate or revision cannot use previous evidence or acceptance", async () => {
+  const ledger = new GoalLedger(":memory:");
+  try {
+    populate(ledger);
+    const replacement = { ...candidate, candidateSha256: sha256(new Uint8Array([1])) };
+    ledger.recordCandidate(actor, replacement, workerEvidence.environment);
+    assert.throws(() => ledger.recordEvidence(actor, workerEvidence), CoreConflict);
+    assert.deepEqual(await ledger.evaluate(actor, replacement, await archiveProof()),
+      { ...replacement, state: "blocked", reason: "evidence" });
+    ledger.recordGoal(actor, { ...goal, revision: 2 }, 1);
+    await assert.rejects(ledger.evaluate(actor, replacement), CoreConflict);
+    assert.throws(() => ledger.recordGoal(actor, { ...goal, revision: 3 }, 1), CoreConflict);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("fence acceptance when the goal changes while corroborating a receipt", async () => {
+  const ledger = new GoalLedger(":memory:");
+  try {
+    populate(ledger);
+    const archived = await archiveProof();
+    const original = archived.port;
+    const checking = ledger.evaluate(actor, candidate, {
+      ...archived, port: { ...original, async lookup(input) {
+        ledger.recordGoal(actor, { ...goal, revision: 2 }, 1);
+        return original.lookup(input);
+      } },
+    });
+    await assert.rejects(checking, CoreConflict);
+    assert.throws(() => ledger.readReport(actor, candidate), CoreConflict);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("an owner or project outside the goal scope cannot load or approve it", async () => {
+  const ledger = new GoalLedger(":memory:");
+  try {
+    populate(ledger);
+    const other = "owner:other";
+    assert.ok(isSyntheticOwner(other));
+    assert.throws(() => ledger.readReport({ ...actor, ownerId: other }, candidate), CoreDenied);
+    await assert.rejects(ledger.evaluate({ ...actor, projectId: "fixture:other-project" }, candidate), CoreConflict);
+    await assert.rejects(ledger.evaluate({ ...actor, permissions: ["read"] }, candidate), CoreDenied);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("archive lookup cannot move acceptance or attribution to a different project", async () => {
+  const databasePath = join(mkdtempSync(join(tmpdir(), "agent-one-core-projects-")), "projects.sqlite");
+  const ledger = new GoalLedger(databasePath);
+  const from = { ...actor };
+  const other = { ...actor, projectId: "fixture:second-project" };
+  const otherEvaluator = { ...evaluator, projectId: other.projectId };
+  try {
+    populate(ledger);
+    ledger.recordGoal(other, goal, 0);
+    ledger.recordCandidate(other, candidate, workerEvidence.environment);
+    ledger.recordEvidence(other, workerEvidence);
+    ledger.recordEvidence(otherEvaluator, otEvidence);
+    ledger.recordOt(otherEvaluator, ot);
+    ledger.recordDefectReview(other, candidate, 0);
+    const archived = await archiveProof();
+    const approved = await ledger.evaluate(from, candidate, {
+      ...archived, port: { ...archived.port, async lookup(input) {
+        from.projectId = other.projectId;
+        from.principalId = evaluator.principalId;
+        return archived.port.lookup(input);
+      } },
+    });
+    assert.ok(approved.state === "accepted");
+    assert.equal(ledger.readReport(actor, candidate)?.report.acceptanceRef, approved.acceptanceRef);
+    assert.equal(ledger.readReport(other, candidate), undefined);
+    const reader = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      const proof = reader.prepare("SELECT proof FROM core_acceptance WHERE reference=?").get(approved.acceptanceRef)?.proof;
+      assert.ok(typeof proof === "string");
+      assert.equal(JSON.parse(proof).acceptedBy, actor.principalId);
+    } finally {
+      reader.close();
+    }
+  } finally {
+    ledger.close();
+  }
+});

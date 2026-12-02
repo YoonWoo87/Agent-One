@@ -1,0 +1,313 @@
+import { randomUUID } from "node:crypto";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { confirmOwnerArchive, sha256, validArchiveReference, type ArchivePort } from "../../contracts/archive-v1.mts";
+import { isSha256, type Candidate, type Evidence, type EvidenceId, type GoalContract, type GoalId, type OtVerdict } from "../../contracts/draft.mts";
+import type { AcceptanceDecision, AcceptanceInput, CallerContext, FixedReport } from "../../contracts/integration-draft.mts";
+import { assessmentBlock, sameCandidate } from "./assessment.mts";
+import { schema } from "./schema.mts";
+
+type Permission = "manage" | "produce" | "evaluate" | "accept" | "read";
+export type CoreActor = CallerContext & { permissions: readonly Permission[] };
+type Row = Record<string, SQLOutputValue>;
+type ArchiveProof = NonNullable<AcceptanceInput["archive"]>;
+export type CoreDecision = AcceptanceDecision | (Candidate & { state: "blocked"; reason: "blocking-defects" });
+export type ReportDispatch = { report: FixedReport; bytes: Uint8Array; operationRef: string };
+export type ReportClaim = ReportDispatch & (
+  | { action: "send" | "lookup" }
+  | { action: "done"; receiptRef: string }
+);
+
+function isPrincipal(value: unknown): value is CoreActor["principalId"] {
+  return typeof value === "string" && validArchiveReference(value);
+}
+
+export class CoreConflict extends Error {}
+export class CoreDenied extends Error {}
+
+// This ledger is internal. The integration supplies an authenticated actor and keeps its DB on local storage.
+export class GoalLedger {
+  readonly #db: DatabaseSync;
+
+  constructor(path: string) {
+    this.#db = new DatabaseSync(path);
+    try {
+      this.#db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+      this.#db.exec(schema);
+    } catch (error) {
+      this.#db.close();
+      throw error;
+    }
+  }
+
+  close(): void { this.#db.close(); }
+
+  recordGoal(actor: CoreActor, goal: GoalContract, expectedRevision: number): void {
+    this.#authorize(actor, goal.ownerId, "manage");
+    if (![goal.goalId, goal.objective, ...goal.requiredTestIds].every(validArchiveReference)
+      || !Number.isSafeInteger(goal.revision) || goal.revision < 1
+      || !goal.requiredTestIds.length || new Set(goal.requiredTestIds).size !== goal.requiredTestIds.length
+      || typeof goal.archiveRequired !== "boolean") {
+      throw new TypeError("Invalid goal baseline");
+    }
+    const value = JSON.stringify({
+      ownerId: goal.ownerId, goalId: goal.goalId, revision: goal.revision, objective: goal.objective,
+      requiredTestIds: goal.requiredTestIds, archiveRequired: goal.archiveRequired,
+    });
+    this.#write(() => {
+      const prior = this.#goal(actor, goal.goalId);
+      if (prior?.value === value) return;
+      if ((prior?.revision ?? 0) !== expectedRevision || goal.revision !== expectedRevision + 1) {
+        throw new CoreConflict("Goal revision changed");
+      }
+      this.#db.prepare("INSERT INTO core_goal VALUES (?,?,?,?,?)")
+        .run(actor.ownerId, actor.projectId, goal.goalId, goal.revision, value);
+    });
+  }
+
+  recordCandidate(actor: CoreActor, candidate: Candidate, environment: string): void {
+    this.#authorize(actor, candidate.ownerId, "produce");
+    if (!isSha256(candidate.candidateSha256) || !validArchiveReference(environment)) throw new TypeError("Invalid candidate");
+    this.#write(() => {
+      this.#requireGoal(actor, candidate);
+      const current = this.#candidate(actor, candidate);
+      if (current?.hash === candidate.candidateSha256) {
+        if (current.producer === actor.principalId && current.environment === environment) return;
+        throw new CoreConflict("Candidate identity has changed");
+      }
+      if (current && this.#acceptance(current.sequence)) throw new CoreConflict("Accepted revision is immutable");
+      const prior = this.#db.prepare(`SELECT sequence FROM core_candidate
+        WHERE owner=? AND project=? AND goal=? AND revision=? AND hash=?`)
+        .get(actor.ownerId, actor.projectId, candidate.goalId, candidate.revision, candidate.candidateSha256);
+      if (prior) throw new CoreConflict("Candidate has been superseded");
+      this.#db.prepare(`INSERT INTO core_candidate (owner,project,goal,revision,hash,producer,environment)
+        VALUES (?,?,?,?,?,?,?)`).run(actor.ownerId, actor.projectId, candidate.goalId, candidate.revision,
+        candidate.candidateSha256, actor.principalId, environment);
+    });
+  }
+
+  recordEvidence(actor: CoreActor, evidence: Evidence): void {
+    const permission = evidence.testId.startsWith("ot:") ? "evaluate" : "produce";
+    this.#authorize(actor, evidence.ownerId, permission);
+    if (actor.principalId !== evidence.submittedBy) throw new CoreDenied("Evidence author does not match caller");
+    if (![evidence.id, evidence.testId, evidence.sourceRef].every(validArchiveReference)
+      || typeof evidence.expected !== "string" || typeof evidence.observed !== "string"
+      || !["PASS", "FAIL", "UNPROVEN", "NOT_RUN"].includes(evidence.verdict)) throw new TypeError("Invalid evidence");
+    this.#write(() => {
+      const current = this.#requireCurrent(actor, evidence);
+      if (current.environment !== evidence.environment) throw new CoreConflict("Evidence environment differs");
+      if (permission === "evaluate" && current.producer === actor.principalId) {
+        throw new CoreDenied("Producer cannot submit independent OT evidence");
+      }
+      const prior = this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=? AND id=?")
+        .get(current.sequence, evidence.id);
+      const value = JSON.stringify(evidence);
+      if (prior?.value === value) return;
+      this.#requireOpen(current.sequence);
+      if (prior) throw new CoreConflict("Evidence ID already belongs to different evidence");
+      this.#db.prepare("INSERT INTO core_evidence VALUES (?,?,?)").run(current.sequence, evidence.id, value);
+    });
+  }
+
+  recordOt(actor: CoreActor, ot: OtVerdict): void {
+    this.#authorize(actor, ot.ownerId, "evaluate");
+    if (actor.principalId !== ot.evaluatorId) throw new CoreDenied("OT evaluator does not match caller");
+    if (!ot.evidenceIds.length || !ot.evidenceIds.every(validArchiveReference)
+      || !["PASS", "FAIL", "UNPROVEN", "NOT_RUN"].includes(ot.verdict)) throw new TypeError("Invalid OT verdict");
+    this.#write(() => {
+      const current = this.#requireCurrent(actor, ot);
+      if (current.producer === actor.principalId) throw new CoreDenied("Producer cannot act as independent evaluator");
+      const prior = this.#db.prepare("SELECT value FROM core_ot WHERE candidate=?").get(current.sequence);
+      const value = JSON.stringify(ot);
+      if (prior?.value === value) return;
+      this.#requireOpen(current.sequence);
+      if (prior) throw new CoreConflict("Independent verdict already exists for this candidate");
+      this.#db.prepare("INSERT INTO core_ot VALUES (?,?)").run(current.sequence, value);
+    });
+  }
+
+  recordDefectReview(actor: CoreActor, candidate: Candidate, unresolved: number): void {
+    this.#authorize(actor, candidate.ownerId, "manage");
+    if (!Number.isSafeInteger(unresolved) || unresolved < 0) throw new TypeError("Invalid unresolved defect count");
+    this.#write(() => {
+      const current = this.#requireCurrent(actor, candidate);
+      this.#requireOpen(current.sequence);
+      this.#db.prepare(`INSERT INTO core_defect_review VALUES (?,?)
+        ON CONFLICT(candidate) DO UPDATE SET unresolved=excluded.unresolved`).run(current.sequence, unresolved);
+    });
+  }
+
+  async evaluate(
+    caller: CoreActor, target: Candidate, archive?: ArchiveProof & { port: ArchivePort },
+  ): Promise<CoreDecision> {
+    const actor = structuredClone(caller);
+    const candidate = { ...target };
+    this.#authorize(actor, candidate.ownerId, "accept");
+    const goal = this.#requireGoal(actor, candidate);
+    const initial = this.#requireCurrent(actor, candidate);
+    const alreadyAccepted = this.#acceptance(initial.sequence);
+    if (alreadyAccepted) {
+      return { ...candidate, state: "accepted", acceptanceRef: this.#text(alreadyAccepted, "reference") };
+    }
+    const proofSnapshot = archive && structuredClone({ request: archive.request, receipt: archive.receipt });
+    const archiveVerified = Boolean(goal.archiveRequired && archive && proofSnapshot
+      && sameCandidate(candidate, proofSnapshot.request.manifest)
+      && await confirmOwnerArchive(archive.port, proofSnapshot.request, proofSnapshot.receipt));
+    return this.#write(() => {
+      const goal = this.#requireGoal(actor, candidate);
+      const current = this.#requireCurrent(actor, candidate);
+      const prior = this.#acceptance(current.sequence);
+      if (prior) return { ...candidate, state: "accepted", acceptanceRef: this.#text(prior, "reference") };
+      const evidence: Evidence[] = this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=? ORDER BY id")
+        .all(current.sequence).map((row) => this.#json<Evidence>(row));
+      const otRow = this.#db.prepare("SELECT value FROM core_ot WHERE candidate=?").get(current.sequence);
+      const ot = otRow ? this.#json<OtVerdict>(otRow) : undefined;
+      const blocked = assessmentBlock({ goal, candidate, producerId: current.producer, evidence, ot }, archiveVerified);
+      if (blocked) return blocked;
+      const defects = this.#db.prepare("SELECT unresolved FROM core_defect_review WHERE candidate=?")
+        .get(current.sequence);
+      if (defects?.unresolved !== 0) return { ...candidate, state: "blocked", reason: "blocking-defects" };
+
+      const acceptanceRef = randomUUID();
+      const proof = JSON.stringify({ evidenceIds: evidence.map(({ id }) => id), ot,
+        archive: archiveVerified ? proofSnapshot?.receipt : null, acceptedBy: actor.principalId });
+      const report = JSON.stringify({
+        goalId: candidate.goalId, revision: candidate.revision, candidateSha256: candidate.candidateSha256,
+        objective: goal.objective, acceptanceRef, verdict: "PASS",
+      });
+      const digest = sha256(new TextEncoder().encode(report));
+      this.#db.prepare("INSERT INTO core_acceptance VALUES (?,?,?,?,?)")
+        .run(current.sequence, acceptanceRef, proof, report, digest);
+      this.#db.prepare("INSERT INTO core_report_outbox (candidate, operation_ref, state) VALUES (?,?,'pending')")
+        .run(current.sequence, `report:${acceptanceRef}`);
+      return { ...candidate, state: "accepted", acceptanceRef };
+    });
+  }
+
+  readReport(actor: CoreActor, candidate: Candidate): { report: FixedReport; bytes: Uint8Array } | undefined {
+    this.#authorize(actor, candidate.ownerId, "read");
+    const current = this.#requireCurrent(actor, candidate);
+    const accepted = this.#acceptance(current.sequence);
+    if (!accepted) return undefined;
+    return this.#report(candidate, accepted);
+  }
+
+  hasAcceptedEvidence(actor: CoreActor, candidate: Candidate, evidenceId: EvidenceId): boolean {
+    this.#authorize(actor, candidate.ownerId, "evaluate");
+    const row = this.#db.prepare(`SELECT evidence.value
+      FROM core_candidate AS source JOIN core_acceptance AS acceptance ON source.sequence=acceptance.candidate
+      JOIN core_evidence AS evidence ON evidence.candidate=source.sequence
+      WHERE source.owner=? AND source.project=? AND source.goal=? AND source.revision=? AND source.hash=?
+        AND evidence.id=?`).get(actor.ownerId, actor.projectId, candidate.goalId, candidate.revision,
+      candidate.candidateSha256, evidenceId);
+    return !!row && this.#json<Evidence>(row).verdict === "PASS";
+  }
+
+  claimReport(actor: CoreActor, candidate: Candidate, route: string): ReportClaim {
+    this.#authorize(actor, candidate.ownerId, "accept");
+    if (!validArchiveReference(route)) throw new TypeError("Invalid report route");
+    return this.#write(() => {
+      const current = this.#requireCurrent(actor, candidate);
+      const accepted = this.#acceptance(current.sequence);
+      const row = this.#db.prepare("SELECT operation_ref, route, state, receipt FROM core_report_outbox WHERE candidate=?")
+        .get(current.sequence);
+      if (!accepted || !row) throw new CoreConflict("No accepted report");
+      const dispatch = { ...this.#report(candidate, accepted), operationRef: this.#text(row, "operation_ref") };
+      if (row.state === "pending") {
+        // Reserve the only send before any external effect. After a crash, lookup is the only safe action.
+        this.#db.prepare("UPDATE core_report_outbox SET route=?, state='unknown' WHERE candidate=?")
+          .run(route, current.sequence);
+        return { ...dispatch, action: "send" };
+      }
+      if (row.route !== route) throw new CoreConflict("Report already belongs to a different route");
+      if (row.state === "unknown") return { ...dispatch, action: "lookup" };
+      if (row.state === "verified") return { ...dispatch, action: "done", receiptRef: this.#text(row, "receipt") };
+      throw new Error("Invalid report outbox state");
+    });
+  }
+
+  confirmReport(actor: CoreActor, operationRef: string, route: string, receiptRef: string): void {
+    this.#authorize(actor, actor.ownerId, "accept");
+    if (![operationRef, route, receiptRef].every(validArchiveReference)) throw new TypeError("Invalid report receipt");
+    this.#write(() => {
+      const row = this.#db.prepare(`SELECT outbox.state, outbox.receipt
+        FROM core_report_outbox AS outbox JOIN core_candidate AS target ON target.sequence=outbox.candidate
+        WHERE target.owner=? AND target.project=? AND outbox.operation_ref=? AND outbox.route=?`)
+        .get(actor.ownerId, actor.projectId, operationRef, route);
+      if (row?.state === "verified" && row.receipt === receiptRef) return;
+      if (row?.state !== "unknown") throw new CoreConflict("Report receipt does not match its reservation");
+      this.#db.prepare("UPDATE core_report_outbox SET state='verified', receipt=? WHERE operation_ref=?")
+        .run(receiptRef, operationRef);
+    });
+  }
+
+  #report(candidate: Candidate, accepted: Row): { report: FixedReport; bytes: Uint8Array } {
+    const bytes = new TextEncoder().encode(this.#text(accepted, "report"));
+    const reportSha256 = sha256(bytes);
+    if (reportSha256 !== accepted.report_hash) throw new Error("Stored report hash differs");
+    return { report: { ...candidate, acceptanceRef: this.#text(accepted, "reference"),
+      reportSha256, delivery: "pending" }, bytes };
+  }
+
+  #authorize(actor: CoreActor, owner: CoreActor["ownerId"], permission: Permission): void {
+    if (actor.ownerId !== owner || !actor.permissions.includes(permission)
+      || ![owner, actor.projectId, actor.principalId].every(validArchiveReference)) {
+      throw new CoreDenied("Caller is not authorized for this operation");
+    }
+  }
+
+  #goal(actor: CoreActor, goalId: GoalId) {
+    return this.#db.prepare(`SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=?
+      ORDER BY revision DESC LIMIT 1`).get(actor.ownerId, actor.projectId, goalId);
+  }
+
+  #requireGoal(actor: CoreActor, candidate: Candidate): GoalContract {
+    const row = this.#goal(actor, candidate.goalId);
+    if (!row || row.revision !== candidate.revision) throw new CoreConflict("Goal is missing or revision is stale");
+    return this.#json<GoalContract>(row);
+  }
+
+  #candidate(actor: CoreActor, candidate: Candidate) {
+    const row = this.#db.prepare(`SELECT sequence, hash, producer, environment FROM core_candidate
+      WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1`)
+      .get(actor.ownerId, actor.projectId, candidate.goalId, candidate.revision);
+    if (!row) return undefined;
+    if (typeof row.sequence !== "number" || !isPrincipal(row.producer)) throw new Error("Invalid candidate row");
+    return { sequence: row.sequence, hash: row.hash, environment: row.environment, producer: row.producer };
+  }
+
+  #requireCurrent(actor: CoreActor, candidate: Candidate) {
+    this.#requireGoal(actor, candidate);
+    const current = this.#candidate(actor, candidate);
+    if (!current || current.hash !== candidate.candidateSha256) throw new CoreConflict("Candidate is missing or stale");
+    return current;
+  }
+
+  #acceptance(sequence: number) {
+    return this.#db.prepare("SELECT reference, report, report_hash FROM core_acceptance WHERE candidate=?").get(sequence);
+  }
+
+  #requireOpen(sequence: number): void {
+    if (this.#acceptance(sequence)) throw new CoreConflict("Accepted candidate is immutable");
+  }
+
+  #text(row: Row, column: string): string {
+    const value = row[column];
+    if (typeof value !== "string") throw new Error("Invalid ledger text");
+    return value;
+  }
+
+  // These values are written exclusively by this ledger and are not an external JSON API.
+  #json<T>(row: Row): T { return JSON.parse(this.#text(row, "value")); }
+
+  #write<T>(operation: () => T): T {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
