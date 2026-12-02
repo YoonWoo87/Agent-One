@@ -19,8 +19,11 @@ type IntakePorts = {
 };
 
 export async function ingestArchiveEvent(
-  ports: IntakePorts, caller: CallerContext, event: ManagedEvent, metadata: Metadata, request: ArchiveRequest,
+  ports: IntakePorts, context: CallerContext, event: ManagedEvent, source: Metadata, archiveRequest: ArchiveRequest,
 ): Promise<Result> {
+  const caller = { ...context };
+  const metadata = structuredClone(source);
+  const request = structuredClone(archiveRequest);
   const gate = (action: Mode, reason: string): Result => ({ action, reason, policyVersion: "agent-one.intake.v1" });
   if (event.kind !== "archive.requested" || caller.ownerId !== metadata.candidate.ownerId
     || caller.projectId !== metadata.projectId || !same(metadata.candidate, event) || !same(metadata.candidate, request.manifest)) {
@@ -40,6 +43,7 @@ export async function ingestArchiveEvent(
     ? { ...policy, action: "HOLD" } : policy;
   if (await ports.authorizeMetadata(caller, metadata) !== "allow") return gate("HOLD", "Archive source approval changed");
   const bytes = await ports.readApprovedOriginals();
+  if (await ports.authorizeMetadata(caller, metadata) !== "allow") return gate("HOLD", "Archive source approval changed");
   const archive = await ports.archive.capture(request, bytes);
   return { ...policy, action: archive.state === "verified" ? "AUTO_KEEP" : "HOLD", archive };
 }
