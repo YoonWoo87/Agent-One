@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -68,6 +69,53 @@ test("lost response and process restart only look up the original mailbox delive
     }), verified);
   } finally {
     after.close();
+  }
+});
+
+test("a killed publisher recovers its stored report without sending again on Mac", {
+  skip: process.platform !== "darwin",
+}, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-one-orca-mail-crash-"));
+  const database = join(directory, "outbox.sqlite");
+  const mailbox = join(directory, "mailbox.json");
+  const ledger = new GoalLedger(database);
+  try {
+    await prepare(ledger);
+  } finally {
+    ledger.close();
+  }
+
+  const publisher = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+    import { writeFileSync } from "node:fs";
+    import { GoalLedger } from ${JSON.stringify(new URL("../../packages/core/goal-ledger.mts", import.meta.url).href)};
+    import { recoverReportMail } from ${JSON.stringify(new URL("../../packages/orca-adapter/report-mail.mts", import.meta.url).href)};
+    const [database, mailbox] = process.argv.slice(1);
+    await recoverReportMail(new GoalLedger(database), ${JSON.stringify(actor)}, ${JSON.stringify(candidate)},
+      ${JSON.stringify(route)}, async (args, bytes) => {
+        if (args[1] !== "send" || !bytes) throw new Error("Expected the first send");
+        writeFileSync(mailbox, JSON.stringify({ id: "msg_crash", type: "status",
+          subject: args[args.indexOf("--subject") + 1], body: new TextDecoder().decode(bytes),
+          to_handle: args[args.indexOf("--to") + 1], from_handle: args[args.indexOf("--from") + 1],
+          run_id: ${JSON.stringify(route.runId)} }), { flag: "wx" });
+        process.kill(process.pid, "SIGKILL");
+      });
+  `, database, mailbox], { encoding: "utf8", timeout: 10000 });
+  assert.ifError(publisher.error);
+  assert.equal(publisher.signal, "SIGKILL", publisher.stderr);
+
+  const stored: unknown = JSON.parse(readFileSync(mailbox, "utf8"));
+  const recovered = new GoalLedger(database);
+  const calls: string[] = [];
+  try {
+    const report = await recoverReportMail(recovered, actor, candidate, route, async (args) => {
+      calls.push(args[1]);
+      return { ok: true, result: { messages: [stored] } };
+    });
+    assert.ok(report.delivery === "verified");
+    assert.equal(report.receiptRef, "msg_crash");
+    assert.deepEqual(calls, ["inbox"]);
+  } finally {
+    recovered.close();
   }
 });
 
