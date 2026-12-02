@@ -3,24 +3,26 @@
 param([Parameter(Mandatory)][string]$NodePath,[Parameter(Mandatory)][string]$OrcaPath)
 $ErrorActionPreference='Stop'
 $manager=(Resolve-Path 'platform/windows/manage.ps1').Path
+$packager=(Resolve-Path 'platform/windows/package-release.ps1').Path
 $scratch=[IO.Directory]::CreateTempSubdirectory('agent-one-w04-')
 $root=Join-Path $scratch.FullName 'Agent-One'
 $marker=Join-Path $scratch.FullName 'started.txt'
 $registered=$false
-function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function New-Package([string]$Revision){
     $directory=Join-Path $scratch.FullName ('fixture-'+$Revision)
     [void][IO.Directory]::CreateDirectory($directory)
     $entry=Join-Path $directory 'start.mjs'
     $body='import { writeFileSync } from "node:fs"; writeFileSync('+(ConvertTo-Json -Compress $marker)+','+(ConvertTo-Json -Compress $Revision)+');'
     [IO.File]::WriteAllText($entry,$body)
-    $manifest=Join-Path $directory 'windows-release.json'
-    [ordered]@{
-      version=1;entrypoint='start.mjs'
-      handoff=@{coreCommit=$Revision*40;contractRef='fixture:i01';os='windows';architecture='x64';nodeVersion=((& $NodePath --version)-join '').TrimStart('v');orcaVersion=((& $OrcaPath --version)-join '').Trim()}
-      files=@(@{path='start.mjs';size=(Get-Item -LiteralPath $entry).Length;sha256=(Hash $entry)})
-    }|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $manifest -Encoding utf8
-    [pscustomobject]@{root=$directory;digest=(Hash $manifest);entry=$entry}
+    [IO.File]::WriteAllText((Join-Path $directory 'unselected.txt'),'must stay out of the package')
+    $package=Join-Path $scratch.FullName ('package-'+$Revision)
+    $handoff=@{Source=$directory;Output=$package;Entrypoint='start.mjs';Files=@('start.mjs');CoreCommit=($Revision*40);
+      ContractRef='fixture:i01';NodeVersion=((& $NodePath --version)-join '').TrimStart('v');OrcaVersion=((& $OrcaPath --version)-join '').Trim()}
+    $receipt= & $packager @handoff | ConvertFrom-Json
+    if($receipt.status -ne 'packaged' -or $receipt.files -ne 1 -or (Test-Path -LiteralPath (Join-Path $package 'unselected.txt'))){
+        throw 'Release packager included unselected files'
+    }
+    [pscustomobject]@{root=$package;digest=$receipt.manifestSha256;entry=(Join-Path $package 'start.mjs')}
 }
 function Run([string]$Action,[string[]]$Extra=@(),[switch]$ExpectFailure){
     $response=& pwsh -NoProfile -File $manager -Action $Action -Root $root -NodePath $NodePath -OrcaPath $OrcaPath @Extra 2> (Join-Path $scratch.FullName 'stderr.txt')
