@@ -137,8 +137,9 @@ export class GoalLedger {
   }
 
   async evaluate(
-    actor: CoreActor, target: Candidate, archive?: ArchiveProof & { port: ArchivePort },
+    caller: CoreActor, target: Candidate, archive?: ArchiveProof & { port: ArchivePort },
   ): Promise<CoreDecision> {
+    const actor = structuredClone(caller);
     const candidate = { ...target };
     this.#authorize(actor, candidate.ownerId, "accept");
     const goal = this.#requireGoal(actor, candidate);

@@ -74,3 +74,38 @@ test("concurrent calls launch once and inconsistent native evidence stays unreso
     store.close();
   }
 });
+
+test("async start and recovery keep each project's originally authorized Dispatch", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "agent-one-worker-projects-")), "projects.sqlite");
+  const firstCaller = { ...caller };
+  const otherCaller = { ...caller, projectId: "other" };
+  const otherBinding = { ...binding, caller: otherCaller, runId: "run_2", taskId: "task_2" };
+  const otherNative = { ...native, runId: otherBinding.runId, taskId: otherBinding.taskId, dispatchId: "ctx2" };
+  let offline = true;
+  const right = new WorkerLaunchStore(path, otherBinding, async (args) => {
+    if (offline) return { ok: false };
+    if (args[1] === "dispatch-show") {
+      otherCaller.projectId = caller.projectId;
+      return { ok: true, result: { dispatch: { ...observed, id: otherNative.dispatchId,
+        run_id: otherNative.runId, task_id: otherNative.taskId } } };
+    }
+    return { ok: true, result: otherNative };
+  });
+  const left = new WorkerLaunchStore(path, binding, async (args) => {
+    if (args[1] === "worker-start") firstCaller.projectId = otherBinding.caller.projectId;
+    return { ok: true, result: native };
+  });
+  try {
+    assert.equal((await right.start(otherCaller, executionRequest)).kind, "unknown");
+    const first = await left.start(firstCaller, executionRequest);
+    assert.ok(first.kind === "ok" && first.value.dispatchId === native.dispatchId);
+    offline = false;
+    const second = await right.lookup(otherCaller, executionRequest);
+    assert.ok(second.kind === "ok" && second.value.dispatchId === otherNative.dispatchId);
+    const replay = await left.lookup(caller, executionRequest);
+    assert.ok(replay.kind === "ok" && replay.value.dispatchId === native.dispatchId);
+  } finally {
+    left.close();
+    right.close();
+  }
+});

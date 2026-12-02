@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { sha256 } from "../../contracts/archive-v1.mts";
 import { createSyntheticArchivePort, isSyntheticOwner, originals, request, syntheticSink } from "../../contracts/fixtures/archive.mts";
@@ -153,6 +154,44 @@ test("an owner or project outside the goal scope cannot load or approve it", asy
     assert.throws(() => ledger.readReport({ ...actor, ownerId: other }, candidate), CoreDenied);
     await assert.rejects(ledger.evaluate({ ...actor, projectId: "fixture:other-project" }, candidate), CoreConflict);
     await assert.rejects(ledger.evaluate({ ...actor, permissions: ["read"] }, candidate), CoreDenied);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("archive lookup cannot move acceptance or attribution to a different project", async () => {
+  const databasePath = join(mkdtempSync(join(tmpdir(), "agent-one-core-projects-")), "projects.sqlite");
+  const ledger = new GoalLedger(databasePath);
+  const from = { ...actor };
+  const other = { ...actor, projectId: "fixture:second-project" };
+  const otherEvaluator = { ...evaluator, projectId: other.projectId };
+  try {
+    populate(ledger);
+    ledger.recordGoal(other, goal, 0);
+    ledger.recordCandidate(other, candidate, workerEvidence.environment);
+    ledger.recordEvidence(other, workerEvidence);
+    ledger.recordEvidence(otherEvaluator, otEvidence);
+    ledger.recordOt(otherEvaluator, ot);
+    ledger.recordDefectReview(other, candidate, 0);
+    const archived = await archiveProof();
+    const approved = await ledger.evaluate(from, candidate, {
+      ...archived, port: { ...archived.port, async lookup(input) {
+        from.projectId = other.projectId;
+        from.principalId = evaluator.principalId;
+        return archived.port.lookup(input);
+      } },
+    });
+    assert.ok(approved.state === "accepted");
+    assert.equal(ledger.readReport(actor, candidate)?.report.acceptanceRef, approved.acceptanceRef);
+    assert.equal(ledger.readReport(other, candidate), undefined);
+    const reader = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      const proof = reader.prepare("SELECT proof FROM core_acceptance WHERE reference=?").get(approved.acceptanceRef)?.proof;
+      assert.ok(typeof proof === "string");
+      assert.equal(JSON.parse(proof).acceptedBy, actor.principalId);
+    } finally {
+      reader.close();
+    }
   } finally {
     ledger.close();
   }

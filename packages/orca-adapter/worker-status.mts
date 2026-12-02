@@ -2,7 +2,8 @@ import type { ExecutionReceipt, ExecutionResult } from "../../contracts/integrat
 import { result, type CallOrca } from "./cli.mts";
 
 // Recover the status of an already recorded dispatch. Never create or reassign a worker here.
-export async function lookupKnownWorker(call: CallOrca, receipt: ExecutionReceipt): Promise<ExecutionResult> {
+export async function lookupKnownWorker(call: CallOrca, known: ExecutionReceipt): Promise<ExecutionResult> {
+  const receipt = structuredClone(known);
   const unresolved = { kind: "unknown", operationRef: receipt.operationRef,
     reason: "Original dispatch status could not be corroborated" } as const;
   if (!/^[a-z0-9][a-z0-9_-]{0,127}$/i.test(receipt.dispatchId)) return unresolved;

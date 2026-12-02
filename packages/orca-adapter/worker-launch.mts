@@ -55,7 +55,8 @@ export class WorkerLaunchStore implements ExecutionPortDraft {
 
   close(): void { this.#db.close(); }
 
-  async start(caller: CallerContext, request: ExecutionRequest): Promise<ExecutionResult> {
+  async start(context: CallerContext, request: ExecutionRequest): Promise<ExecutionResult> {
+    const caller = structuredClone(context);
     if (!this.#authorized(caller, request)) return { kind: "denied", reason: "Unauthorized launch binding" };
     const snapshot = structuredClone(request);
     const { runId, taskId, senderHandle, workspacePath, agent } = this.#binding;
@@ -76,7 +77,8 @@ export class WorkerLaunchStore implements ExecutionPortDraft {
     return this.lookup(caller, snapshot);
   }
 
-  async lookup(caller: CallerContext, request: ExecutionRequest): Promise<ExecutionResult> {
+  async lookup(context: CallerContext, request: ExecutionRequest): Promise<ExecutionResult> {
+    const caller = structuredClone(context);
     if (!this.#authorized(caller, request)) return { kind: "denied", reason: "Unauthorized launch binding" };
     const snapshot = structuredClone(request);
     const pending = { kind: "unknown", operationRef: snapshot.operationRef, reason: "Original launch is unresolved" } as const;

@@ -12,8 +12,10 @@ export type ReportRoute = {
 
 // The route must come from authenticated owner/project configuration, never from a worker result.
 export async function recoverReportMail(
-  ledger: GoalLedger, actor: CoreActor, candidate: Candidate, route: ReportRoute, call: CallOrca,
+  ledger: GoalLedger, context: CoreActor, candidate: Candidate, destination: ReportRoute, call: CallOrca,
 ): Promise<OfficialReport> {
+  const actor = structuredClone(context);
+  const route = structuredClone(destination);
   if (route.ownerId !== actor.ownerId || route.projectId !== actor.projectId
     || !/^run_[a-z0-9]+$/i.test(route.runId) || !/^term_[a-z0-9_-]+$/i.test(route.senderHandle)) {
     throw new CoreDenied("Invalid report mailbox binding");
