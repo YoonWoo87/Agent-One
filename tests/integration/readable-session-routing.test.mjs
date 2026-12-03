@@ -171,6 +171,7 @@ test("legacy-and-concurrent-dispatch · 첫 채팅 확인 전 동시 배정과 �
     assert.equal(recovered.chat,chats[0].id);
     assert.equal(recovered.state,"replied");
     assert.equal(JSON.parse(recovered.reply).requiredOutputs.user_journey,"parallel");
+    assert.equal(tasks[0].status,"completed","Recovery for the follow-up also settles the original Task");
     const original=await producer("collect_role",job);
     assert.equal(JSON.parse(original.reply).requiredOutputs.user_journey,"first");
     assert.equal(chats.length,1);

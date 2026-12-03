@@ -198,7 +198,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       task=hits[0].id;
     }
     const previous=pending(row);
-    if (previous && (previous.revision!==row.revision || previous.assignment!==row.assignment)) await observe(previous);
+    if (previous && (previous.revision!==row.revision || previous.assignment!==row.assignment)) {
+      await observe(previous);
+      if (previous.sender===row.sender) {
+        const recovered=get({goalId:previous.goal,revision:previous.revision,assignmentId:previous.assignment});
+        if (recovered.reply!==null) await response(recovered,recovered.chat,recovered.reply);
+      }
+    }
     const target=db.prepare(mappedChat).get(...lane(row))?.chat ?? null;
     if (target) {
       const known=(await botChats(row)).find(c=>c.id===target);
