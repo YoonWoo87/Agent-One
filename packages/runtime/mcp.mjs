@@ -10,9 +10,10 @@ const files={type:"array",items:object({path:string,base64:string})};
 const assignment={goalId:string,revision:integer,assignmentId:string};
 const tools={
   assign_role:["producer","Dispatch one registered goal assignment to its approved native role with the pinned primary skill.",object({...assignment,role:string,skill:string,instructions:string})],
+  reassign_role:["producer","After collecting a blocked/incomplete handoff, choose a repair or a different authorized PM. Supply the resolved input and a new stable assignment ID. If only the owner can resolve it, report the specific decision in the original chat. Never mark it complete.",object({...assignment,role:string,skill:string,instructions:string,supersedes:string})],
   assign_rework:["producer","Link a failed observation on the current candidate to a specialist repair assignment.",object({...assignment,role:string,skill:string,instructions:string,candidateSha256:string,evidenceId:string,supersedes:string})],
   wait_role:["producer","Wait briefly for the assigned bot in its original Orca chat. Resume the same assignment if still waiting.",object(assignment)],
-  collect_role:["producer","Read the original native role handoff. A reply is work output and requires independent verification.",object(assignment)],
+  collect_role:["producer","On a native reply wake, collect by original assignment ID. Read the blocker and choose supported rework, redistribution or an owner decision. Review inline files; submit only verified originals, then ask wiki to re-query their exact edition and dispatch independent OT.",object(assignment)],
   propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],
   verify_experience:["evaluator","Verify a scoped lesson against accepted evidence.",object({role:string,id:string,evidenceId:string})],
   withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
@@ -68,4 +69,16 @@ export async function serveTools(runtime,role) {
       } else send({error:{code:-32601,message:"Unknown method or tool"}});
     } catch {send({error:{code:-32600,message:"Invalid request"}});}
   }
+}
+
+// Reuse the existing host lifetime. No LLM calls or consuming mailbox checks.
+export function startWakeReconciliation(runtime) {
+  let stopped=false, timer, active;
+  function tick() {
+    active=runtime.reconcileWakes().catch(()=>{}).finally(()=>{
+      if (!stopped) { timer=setTimeout(tick,5000); timer.unref(); }
+    });
+  }
+  tick();
+  return async ()=>{ stopped=true; clearTimeout(timer); await active; };
 }

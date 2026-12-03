@@ -61,7 +61,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     await evidence(evaluator,a.candidate,"ot:reopen","FAIL");
     assert.equal((await producer("finish",{...a.candidate,unresolved:0})).state,"blocked");
     assert.equal(reports.length,0);
-    assert.equal((await producer("collect_role",job)).state,"stale");
+    assert.equal((await producer("collect_role",job)).state,"replied");
     await producer("assign_rework",{...job,assignmentId:"repair",supersedes:"develop",candidateSha256:a.candidate.candidateSha256,evidenceId:"ot:reopen",instructions:"Retest the reopen failure against this build."});
     const input={...goal,previousCandidateSha256:a.candidate.candidateSha256,files:files("saved")};
     const b=await producer("replace_candidate",input);

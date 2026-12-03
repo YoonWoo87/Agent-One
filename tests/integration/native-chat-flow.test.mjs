@@ -44,8 +44,10 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     if (args[1] === "chats") return {ok:true,result:{chats:arg("--bot") === "native-secretary-bot" ?
       [{id:chat}] : [{id:roleChat,title}]}};
     if (args[1] === "inbox") return {ok:true,result:{messages:[
-      {run_id:run.id,from_handle:"orca_session_id:unrelated-chat",to_handle:"run:"+run.id,type:"status",body:reply,payload:{requestId:"msg_original"}},
-      {run_id:run.id,from_handle:"orca_session_id:"+roleChat,to_handle:"run:"+run.id,type:"status",body:reply,payload:'{"requestId":"msg_original"}'},
+      {run_id:run.id,from_handle:"orca_session_id:unrelated-chat",to_handle:"run:"+run.id,type:"status",body:reply,
+        thread_id:"msg_original",payload:{requestId:"msg_original",botAnswer:{}}},
+      {run_id:run.id,from_handle:"orca_session_id:"+roleChat,to_handle:"orca_session_id:"+chat,type:"status",body:reply,
+        thread_id:"msg_original",payload:'{"requestId":"msg_original","botAnswer":{}}'},
     ]}};
     if (args[1] === "read") {
       const entries = args.includes("orca_session_id:"+roleChat) ?
