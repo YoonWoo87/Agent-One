@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { caller, executionRequest } from "../../contracts/fixtures/i01.mts";
 import type { CallOrca } from "../../packages/orca-adapter/cli.mts";
@@ -44,6 +45,31 @@ test("a lost start response survives reopening and resolves only the same native
     assert.equal((await after.lookup(caller, { ...executionRequest, candidate: { ...executionRequest.candidate, revision: 2 } })).kind, "conflict");
   } finally {
     after.close();
+  }
+});
+
+test("default launch recovers a pre-options SQLite reservation without launching again", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "agent-one-worker-legacy-")), "legacy.sqlite");
+  const legacy = new DatabaseSync(path);
+  try {
+    legacy.exec(readFileSync(new URL("./fixtures/worker-launch-legacy.sql", import.meta.url), "utf8"));
+  } finally {
+    legacy.close();
+  }
+  const startCalls: string[][] = [];
+  const store = new WorkerLaunchStore(path, { ...binding, workspacePath: "//fixture/share" }, async (args) => {
+    if (args[1] === "worker-start") startCalls.push([...args]);
+    return { ok: true, result: args[1] === "dispatch-show" ? { dispatch: observed } : native };
+  });
+  try {
+    const recovered = await store.lookup(caller, executionRequest);
+    const replay = await store.start(caller, executionRequest);
+    assert.deepEqual(startCalls, []);
+    assert.equal(recovered.kind, "ok");
+    assert.equal(recovered.value.dispatchId, native.dispatchId);
+    assert.deepEqual(replay, recovered);
+  } finally {
+    store.close();
   }
 });
 
@@ -136,6 +162,16 @@ test("worker-start carries bound model and effort flags and omits them when unbo
     "--from", binding.senderHandle, "--run", binding.runId, "--task", binding.taskId,
     "--worktree", `path:${binding.workspacePath}`, "--agent", binding.agent,
     "--timeout-ms", "35000", "--json"]);
+});
+
+test("effort without model is rejected before opening the launch database", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "agent-one-worker-effort-")), "effort.sqlite");
+  const cli: CallOrca = async () => assert.fail("invalid launch binding called Orca");
+  assert.throws(() => {
+    const store = new WorkerLaunchStore(path, { ...binding, effort: "low" }, cli);
+    store.close();
+  }, { name: "TypeError", message: /--effort requires --model/ });
+  assert.equal(existsSync(path), false);
 });
 
 test("unsafe model or effort values are rejected and bound options join the fingerprint", async () => {

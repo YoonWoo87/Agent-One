@@ -37,6 +37,9 @@ export class WorkerLaunchStore implements ExecutionPortDraft {
   readonly #call: CallOrca;
 
   constructor(path: string, binding: WorkerLaunchBinding, call: CallOrca) {
+    if (binding.effort !== undefined && binding.model === undefined) {
+      throw new TypeError("Invalid Orca binding: --effort requires --model");
+    }
     if (![binding.runId, binding.taskId, binding.senderHandle, binding.agent].every(nativeId)
       || !launchOption(binding.model) || !launchOption(binding.effort)
       || !validArchiveReference(binding.workspacePath) || !isAbsolute(binding.workspacePath)) {
@@ -138,11 +141,12 @@ export class WorkerLaunchStore implements ExecutionPortDraft {
   }
 
   #fingerprint(request: ExecutionRequest): string {
-    const { runId, taskId, senderHandle, workspacePath, agent } = this.#binding;
+    const { runId, taskId, senderHandle, workspacePath, agent, model, effort } = this.#binding;
     const { goalId, revision, candidateSha256 } = request.candidate;
     const { roleId, botId } = request.profile;
+    const options = model === undefined && effort === undefined ? [] : [model ?? "", effort ?? ""];
     return sha256(new TextEncoder().encode(JSON.stringify([runId, taskId, senderHandle, workspacePath, agent,
-      this.#binding.model ?? "", this.#binding.effort ?? "",
+      ...options,
       this.#binding.caller.principalId, goalId, revision, candidateSha256, roleId, botId])));
   }
 
