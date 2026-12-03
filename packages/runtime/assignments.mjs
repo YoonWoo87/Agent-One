@@ -30,9 +30,20 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     if (!row || row.revision!==a.revision) throw Error("Register current goal before dispatch");
     return row.value;
   }
+  function recentCandidates(a) {
+    return db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 2")
+      .all(producer.ownerId,producer.projectId,a.goalId,a.revision);
+  }
   function anchor(a, goal) {
-    return db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
-      .get(producer.ownerId,producer.projectId,a.goalId,a.revision)?.hash ?? sha256(Buffer.from(goal));
+    return recentCandidates(a)[0]?.hash ?? sha256(Buffer.from(goal));
+  }
+  function canCollect(a, row) {
+    const goal=baseline(a);
+    const [current,previous]=recentCandidates(a);
+    const assigned=JSON.parse(row.snapshot).lock.candidate.candidateSha256;
+    if (assigned===current?.hash) return true;
+    // An already dispatched baseline assignment can finish alongside the first build.
+    return (!current || (row.sending && !previous)) && assigned===sha256(Buffer.from(goal));
   }
   async function assign(a) {
     if (!validArchiveReference(a.assignmentId) || !validArchiveReference(a.instructions) || a.instructions.length>4000)
@@ -158,7 +169,7 @@ export function openAssignments({db, config, scope, call, producer, experiences}
     baseline(a);
     let row=get(a);
     if (!row || binding(row.role).botId!==row.bot) throw Error("Assignment binding unavailable");
-    const fresh=()=>anchor(a,baseline(a))===JSON.parse(row.snapshot).lock.candidate.candidateSha256;
+    const fresh=()=>canCollect(a,row);
     if (!fresh()) {
       // A retained reply can settle its original native task, never a newer build.
       if (row.reply!==null) await response(row,row.chat,row.reply);
