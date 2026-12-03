@@ -34,13 +34,19 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (!row || row.revision!==a.revision) throw Error("Register current goal before dispatch");
     return row.value;
   }
+  function recentCandidates(a) {
+    return db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 2")
+      .all(producer.ownerId,producer.projectId,a.goalId,a.revision);
+  }
   function anchor(a, goal) {
-    return db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
-      .get(producer.ownerId,producer.projectId,a.goalId,a.revision)?.hash ?? sha256(Buffer.from(goal));
+    return recentCandidates(a)[0]?.hash ?? sha256(Buffer.from(goal));
   }
   function currentAssignment(row, goal) {
     const locked = JSON.parse(row.snapshot).lock.candidate.candidateSha256;
-    if (locked !== sha256(Buffer.from(goal)) && locked !== anchor({goalId:row.goal,revision:row.revision},goal)) return false;
+    const [current, previous] = recentCandidates({goalId:row.goal,revision:row.revision});
+    // 첫 후보 전 이미 발송한 기준선 배정만 첫 후보와 함께 마칠 수 있다.
+    const baselineStillCollectable = (!current || (row.sending && !previous)) && locked === sha256(Buffer.from(goal));
+    if (!baselineStillCollectable && locked !== current?.hash) return false;
     return !db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
       .get(scope,row.goal,row.revision,row.assignment);
   }
