@@ -3,8 +3,33 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
-import { createProfilePorts } from "../profile-binding/profile-ports.mts";
+import { createProfilePorts, readRole } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
+
+const chatId = id => typeof id==="string" && /^[a-z0-9-]{12,128}$/i.test(id);
+const messageId = id => typeof id==="string" && /^msg_[a-z0-9]+$/i.test(id);
+const sessionPrefix = "orca_session_id:";
+// Orca 1.4.287 caps the title at 80 and can prepend a 40-character sender followed by ": ".
+const subjectLimit = 38;
+const titleSeparator = " · ";
+
+function titlePart(text, limit) {
+  const clean=text.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi," ")
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu," ").trim();
+  if (clean.length<=limit) return clean;
+  return clean.slice(0,limit-1).replace(/[\uD800-\uDBFF]$/u,"").trimEnd()+"…";
+}
+
+function assignmentTurn(trace, row) {
+  const entries=trace?.result?.entries;
+  if (!trace?.ok || !Array.isArray(entries)) return;
+  const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
+  if (first<0) return;
+  const next=entries.findIndex((e,i)=>i>first && e.role==="user");
+  const last=entries.slice(first+1,next<0?undefined:next).filter(e=>e.kind==="message" && e.role==="assistant").at(-1);
+  const text=trace.result.state==="done" ? last?.text?.trim() : undefined;
+  return {reply:text && text!=="NO_REPLY" ? last.text : null, silent:text==="NO_REPLY"};
+}
 
 export function openAssignments({db, config, scope, call, producer, experiences, originFor, nativeSession}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
@@ -28,6 +53,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   const key = a => [scope,a.goalId,a.revision,a.assignmentId];
   const get = a => db.prepare("SELECT * FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key(a));
+  const lane = row => [scope,row.goal,row.role,row.bot];
+  const laneWhere = "scope=? AND goal=? AND role=? AND bot=?";
+  const mappedChat = `SELECT chat FROM runtime_assignment WHERE ${laneWhere} AND chat IS NOT NULL ORDER BY rowid DESC LIMIT 1`;
+  const awaitingTurn = `FROM runtime_assignment WHERE ${laneWhere} AND sending=1 AND reply IS NULL`;
+  const pending = row => db.prepare(`SELECT * ${awaitingTurn} ORDER BY rowid LIMIT 1`).get(...lane(row));
   function baseline(a) {
     const row=db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
       .get(producer.ownerId,producer.projectId,a.goalId);
@@ -117,13 +147,18 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const memories=await ports.experiences.listVerified(producer,identity);
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
     const snapshot=JSON.stringify({lock,experiences:memories.value});
-    const title="Agent-One "+randomUUID();
+    const registeredGoal=JSON.parse(goal);
+    const label=titlePart(b.displayName,16) || readRole(a.role).displayName;
+    const summaryLimit=subjectLimit-titleSeparator.length-label.length;
+    const summary=titlePart(a.instructions,summaryLimit) || titlePart(registeredGoal.objective,summaryLimit) || "Agent-One";
+    const title=summary+titleSeparator+label;
     const origin=db.prepare("SELECT chat FROM runtime_origin WHERE scope=? AND goal=? AND revision=?").get(scope,a.goalId,a.revision);
     const replyTo=origin && "orca_session_id:"+origin.chat;
     const stageRecord=a.role==="wiki" ? {goal:JSON.parse(goal),assignments:list(a.goalId,a.revision),
       candidate:db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
         .get(producer.ownerId,producer.projectId,a.goalId,a.revision)?.hash ?? null} : undefined;
-    const body=JSON.stringify({goal:JSON.parse(goal),assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,
+    const body=JSON.stringify({goal:registeredGoal,assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,
+      correlationId:randomUUID(),
       anchor:candidateSha256,profile:JSON.parse(snapshot),returnFormat:"Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source."});
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
     if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
@@ -159,24 +194,51 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       const list=await call(["orchestration","task-list","--environment","local","--run",row.run,"--full","--json"]);
       const hits=list?.ok && list.result.tasks.filter(t=>(t.task_title??t.title)===row.title && t.spec===row.body
         && (!t.run_id || t.run_id===row.run) && /^task_[a-z0-9]+$/i.test(t.id));
-      if (hits?.length!==1) return false;
+      if (hits?.length!==1) return {state:"unknown"};
       task=hits[0].id;
     }
-    if (!currentAssignment(row,baseline(a))) return false;
-    const send=["orchestration","send","--environment","local","--to","bot:"+row.bot,
-      "--run",row.run,...senderArgs(row.sender),"--task-id",task,"--chat","new","--type","handoff",
-      "--subject",row.title,"--body-file","-","--json"];
-    await call.prepare?.(send);
-    const claim=db.prepare("UPDATE runtime_assignment SET native_task=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0")
-      .run(task,...key(a));
-    if (claim.changes) {
-      const receipt=await call(send,Buffer.from(row.body));
-      if (receipt?.ok && /^msg_[a-z0-9]+$/i.test(receipt.result?.messageId)) {
-        db.prepare("UPDATE runtime_assignment SET message=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
-          .run(receipt.result.messageId,...key(a));
-      }
+    const previous=pending(row);
+    if (previous && (previous.revision!==row.revision || previous.assignment!==row.assignment)) await observe(previous);
+    const target=db.prepare(mappedChat).get(...lane(row))?.chat ?? null;
+    if (target) {
+      const known=(await botChats(row)).find(c=>c.id===target);
+      if (known?.closed || known?.archived) return {state:"blocked",reason:"mapped_chat_closed",chat:target};
+      if (!known) return {state:"unknown"};
     }
-    return true;
+    const send=["orchestration","send","--environment","local","--to","bot:"+row.bot,
+      "--run",row.run,...senderArgs(row.sender),"--task-id",task,"--chat",target??"new","--type","handoff",
+      "--subject",row.title,"--body-file","-","--full","--json"];
+    await call.prepare?.(send);
+    if (!currentAssignment(row,baseline(a))) return {state:"stale"};
+    // Check again after preparing the native caller. Other processes use the same reservation.
+    const claim=db.prepare(`UPDATE runtime_assignment SET native_task=?,chat=?,sending=1
+      WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
+      AND NOT EXISTS(SELECT 1 ${awaitingTurn}) AND (${mappedChat}) IS ?`)
+      .run(task,target,...key(a),...lane(row),...lane(row),target);
+    if (!claim.changes) return {state:"unknown"};
+    const receipt=await call(send,Buffer.from(row.body));
+    if (receipt?.ok) {
+      const delivered=outgoingMail(receipt.result?.message,{...row,chat:target});
+      if (delivered) recordDelivery(row,delivered.chat,delivered.message);
+      else if (messageId(receipt.result?.messageId)) recordDelivery(row,target,receipt.result.messageId);
+    }
+  }
+  async function botChats(row) {
+    const res=await call(["bot","chats","--environment","local","--bot",row.bot,"--all","--json"]);
+    return res?.ok && Array.isArray(res.result?.chats) ? res.result.chats : [];
+  }
+  function outgoingMail(entry,row) {
+    if (!messageId(entry?.id) || (row.message && row.message!==entry.id)
+      || entry.type!=="handoff" || entry.subject!==row.title || entry.body!==row.body
+      || entry.run_id!==row.run || entry.from_handle!==row.sender
+      || typeof entry.to_handle!=="string" || !entry.to_handle.startsWith(sessionPrefix)) return;
+    const chat=entry.to_handle.slice(sessionPrefix.length);
+    if (chatId(chat) && (!row.chat || row.chat===chat)) return {chat,message:entry.id};
+  }
+  function recordDelivery(row,chat,message) {
+    db.prepare(`UPDATE runtime_assignment SET chat=coalesce(chat,?),message=coalesce(message,?)
+      WHERE scope=? AND goal=? AND revision=? AND assignment=? AND (chat IS NULL OR chat=?)`)
+      .run(chat,message,scope,row.goal,row.revision,row.assignment,chat);
   }
   function reviewReply(row, reply) {
     const {lock}=JSON.parse(row.snapshot);
@@ -227,11 +289,20 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     return {state:"replied",chat,reply,outputReview:review,taskSettled};
   }
+  async function candidateChats(row) {
+    if (row.chat) return [row.chat];
+    const outgoing=await matchingMail(row.run,null,m=>outgoingMail(m,row)).catch(()=>[]);
+    if (outgoing.length===1) {
+      const {chat,message}=outgoingMail(outgoing[0],row);
+      recordDelivery(row,chat,message);
+      return [chat];
+    }
+    return [...new Set((await botChats(row)).filter(c=>chatId(c.id)
+      && (c.title===row.title || c.title?.endsWith(": "+row.title))).map(c=>c.id))];
+  }
   async function findChat(row) {
-    if (row.chat) return row.chat;
-    const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
-    const matches=list?.ok && list.result.chats.filter(c=>c.title===row.title || c.title?.endsWith(": "+row.title));
-    if (matches?.length===1 && /^[a-z0-9-]{12,128}$/i.test(matches[0].id)) return matches[0].id;
+    const chats=await candidateChats(row);
+    if (chats.length===1) return chats[0];
   }
 
   async function matchingMail(run, recipient, predicate) {
@@ -275,49 +346,56 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (distinct.size>1) return {conflict:true};
     if (distinct.size===1) return {body:replies[0].body};
   }
+  function canCollect(row) {
+    const latest=db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
+      .get(producer.ownerId,producer.projectId,row.goal);
+    return latest?.revision===row.revision && currentAssignment(row,latest.value);
+  }
+  async function observe(row) {
+    const matches=[];
+    for (const chat of await candidateChats(row)) {
+      const mail=await mailboxReply(row,chat).catch(()=>undefined);
+      if (mail?.conflict) return {conflict:true};
+      if (mail) {
+        matches.push({chat,reply:mail.body});
+        continue;
+      }
+      const trace=await call(["agent","read","--environment","local",sessionPrefix+chat,"--limit","100","--json"]);
+      const turn=assignmentTurn(trace,row);
+      if (turn) matches.push({chat,...turn});
+    }
+    if (matches.length!==1) return;
+    const turn=matches[0];
+    const current=canCollect(row);
+    db.prepare(`UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?),sending=CASE WHEN ? THEN 2 ELSE sending END
+      WHERE scope=? AND goal=? AND revision=? AND assignment=? AND (chat IS NULL OR chat=?)`)
+      .run(turn.chat,current?turn.reply:null,Number(Boolean(turn.silent || (!current && turn.reply))),
+        scope,row.goal,row.revision,row.assignment,turn.chat);
+    return turn;
+  }
   async function collect(a) {
     baseline(a);
     let row=get(a);
     if (!row || binding(row.role).botId!==row.bot) throw Error("Assignment binding unavailable");
-    const fresh=()=>currentAssignment(row,baseline(a));
-    if (!fresh()) {
+    if (!canCollect(row)) {
       // A retained reply can settle its original native task, never a newer build.
       if (row.reply!==null) await response(row,row.chat,row.reply);
       return {state:"stale"};
     }
     if (row.reply!==null) return response(row,row.chat,row.reply);
     if (!row.sending) {
-      try { if (!await deliver(a,row)) return {state:"unknown"}; } catch { /* Inspect chat after an uncertain send. */ }
+      let deferred;
+      try { deferred=await deliver(a,row); } catch { /* Inspect chat after an uncertain send. */ }
       row=get(a);
+      if (!row.sending) return deferred ?? {state:"unknown"};
     }
-    let chat=row.chat;
     try {
-      chat=await findChat(row);
-      if (chat) {
-        const mail=await mailboxReply(row,chat).catch(()=>undefined);
-        if (mail?.conflict) return {state:"conflict",reason:"Different outcomes for the same handoff. Review the original replies before proceeding."};
-        if (mail) {
-          if (!fresh()) return {state:"stale"};
-          db.prepare("UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?) WHERE scope=? AND goal=? AND revision=? AND assignment=?")
-            .run(chat,mail.body,...key(a));
-          const stored=get(a);
-          return response(stored,chat,stored.reply);
-        }
-        const trace=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]);
-        const entries=trace?.result?.entries ?? [];
-        const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
-        if (trace?.ok && first>=0 && !entries.slice(first+1).some(e=>e.role==="user")) {
-          const last=entries.filter(e=>e.kind==="message" && e.role==="assistant").at(-1);
-          let reply = null;
-          if (trace.result.state === "done") {
-            reply = last?.text?.trim() && last.text.trim() !== "NO_REPLY" ? last.text : null;
-          }
-          if (!fresh()) return {state:"stale"};
-          db.prepare("UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?) WHERE scope=? AND goal=? AND revision=? AND assignment=?")
-            .run(chat,reply,...key(a));
-          return reply ? response(row,chat,get(a).reply) : {state:"waiting",chat};
-        }
-      }
+      const observed=await observe(row);
+      row=get(a);
+      if (!canCollect(row)) return {state:"stale"};
+      if (observed?.conflict) return {state:"conflict",reason:"Different outcomes for the same handoff. Review the original replies before proceeding."};
+      if (row.reply!==null) return response(row,row.chat,row.reply);
+      if (observed) return {state:"waiting",chat:row.chat};
     } catch { /* Incomplete history is never proof of completion. */ }
     return {state:row.message?"sent":"unknown",message:row.message};
   }

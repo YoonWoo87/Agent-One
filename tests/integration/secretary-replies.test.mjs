@@ -17,14 +17,15 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
   const cfg={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:["secretary","software_pm","wiki","ot"].map(binding)};
   const chats=[],mail=[];
+  let taskCount=0, handoffCount=0;
   const origin="synthetic-secretary-chat";
   let reportText;
   const deps={archive:createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:tmp.path},"owner"),
     environment:"macos-native",callOrca:async(args,body)=>{
       const arg=flag=>args[args.indexOf(flag)+1];
       switch(args[1]){
-        case "task-create":return {ok:true,result:{task:{id:"task_fixture"+chats.length,run_id:"run_test"}}};
-        case "chats":return {ok:true,result:{chats:arg("--bot")===binding("secretary").botId?[{id:origin}]:chats}};
+        case "task-create":return {ok:true,result:{task:{id:"task_fixture"+taskCount++,run_id:"run_test"}}};
+        case "chats":return {ok:true,result:{chats:arg("--bot")===binding("secretary").botId?[{id:origin}]:chats.filter(c=>c.bot==="bot:"+arg("--bot"))}};
         case "send":{
           if(arg("--type")==="status"){
             mail.push({id:"msg_official",run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+arg("--chat"),
@@ -37,11 +38,16 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
             for(let i=0;i<100;i++) mail.push({id:"msg_chat"+i,run_id:"run_test",to_handle:"orca_session_id:"+origin});
             throw Error("Wake stored, response lost");
           }
-          const id="synthetic-worker-chat-"+chats.length, request="msg_request"+chats.length;
-          chats.push({id,title:arg("--subject")});
-          mail.push({id:request,run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+id,
+          const target=arg("--chat"), bot=arg("--to"), request="msg_request"+handoffCount++;
+          let chat=chats.find(c=>c.bot===bot && c.id===target);
+          if (target==="new") {
+            chat={id:"synthetic-worker-chat-"+chats.length,bot,title:arg("--subject")};
+            chats.push(chat);
+          }
+          assert.ok(chat);
+          mail.push({id:request,run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+chat.id,
             type:"handoff",subject:arg("--subject"),body:Buffer.from(body).toString()});
-          if (chats.length===1) throw Error("Original handoff stored, response lost");
+          if (handoffCount===1) throw Error("Original handoff stored, response lost");
           return {ok:true,result:{messageId:request}};
         }
         case "read":return {ok:true,result:{state:"done",entries:[{kind:"message",role:"assistant",
@@ -58,7 +64,7 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
   const pm={goalId:"flow",revision:1,assignmentId:"pm",role:"software_pm",skill:"tdd",instructions:"Deliver report.txt"};
   try {
     await call("register_chat_goal",{...goal,chatId:origin});
-    assert.equal((await call("assign_role",pm)).state,"unknown");
+    assert.equal((await call("assign_role",pm)).state,"sent");
     const request=mail[0];
     const blockedFields=Object.fromEntries(JSON.parse(request.body).profile.lock.requiredOutputs.map(k=>[k,"Observed"]));
     blockedFields.subsystem_str={status:"BLOCKED",blocker:"No approved path"};
@@ -87,16 +93,17 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
     assert.equal(result.outputReview.state,"blocked");
     assert.equal(request.from_handle,"term_test");
     await call("reassign_role",{...pm,assignmentId:"pm-inline",supersedes:"pm",instructions:"Return Base64 inline"});
-    assert.equal(chats.length,2);
+    assert.equal(chats.length,1);
+    assert.equal(mail.at(-1).to_handle,request.to_handle);
     await call("reassign_role",{...pm,assignmentId:"pm-inline",supersedes:"pm",instructions:"Return Base64 inline"});
-    assert.equal(chats.length,2);
+    assert.equal(handoffCount,2);
     await assert.rejects(call("reassign_role",{...pm,assignmentId:"redundant",supersedes:"pm"}));
     const file={path:"report.txt",base64:Buffer.from("FLOW-8IPNUC\n").toString("base64")};
     async function completeHandoff(job,outputs,extra={}) {
       const sent=mail.filter(m=>m.type==="handoff" && m.body.includes('"assignment":"'+job.assignmentId+'"')).at(-1);
       const spec=JSON.parse(sent.body);
       const report={disposition:"ready",requiredOutputs:Object.fromEntries(spec.profile.lock.requiredOutputs.map(k=>[k,outputs])),...extra};
-      mail.push({...reply,id:"msg_done"+chats.length,from_handle:sent.to_handle,thread_id:sent.id,
+      mail.push({...reply,id:"msg_done"+handoffCount,from_handle:sent.to_handle,thread_id:sent.id,
         payload:JSON.stringify({requestId:sent.id,botAnswer:{}}),body:JSON.stringify(report)});
       const collected=await call("collect_role",job);
       assert.equal(collected.outputReview.state,"present");

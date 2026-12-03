@@ -77,6 +77,8 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 
 사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
 
+같은 목표와 역할·봇에 후속 배정을 보내면 확인된 채팅을 이어서 사용한다. 이전 발송이나 답변을 확인하는 동안에는 같은 배정 ID로 다시 조회한다. `mapped_chat_closed`는 기존 방이 닫혀 발송을 보류한 상태다. 새 방의 제목은 과제 요약과 역할로 구성되며 Orca가 발신자 접두어를 붙일 수 있다.
+
 인증된 Orca 비서 채팅에서 실행하면 그 채팅의 Run으로 배정합니다. 채팅에서 등록한 목표의 공식 보고는 원래 비서 대화로 연결합니다. `finish`가 `report.chatReply`를 반환하면 비서가 그 문구를 그대로 답합니다. 기존 뷰어가 읽기 전용으로 완전한 비서 응답 한 건을 확인하면 영수증을 기록합니다. 같은 후보로 `finish`를 다시 호출해도 영수증을 확인할 수 있습니다.
 
 Mac의 Codex 실행 승인 요청은 Orca에서 해당 봇의 대화에 표시됩니다. 현재 요청, 권한 모드, 사용자가 응답한 카드는 같은 세션에서 확인합니다. Agent-One의 독립 OT 판정과 목표 수락은 실행 승인과 별도로 원장에 남습니다. [Orca 봇 권한](https://orca.dev/docs/bots/security) · [Orca 채팅](https://orca.dev/docs/agents/native-chat)

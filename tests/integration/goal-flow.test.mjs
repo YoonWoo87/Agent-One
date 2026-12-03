@@ -17,35 +17,49 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     model:"fixture",effort:"fixture",displayName:"Engineer",memoryRef:"fixture",permissionRef:"grant",
     projectRevision:"baseline",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}};
   const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",librarianId:"wiki",
-    origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,{...profile,roleId:"secretary",botId:"synthetic-secretary-01"}]};
+    origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,
+      {...profile,roleId:"secretary",botId:"synthetic-secretary-01"},
+      {...profile,roleId:"wiki",botId:"synthetic-wiki-01",skills:{"obsidian-markdown":profile.skills.tdd}}]};
   const chats=[],reports=[];
   const replies=new Map();
   const completedPmReply=JSON.stringify({requiredOutputs:{ssrs:"Requirements",ssdd:"Design",
     subsystem_stp_std:"Test procedure",candidate_id:"fixture",red_green_evidence:"Test log",subsystem_str:"Results"}});
   let visible=false;
   let originEntries=[];
+  let taskCount=0;
   const archive=createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
   const deps={archive,environment:"macos-native",callOrca:async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
-    if(args[1]==="task-create")return {ok:true,result:{task:{id:"task_fixture"+chats.length,run_id:"run_test"}}};
+    if(args[1]==="task-create")return {ok:true,result:{task:{id:"task_fixture"+taskCount++,run_id:"run_test"}}};
     if(args[1]==="send" && arg("--type")==="handoff"){
-      chats.push({id:"synthetic-chat-"+chats.length,title:arg("--subject"),body:Buffer.from(bytes).toString()});
+      let chat=chats.find(c=>c.id===arg("--chat") && c.bot===arg("--to"));
+      if (arg("--chat")==="new") {
+        chat={id:"synthetic-chat-"+chats.length,title:arg("--subject"),bot:arg("--to"),turns:[]};
+        chats.push(chat);
+      }
+      assert.ok(chat);
+      chat.body=Buffer.from(bytes).toString();
+      chat.turns.push({subject:arg("--subject"),body:chat.body});
       throw Error("Lost send receipt");
     }
     if(args[1]==="chats" && arg("--bot")==="synthetic-secretary-01")return {ok:true,result:{chats:[{id:"synthetic-origin-chat"}]}};
-    if(args[1]==="chats")return {ok:true,result:{chats:visible?chats:[]}};
+    if(args[1]==="chats")return {ok:true,result:{chats:visible?chats.filter(c=>c.bot==="bot:"+arg("--bot")):[]}};
     if(args[1]==="read"){
       if(args.includes("orca_session_id:synthetic-origin-chat"))return {ok:true,result:{state:"done",entries:originEntries}};
       const chat=chats.find(c=>args.includes("orca_session_id:"+c.id));
-      const {assignment}=JSON.parse(chat.body);
-      if (replies.has(assignment)) {
-        const reply=replies.get(assignment);
-        const entries=[{role:"user",text:chat.title+"\n"+chat.body}];
-        if (reply) entries.push({kind:"message",role:"assistant",text:reply});
-        return {ok:true,result:{state:reply?"done":"working",entries}};
-      }
-      return {ok:true,result:{state:"done",entries:[{role:"user",text:chat.title+"\n"+chat.body},
-        {kind:"message",role:"assistant",text:JSON.parse(chat.body).defect ? JSON.stringify({requiredOutputs:Object.fromEntries(JSON.parse(chat.body).profile.lock.requiredOutputs.map(k=>[k,{evidence:["fixture"]}]))}) : '{"candidate_id":"fixture","ssrs":{"empty":[]},"ssdd":{}}'}]}};
+      let state="done";
+      const entries=chat.turns.flatMap(({subject,body})=>{
+        const request=JSON.parse(body);
+        const reply=replies.has(request.assignment) ? replies.get(request.assignment)
+          : request.defect
+            ? JSON.stringify({requiredOutputs:Object.fromEntries(request.profile.lock.requiredOutputs.map(k=>[k,{evidence:["fixture"]}]))})
+            : '{"candidate_id":"fixture","ssrs":{"empty":[]},"ssdd":{}}';
+        const turn=[{role:"user",text:subject+"\n"+body}];
+        state=reply?"done":"working";
+        if (reply) turn.push({kind:"message",role:"assistant",text:reply});
+        return turn;
+      });
+      return {ok:true,result:{state,entries}};
     }
     if(args[1]==="send")reports.push({id:"msg_fixture",type:"status",run_id:"run_test",from_handle:"term_test",
       to_handle:"orca_session_id:"+arg("--chat"),subject:arg("--subject"),body:Buffer.from(bytes).toString()});
@@ -76,6 +90,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(reports.length,0);
     assert.equal((await producer("collect_role",job)).outputReview.state,"missing");
     await producer("assign_rework",{...job,assignmentId:"repair",supersedes:"develop",candidateSha256:a.candidate.candidateSha256,evidenceId:"ot:reopen",instructions:"Retest the reopen failure against this build."});
+    assert.equal(chats.length,1);
+    assert.equal(chats[0].turns.length,2);
     const input={...goal,previousCandidateSha256:a.candidate.candidateSha256,files:files("saved")};
     const b=await producer("replace_candidate",input);
     assert.deepEqual(await producer("replace_candidate",input),b);
@@ -137,10 +153,10 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal((await view(new Request(b.links[0]))).status,404);
     await assert.rejects(rt.execute("librarian","read_original",original), /No authorized library original/);
 
-    await t.test("collects a parallel baseline assignment after the first candidate", async () => {
+    await t.test("collects a different role's parallel baseline assignment after the first candidate", async () => {
       const baseline={...goal,goalId:"parallel"};
       const first={...job,goalId:baseline.goalId,assignmentId:"first-pm"};
-      const second={...first,assignmentId:"second-pm"};
+      const second={...first,role:"wiki",skill:"obsidian-markdown",assignmentId:"second-wiki"};
       replies.set(first.assignmentId,null);
       replies.set(second.assignmentId,null);
       await producer("register_goal",baseline);
@@ -150,7 +166,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
       replies.set(first.assignmentId,completedPmReply);
       assert.equal((await producer("collect_role",first)).outputReview.state,"present");
       assert.equal((await producer("submit",{...baseline,files:files("first candidate")})).state,"archived");
-      replies.set(second.assignmentId,completedPmReply);
+      const wikiLock=JSON.parse(chats.find(c=>c.bot==="bot:synthetic-wiki-01").body).profile.lock;
+      replies.set(second.assignmentId,JSON.stringify({requiredOutputs:Object.fromEntries(wikiLock.requiredOutputs.map(k=>[k,"Verified"]))}));
       const result=await producer("collect_role",second);
       assert.equal(result.state,"replied");
       assert.equal(result.outputReview.state,"present");
