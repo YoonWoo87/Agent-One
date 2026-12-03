@@ -56,10 +56,6 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return [];
   }
   const nativeRun = db.prepare("SELECT run FROM runtime_native_run WHERE scope=? AND chat=?");
-  function isNativeGoal(goalId, revision) {
-    const origin = originFor(goalId, revision);
-    return Boolean(origin && (origin.chatId === nativeSession || nativeRun.get(scope, origin.chatId)));
-  }
   async function assignmentRoute(a) {
     if (!nativeSession) return config.report;
     if (originFor(a.goalId, a.revision)?.chatId !== nativeSession) throw Error("Register this secretary chat before dispatch");
@@ -386,5 +382,5 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,collect,wait,list,unfinished,binding,isNativeGoal,reconcileWakes};
+  return {assign,collect,wait,list,unfinished,binding,reconcileWakes};
 }

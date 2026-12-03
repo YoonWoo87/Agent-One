@@ -60,7 +60,7 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 
 1. 비서는 원래 대화에서 register_chat_goal로 기준선을 고정한다. 비서는 Orca native 워커 결과에서 실제 파일명과 바이트를 받아 submit으로 목표·판본·필수 시험과 함께 제출한다. 텍스트와 첨부는 모두 표준 Base64 바이트다. 같은 요청은 같은 goalId와 revision을 사용한다. 요구 변경은 새 revision, 같은 요구의 수정본은 직전 후보 해시와 replace_candidate를 쓴다.
 2. 비서는 실제 확인한 각 필수 시험을 evidence로 제출하고 candidate를 독립 OT 비서에 전달한다. OT 비서는 inspect로 NAS 판본을 직접 읽어 검사하고 별도 evidence와 ot를 제출한다. OT 증거의 testId는 ot:로 시작한다. 각 도구의 구체적인 인자는 Orca 도구 스키마에서 확인할 수 있다.
-3. 비서는 확인한 미해결 결함 수와 candidate로 finish를 호출한다. decision.state가 accepted이고 report.delivery가 verified인 경우에 공식 완료와 원문 링크를 채팅으로 전달한다. unknown이면 같은 후보로 finish를 재호출해 원래 전송을 조회한다. 미결 보고를 새 요청으로 발송하지 않는다.
+3. 비서는 확인한 미해결 결함 수와 candidate로 finish를 호출한다. 수락된 후보에 report.chatReply가 반환되면 원래 대화에서 그 본문 전체를 한 번 답한다. 같은 후보의 실제 응답을 확인하면 report.delivery가 verified로 바뀐다. 이미 확인한 본문은 다시 보내지 않는다.
 4. 권한 회수 시 `"$LAUNCHERS/revoke" "$GOAL_ID" "$REVISION"`을 사용한다. 다음 열람에서 해당 판본을 차단한다.
 
 ## 중지와 복구
@@ -77,7 +77,9 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 
 사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
 
-인증된 Orca 비서 채팅에서 실행하면 그 채팅의 Run으로 배정합니다. `finish`가 `report.chatReply`를 반환하면 원래 대화에 문구를 그대로 답합니다. 같은 후보로 다시 `finish`를 호출하면 실제 비서 응답을 대조해 영수증을 기록합니다.
+인증된 Orca 비서 채팅에서 실행하면 그 채팅의 Run으로 배정합니다. 채팅에서 등록한 목표의 공식 보고는 원래 비서 대화로 연결합니다. `finish`가 `report.chatReply`를 반환하면 비서가 그 문구를 그대로 답합니다. 기존 뷰어가 읽기 전용으로 완전한 비서 응답 한 건을 확인하면 영수증을 기록합니다. 같은 후보로 `finish`를 다시 호출해도 영수증을 확인할 수 있습니다.
+
+Mac의 Codex 실행 승인 요청은 Orca에서 해당 봇의 대화에 표시됩니다. 현재 요청, 권한 모드, 사용자가 응답한 카드는 같은 세션에서 확인합니다. Agent-One의 독립 OT 판정과 목표 수락은 실행 승인과 별도로 원장에 남습니다. [Orca 봇 권한](https://orca.dev/docs/bots/security) · [Orca 채팅](https://orca.dev/docs/agents/native-chat)
 
 FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지정한다. 수정 후보를 replace_candidate로 제출하고 원래 시험을 다시 수행한다. 독립 검수는 재시험한 ot: 증거를 인용한다. 권한 철회는 그 목표 판본의 과거 후보 링크까지 차단한다. 운영 전에는 격리 설치에서 첫 접수·반려·재검수·보고를 확인한다. 복귀 시 모든 writer를 정지하고 전환 직전 일관된 DB 백업과 검증된 설치판을 한 쌍으로 복원한다. 이후에 들어온 업무는 별도로 보존해 재조정한다.
 

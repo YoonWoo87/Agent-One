@@ -16,8 +16,17 @@ export async function recoverNativeChatReport(
 ): Promise<OfficialReport & { chatReply?: string }> {
   if (!/^[a-z0-9-]{12,128}$/i.test(chatId)) throw new CoreDenied("Invalid secretary chat binding");
   const target = "orca_session_id:" + chatId;
-  const route = JSON.stringify([target, "assistant-reply"]);
+  const nativeRoute = JSON.stringify([target, "assistant-reply"]);
+  const storedRoute = ledger.reportDeliveryRoute(context, candidate);
+  const prior = storedRoute ? JSON.parse(storedRoute) : undefined;
+  // Keep the existing reservation for a status mail to this exact registered chat.
+  const route = storedRoute && Array.isArray(prior) && prior.length === 2 && prior[0] === target
+    && typeof prior[1] === "string" && /^term_[a-z0-9_-]+$/i.test(prior[1]) ? storedRoute : nativeRoute;
   const read = ["agent", "read", target, "--environment", "local", "--limit", "100", "--json"];
+  const firstRead = !storedRoute ? result(await call(read)) : undefined;
+  if (!storedRoute && (!Array.isArray(firstRead?.entries) || (firstRead.orcaSessionId && firstRead.orcaSessionId !== chatId))) {
+    throw new Error("Original Orca chat is unavailable");
+  }
   const dispatch = ledger.claimReport(context, candidate, route);
   if (dispatch.action === "done") return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
   const stored = JSON.parse(new TextDecoder().decode(dispatch.bytes));
@@ -27,14 +36,18 @@ export async function recoverNativeChatReport(
     "후보 " + candidate.candidateSha256,
     ...stored.originals ?? [],
   ].join("\n");
-  const trace = result(await call(read));
-  if (Array.isArray(trace?.entries) && trace.entries.some(entry => isRecord(entry) && entry.kind === "message"
-    && entry.role === "assistant" && typeof entry.text === "string" && entry.text.trim() === chatReply)) {
+  const trace = firstRead ?? result(await call(read).catch(() => undefined));
+  const observed = Array.isArray(trace?.entries) && (!trace.orcaSessionId || trace.orcaSessionId === chatId)
+    ? trace.entries.filter(entry => isRecord(entry) && entry.kind === "message"
+      && entry.role === "assistant" && typeof entry.text === "string" && entry.text.trim() === chatReply).length
+    : undefined;
+  if (observed === 1) {
     const receiptRef = "chat:" + chatId + ":" + sha256(new TextEncoder().encode(chatReply));
     ledger.confirmReport(context, dispatch.operationRef, route, receiptRef);
     return { ...dispatch.report, delivery: "verified", receiptRef };
   }
-  return { ...dispatch.report, delivery: "unknown", requestRef: dispatch.operationRef, chatReply };
+  return { ...dispatch.report, delivery: "unknown", requestRef: dispatch.operationRef,
+    ...(observed === 0 && dispatch.action === "send" ? { chatReply } : {}) };
 }
 
 // The route must come from authenticated owner/project configuration, never from a worker result.

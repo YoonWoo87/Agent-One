@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { sha256 } from "../../contracts/archive-v1.mts";
@@ -22,6 +23,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
   const completedPmReply=JSON.stringify({requiredOutputs:{ssrs:"Requirements",ssdd:"Design",
     subsystem_stp_std:"Test procedure",candidate_id:"fixture",red_green_evidence:"Test log",subsystem_str:"Results"}});
   let visible=false;
+  let originEntries=[];
   const archive=createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
   const deps={archive,environment:"macos-native",callOrca:async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
@@ -33,6 +35,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     if(args[1]==="chats" && arg("--bot")==="synthetic-secretary-01")return {ok:true,result:{chats:[{id:"synthetic-origin-chat"}]}};
     if(args[1]==="chats")return {ok:true,result:{chats:visible?chats:[]}};
     if(args[1]==="read"){
+      if(args.includes("orca_session_id:synthetic-origin-chat"))return {ok:true,result:{state:"done",entries:originEntries}};
       const chat=chats.find(c=>args.includes("orca_session_id:"+c.id));
       const {assignment}=JSON.parse(chat.body);
       if (replies.has(assignment)) {
@@ -86,12 +89,31 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     await evidence(evaluator,b.candidate,"ot:reopen","PASS");
     await evaluator("ot",{...b.candidate,verdict:"PASS",evidenceIds:["ot:reopen"]});
     const result=await producer("finish",{...b.candidate,unresolved:0});
-    assert.equal(result.report.delivery,"verified");
+    assert.equal(result.report.delivery,"unknown");
+    assert.match(result.report.chatReply,/^Agent-One 공식 수락 /);
+    assert.equal(reports.length,0);
+
+    // The Windows pilot already had an unconfirmed terminal reservation for this chat.
+    const legacyRoute=JSON.stringify(["orca_session_id:synthetic-origin-chat","term_test"]);
+    const db=new DatabaseSync(join(scratch.path,"runtime.sqlite"));
+    try {
+      db.prepare("UPDATE core_report_outbox SET route=? WHERE operation_ref=?").run(legacyRoute,result.report.requestRef);
+    } finally { db.close(); }
     rt.close(); rt=openRuntime(config,scratch.path,deps);
-    assert.equal((await producer("finish",{...b.candidate,unresolved:0})).report.receiptRef,result.report.receiptRef);
-    assert.equal(reports.length,1);
+    const reply={kind:"message",role:"assistant",text:result.report.chatReply};
+    originEntries=[{...reply,role:"user"},{...reply,text:reply.text.split("\n")[0]}];
+    await rt.reconcileWakes();
+    assert.equal((await producer("goal_status",goal)).officialReport.delivery,"unknown");
+    originEntries=[reply,reply];
+    await rt.reconcileWakes();
+    assert.equal((await producer("finish",{...b.candidate,unresolved:0})).report.chatReply,undefined);
+    originEntries=[...originEntries.slice(0,1),{...reply,text:reply.text.split("\n")[0]}];
+    await rt.reconcileWakes();
+    const recovered=(await producer("finish",{...b.candidate,unresolved:0})).report;
+    assert.equal(recovered.receiptRef,"chat:synthetic-origin-chat:"+sha256(Buffer.from(reply.text)));
+    assert.equal(reports.length,0);
     assert.equal((await producer("goal_status",goal)).officialReport.delivery,"verified");
-    assert.deepEqual(JSON.parse(reports[0].body).originals,b.links);
+    assert.deepEqual(reply.text.split("\n").slice(-b.links.length),b.links);
     const lesson={...b.candidate,role:"software_pm",id:"reopen",statement:"Reload saved state before accepting."};
     await producer("propose_experience",lesson);
     await evaluator("verify_experience",{...lesson,evidenceId:"ot:reopen"});

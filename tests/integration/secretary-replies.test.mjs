@@ -18,6 +18,7 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:["secretary","software_pm","wiki","ot"].map(binding)};
   const chats=[],mail=[];
   const origin="synthetic-secretary-chat";
+  let reportText;
   const deps={archive:createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:tmp.path},"owner"),
     environment:"macos-native",callOrca:async(args,body)=>{
       const arg=flag=>args[args.indexOf(flag)+1];
@@ -43,7 +44,8 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
           if (chats.length===1) throw Error("Original handoff stored, response lost");
           return {ok:true,result:{messageId:request}};
         }
-        case "read":return {ok:true,result:{state:"done",entries:[{kind:"message",role:"assistant",text:"NO_REPLY"}]}};
+        case "read":return {ok:true,result:{state:"done",entries:[{kind:"message",role:"assistant",
+          text:args.includes("orca_session_id:"+origin) ? reportText ?? "NO_REPLY" : "NO_REPLY"}]}};
         case "inbox":return {ok:true,result:{messages:mail.filter(m=>m.run_id===arg("--run") &&
           (!args.includes("--terminal") || m.to_handle===arg("--terminal")))
           .slice(-Number(arg("--limit"))).reverse()}};
@@ -138,8 +140,12 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
     await rt.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:["ot:bytes"]});
     const end=await call("finish",{...candidate,unresolved:0});
     assert.equal(end.decision.state,"accepted");
-    assert.equal(end.report.delivery,"verified");
-    assert.equal((await call("finish",{...candidate,unresolved:0})).report.receiptRef,end.report.receiptRef);
-    assert.equal(mail.filter(m=>m.id==="msg_official").length,1);
+    assert.equal(end.report.delivery,"unknown");
+    reportText=end.report.chatReply;
+    await rt.reconcileWakes();
+    const confirmed=(await call("finish",{...candidate,unresolved:0})).report;
+    assert.equal(confirmed.delivery,"verified");
+    assert.match(confirmed.receiptRef,/^chat:synthetic-secretary-chat:/);
+    assert.equal(mail.filter(m=>m.id==="msg_official").length,0);
   } finally {rt.close();}
 });
