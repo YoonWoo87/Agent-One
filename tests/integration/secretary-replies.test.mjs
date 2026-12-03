@@ -32,16 +32,20 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
           if(arg("--subject").startsWith("Resume ")){
             mail.push({id:"msg_wake",run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+arg("--chat"),
               type:arg("--type"),subject:arg("--subject"),body:Buffer.from(body).toString()});
+            for(let i=0;i<100;i++) mail.push({id:"msg_chat"+i,run_id:"run_test",to_handle:"orca_session_id:"+origin});
             throw Error("Wake stored, response lost");
           }
           const id="synthetic-worker-chat-"+chats.length, request="msg_request"+chats.length;
           chats.push({id,title:arg("--subject")});
           mail.push({id:request,run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+id,
             type:"handoff",subject:arg("--subject"),body:Buffer.from(body).toString()});
+          if (chats.length===1) throw Error("Original handoff stored, response lost");
           return {ok:true,result:{messageId:request}};
         }
         case "read":return {ok:true,result:{state:"done",entries:[{kind:"message",role:"assistant",text:"NO_REPLY"}]}};
-        case "inbox":return {ok:true,result:{messages:mail}};
+        case "inbox":return {ok:true,result:{messages:mail.filter(m=>m.run_id===arg("--run") &&
+          (!args.includes("--terminal") || m.to_handle===arg("--terminal")))
+          .slice(-Number(arg("--limit"))).reverse()}};
         case "task-update":return {ok:true,result:{task:{id:arg("--id"),status:arg("--status")}}};
         default:return {ok:true,result:{tasks:[]}};
       }
@@ -51,20 +55,28 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
   const pm={goalId:"flow",revision:1,assignmentId:"pm",role:"software_pm",skill:"tdd",instructions:"Deliver report.txt"};
   try {
     await call("register_chat_goal",{...goal,chatId:origin});
-    await call("assign_role",pm);
+    assert.equal((await call("assign_role",pm)).state,"unknown");
     const request=mail[0];
+    for(let i=0;i<100;i++) mail.push({id:"msg_worker"+i,run_id:"run_test",to_handle:request.to_handle});
     const reply={id:"msg_reply1",run_id:"run_test",type:"status",to_handle:"run:run_test",from_handle:"orca_session_id:"+chats[0].id,
       thread_id:request.id,payload:JSON.stringify({requestId:request.id,botAnswer:{}}),
       body:JSON.stringify({subsystem_str:{status:"BLOCKED",blocker:"No approved path"}})};
     mail.push({...reply,id:"msg_impostor",from_handle:"orca_session_id:wrong-worker"});
     assert.notEqual((await call("collect_role",pm)).state,"replied");
+    mail.push({...reply,id:"msg_ack1",body:"I accepted the handoff."});
+    assert.notEqual((await call("collect_role",pm)).state,"replied");
+    await rt.reconcileWakes();
+    assert.equal(mail.filter(m=>m.id==="msg_wake").length,0);
     mail.push(reply);
+    mail.push({...reply,id:"msg_ack",body:"I accepted the handoff."});
+    for(let i=0;i<99;i++) mail.push({id:"msg_other"+i,run_id:"run_test",to_handle:"run:run_test"});
     await Promise.all([rt.reconcileWakes(),rt.reconcileWakes()]);
     await rt.reconcileWakes();
     const wakes=mail.filter(m=>m.id==="msg_wake");
     assert.equal(wakes.length,1);
     assert.equal(wakes[0].to_handle,"orca_session_id:"+origin);
     assert.equal(JSON.parse(wakes[0].body).assignmentId,pm.assignmentId);
+    assert.equal((await call("goal_status",goal)).assignments.find(a=>a.assignment===pm.assignmentId).wake,"verified");
     const result=await call("collect_role",pm);
     assert.equal(result.state,"replied");
     assert.equal(result.outputReview.state,"blocked");
