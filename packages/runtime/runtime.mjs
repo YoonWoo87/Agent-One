@@ -417,14 +417,29 @@ export function openRuntime(config, directory, dependencies = {}) {
         ()=>!row(goalId,revision)?.revoked && assignments.unfinished(goalId,revision).length===0);
       if (decision.state!=="accepted") return decision;
       const origin=originFor(goalId,revision);
-      const report=assignments.isNativeGoal(goalId,revision)
+      const report=origin
         ? await recoverNativeChatReport(ledger,producer,candidate,origin.chatId,callOrca)
-        : await recoverReportMail(ledger,producer,candidate,{...config.report,origin,ownerId,projectId},callOrca);
+        : await recoverReportMail(ledger,producer,candidate,{...config.report,ownerId,projectId},callOrca);
       return {decision,report,links:links(current.request)};
     }
     throw new Error("Action unavailable to this role");
   }
-  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes:assignments.reconcileWakes,
+  async function reconcileWakes() {
+    await assignments.reconcileWakes();
+    // Observe already reserved chat reports on the existing viewer host, including after a restart.
+    const waiting=db.prepare(`SELECT c.goal AS goalId,c.revision,c.hash AS candidateSha256,o.chat AS chatId
+      FROM core_report_outbox r JOIN core_candidate c ON c.sequence=r.candidate
+      JOIN runtime_origin o ON o.scope=? AND o.goal=c.goal AND o.revision=c.revision
+      JOIN runtime_editions e ON e.scope=o.scope AND e.goal=o.goal AND e.revision=o.revision
+      WHERE r.state='unknown' AND c.owner=? AND c.project=? AND e.revoked=0 AND e.receipt IS NOT NULL
+      AND c.hash=json_extract(e.request,'$.manifest.candidateSha256')
+      AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=c.owner AND newer.project=c.project
+        AND newer.goal=c.goal AND newer.revision>c.revision)`).all(scope,ownerId,projectId);
+    for (const {chatId,...pending} of waiting) {
+      await recoverNativeChatReport(ledger,producer,{...pending,ownerId},chatId,callOrca).catch(()=>{});
+    }
+  }
+  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       return transaction(() => {

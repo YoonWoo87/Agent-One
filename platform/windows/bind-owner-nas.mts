@@ -65,6 +65,11 @@ export function bindWindowsOwnerNas(
   async function probe(): Promise<{ state: "ready" } | ConnectionFailure> {
     const unknown = { state: "unknown" as const, reason: "Windows NAS binding could not be verified" };
     try {
+      // Open only the approved directory metadata so Windows can restore its saved SMB session.
+      const entry = await lstat(uncRoot);
+      if (!entry.isDirectory() || entry.isSymbolicLink()) {
+        return { state: "denied", reason: "The Windows NAS directory differs from the configured path" };
+      }
       const { stdout } = await inspectConnection(powershell, ["-NoProfile", "-NonInteractive", "-Command", smbQuery], {
         env: { ...process.env, AGENT_ONE_SMB_SERVER: server, AGENT_ONE_SMB_SHARE: share },
         windowsHide: true, timeout: 5000, maxBuffer: 64 * 1024,
@@ -75,9 +80,7 @@ export function bindWindowsOwnerNas(
         || credentials[0].toLowerCase() !== smbAccount.toLowerCase()) {
         return { state: "denied", reason: "SMB credential does not match the owner binding" };
       }
-      const entry = await lstat(uncRoot);
-      if (!entry.isDirectory() || entry.isSymbolicLink()
-        || (await realpath(uncRoot)).toLowerCase() !== uncRoot.toLowerCase()) {
+      if ((await realpath(uncRoot)).toLowerCase() !== uncRoot.toLowerCase()) {
         return { state: "denied", reason: "The Windows NAS directory differs from the configured path" };
       }
     } catch {

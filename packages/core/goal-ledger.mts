@@ -237,6 +237,13 @@ export class GoalLedger {
     return this.#db.prepare("SELECT state FROM core_report_outbox WHERE candidate=?").get(current.sequence)?.state;
   }
 
+  reportDeliveryRoute(actor: CoreActor, candidate: Candidate): string | undefined {
+    this.#authorize(actor, candidate.ownerId, "accept");
+    const current = this.#requireCurrent(actor, candidate);
+    const route = this.#db.prepare("SELECT route FROM core_report_outbox WHERE candidate=?").get(current.sequence)?.route;
+    return typeof route === "string" ? route : undefined;
+  }
+
   claimReport(actor: CoreActor, candidate: Candidate, route: string): ReportClaim {
     this.#authorize(actor, candidate.ownerId, "accept");
     if (!validArchiveReference(route)) throw new TypeError("Invalid report route");

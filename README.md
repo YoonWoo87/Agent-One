@@ -4,8 +4,8 @@ Agent-One은 Orca에서 받은 작업의 원본과 시험 근거를 개인 NAS�
 
 ## 설치와 첫 사용
 
-1. [정식 릴리스](https://github.com/YoonWoo87/Agent-One/releases)에서 운영체제와 CPU에 맞는 설치 파일을 받습니다. v1.1.0 배포 파일은 Windows x64와 macOS arm64용입니다. 압축을 풀기 전에 릴리스의 서명과 해시를 확인합니다. [v1.1.0 검증 안내](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.0)
-2. Orca와 사용할 에이전트를 준비하고, 본인의 NAS 폴더와 보고 수신함을 설정합니다. 비서와 독립 OT를 서로 다른 봇에 연결한 뒤 사설 뷰어와 진단을 확인합니다. v1.1.0에서는 개인 연결과 봇 설정을 운영서에 따라 진행합니다. [Windows 운영서](docs/operations/windows.md) · [macOS 운영서](docs/operations/macos.md)
+1. [정식 릴리스](https://github.com/YoonWoo87/Agent-One/releases)에서 Windows x64 또는 macOS arm64 설치 파일을 받습니다. 압축을 풀기 전에 릴리스의 서명과 해시를 확인합니다.
+2. Orca와 사용할 에이전트를 준비하고, 본인의 NAS 폴더와 보고 수신함을 설정합니다. 비서와 독립 OT를 서로 다른 봇에 연결한 뒤 사설 뷰어와 진단을 확인합니다. [Windows 운영서](docs/operations/windows.md) · [macOS 운영서](docs/operations/macos.md)
 3. Orca에서 BISEO에게 작업을 요청합니다. 예를 들어 “검토 결과를 시험 근거와 함께 보관하고, 독립 OT가 확인하면 원문 링크를 보내줘”라고 요청할 수 있습니다. 상태가 보관 또는 시험 대기로 남으면 그 단계의 근거를 계속 확인합니다.
 4. 나중에 자료를 찾으려면 BISEO에게 프로젝트와 검색어를 알려 줍니다. 검색은 보관 영수증이 확인된 현재 프로젝트의 파일 이름과 원본 ID를 대상으로 하며, 색인이 있는 작은 텍스트 파일은 본문도 찾습니다. 결과에서 정확한 판본의 사설 원문 링크를 열 수 있습니다.
 
@@ -19,6 +19,8 @@ Orca의 **봇 설정 → 도구**에서 확인합니다. MCP는 봇이 Agent-One
 | 독립 OT · `agent-one-ot` | 비서가 제출한 판본의 NAS 원본을 직접 읽어 따로 검증합니다. 실제 검증 근거와 운영시험 판정을 기록합니다. |
 
 다른 전문 봇은 역할별 스킬과 승인된 Orca 공용 도구를 사용합니다. 공용 도구의 구성은 각 사용자와 에이전트 설정에 따릅니다.
+
+Orca가 대화, 작업 배정, 봇 회신을 관리합니다. Codex 등 각 봇에 연결한 에이전트가 파일·명령·도구를 실행하고 세션의 권한 설정에 따라 승인을 요청할 수 있습니다. 사용자 확인이 필요한 경우 Orca에 표시된 해당 봇의 대화에서 요청과 결과를 확인합니다. [Orca 봇 권한](https://orca.dev/docs/bots/security)
 
 ## 개인 도서관과 NAS
 

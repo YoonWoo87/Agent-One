@@ -74,11 +74,16 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     await evaluator("evidence",{...result,id:"independent",testId:"ot:signature"});
     await evaluator("ot",{...candidate,verdict:"PASS",evidenceIds:["independent"]});
     const finish = () => producer("finish",{...candidate,unresolved:0});
-    const first = await finish();
+    const initial = await Promise.all([finish(), finish()]);
+    const offered = initial.filter(({report})=>report.chatReply);
+    assert.equal(offered.length,1);
+    const [first] = offered;
     assert.equal(first.decision.state,"accepted");
     assert.equal(first.report.delivery,"unknown");
     finalText = first.report.chatReply;
-    assert.equal((await finish()).report.delivery,"unknown");
+    const unconfirmed = (await finish()).report;
+    assert.equal(unconfirmed.delivery,"unknown");
+    assert.equal(unconfirmed.chatReply,undefined);
     chatMessageRole = "assistant";
     const receipt = (await finish()).report;
     assert.equal(receipt.delivery,"verified");
