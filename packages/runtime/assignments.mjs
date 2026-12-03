@@ -238,26 +238,27 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (matches?.length===1 && /^[a-z0-9-]{12,128}$/i.test(matches[0].id)) return matches[0].id;
   }
 
+  async function matchingMail(run, recipient, predicate) {
+    for (const limit of [100,500]) {
+      const data=await call(["orchestration","inbox","--environment","local","--run",run,...(recipient ? ["--terminal",recipient] : []),
+        "--full","--limit",String(limit),"--json"]);
+      if (!data?.ok || !Array.isArray(data.result?.messages)) return [];
+      if (limit===500 || data.result.messages.length<limit) return data.result.messages.filter(predicate);
+    }
+    return [];
+  }
+
   async function mailboxReply(row, chat) {
     const worker="orca_session_id:"+chat, sender=row.sender, target="run:"+row.run;
-    const matching=async (recipient,predicate)=>{
-      for (const limit of [100,500]) {
-        const data=await call(["orchestration","inbox","--environment","local","--run",row.run,...(recipient ? ["--terminal",recipient] : []),
-          "--full","--limit",String(limit),"--json"]);
-        if (!data?.ok || !Array.isArray(data.result.messages)) return [];
-        const hits=data.result.messages.filter(predicate);
-        if (hits.length || data.result.messages.length<limit) return hits;
-      }
-      return [];
-    };
     let request=row.message;
     if (!request) {
-      const outgoing=await matching(worker,m=>m.run_id===row.run && m.type==="handoff" && m.from_handle===sender
+      const outgoing=await matchingMail(row.run,worker,m=>m.run_id===row.run && m.type==="handoff" && m.from_handle===sender
         && m.to_handle===worker && m.subject===row.title && m.body===row.body);
       if (outgoing.length!==1 || !/^msg_[a-z0-9]+$/i.test(outgoing[0].id)) return;
       request=outgoing[0].id;
     }
-    const answers=await matching(null,m=>{
+    // 비서 채팅 소유 Run의 정식 답변은 비서 세션이나 Run에 도착한다.
+    const answers=await matchingMail(row.run,sender.startsWith("orca_session_id:") ? null : target,m=>{
       if (m.run_id!==row.run || m.type!=="status" || m.from_handle!==worker || ![target,sender].includes(m.to_handle)
         || m.thread_id!==request || typeof m.body!=="string" || !m.body.trim()) return false;
       try {
@@ -265,21 +266,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         return payload?.requestId===request && Boolean(payload.botAnswer);
       } catch { return false; }
     });
-    if (!answers.length) return;
     const required=JSON.parse(row.snapshot).lock.requiredOutputs;
-    let replies=answers.filter(m=>{
+    // Orca gives acknowledgements and results the same reply metadata. Only role output is actionable.
+    const replies=answers.filter(m=>{
       try {
         const out=JSON.parse(m.body);
         return ["ready","blocked","needs_owner"].includes(out.disposition)
           || required.some(name=>Object.hasOwn(out.requiredOutputs ?? out,name));
       } catch { return false; }
     });
-    if (!replies.length) {
-      // An acceptance can precede the answer. Prose from a finished chat still needs the secretary's judgment.
-      const trace=await call(["agent","read","--environment","local",worker,"--limit","1","--json"]);
-      if (!trace?.ok || trace.result.state!=="done") return;
-      replies=answers;
-    }
     const distinct=new Set(replies.map(m=>m.body));
     if (distinct.size>1) return {conflict:true};
     if (distinct.size===1) return {body:replies[0].body};
@@ -384,10 +379,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           await call(["orchestration","send","--environment","local","--from",row.sender,"--to","bot:"+origin.bot,
             "--chat",origin.chat,"--run",row.run,"--type","handoff","--subject",subject,"--body-file","-","--json"],Buffer.from(body));
         }
-        const inbox=await call(["orchestration","inbox","--environment","local","--terminal",target,"--run",row.run,"--limit","100","--full","--json"]);
-        const hits=inbox?.ok && inbox.result.messages.filter(m=>m.type==="handoff" && m.subject===subject && m.body===body &&
+        const hits=await matchingMail(row.run,target,m=>m.type==="handoff" && m.subject===subject && m.body===body &&
           m.from_handle===row.sender && m.run_id===row.run && m.to_handle===target && /^msg_[a-z0-9]+$/i.test(m.id));
-        if (hits?.length===1) db.prepare("UPDATE runtime_assignment_wake SET receipt=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+        if (hits.length===1) db.prepare("UPDATE runtime_assignment_wake SET receipt=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
           .run(hits[0].id,...params);
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
