@@ -69,7 +69,7 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     assert.equal(assigned.outputReview.state,"present");
     assert.equal(assigned.taskSettled,true);
     const files = [
-      {path:"images/portfolio-demo.png",base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8XcAAAAASUVORK5CYII="},
+      {path:"images/portfolio-demo.png",base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwbX7xHwAFMQKguPiGAgAAAABJRU5ErkJggg=="},
       {path:"자료/검토 (초안) [2]_&.txt",base64:"b2s="},
     ];
     const {candidate,links} = await producer("submit",{...goal,files});
