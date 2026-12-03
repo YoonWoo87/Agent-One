@@ -8,7 +8,7 @@ param(
     [string]$NodePath,
     [string]$OrcaPath,
     [string]$ConfigPath,
-    [ValidateSet('producer','evaluator','viewer','doctor','revoke')][string]$Mode,
+    [ValidateSet('producer','evaluator','librarian','viewer','doctor','revoke')][string]$Mode,
     [string]$PortResolver,
     [string]$GoalId,
     [int]$Revision
@@ -83,7 +83,8 @@ function Verify-Runtime($Manifest){
     $observedNode=((& $script:NodePath --version) -join '').TrimStart('v')
     if($LASTEXITCODE -ne 0 -or $observedNode -ne $Manifest.handoff.nodeVersion.TrimStart('v')){throw 'Node candidate version differs'}
     $observedOrca=((& $script:OrcaPath --version) -join '').Trim()
-    if($LASTEXITCODE -ne 0 -or $observedOrca -ne $Manifest.handoff.orcaVersion){throw 'Orca candidate version differs'}
+    if($LASTEXITCODE -ne 0 -or $observedOrca -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$'){throw 'Unable to identify the installed Orca CLI'}
+    $script:observedOrcaVersion=$observedOrca
 }
 function Task-Name {
     $bytes=[Text.Encoding]::UTF8.GetBytes($rootPath.ToUpperInvariant())
@@ -190,7 +191,7 @@ $release=Read-release $directory $state.active
 Verify-Runtime $release
 switch($Action){
     'Diagnose' {
-        [pscustomobject]@{status='ready';active=$state.active;handoff=$release.handoff}|ConvertTo-Json -Depth 6 -Compress
+        [pscustomobject]@{status='ready';active=$state.active;handoff=$release.handoff;installedOrca=$script:observedOrcaVersion}|ConvertTo-Json -Depth 6 -Compress
     }
     'Start' {
         $entry=Resolve-PackageFile $directory $release.entrypoint

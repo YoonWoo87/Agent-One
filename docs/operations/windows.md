@@ -10,6 +10,38 @@ pwsh -NoProfile -File release/bundle-windows.ps1 -Commit $Commit -NodeVersion $N
 
 배포자는 검토한 커밋과 ZIP 및 매니페스트 SHA-256을 승인된 경로로 전달합니다. 설치할 Windows에서 ZIP의 해시를 먼저 확인하고 새 폴더에 압축을 풉니다. 동봉된 `manifest.sha256`도 승인된 값과 대조한 뒤 설치합니다.
 
+## Orca 첫 설정
+
+다운로드한 ZIP에서 `platform/windows/setup.ps1`을 실행하면 검증판 설치부터 기존 봇 확인, 누락된 봇의 생성 카드 요청, 역할 지침과 고정 스킬 배치, 전용 MCP 등록과 설정시험까지 이어집니다. 기존 BISEO가 있으면 그 봇의 Home으로 한 번만 생성 요청을 보냅니다. 다른 기존 봇에게 맡기려면 `-ProvisioningBot`에 그 봇의 이름을 지정합니다. 기존 봇이 전혀 없으면 Orca에서 `Agent-One BISEO`를 한 번 만든 뒤 설치 설정을 실행합니다. 누락된 봇은 Orca 카드에서 소유자가 승인합니다. 같은 표시명의 로컬 봇을 다시 만들지 않습니다. 표시 이름이 다른 경우 `-BotNames @{secretary='내 비서'}`처럼 명시할 수 있습니다.
+
+```powershell
+$Package = Join-Path $Distribution 'package'
+$Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
+$ViewerPassword = Read-Host '개인 뷰어 비밀번호' -AsSecureString
+$Setup = @{
+    ConfigPath=$Config; Package=$Package; ManifestSha256=$ManifestSha256
+    OwnerSettings=$OwnerInputs; ReportWorkspace=$OrcaWorkspace; ApprovalWaitSeconds=300
+    PortResolver=$ResolveProjectPorts; ViewerPassword=$ViewerPassword
+}
+& (Join-Path $Distribution 'platform/windows/setup.ps1') @Runtime @Setup
+```
+
+새 사용자는 아래 설정 예에서 `producerId`와 `evaluatorId`를 뺀 소유자 입력 JSON을 준비해 `-OwnerSettings`로 넘깁니다. 사용할 기존 보고 Run이 있으면 `report`에 지정합니다. 새 보고 Run이 필요하면 `report`를 생략하고 `-ReportWorkspace`에 Orca에 등록된 본인의 로컬 작업 폴더 절대 경로를 지정합니다. 설정 스크립트가 전용 터미널과 Run, Orca 실제 봇 ID를 사용해 Windows의 소유자 전용 폴더에 `-ConfigPath`를 생성합니다. 기존 개인 설정은 재사용합니다.
+
+재실행 시 요청한 생성 카드, 같은 지침·스킬 파일과 도구 등록을 재사용합니다. `waiting_for_seed_bot`, `waiting_for_report_route`, `waiting_for_bot_approval`, `waiting_for_private_config`가 표시되면 해당 소유자 설정을 마치고 이어갑니다. `offer_unconfirmed`이면 지정된 봇의 Home에서 실제 수신을 먼저 확인합니다. `skills_pending`이면 역할별 `unavailableSkills`를 확인합니다. 비공개 원전에는 승인된 GitHub 계정의 CLI 로그인이 필요합니다. 다운로드 문제를 해결한 뒤 새 절대 경로를 `-SkillStage`에 전달해 다시 준비할 수 있습니다.
+
+`ready`는 개인 NAS와 로컬 원장, 보고 수신함 명의, 두 MCP의 실제 초기화 및 권한별 도구 목록, 사설 원문 경로의 소유자 인증을 모두 확인한 상태입니다. NAS의 기존 승인 디렉터리와 Windows SMB 인증, Orca 및 Tailscale 로그인은 소유자에게 속합니다. `-PortResolver`를 지정하면 등록된 루프백 뷰어를 시작하거나 재사용하고, 로그인된 이 PC의 사설 Tailscale Serve에 전용 경로를 추가하거나 확인합니다. 이미 별도 승인된 사설 연결이 있는 경우 그 경로를 사용합니다. 올바른 암호 입력 전에는 `waiting_for_viewer_verification`에서 기다립니다.
+
+각 봇의 **봇 설정 → 스킬**에는 역할별 스킬이 표시됩니다. **봇 설정 → 도구**에서 BISEO에는 생산자용 `agent-one`, 독립 OT에는 평가자용 `agent-one-ot`가 표시됩니다. 조회 전용 도서관을 지원하는 설치판은 도서관 봇에 `agent-one-library`를 등록하고 `search` 및 `read_original` 응답을 확인합니다. 그 외 전문 역할은 역할별 스킬과 승인된 Orca 공용 도구를 사용합니다. 설정시험은 실제 사용자 목표의 수락, 보고 발신과 휴대폰 열람을 검증하는 I02 실사용 시험과 별개입니다.
+
+### 승인된 프로젝트의 중간 보관
+
+이 기능이 포함된 설치판에서 `-EnableLibraryCheckpoints`를 지정하면 선택된 프로젝트에 중간 보관을 연결합니다. 새 사용자는 소유자 입력 JSON에 `"checkpointCapture": true`를 지정할 수 있습니다. 기존 설정은 현재 도서관 봇 식별자와 중간 보관 동의를 추가합니다.
+
+BISEO는 확정된 결정과 승인된 중간 판본을 `checkpoint`로 보관한 뒤 다음 단계로 진행합니다. 관리된 시험의 PASS·FAIL이 Agent-One에 기록되면 시험 ID, 결과, 후보 해시의 요약도 보관합니다. 승인된 파일만 전달하며 체크포인트 하나에는 최대 8개 파일과 1 MiB를 보관합니다. 연결 장애에는 동일 목표·판본·종류·체크포인트 ID로 `replay_checkpoint`를 호출합니다. 완료된 판본을 철회하면 같은 목표와 판본의 체크포인트도 조회에서 제외됩니다. 자료의 원본 보존은 NAS 정책을 따릅니다.
+
+## 개별 설치 명령
+
 ```powershell
 $Manager = Join-Path $Distribution 'platform/windows/manage.ps1'
 $Package = Join-Path $Distribution 'package'
@@ -45,6 +77,8 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 비서와 OT에는 서로 다른 Orca 봇 식별자를 씁니다. Windows가 같은 NAS·공유·계정으로 연결돼 있어야 합니다. 유휴 SMB 세션이 닫혔다면 해당 Windows 계정에서 기존 승인 UNC 폴더의 메타데이터를 연 뒤 진단을 다시 실행합니다. 비밀번호는 사설 방법으로 전달하고 설정에는 임의의 강한 비밀번호의 SHA-256만 넣습니다. 전용 보고 Run과 발신 핸들을 확인한 뒤 진단을 실행합니다.
 
+매니페스트의 Orca 버전은 패키지를 준비한 버전입니다. 설치된 버전이 바뀌면 현재 로컬 CLI의 지원 옵션을 조회해 같은 세션과 Run을 가리키는 호출 형식을 선택합니다. `Operate -Mode doctor`는 현재 런타임 도달과 실제 보고 수신함을 확인합니다. 새 CLI가 필요한 명령 계약을 제공하지 않으면 해당 Orca 작업을 보류하고 확인할 명령을 표시합니다. 서명된 설치 패키지의 무결성 검사와 개인 설정은 유지됩니다.
+
 ```powershell
 & $Manager -Action Operate @Runtime -ConfigPath $Config -Mode doctor
 & $Manager -Action Operate @Runtime -ConfigPath $Config -Mode producer
@@ -72,3 +106,17 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 ## 라이브러리 검색
 
 파일 검색이 필요할 때 비서의 `search` 도구에 현재 `libraryId`와 검색어를 전달합니다. 검색은 보관 영수증이 확인된 현재 프로젝트의 파일 이름과 원본 ID를 찾습니다. 색인을 갖춘 64 KiB 이하의 TXT, Markdown, CSV, JSON은 본문도 검색합니다. 기존 판본에 본문 색인이 없으면 파일 이름과 원본 ID를 검색할 수 있습니다. 해당 판본의 기존 제출값과 원본을 동일하게 재제출하면 NAS 영수증을 대조한 후 로컬 본문 색인을 채웁니다. 도구가 반환하는 링크는 같은 원문의 정확한 판본을 가리키며 철회한 판본은 검색에서도 빠집니다. `complete: false`이면 일부 원문을 확인하지 못했거나 요청 범위를 확인하지 못한 상태입니다.
+
+## 목표 접수와 역할 배정
+
+개인 config.json의 `roleProfiles`는 소유자가 승인한 native 봇 ID와 역할의 배열이다. 각 항목에 ownerId, roleId, botId, displayName, provider, model, effort, memoryRef, projectRevision, permissionRef와 skills를 둔다. skills는 스킬 이름을 키로 하고 승인된 원전의 로컬 절대 경로 path와 SHA-256 sha256을 값으로 둔다. 모델·effort 필드는 요청 설정이다. 실제 적용값은 native 증거에서 확인한다. 개인 원전과 바인딩은 로컬에 보관한다. 기존 제출·검색만 쓰는 설치는 roleProfiles 없이 동작한다.
+
+첫 설정 명령은 선택한 봇 및 검증된 스킬로 아직 없는 roleProfiles를 생성합니다. 이때 모델과 effort 요청은 해당 봇의 기존 기본값을 따릅니다.
+
+사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
+
+Orca가 인증된 비서 채팅 신원을 전달하면 그 채팅이 소유한 Run으로 배정합니다. `finish`가 `report.chatReply`를 반환하면 원래 채팅에 그 문구를 그대로 답합니다. 같은 후보로 다시 `finish`를 호출하면 실제 비서 응답을 읽어 확인 영수증을 기록합니다. 운영자 터미널에서 쓰는 전용 Run은 기존 보고 경로를 사용합니다.
+
+터미널 코디네이터의 전용 Run은 뷰어 호스트가 실행 중일 때 정식 회신을 원래 비서 대화로 전달합니다. 비서가 자신의 Run을 소유하면 네이티브 Orca 회신을 같은 대화에서 받습니다. 차단된 배정은 사유를 확인한 뒤 `reassign_role`로 보완하고, 후보의 실제 시험 실패는 `assign_rework`로 처리합니다. 후보 제출 전에 병렬로 맡긴 기준선 검토는 첫 후보 제출 후에도 회수할 수 있습니다. 교체 전 후보를 명시한 답변은 현재 후보의 검증에 사용하지 않습니다.
+
+FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지정한다. 수정 후보를 replace_candidate로 제출하고 원래 시험을 다시 수행한다. 독립 검수는 재시험한 ot: 증거를 인용한다. 권한 철회는 그 목표 판본의 과거 후보 링크까지 차단한다. 운영 전에는 격리 설치에서 첫 접수·반려·재검수·보고를 확인한다. 복귀 시 모든 writer를 정지하고 전환 직전 일관된 DB 백업과 검증된 설치판을 한 쌍으로 복원한다. 이후에 들어온 업무는 별도로 보존해 재조정한다.

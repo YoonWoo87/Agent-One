@@ -36,6 +36,8 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 ## 운영 활성화
 
+매니페스트의 Orca 버전은 패키지를 준비한 버전입니다. 버전이 바뀌면 현재 로컬 CLI의 지원 옵션에서 같은 세션과 Run을 가리키는 호출 형식을 선택합니다. `doctor`로 런타임 도달과 보고 수신함을 확인합니다. 필요한 명령 계약을 확인할 수 없는 Orca 작업은 보류합니다.
+
 운영 적용 승인 뒤 두 **서로 다른** Orca 봇에 각각 전용 명령을 등록한다. 아래 예시는 공백 없는 런처 경로 기준이다. 공백이 있으면 Orca 명령 문자열 안에서도 해당 실행 경로를 인용한다.
 
 ```sh
@@ -43,6 +45,8 @@ orca bot tools add "$LAUNCHERS/producer" --name agent-one --bot "$SECRETARY"
 orca bot tools add "$LAUNCHERS/evaluator" --name agent-one-ot --bot "$OT_BOT"
 "$LAUNCHERS/viewer"
 ```
+
+도서관봇을 사용하는 프로젝트는 개인 설정에 비서·OT와 다른 `librarianId`를 지정하고 해당 봇에 `"$LAUNCHERS/librarian"`을 등록합니다. 이 도구는 `search`, `read_original`을 제공합니다. 사용자 동의 범위에서 `"checkpointCapture": true`를 설정하면 비서가 결정·중간 산출물을 제출 전에 보존할 수 있고, 기록된 관리 시험의 PASS·FAIL 요약은 자동으로 보관합니다.
 
 뷰어는 설정한 IPv4 루프백 포트에만 바인딩한다. 별도 터미널에서 기존 Serve와 충돌하지 않는 승인된 사설 HTTPS 포트를 연결한다. 예시 포트가 이미 사용 중이면 적용을 중지한다.
 
@@ -54,7 +58,7 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 
 ## 실제 업무
 
-1. 비서는 Orca native 워커 결과에서 실제 파일명과 바이트를 받아 submit으로 목표·판본·필수 시험과 함께 제출한다. 텍스트와 첨부는 모두 표준 Base64 바이트다. 같은 요청은 같은 goalId와 revision을 사용한다. 수정된 결과는 새 revision을 쓴다.
+1. 비서는 원래 대화에서 register_chat_goal로 기준선을 고정한다. 비서는 Orca native 워커 결과에서 실제 파일명과 바이트를 받아 submit으로 목표·판본·필수 시험과 함께 제출한다. 텍스트와 첨부는 모두 표준 Base64 바이트다. 같은 요청은 같은 goalId와 revision을 사용한다. 요구 변경은 새 revision, 같은 요구의 수정본은 직전 후보 해시와 replace_candidate를 쓴다.
 2. 비서는 실제 확인한 각 필수 시험을 evidence로 제출하고 candidate를 독립 OT 비서에 전달한다. OT 비서는 inspect로 NAS 판본을 직접 읽어 검사하고 별도 evidence와 ot를 제출한다. OT 증거의 testId는 ot:로 시작한다. 각 도구의 구체적인 인자는 Orca 도구 스키마에서 확인할 수 있다.
 3. 비서는 확인한 미해결 결함 수와 candidate로 finish를 호출한다. decision.state가 accepted이고 report.delivery가 verified인 경우에 공식 완료와 원문 링크를 채팅으로 전달한다. unknown이면 같은 후보로 finish를 재호출해 원래 전송을 조회한다. 미결 보고를 새 요청으로 발송하지 않는다.
 4. 권한 회수 시 `"$LAUNCHERS/revoke" "$GOAL_ID" "$REVISION"`을 사용한다. 다음 열람에서 해당 판본을 차단한다.
@@ -66,3 +70,22 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 ## 라이브러리 검색
 
 파일 검색이 필요할 때 비서의 `search` 도구에 현재 `libraryId`와 검색어를 전달합니다. 검색은 보관 영수증이 확인된 현재 프로젝트의 파일 이름과 원본 ID를 찾습니다. 색인을 갖춘 64 KiB 이하의 TXT, Markdown, CSV, JSON은 본문도 검색합니다. 기존 판본에 본문 색인이 없으면 파일 이름과 원본 ID를 검색할 수 있습니다. 해당 판본의 기존 제출값과 원본을 동일하게 재제출하면 NAS 영수증을 대조한 후 로컬 본문 색인을 채웁니다. 도구가 반환하는 링크는 같은 원문의 정확한 판본을 가리키며 철회한 판본은 검색에서도 빠집니다. `complete: false`이면 일부 원문을 확인하지 못했거나 요청 범위를 확인하지 못한 상태입니다.
+
+## 목표 접수와 역할 배정
+
+개인 config.json의 `roleProfiles`는 소유자가 승인한 native 봇 ID와 역할의 배열이다. 각 항목에 ownerId, roleId, botId, displayName, provider, model, effort, memoryRef, projectRevision, permissionRef와 skills를 둔다. skills는 스킬 이름을 키로 하고 승인된 원전의 로컬 절대 경로 path와 SHA-256 sha256을 값으로 둔다. 모델·effort 필드는 요청 설정이다. 실제 적용값은 native 증거에서 확인한다. 개인 원전과 바인딩은 로컬에 보관한다. 기존 제출·검색만 쓰는 설치는 roleProfiles 없이 동작한다.
+
+사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
+
+인증된 Orca 비서 채팅에서 실행하면 그 채팅의 Run으로 배정합니다. `finish`가 `report.chatReply`를 반환하면 원래 대화에 문구를 그대로 답합니다. 같은 후보로 다시 `finish`를 호출하면 실제 비서 응답을 대조해 영수증을 기록합니다.
+
+FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지정한다. 수정 후보를 replace_candidate로 제출하고 원래 시험을 다시 수행한다. 독립 검수는 재시험한 ot: 증거를 인용한다. 권한 철회는 그 목표 판본의 과거 후보 링크까지 차단한다. 운영 전에는 격리 설치에서 첫 접수·반려·재검수·보고를 확인한다. 복귀 시 모든 writer를 정지하고 전환 직전 일관된 DB 백업과 검증된 설치판을 한 쌍으로 복원한다. 이후에 들어온 업무는 별도로 보존해 재조정한다.
+
+### 비서가 막힌 배정을 이어가는 방법
+
+비서는 사용자 대화를 목표에 먼저 연결한다. 터미널 코디네이터의 전용 Run은 기존 뷰어 호스트가 정식 회신을 읽기 전용으로 대조하고 원래 대화에 Orca handoff를 전달한다. 호스트를 다시 시작하면 미결 회신을 재확인한다. 비서가 자기 대화의 Run을 소유한 경우에는 Orca가 원래 회신을 그 대화로 전달한다. 비서는 `goal_status`와 `collect_role`로 원래 배정의 결과를 읽고 다음 조치를 결정한다. 채팅의 마지막 `NO_REPLY`와 수락 전의 작업 접수 알림은 납품 증거로 쓰지 않는다.
+
+- PM은 작은 파일을 자기 임시 작업공간에서 작성·시험하고, 회신의 `files`에 파일명과 실제 Base64 바이트를 전달할 수 있다. 실제 프로젝트에 써야 하면 허가된 작업 경로가 필요하다.
+- 차단 사유를 해소할 수 있으면 비서는 `reassign_role`에 이전 배정, 새 배정 ID, 담당과 보완한 지시를 전달한다. 현재 후보에서 확인된 시험 실패는 실패 증거를 참조하는 `assign_rework`로 처리한다. 승인·권한·목표 변경이 필요하면 비서는 원래 대화에 필요한 결정과 영향을 보고하고 목표를 열어 둔다.
+- 비서는 PM 회신에서 확인한 바이트를 제출한다. 도서관봇에는 배정 시점의 목표·작업 기록을 함께 전달하며, 원본 보관 후 해당 후보에서 출처를 재조회시킨다. 사전 조회에서 결과가 없으면 이후 보관 성공으로 간주할 수 없다.
+- 독립 OT는 후보 원본을 검사한다. 비서는 근거가 충족된 후보에서만 공식 완료를 보고한다. 이전 판본의 지연 회신은 현재 후보에 승계하지 않는다.

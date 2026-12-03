@@ -1,12 +1,12 @@
 // 검증된 Windows 환경을 공통 운영 MCP와 사설 원문 뷰어에 연결한다.
-import { execFileSync } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute } from "node:path";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
-import { serveTools } from "../../packages/runtime/mcp.mjs";
+import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
+import { compatibleOrca, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
 
 const viewerMount = "/agent-one-i02";
 
@@ -63,6 +63,7 @@ async function runViewer(config, runtime, port) {
       response.end();
     }
   });
+  let stopWakes;
   const stop = () => server.close();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
@@ -70,9 +71,10 @@ async function runViewer(config, runtime, port) {
     await new Promise((resolve, reject) => {
       server.once("close", resolve);
       server.once("error", reject);
-      server.listen(port, "127.0.0.1");
+      server.listen(port, "127.0.0.1", () => { stopWakes = startWakeReconciliation(runtime); });
     });
   } finally {
+    await stopWakes?.();
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
   }
@@ -89,25 +91,20 @@ async function operate(configPath, mode, orcaExecutable, extra) {
     archive: archive.value, environment: "windows-native", publicOriginal,
   });
   try {
-    if (mode === "producer" || mode === "evaluator") {
+    if (["producer", "evaluator", "librarian"].includes(mode)) {
       await serveTools(runtime, mode);
     } else if (mode === "viewer") {
       await runViewer(config, runtime, Number(extra[0]));
     } else if (mode === "doctor") {
       viewerIdentity(config);
       if ((await archive.value.probe()).state !== "ready") throw new Error("Windows owner SMB connection could not be verified");
-      const orca = (...args) => JSON.parse(execFileSync(orcaExecutable, [...args, "--environment", "local", "--json"], {
-        encoding: "utf8", timeout: 15000, windowsHide: true,
-      }));
-      if (!orca("status").ok) throw new Error("Local Orca runtime unavailable");
-      const report = orca("orchestration", "inbox", "--terminal", "run:" + config.report.runId, "--limit", "1");
-      if (!report.ok || !Array.isArray(report.result?.messages)) throw new Error("Orca report inbox unavailable");
+      await probeOrcaReportRoute(compatibleOrca(orcaExecutable), config.report.runId);
       console.log(JSON.stringify({ orca: "reachable", smb: "matched", reportInbox: "readable", database: "open", viewerConfig: "valid" }));
     } else if (mode === "revoke") {
       const [goal, revision] = extra;
       console.log(JSON.stringify({ revoked: runtime.revoke(goal, Number(revision)) }));
     } else {
-      throw new Error("Choose producer, evaluator, viewer, doctor or revoke");
+      throw new Error("Choose producer, evaluator, librarian, viewer, doctor or revoke");
     }
   } finally {
     runtime.close();

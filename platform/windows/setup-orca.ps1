@@ -1,0 +1,88 @@
+# Orca의 보고 수신함과 소유자 승인용 봇 생성 요청을 초기 설정에 연결한다.
+
+function Get-SetupBots {
+    $inventory=(Invoke-Orca @('bot','list')).bots
+    $result=@{}
+    foreach($role in $names.Keys){
+        $matches=@($inventory | Where-Object name -CEQ $names[$role])
+        if($matches.Count -gt 1){throw "Ambiguous Orca bot for $role"}
+        if($matches.Count -eq 1){
+            if($matches[0].paused){throw "Resume the existing Orca bot for $role"}
+            $result[$role]=$matches[0]
+        }
+    }
+    return $result
+}
+
+function Confirm-SetupReport($Report){
+    if($Report.runId -cnotmatch '^run_[a-zA-Z0-9]+$' -or $Report.senderHandle -cnotmatch '^term_[a-zA-Z0-9_-]+$'){
+        throw 'Use a local Orca report Run and its sender'
+    }
+    $run=(Invoke-Orca @('orchestration','run-show','--id',$Report.runId,'--full')).run
+    if($run.id -cne $Report.runId -or $run.coordinator_handle -cne $Report.senderHandle){
+        throw 'The configured report sender does not own its Orca Run'
+    }
+}
+
+function Get-SetupReport {
+    if(Test-Path -LiteralPath $ConfigPath -PathType Leaf){return (Read-JsonFile $ConfigPath).report}
+    if($OwnerSettings){
+        $inputs=Read-JsonFile $OwnerSettings
+        if($inputs.report){return $inputs.report}
+    }
+    if(!$ReportWorkspace){return}
+    if(![IO.Path]::IsPathFullyQualified($ReportWorkspace)){throw 'Use the absolute path of a local Orca workspace'}
+    $selector='path:'+[IO.Path]::GetFullPath($ReportWorkspace)
+    $title='Agent-One reports '+(Get-SetupFingerprint $Root).Substring(0,12)
+    $rows=Invoke-Orca @('terminal','list','--worktree',$selector,'--limit','100')
+    if($rows.truncated){throw 'The Orca workspace terminal list is incomplete'}
+    $terminals=@($rows.terminals | Where-Object {$_.title -ceq $title -or $_.paneTitle -ceq $title})
+    if($terminals.Count -gt 1){throw 'More than one Orca terminal has the dedicated report title'}
+    if($terminals.Count -eq 1){
+        $terminal=$terminals[0]
+        if(!$terminal.connected -or $terminal.orphaned){throw 'The dedicated report terminal is disconnected'}
+    } else {
+        $terminal=(Invoke-Orca @('terminal','create','--worktree',$selector,'--title',$title,'--keep-open')).terminal
+    }
+    if($terminal.handle -cnotmatch '^term_[a-zA-Z0-9_-]+$'){throw 'Orca did not return a report terminal handle'}
+    $objective='Agent-One setup and reports'
+    $run=(Invoke-Orca @('orchestration','run-current','--from',$terminal.handle,'--full')).run
+    if($run -and $run.objective -cne $objective){throw 'The report terminal is bound to another Orca Run'}
+    if(!$run){
+        $run=(Invoke-Orca @('orchestration','run-create','--from',$terminal.handle,'--objective',$objective,'--full')).run
+    }
+    $report=@{runId=$run.id;senderHandle=$terminal.handle}
+    Confirm-SetupReport $report
+    return $report
+}
+
+function Request-SetupBots($Report,$Bot,[string[]]$Missing){
+    Confirm-SetupReport $Report
+    $plan=Join-Path $Root ('bot-offer-'+(Get-SetupFingerprint ($Bot.id+'|'+($names.Values -join '|')))+'.json')
+    if(Get-Item -LiteralPath $plan -Force -ErrorAction SilentlyContinue){return (Read-JsonFile $plan).status}
+    $payload=[ordered]@{status='offer_unconfirmed'; roles=$Missing}
+    $claim=[IO.File]::Open($plan,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try {
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress))
+        $claim.Write($bytes)
+        $claim.Flush($true)
+    } finally {$claim.Dispose()}
+    $planNames=@($Missing | ForEach-Object { [ordered]@{name=$names[$_];role=$_;purpose=$roles[$_].displayName} })
+    $body='Agent-One 소유자가 실행한 첫 설정입니다. 현재 로컬 봇 목록을 먼저 확인하세요. '+
+        '아래 이름 중 없는 봇에만 공식 orca bot create --offer 승인 카드를 한 장씩 올리세요. '+
+        '카드의 이름과 목적은 주어진 값을 사용하고 agent는 codex로 지정하세요. 이름이 이미 있거나 카드가 대기 중이면 재생성하지 마세요. '+
+        '카드 생성 외의 작업과 도구·스킬 설정은 설치 프로그램이 이어갑니다.'+[Environment]::NewLine+
+        (ConvertTo-Json -InputObject $planNames -Compress)
+    $bodyFile=Join-Path $Root ('.agent-one-offer-'+[guid]::NewGuid().ToString('N')+'.txt')
+    try {
+        [IO.File]::WriteAllText($bodyFile,$body)
+        $sent=Invoke-Orca @('orchestration','send','--to',('bot:'+$Bot.id),'--type','handoff','--subject','Agent-One 역할 생성 승인',
+            '--from',$Report.senderHandle,'--run',$Report.runId,'--body-file',$bodyFile,'--full')
+        $payload.status='waiting_for_bot_approval'
+        if($sent.message.id -cmatch '^msg_[a-zA-Z0-9]+$'){$payload.messageId=$sent.message.id}
+        Set-VerifiedFile $plan ([Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress)))
+    } catch {
+        Write-Verbose 'The offer request was not confirmed. Inspect the provisioning bot before retrying.'
+    } finally {[IO.File]::Delete($bodyFile)}
+    return $payload.status
+}

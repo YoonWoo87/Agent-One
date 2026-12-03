@@ -1,21 +1,27 @@
 // 양쪽 설치물이 같은 운영 원장과 보관·보고 흐름을 실행한다.
+import { openAssignments } from "./assignments.mjs";
+import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { GoalLedger } from "../../packages/core/goal-ledger.mts";
 import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
 import { queryArchives } from "../../packages/library/archive-query.mts";
+import { checkpointPrefix, openCheckpoints } from "../../packages/library/checkpoints.mjs";
 import { createOriginalViewer, sourceUrl } from "../../packages/viewer/original-viewer.mts";
-import { localOrca } from "../../packages/orca-adapter/cli.mts";
-import { recoverReportMail } from "../../packages/orca-adapter/report-mail.mts";
+import { compatibleOrca } from "../../packages/orca-adapter/cli.mts";
+import { recoverNativeChatReport, recoverReportMail } from "../../packages/orca-adapter/report-mail.mts";
 import { isAbsolute, join } from "node:path";
 
 const indexableText = (path, size) => size <= 65_536 && /\.(?:txt|md|csv|json)$/iu.test(path);
 
 export function openRuntime(config, directory, dependencies = {}) {
-  const { ownerId, projectId, libraryId, producerId, evaluatorId, origin } = config;
+  const { ownerId, projectId, libraryId, producerId, evaluatorId, librarianId, origin } = config;
   if (![ownerId, projectId, libraryId, producerId, evaluatorId].every(validArchiveReference)
     || producerId === evaluatorId || new URL(origin).origin !== origin || !origin.startsWith("https://"))
     throw new Error("Invalid project identity or viewer origin");
+  if (librarianId !== undefined && (!validArchiveReference(librarianId) || [producerId, evaluatorId].includes(librarianId))) {
+    throw new Error("Librarian requires a distinct local bot identity");
+  }
   if (!/^run_[a-z0-9]+$/i.test(config.report?.runId ?? "") || !/^term_[a-z0-9_-]+$/i.test(config.report?.senderHandle ?? "")
     || (!dependencies.callOrca && !(typeof config.orcaExecutable === "string" && isAbsolute(config.orcaExecutable))))
     throw new Error("Invalid Orca report route or executable");
@@ -24,23 +30,38 @@ export function openRuntime(config, directory, dependencies = {}) {
   if (environment !== "macos-native" && environment !== "windows-native") throw new Error("Unknown operational environment");
   if (!archive || archive.sink.ownerId !== ownerId) throw new Error("NAS binding unavailable");
   const path = join(directory, "runtime.sqlite");
-  const ledger = new GoalLedger(path);
   const db = new DatabaseSync(path);
+  const ledger = new GoalLedger(db);
   db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS runtime_editions(scope TEXT, goal TEXT, revision INTEGER, request TEXT NOT NULL,
       receipt TEXT, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,goal,revision)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_archive_events(scope TEXT, event_id TEXT, goal TEXT, revision INTEGER,
       producer TEXT NOT NULL, event TEXT NOT NULL, originals TEXT,
       PRIMARY KEY(scope,event_id), UNIQUE(scope,goal,revision)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_origin(scope TEXT, goal TEXT, revision INTEGER, bot TEXT, chat TEXT,
+      PRIMARY KEY(scope,goal,revision)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_history(scope TEXT, goal TEXT, revision INTEGER, manifest TEXT,
+      request TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(scope,goal,revision,manifest)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_search_text(scope TEXT, goal TEXT, revision INTEGER,
       text_by_path TEXT NOT NULL, PRIMARY KEY(scope,goal,revision)) STRICT;`);
   const scope = JSON.stringify([ownerId, projectId, libraryId]);
   const producer = { ownerId, projectId, principalId: producerId, permissions: ["manage","produce","read","accept"] };
   const evaluator = { ownerId, projectId, principalId: evaluatorId, permissions: ["evaluate","read"] };
+  const callOrca = dependencies.callOrca ?? compatibleOrca(config.orcaExecutable);
+  const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
+  const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
+    .get(scope, goalId, revision);
+  const experiences = new ExperienceLedger(path,ledger);
+  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor, nativeSession});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
-  const edition = (goal, revision) => {
-    const record = row(goal, revision);
-    if (!record?.receipt || record.revoked) return null;
+  const edition = (goal, revision, manifest) => {
+    let record = row(goal, revision);
+    if (!record || record.revoked) return null;
+    if (manifest && JSON.parse(record.request).manifest.manifestSha256 !== manifest) {
+      record = db.prepare("SELECT request,receipt FROM runtime_history WHERE scope=? AND goal=? AND revision=? AND manifest=?")
+        .get(scope,goal,revision,manifest);
+    }
+    if (!record?.receipt) return null;
     return { projectId, sourceId: goal, request: JSON.parse(record.request), receipt: JSON.parse(record.receipt) };
   };
   function links(request) {
@@ -58,6 +79,16 @@ export function openRuntime(config, directory, dependencies = {}) {
       throw error;
     }
   }
+  const checkpoints = openCheckpoints({
+    db, scope, ownerId, projectId, archive, transaction, indexableText,
+    revokedEdition: (goal, revision) => Boolean(row(goal, revision)?.revoked),
+  });
+  const published = (sourceId, revision, manifest) => {
+    const record = edition(sourceId, revision, manifest) ?? checkpoints.find(sourceId, revision);
+    return !manifest || record?.request.manifest.manifestSha256 === manifest ? record : null;
+  };
+  const librarian = librarianId ? { ownerId, projectId, principalId: librarianId } : undefined;
+  const checkpointCapture = config.checkpointCapture === true;
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
   ).get(scope, goal, revision);
@@ -70,18 +101,21 @@ export function openRuntime(config, directory, dependencies = {}) {
     return typeof pending === "string"
       ? new Map(JSON.parse(pending).map(([path, base64]) => [path, Buffer.from(base64, "base64")])) : undefined;
   }
-  async function replayArchive({goalId, revision}, submittedOriginals) {
-    const queued = eventFor(goalId, revision);
-    const current = row(goalId, revision);
+  async function replayArchive({goalId, revision}, submittedOriginals, expectedHash) {
+    const [queued,current] = transaction(() => [eventFor(goalId, revision),row(goalId, revision)]);
     if (!queued || queued.producer !== producer.principalId || !current || current.revoked) {
       throw new Error("No authorized archive event");
     }
     const event = JSON.parse(queued.event);
     const {eventId, ownerId, candidateSha256} = event;
+    if (expectedHash && candidateSha256 !== expectedHash) throw new Error("Submission superseded");
     const candidate = {ownerId, goalId, revision, candidateSha256};
     const request = JSON.parse(current.request);
     // This is also safe after a crash between enqueue and the initial Core candidate write.
-    ledger.recordCandidate(producer, candidate, environment);
+    transaction(() => {
+      if (row(goalId,revision)?.request !== current.request) throw new Error("Archive candidate changed");
+      ledger.recordCandidate(producer, candidate, environment);
+    });
     const authorized = () => {
       const latest = row(goalId, revision);
       return latest && !latest.revoked && latest.request === current.request
@@ -122,7 +156,8 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (!recorded) return {state:"held", reason:"Archive approval changed", eventId};
     return {state:"archived", candidate, links:links(request), eventId};
   }
-  async function submit({goalId,revision,objective,requiredTestIds,files}) {
+  async function submit({goalId,revision,objective,requiredTestIds,files}, previous) {
+    if (typeof goalId === "string" && goalId.startsWith(checkpointPrefix)) throw new Error("Reserved checkpoint identity");
     if (!Array.isArray(files) || files.length === 0 || !Array.isArray(requiredTestIds) || !requiredTestIds.length)
       throw new Error("Files and required test IDs are required");
     const bytes = new Map();
@@ -136,16 +171,35 @@ export function openRuntime(config, directory, dependencies = {}) {
       .sort((a,b) => a.path < b.path ? -1 : 1);
     const candidateSha256 = sha256(Buffer.from(JSON.stringify(entries)));
     const candidate = {ownerId,goalId,revision,candidateSha256};
-    const idempotencyKey = sha256(Buffer.from(JSON.stringify([scope,goalId,revision])));
+    const existing = row(goalId, revision);
+    const existingManifest = existing && JSON.parse(existing.request).manifest;
+    const idempotencyKey = existingManifest?.candidateSha256 === candidateSha256
+      ? existingManifest.idempotencyKey
+      : sha256(Buffer.from(JSON.stringify(previous ? [scope,goalId,revision,candidateSha256] : [scope,goalId,revision])));
     const request = {manifest:buildArchiveManifest({...candidate,idempotencyKey,files:entries}),requestRef:idempotencyKey};
     const serialized = JSON.stringify(request);
-    ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
     const event = {...candidate, eventId:idempotencyKey, kind:"archive.requested"};
     transaction(() => {
+      ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
+      if (previous !== undefined) {
+        const old = row(goalId, revision);
+        if (!old || old.revoked) throw new Error("No active candidate to replace");
+        const prior = JSON.parse(old.request).manifest;
+        if (prior.candidateSha256 !== candidateSha256) {
+          if (!old.receipt || prior.candidateSha256 !== previous) throw new Error("Replacement candidate is stale");
+          db.prepare("INSERT INTO runtime_history VALUES(?,?,?,?,?,?)").run(scope, goalId, revision,
+            prior.manifestSha256, old.request, old.receipt);
+          db.prepare("DELETE FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?").run(scope,goalId,revision);
+          db.prepare("DELETE FROM runtime_search_text WHERE scope=? AND goal=? AND revision=?").run(scope,goalId,revision);
+          db.prepare("UPDATE runtime_editions SET request=?,receipt=NULL WHERE scope=? AND goal=? AND revision=?")
+            .run(serialized,scope,goalId,revision);
+        }
+      }
       db.prepare("INSERT INTO runtime_editions(scope,goal,revision,request) VALUES(?,?,?,?) ON CONFLICT DO NOTHING")
         .run(scope, goalId, revision, serialized);
       const current = row(goalId, revision);
       if (current.request !== serialized || current.revoked) throw new Error("Revision changed or revoked");
+      ledger.recordCandidate(producer,candidate,environment);
       // Existing installations seed the event on identical resubmission; verified bytes stay on NAS.
       const originals = current.receipt ? null
         : JSON.stringify([...bytes].map(([path, data]) => [path, data.toString("base64")]));
@@ -153,29 +207,30 @@ export function openRuntime(config, directory, dependencies = {}) {
         VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
         .run(scope, idempotencyKey, goalId, revision, producer.principalId, JSON.stringify(event), originals);
     });
-    return replayArchive({goalId, revision}, bytes);
+    return replayArchive({goalId, revision}, bytes,candidateSha256);
   }
-  async function search({libraryId: requestedLibrary, text}) {
+  async function search(caller, {libraryId: requestedLibrary, text}) {
     if (typeof text !== "string" || text.length > 256 || !text.trim() || requestedLibrary !== libraryId) {
       return { complete: false, results: [] };
     }
     let available = true;
     const observations = new Map();
     const current = (source) => {
-      const record = edition(source.sourceId, source.revision);
+      const record = published(source.sourceId, source.revision);
       return record?.request.manifest.manifestSha256 === source.manifestSha256
         && archiveReceiptMatches(record.request, archive.sink, record.receipt) ? record : undefined;
     };
     const searchResult = await queryArchives({
-      allowsLibrary: async (caller, library) => caller.principalId === producerId && library === libraryId,
+      allowsLibrary: async (actor, library) => [producerId, librarianId].includes(actor.principalId) && library === libraryId,
       list: async () => {
         const indexed = [];
         const rows = db.prepare(`SELECT edition.goal, edition.revision, search.text_by_path
           FROM runtime_editions AS edition LEFT JOIN runtime_search_text AS search USING(scope,goal,revision)
           WHERE edition.scope=? AND edition.receipt IS NOT NULL AND edition.revoked=0
           ORDER BY edition.goal, edition.revision`).all(scope);
+        rows.push(...checkpoints.rows());
         for (const { goal, revision, text_by_path } of rows) {
-          const record = edition(goal, revision);
+          const record = published(goal, revision);
           if (!record || !archiveReceiptMatches(record.request, archive.sink, record.receipt)) continue;
           const { manifest } = record.request;
           const textByPath = new Map(JSON.parse(text_by_path ?? "[]"));
@@ -183,7 +238,8 @@ export function openRuntime(config, directory, dependencies = {}) {
             if (text_by_path === null && indexableText(file.path, file.size)) available = false;
             const source = { sourceId: goal, revision, manifestSha256: manifest.manifestSha256, file: file.path };
             indexed.push({
-              ownerId, projectId, libraryId, source, title: file.path, aliases: [],
+              ownerId, projectId, libraryId, source, title: file.path,
+              aliases: record.checkpoint ? [record.checkpoint.goalId, record.checkpoint.kind] : [],
               excerpt: textByPath.get(file.path) ?? "", capturedAt: null, representation: "original",
             });
           }
@@ -202,18 +258,122 @@ export function openRuntime(config, directory, dependencies = {}) {
         if (current(record.source)) available = false;
         return false;
       },
-    }, producer, { libraryId: requestedLibrary, text });
+    }, caller, { libraryId: requestedLibrary, text });
+    const results = [];
+    for (const record of searchResult.results) {
+      const verified = current(record.source);
+      if (verified) results.push({
+        ...record, excerpt: record.excerpt.slice(0, 240), url: originalLink(record.source),
+        ...(verified.checkpoint ? { checkpoint: verified.checkpoint } : {}),
+      });
+    }
     return {
       complete: searchResult.complete && available,
-      results: searchResult.results.filter(({ source }) => current(source)).map((record) => ({
-        ...record, excerpt: record.excerpt.slice(0, 240), url: originalLink(record.source),
-      })),
+      results,
     };
   }
+  async function readLibraryOriginal({ libraryId: requestedLibrary, sourceId, revision, manifestSha256, file }) {
+    const reject = () => { throw new Error("No authorized library original"); };
+    if (requestedLibrary !== libraryId) return reject();
+    const record = published(sourceId, revision, manifestSha256);
+    const metadata = record?.request.manifest.files.find((entry) => entry.path === file);
+    if (!metadata || record.request.manifest.manifestSha256 !== manifestSha256
+      || !archiveReceiptMatches(record.request, archive.sink, record.receipt)) return reject();
+    const url = originalLink({ sourceId, revision, manifestSha256, file });
+    const text = indexableText(file, metadata.size);
+    const bytes = text ? await archive.readOriginal(record.request, record.receipt, file) : undefined;
+    const observed = text ? undefined : await archive.lookup(record.request);
+    const current = published(sourceId, revision, manifestSha256);
+    if (current?.receipt.receiptRef !== record.receipt.receiptRef
+      || current.request.manifest.manifestSha256 !== manifestSha256) return reject();
+    if (!text) {
+      if (observed.state !== "verified" || observed.receipt.receiptRef !== record.receipt.receiptRef) return reject();
+      return { state: "link_only", url };
+    }
+    if (!bytes) return reject();
+    return { state: "available", text: Buffer.from(bytes).toString("utf8"), url };
+  }
   async function execute(role, action, input) {
+    if (role === "librarian") {
+      if (librarian && action === "search") return search(librarian, input);
+      if (librarian && action === "read_original") return readLibraryOriginal(input);
+      throw new Error("Action unavailable to the read-only librarian");
+    }
+    if (action==="assign_role" && role==="producer") return assignments.assign({...input,defect:undefined,supersedes:undefined});
+    if (action==="reassign_role" && role==="producer") {
+      if (!validArchiveReference(input.supersedes)) throw Error("Specify the blocked assignment");
+      return assignments.assign({...input,defect:undefined});
+    }
+    if (action==="assign_rework" && role==="producer") {
+      const {goalId,revision,candidateSha256,evidenceId}=input;
+      const failed=db.prepare(`SELECT e.value FROM core_candidate c JOIN core_evidence e ON e.candidate=c.sequence
+        WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=? AND e.id=?`)
+        .get(ownerId,projectId,goalId,revision,candidateSha256,evidenceId);
+      const evidence=failed && JSON.parse(failed.value);
+      if (evidence?.verdict!=="FAIL") throw Error("Rework requires a recorded failure");
+      return assignments.assign({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}});
+    }
+    if (action==="wait_role" && role==="producer") return assignments.wait(input);
+    if (action==="collect_role" && role==="producer") return assignments.collect(input);
+    if (["propose_experience","verify_experience","withdraw_experience"].includes(action)) {
+      const {botId}=assignments.binding(input.role);
+      const identity={ownerId,roleId:input.role,botId};
+      const key={...identity,id:input.id};
+      if (action==="verify_experience" && role==="evaluator") experiences.verify(evaluator,key,input.evidenceId);
+      else if (action==="withdraw_experience" && role==="producer") experiences.withdraw(producer,key,input.reason);
+      else if (action==="propose_experience" && role==="producer") {
+        const source={ownerId,goalId:input.goalId,revision:input.revision,candidateSha256:input.candidateSha256};
+        if (!ledger.isCurrentArchiveCandidate(producer,source)) throw Error("Stale experience source");
+        experiences.propose(producer,identity,{...key,state:"candidate",scope:{kind:"project",projectId},statement:input.statement,source});
+      } else throw Error("Experience action unavailable");
+      return {state:"recorded"};
+    }
+    if (action==="register_chat_goal" && role==="producer") {
+      const {goalId,revision,objective,requiredTestIds,chatId}=input;
+      const bot=assignments.binding("secretary").botId;
+      if (!/^[a-z0-9-]{12,128}$/i.test(chatId)) throw Error("Invalid origin chat");
+      if (nativeSession && chatId !== nativeSession) throw Error("Use the current authenticated secretary chat");
+      const result=await callOrca(["bot","chats","--environment","local","--bot",bot,"--json"]);
+      if (!result?.ok || !result.result.chats.some(chat=>chat.id===chatId)) throw Error("Chat outside secretary binding");
+      return transaction(()=>{
+        const prior=db.prepare("SELECT bot,chat FROM runtime_origin WHERE scope=? AND goal=? AND revision=?").get(scope,goalId,revision);
+        if (prior && (prior.bot!==bot || prior.chat!==chatId)) throw Error("Origin changed");
+        if (!prior && row(goalId,revision)) throw Error("Bind origin before submitting results");
+        ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
+        db.prepare("INSERT INTO runtime_origin VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING").run(scope,goalId,revision,bot,chatId);
+        return {goalId,revision,state:"registered",chatId};
+      });
+    }
+    if (action==="register_goal" && role==="producer") {
+      const {goalId, revision, objective, requiredTestIds} = input;
+      ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
+      return {goalId,revision,state:"registered"};
+    }
+    if (action==="goal_status" && role==="producer") {
+      const latest = db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
+        .get(ownerId,projectId,input.goalId);
+      if (!latest) throw new Error("Unknown goal");
+      const active = row(input.goalId,latest.revision);
+      const candidate = active && JSON.parse(active.request).manifest.candidateSha256;
+      const history = db.prepare(`SELECT c.hash,e.value FROM core_candidate c JOIN core_evidence e ON c.sequence=e.candidate
+        WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? ORDER BY c.sequence,e.id`)
+        .all(ownerId,projectId,input.goalId,latest.revision).map(e=>({candidate:e.hash,evidence:JSON.parse(e.value)}));
+      const decision=db.prepare(`SELECT a.reference AS acceptance,o.state AS delivery,o.receipt AS receipt
+        FROM core_candidate c JOIN core_acceptance a ON a.candidate=c.sequence
+        JOIN core_report_outbox o ON o.candidate=c.sequence
+        WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=?`)
+        .get(ownerId,projectId,input.goalId,latest.revision,candidate??"");
+      return {goal:JSON.parse(latest.value), officialReport:decision??null, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
+    }
+    if (action==="replace_candidate" && role==="producer") {
+      if (!/^[a-f0-9]{64}$/.test(input.previousCandidateSha256)) throw new Error("Expected prior candidate hash");
+      return submit(input,input.previousCandidateSha256);
+    }
     if (action==="submit" && role==="producer") return submit(input);
     if (action==="replay_archive" && role==="producer") return replayArchive(input);
-    if (action==="search" && role==="producer") return search(input);
+    if (action==="search" && role==="producer") return search(producer, input);
+    if (checkpointCapture && role === "producer" && action === "checkpoint") return checkpoints.capture(input);
+    if (checkpointCapture && role === "producer" && action === "replay_checkpoint") return checkpoints.replay(input);
     const current=edition(input.goalId,input.revision);
     if (!current) throw new Error("No available edition");
     const {goalId,revision,candidateSha256}=current.request.manifest;
@@ -228,6 +388,19 @@ export function openRuntime(config, directory, dependencies = {}) {
       const actor=role==="producer"?producer:evaluator;
       ledger.recordEvidence(actor,{...candidate,id:input.id,testId:input.testId,submittedBy:actor.principalId,
         environment,verdict:input.verdict,expected:input.expected,observed:input.observed,sourceRef:input.sourceRef});
+      if (checkpointCapture && ["PASS", "FAIL"].includes(input.verdict)) {
+        const checkpointId = sha256(Buffer.from(JSON.stringify([actor.principalId, input.id])));
+        const summary = Buffer.from(JSON.stringify({ testId: input.testId, verdict: input.verdict, candidateSha256 }));
+        const checkpoint = { goalId, revision, kind: "test_finished", checkpointId };
+        try {
+          const receipt = await checkpoints.capture({
+            ...checkpoint, files: [{ path: `test-${checkpointId.slice(0, 12)}.json`, base64: summary.toString("base64") }],
+          });
+          return { state: "recorded", checkpoint: { ...checkpoint, ...receipt } };
+        } catch {
+          return { state: "recorded", checkpoint: { ...checkpoint, state: "unproven" } };
+        }
+      }
       return {state:"recorded"};
     }
     if (action==="ot" && role==="evaluator") {
@@ -235,16 +408,24 @@ export function openRuntime(config, directory, dependencies = {}) {
       return {state:"recorded"};
     }
     if (action==="finish" && role==="producer") {
-      if (!ledger.readReport(producer,candidate)) ledger.recordDefectReview(producer,candidate,input.unresolved);
-      const decision=await ledger.evaluate(producer,candidate,{...current,port:archive});
+      if (!ledger.readReport(producer,candidate)) {
+        const unfinished=assignments.unfinished(goalId,revision);
+        if (unfinished.length) return {state:"blocked",reason:"role-outputs",assignments:unfinished};
+        ledger.recordDefectReview(producer,candidate,input.unresolved);
+      }
+      const decision=await ledger.evaluate(producer,candidate,{...current,port:archive},links(current.request),
+        ()=>!row(goalId,revision)?.revoked && assignments.unfinished(goalId,revision).length===0);
       if (decision.state!=="accepted") return decision;
-      const report=await recoverReportMail(ledger,producer,candidate,{...config.report,ownerId,projectId},
-        dependencies.callOrca ?? localOrca(config.orcaExecutable));
+      const origin=originFor(goalId,revision);
+      const report=assignments.isNativeGoal(goalId,revision)
+        ? await recoverNativeChatReport(ledger,producer,candidate,origin.chatId,callOrca)
+        : await recoverReportMail(ledger,producer,candidate,{...config.report,origin,ownerId,projectId},callOrca);
       return {decision,report,links:links(current.request)};
     }
     throw new Error("Action unavailable to this role");
   }
-  return {execute, close(){db.close();ledger.close();},
+  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes:assignments.reconcileWakes,
+    close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       return transaction(() => {
         const result = db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?")
@@ -252,10 +433,10 @@ export function openRuntime(config, directory, dependencies = {}) {
         clearOriginals.run(scope, goal, revision);
         db.prepare("DELETE FROM runtime_search_text WHERE scope=? AND goal=? AND revision=?")
           .run(scope, goal, revision);
-        return result.changes;
+        return result.changes + checkpoints.revoke(goal, revision);
       });
     },
-    viewer(authenticate){return createOriginalViewer({authenticate,resolve:async (_,loc)=>edition(loc.sourceId,loc.revision),
-      allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(edition(e.sourceId,e.request.manifest.revision)),
+    viewer(authenticate){return createOriginalViewer({authenticate,resolve:async (_,loc)=>published(loc.sourceId,loc.revision,loc.manifestSha256),
+      allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(published(e.sourceId,e.request.manifest.revision,e.request.manifest.manifestSha256)),
       sourceArchive:()=>archive});}};
 }

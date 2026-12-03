@@ -3,14 +3,35 @@ import { createInterface } from "node:readline";
 const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","FAIL","UNPROVEN","NOT_RUN"]};
 const strings={type:"array",items:string};
 const candidate={goalId:string,revision:integer,candidateSha256:string};
+const checkpoint={goalId:string,revision:integer,kind:{enum:["decision","interim","test_finished"]},checkpointId:string};
 const object=(properties)=>({type:"object",properties,required:Object.keys(properties),additionalProperties:false});
+const baseline={goalId:string,revision:integer,objective:string,requiredTestIds:strings};
+const files={type:"array",items:object({path:string,base64:string})};
+const assignment={goalId:string,revision:integer,assignmentId:string};
 const tools={
+  assign_role:["producer","Dispatch one registered goal assignment to its approved native role with the pinned primary skill.",object({...assignment,role:string,skill:string,instructions:string})],
+  reassign_role:["producer","After collecting a blocked/incomplete handoff, choose a repair or a different authorized PM. Supply the resolved input and a new stable assignment ID. If only the owner can resolve it, report the specific decision in the original chat. Never mark it complete.",object({...assignment,role:string,skill:string,instructions:string,supersedes:string})],
+  assign_rework:["producer","Link a failed observation on the current candidate to a specialist repair assignment.",object({...assignment,role:string,skill:string,instructions:string,candidateSha256:string,evidenceId:string,supersedes:string})],
+  wait_role:["producer","Wait briefly for the assigned bot in its original Orca chat. Resume the same assignment if still waiting.",object(assignment)],
+  collect_role:["producer","On a native reply wake, collect by original assignment ID. Read the blocker and choose supported rework, redistribution or an owner decision. Review inline files; submit only verified originals, then ask wiki to re-query their exact edition and dispatch independent OT.",object(assignment)],
+  propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],
+  verify_experience:["evaluator","Verify a scoped lesson against accepted evidence.",object({role:string,id:string,evidenceId:string})],
+  withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
+  register_chat_goal:["producer","Bind the registered goal to its originating secretary chat for final reporting.",object({...baseline,chatId:string})],
+  register_goal:["producer","Record the approved objective and acceptance tests before assigning work.",object(baseline)],
+  goal_status:["producer","Resume a goal by reading its current baseline, build and evidence history.",object({goalId:string})],
+  replace_candidate:["producer","Submit a corrected build against the same baseline. Specify the superseded candidate hash.",object({...baseline,previousCandidateSha256:string,files})],
   submit:["producer","Archive original bytes for a goal revision. Retry with identical inputs. A receipt alone does not accept the goal.",
-    object({goalId:string,revision:integer,objective:string,requiredTestIds:strings,files:{type:"array",items:object({path:string,base64:string})}})],
+    object({...baseline,files})],
   replay_archive:["producer","Resume a previously authorized archive event without supplying the source again.",
     object({goalId:string,revision:integer})],
   search:["producer","Find authorized archived text and filenames in this project's library.",
     object({libraryId:string,text:string})],
+  read_original:["librarian","Read a verified pinned small text original for comparison. Other formats return a private link.",
+    object({libraryId:string,sourceId:string,revision:integer,manifestSha256:string,file:string})],
+  checkpoint:["producer","Preserve approved milestone files before final submission. Keep the same checkpoint ID on retries.",
+    object({...checkpoint,files:{type:"array",items:object({path:string,base64:string})}})],
+  replay_checkpoint:["producer","Resume an approved checkpoint after the NAS becomes available.",object(checkpoint)],
   inspect:["evaluator","Read one exact archived original for independent testing.",
     object({goalId:string,revision:integer,file:string})],
   evidence:["both","Record observed evidence. Independent evaluator evidence uses an ot: test ID.",
@@ -22,7 +43,12 @@ const tools={
 };
 
 export async function serveTools(runtime,role) {
-  const available=Object.entries(tools).filter(([,t])=>t[0]===role || t[0]==="both");
+  if (role === "librarian" && !runtime.hasLibrarian) throw new Error("No read-only librarian binding");
+  const available=Object.entries(tools).filter(([name,t])=>{
+    if (role === "librarian") return name === "search" || name === "read_original";
+    if (name === "checkpoint" || name === "replay_checkpoint") return role === "producer" && runtime.checkpointCapture;
+    return t[0]===role || t[0]==="both";
+  });
   for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity})) {
     let msg;
     const send=(value)=>process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:msg?.id??null,...value})+"\n");
@@ -43,4 +69,16 @@ export async function serveTools(runtime,role) {
       } else send({error:{code:-32601,message:"Unknown method or tool"}});
     } catch {send({error:{code:-32600,message:"Invalid request"}});}
   }
+}
+
+// Reuse the existing host lifetime. No LLM calls or consuming mailbox checks.
+export function startWakeReconciliation(runtime) {
+  let stopped=false, timer, active;
+  function tick() {
+    active=runtime.reconcileWakes().catch(()=>{}).finally(()=>{
+      if (!stopped) { timer=setTimeout(tick,5000); timer.unref(); }
+    });
+  }
+  tick();
+  return async ()=>{ stopped=true; clearTimeout(timer); await active; };
 }

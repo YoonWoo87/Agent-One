@@ -8,7 +8,34 @@ export type ReportRoute = {
   projectId: string;
   runId: string;
   senderHandle: string;
+  origin?: {botId:string; chatId:string};
 };
+
+export async function recoverNativeChatReport(
+  ledger: GoalLedger, context: CoreActor, candidate: Candidate, chatId: string, call: CallOrca,
+): Promise<OfficialReport & { chatReply?: string }> {
+  if (!/^[a-z0-9-]{12,128}$/i.test(chatId)) throw new CoreDenied("Invalid secretary chat binding");
+  const target = "orca_session_id:" + chatId;
+  const route = JSON.stringify([target, "assistant-reply"]);
+  const read = ["agent", "read", target, "--environment", "local", "--limit", "100", "--json"];
+  const dispatch = ledger.claimReport(context, candidate, route);
+  if (dispatch.action === "done") return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
+  const stored = JSON.parse(new TextDecoder().decode(dispatch.bytes));
+  const chatReply = [
+    "Agent-One 공식 수락 " + dispatch.report.acceptanceRef,
+    stored.objective,
+    "후보 " + candidate.candidateSha256,
+    ...stored.originals ?? [],
+  ].join("\n");
+  const trace = result(await call(read));
+  if (Array.isArray(trace?.entries) && trace.entries.some(entry => isRecord(entry) && entry.kind === "message"
+    && entry.role === "assistant" && typeof entry.text === "string" && entry.text.trim() === chatReply)) {
+    const receiptRef = "chat:" + chatId + ":" + sha256(new TextEncoder().encode(chatReply));
+    ledger.confirmReport(context, dispatch.operationRef, route, receiptRef);
+    return { ...dispatch.report, delivery: "verified", receiptRef };
+  }
+  return { ...dispatch.report, delivery: "unknown", requestRef: dispatch.operationRef, chatReply };
+}
 
 // The route must come from authenticated owner/project configuration, never from a worker result.
 export async function recoverReportMail(
@@ -20,8 +47,17 @@ export async function recoverReportMail(
     || !/^run_[a-z0-9]+$/i.test(route.runId) || !/^term_[a-z0-9_-]+$/i.test(route.senderHandle)) {
     throw new CoreDenied("Invalid report mailbox binding");
   }
-  const target = `run:${route.runId}`;
+  if (route.origin && ![route.origin.botId,route.origin.chatId].every(id=>/^[a-z0-9-]{12,128}$/i.test(id))) {
+    throw new CoreDenied("Invalid secretary chat binding");
+  }
+  const target = route.origin ? "orca_session_id:"+route.origin.chatId : `run:${route.runId}`;
   const binding = JSON.stringify([target, route.senderHandle]);
+  const send = ["orchestration", "send", "--environment", "local", "--from", route.senderHandle,
+    ...(route.origin ? ["--to","bot:"+route.origin.botId,"--chat",route.origin.chatId,"--run",route.runId] : ["--to",target]),
+    "--type", "status", "--body-file", "-", "--json"];
+  if (ledger.reportDeliveryState(actor, candidate) === "pending") {
+    await call.prepare?.([...send, "--subject", "Agent-One"]);
+  }
   const dispatch = ledger.claimReport(actor, candidate, binding);
   if (dispatch.action === "done") {
     return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
@@ -29,8 +65,7 @@ export async function recoverReportMail(
   const subject = `Agent-One ${dispatch.operationRef}`;
   if (dispatch.action === "send") {
     try {
-      await call(["orchestration", "send", "--environment", "local", "--from", route.senderHandle,
-        "--to", target, "--type", "status", "--subject", subject, "--body-file", "-", "--json"], dispatch.bytes);
+      await call([...send, "--subject", subject], dispatch.bytes);
     } catch {
       // Transports can lose the response after storing the message. Only inspect the mailbox below.
     }
@@ -45,7 +80,7 @@ async function lookupStoredMail(
   dispatch: ReportDispatch, call: CallOrca, route: ReportRoute, target: string, subject: string,
 ): Promise<string | undefined> {
   try {
-    const mailbox = result(await call(["orchestration", "inbox", "--environment", "local", "--terminal", target,
+    const mailbox = result(await call(["orchestration", "inbox", "--environment", "local", ...(route.origin ? ["--run",route.runId] : ["--terminal",target]),
       "--limit", "100", "--full", "--json"]));
     if (!Array.isArray(mailbox?.messages)) return;
     const entries: unknown[] = mailbox.messages;
