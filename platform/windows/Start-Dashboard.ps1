@@ -33,8 +33,12 @@ foreach($path in @($dashboard,$production,$database,$config)) {
         throw 'Dashboard paths must be private to the Windows owner'
     }
 }
-$status=tailscale status --json | ConvertFrom-Json
-if($LASTEXITCODE -ne 0 -or $status.BackendState -ne 'Running' -or !$status.Self.DNSName){throw 'Tailscale must be online'}
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$statusLines=tailscale status --json --peers=false
+if($LASTEXITCODE -ne 0){throw 'Tailscale status query failed'}
+try{$status=ConvertFrom-Json -InputObject ($statusLines -join "`n") -ErrorAction Stop}
+catch{throw 'Could not decode the local Tailscale status'}
+if($status.BackendState -ne 'Running' -or !$status.Self.DNSName){throw 'Tailscale must be online'}
 $hostName=$status.Self.DNSName.TrimEnd('.')
 $settingsPath=Join-Path $dashboard 'settings.json'
 $settings=[ordered]@{
