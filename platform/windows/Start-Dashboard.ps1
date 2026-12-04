@@ -49,5 +49,17 @@ $settings=[ordered]@{
     releaseKey=(Join-Path $dashboard 'agent-one-release-ed25519.pub')
 }
 $settings | ConvertTo-Json | Set-Content -LiteralPath $settingsPath -Encoding utf8
-& $NodePath (Join-Path $dashboard 'dashboard-supervisor.mjs') $settingsPath
-exit $LASTEXITCODE
+$process=New-Object Diagnostics.ProcessStartInfo
+$process.FileName=$NodePath
+$process.Arguments='"'+(Join-Path $dashboard 'dashboard-supervisor.mjs')+'" "'+$settingsPath+'"'
+$process.WorkingDirectory=$dashboard
+$process.UseShellExecute=$false
+$process.CreateNoWindow=$true
+$supervisor=[Diagnostics.Process]::Start($process)
+try {
+    $supervisor.WaitForExit()
+    if ($supervisor.ExitCode -eq -1073741510) { exit 1 }
+    exit $supervisor.ExitCode
+} finally {
+    $supervisor.Dispose()
+}
