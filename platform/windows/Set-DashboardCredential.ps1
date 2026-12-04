@@ -22,19 +22,22 @@ function Read-DashboardHealth {
     try { Invoke-RestMethod $healthUri -NoProxy -TimeoutSec 2 }
     catch { $null }
 }
-$health=Read-DashboardHealth
-if (!$health) {
-    $task=Get-ScheduledTask -TaskName 'Agent-One Dashboard'
-    if ($task.State -ne 'Running') { Start-ScheduledTask -InputObject $task }
-    Write-Host '대시보드를 시작하는 중입니다.'
-    foreach ($attempt in 1..20) {
-        Start-Sleep -Milliseconds 400
-        $health=Read-DashboardHealth
-        if ($health) { break }
+function Confirm-DashboardHealth {
+    $health=Read-DashboardHealth
+    if (!$health) {
+        $task=Get-ScheduledTask -TaskName 'Agent-One Dashboard'
+        if ($task.State -ne 'Running') { Start-ScheduledTask -InputObject $task }
+        Write-Host '대시보드를 시작하는 중입니다.'
+        foreach ($attempt in 1..20) {
+            Start-Sleep -Milliseconds 400
+            $health=Read-DashboardHealth
+            if ($health) { break }
+        }
+        if (!$health) { throw '대시보드가 시작되지 않았습니다. 창의 오류 내용을 확인해 주세요.' }
     }
-    if (!$health) { throw '대시보드가 시작되지 않았습니다. 창의 오류 내용을 확인해 주세요.' }
+    if ($health.credentialSchema -ne 1) { throw '새 로그인 설정을 지원하는 대시보드가 실행 중이어야 합니다.' }
 }
-if ($health.credentialSchema -ne 1) { throw '새 로그인 설정을 지원하는 대시보드가 실행 중이어야 합니다.' }
+Confirm-DashboardHealth
 $path=Join-Path $dashboard 'credentials.json'
 $temp=Join-Path $dashboard ('credentials-'+[guid]::NewGuid().ToString('N')+'.tmp')
 $lock=[IO.File]::Open((Join-Path $dashboard 'credential-setup.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -63,6 +66,7 @@ try {
     $verifier=[Security.Cryptography.Rfc2898DeriveBytes]::Pbkdf2($password,$salt,600000,'SHA256',32)
     $record=[ordered]@{schema=1;username=$username;salt=[Convert]::ToHexString($salt).ToLowerInvariant()
         verifier=[Convert]::ToHexString($verifier).ToLowerInvariant()}
+    Confirm-DashboardHealth
     [IO.File]::WriteAllText($temp,($record | ConvertTo-Json -Compress))
     [IO.File]::Move($temp,$path,$true)
     try {
