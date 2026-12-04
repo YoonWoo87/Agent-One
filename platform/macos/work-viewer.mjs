@@ -123,6 +123,11 @@ const server = createServer(async (incoming,outgoing)=>{
       outgoing.writeHead(403,{"cache-control":"no-store"}).end();
       return;
     }
+    if (windows?.legacyHost && incoming.headers.host?.toLowerCase()===windows.legacyHost
+      && (request.method==="GET" || request.method==="HEAD")) {
+      outgoing.writeHead(307,{"cache-control":"no-store",location:origin+incoming.url}).end();
+      return;
+    }
     if (intake && pathname==="/requests" && request.method==="POST") {
       const outcome=await submitWorkRequest(request,authenticate,intake,()=>readIntakeForm(incoming));
       const headers={"cache-control":"no-store","content-type":"text/plain; charset=utf-8","x-content-type-options":"nosniff"};

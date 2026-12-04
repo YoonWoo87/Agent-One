@@ -40,9 +40,25 @@ try{$status=ConvertFrom-Json -InputObject ($statusLines -join "`n") -ErrorAction
 catch{throw 'Could not decode the local Tailscale status'}
 if($status.BackendState -ne 'Running' -or !$status.Self.DNSName){throw 'Tailscale must be online'}
 $hostName=$status.Self.DNSName.TrimEnd('.')
+$legacyOrigin="https://${hostName}:$httpsPort"
+$serveLines=tailscale serve status --json
+if($LASTEXITCODE -ne 0){throw 'Tailscale Serve status query failed'}
+try{$serve=ConvertFrom-Json -InputObject ($serveLines -join "`n") -ErrorAction Stop}
+catch{throw 'Could not decode the local Tailscale Serve status'}
+$defaultAuthority="${hostName}:443"
+$web=if($serve){$serve.PSObject.Properties['Web']}
+$defaultRoute=if($web){$web.Value.PSObject.Properties[$defaultAuthority]}
+$rootRoute=if($defaultRoute){$defaultRoute.Value.Handlers.PSObject.Properties['/']}
+$rootProxy=if($rootRoute){$rootRoute.Value.PSObject.Properties['Proxy']}
+$funnel=if($serve){$serve.PSObject.Properties['AllowFunnel']}
+$defaultFunnel=if($funnel){$funnel.Value.PSObject.Properties[$defaultAuthority]}
+$shortAddress=$rootProxy -and $rootProxy.Value -eq "http://127.0.0.1:$port" -and
+    !($defaultFunnel -and $defaultFunnel.Value)
 $settingsPath=Join-Path $dashboard 'settings.json'
 $settings=[ordered]@{
-    origin="https://${hostName}:$httpsPort"; port=$port; autoUpdate=$AutoUpdate.IsPresent
+    origin=$(if($shortAddress){"https://$hostName"}else{$legacyOrigin})
+    legacyOrigin=$(if($shortAddress){$legacyOrigin})
+    port=$port; autoUpdate=$AutoUpdate.IsPresent
     productionConfig=$config; database=$database; coreInstall=(Join-Path $base 'Runtime')
     orcaExecutable=$OrcaPath; github=$GitHubPath
     sshKeygen=(Get-Command ssh-keygen.exe).Source; tar=(Get-Command tar.exe).Source

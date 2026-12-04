@@ -44,6 +44,7 @@ export function openWindowsDashboard(configPath, settingsPath) {
   return {
     config,
     ownerAuth:"tailscale-serve",
+    legacyHost:settings.legacyOrigin ? new URL(settings.legacyOrigin).host : undefined,
     stateDirectory:dirname(settingsPath),
     orcaData:join(process.env.APPDATA,"orca"),
     binding:bindWindowsOwnerNas(config,config.nas),
