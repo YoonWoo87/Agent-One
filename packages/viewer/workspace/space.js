@@ -26,16 +26,19 @@ function updateSendKey(){
   el("send").setAttribute("aria-keyshortcuts",ctrl?"Control+Enter":"Enter");
 }
 el("sendKey").onclick=()=>{prefs.sendKey=prefs.sendKey==="ctrl"?"enter":"ctrl";savePrefs();updateSendKey();};
-const fontSizes=[16,19,22,26,32];
+const fontScales=[87.5,100,125,156.25,200];
 function fontSize(){
-  const index=Number.isInteger(prefs.fontStep)&&fontSizes[prefs.fontStep]?prefs.fontStep:prefs.font==="large"?2:0;
-  const size=fontSizes[index];
+  const olderSteps=[1,2,2,3,4];
+  const preferred=prefs.uiFontStep ?? olderSteps[prefs.fontStep] ?? (prefs.font==="large"?2:prefs.font==="small"?0:1);
+  const index=Number.isInteger(preferred)&&fontScales[preferred]?preferred:1;
+  const scale=fontScales[index];
+  const label=index===1?"기본 · 100%":Math.round(scale)+"%";
   el("fontSlider").value=index;
-  el("fontSlider").setAttribute("aria-valuetext",size+" 픽셀");
-  el("fontSize").textContent=size+" px";
-  document.documentElement.style.setProperty("--chat-font",size+"px");
+  el("fontSlider").setAttribute("aria-valuetext",label);
+  el("fontSize").textContent=label;
+  document.documentElement.style.setProperty("--ui-scale",String(scale/100));
 }
-el("fontSlider").oninput=()=>{prefs.fontStep=Number(el("fontSlider").value);savePrefs();fontSize();};
+el("fontSlider").oninput=()=>{prefs.uiFontStep=Number(el("fontSlider").value);savePrefs();fontSize();};
 const sides=[["left","nav","leftGrip",1],["right","context","rightGrip",-1]];
 function resizePanels(){
   for(const [side,,grip] of sides){
