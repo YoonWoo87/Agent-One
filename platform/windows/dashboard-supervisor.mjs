@@ -1,7 +1,7 @@
 // Windows 대시보드의 실행, 서명된 정식판 갱신 및 이전 판본 복귀를 관리한다.
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -120,8 +120,8 @@ async function supervise(settingsPath) {
       try {
         const response=await fetch(endpoint,{signal:AbortSignal.timeout(500)});
         const observed=await response.json();
-        const supportsCredentials=observed.credentialSchema===1 || !existsSync(join(base,"credentials.json"));
-        if (response.ok && observed.pid===pid && observed.version===release.version && observed.build===release.build && supportsCredentials) return;
+        if (response.ok && observed.pid===pid && observed.version===release.version && observed.build===release.build
+          && observed.ownerAuth==="tailscale-serve") return;
       } catch { /* The viewer may still be starting. */ }
       await delay(400);
     }

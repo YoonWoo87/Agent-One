@@ -58,13 +58,13 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ## 선택 설치 대시보드
 
-대시보드는 현재 Windows 본체의 `Production/config.json`과 `runtime.sqlite`를 사용합니다. 운영 원장은 읽기 전용으로 열고, 웹 접수와 첨부는 개인 `%LOCALAPPDATA%\Agent-One\Dashboard` 폴더에 저장합니다. 처음에는 기존 원문 뷰어의 아이디와 비밀번호로 열 수 있습니다. 대시보드 전용 로그인을 쓰려면 Windows의 PowerShell 7에서 `platform/windows/Set-DashboardCredential.ps1`을 실행해 직접 설정합니다. 적용 후 대시보드는 새 로그인을 요구합니다. 원문 뷰어에 쓰는 로그인과 Tailscale 소유자 조건은 유지합니다.
+대시보드는 현재 Windows 본체의 `Production/config.json`과 `runtime.sqlite`를 사용합니다. 운영 원장은 읽기 전용으로 열고, 웹 접수와 첨부는 개인 `%LOCALAPPDATA%\Agent-One\Dashboard` 폴더에 저장합니다. 접속할 때는 Tailscale에 소유자 계정으로 로그인한 뒤 사설 HTTPS 주소를 엽니다. 대시보드는 Serve가 전달한 소유자 신원과 연결을 연 Windows Tailscale 프로세스를 확인합니다. 대시보드에 별도 아이디와 비밀번호를 입력할 필요가 없습니다.
 
 1. 검증한 소스 커밋에서 `release/bundle-dashboard-windows.ps1 -Commit <SHA> -Output <새 ZIP 경로>`를 실행하고 ZIP 해시를 대조합니다. 개인 Dashboard 폴더의 `releases/dashboard-local-<짧은 SHA>`에 풉니다.
 2. Dashboard 폴더에 같은 커밋의 `Start-Dashboard.ps1`, `dashboard-supervisor.mjs`와 공식 릴리스 공개키를 둡니다. `active.json`에 압축 내부 `packages/viewer/workspace/version.json`의 `version`, `build`와 설치 폴더명 `directory`를 `active` 객체로 기록합니다.
 3. 중앙 포트 원장의 `agent-one/dashboard-windows`에서 루프백 `viewer`와 전용 `serve-https`를 할당 확인하고, Tailscale Serve에서 해당 HTTPS 포트를 루프백으로 연결합니다. `Start-Dashboard.ps1`에 `-RegistryResolver`, `-NodePath`, `-OrcaPath`, `-GitHubPath`를 전달합니다. 로그인 후 지속 실행하려면 이 명령을 같은 Windows 사용자의 로그온 작업에 등록합니다.
 
-`-AutoUpdate`를 선택한 경우 로그인 시 시작하여 한 시간마다 서명된 더 새 정식판을 확인합니다. `dashboard-vX.Y.Z` 정식 태그가 main에 포함돼 있고, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`과 기존 Agent-One 키로 서명한 `SHA256SUMS`, `SHA256SUMS.sig`가 모두 있어야 적용합니다. 새 프로세스의 빌드와 읽기 점검이 맞으면 활성 판본을 기록하고, 점검에 실패하면 직전 판본을 다시 시작합니다. 적용 결과는 Dashboard 폴더의 `update.log`에서 확인합니다.
+`-AutoUpdate`를 선택한 경우 로그인 시 시작하여 한 시간마다 서명된 더 새 정식판을 확인합니다. `dashboard-vX.Y.Z` 정식 태그가 main에 포함돼 있고, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`과 기존 Agent-One 키로 서명한 `SHA256SUMS`, `SHA256SUMS.sig`가 모두 있어야 적용합니다. 새 프로세스의 빌드, 읽기 점검과 Tailscale Serve 인증 지원을 확인하고 활성 판본을 기록합니다. 점검에 실패하면 직전 판본을 다시 시작합니다. 적용 결과는 Dashboard 폴더의 `update.log`에서 확인합니다.
 
 ## 개인 설정과 실행
 

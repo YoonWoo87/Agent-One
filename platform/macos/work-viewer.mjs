@@ -114,15 +114,13 @@ const server = createServer(async (incoming,outgoing)=>{
       listViewerWork(db,{ownerId,projectId,principalId:producerId},scope,config,loc=>sourceUrl(origin,loc));
       outgoing.writeHead(200,{"cache-control":"no-store","content-type":"application/json"})
         .end(JSON.stringify({version:dashboardVersion.version,build:dashboardVersion.build,pid:process.pid,
-          credentialSchema:windows.credentialSchema}));
+          ownerAuth:windows.ownerAuth}));
       return;
     }
     const request = new Request(origin+incoming.url,{method:incoming.method,headers:incoming.headers});
     const pathname=new URL(request.url).pathname;
-    if (windows && !await authenticate(request)) {
-      const headers={"cache-control":"no-store"};
-      if (windows.isOwner(request)) headers["www-authenticate"]='Basic realm="Agent-One Dashboard", charset="UTF-8"';
-      outgoing.writeHead(headers["www-authenticate"] ? 401 : 403,headers).end();
+    if (windows && (!await authenticate(request) || !await windows.acceptsSocket(incoming.socket))) {
+      outgoing.writeHead(403,{"cache-control":"no-store"}).end();
       return;
     }
     if (intake && pathname==="/requests" && request.method==="POST") {
