@@ -20,5 +20,5 @@
   <button type="button" data-pane="chat" aria-controls="chatPanel" aria-current="page">대화</button>
   <button type="button" data-pane="work" aria-controls="context">업무</button>
 </nav>
-<div id="fontPopover" popover><label for="fontSlider">전체 글자 크기</label><input type="range" id="fontSlider" min="0" max="4" step="1" list="fontSteps"><datalist id="fontSteps"><option value="0"><option value="1"><option value="2"><option value="3"><option value="4"></datalist><output id="fontSize" for="fontSlider"></output></div><dialog id="prefs"><form method="dialog"><header><h2>화면 설정</h2><button value="close" aria-label="설정 닫기">닫기</button></header>
-<p>이 브라우저에 저장됩니다.</p><div id="options"></div><footer><button id="reset" type="button">기본값 복원</button><button class="primary">완료</button></footer></form></dialog></body></html>
+<div id="fontPopover" popover><label for="fontSlider">전체 글자 크기</label><input type="range" id="fontSlider" min="0" max="4" step="1" list="fontSteps"><datalist id="fontSteps"><option value="0"><option value="1"><option value="2"><option value="3"><option value="4"></datalist><output id="fontSize" for="fontSlider"></output><span id="fontProfile" class="profile-label"></span></div><dialog id="prefs"><form method="dialog"><header><h2>화면 설정</h2><button value="close" aria-label="설정 닫기">닫기</button></header>
+<p><strong id="activeProfile"></strong> 설정은 이 브라우저에 따로 저장됩니다.</p><div id="options"></div><footer><button id="reset" type="button">현재 화면 기본값 복원</button><button class="primary">완료</button></footer></form></dialog></body></html>

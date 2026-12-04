@@ -66,7 +66,9 @@ aside{width:var(--right-width,clamp(245px,22vw,345px))}
 #fontMenu{font-weight:750}
 #fontPopover{color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:16px;width:min(260px,90vw);margin:70px 12px auto auto}
 #fontSlider{accent-color:var(--accent);padding:0}
-#fontSize{font-variant-numeric:tabular-nums;color:var(--muted);font-size:.82rem}
+#fontSize,.profile-label{color:var(--muted);font-size:.82rem}
+#fontSize{font-variant-numeric:tabular-nums}
+.profile-label{margin-inline-start:8px}
 
 #files{display:flex;gap:6.4px;flex-wrap:wrap}
 .file-chip{display:inline-flex;align-items:center;gap:4px;background:var(--tint);border:1px solid var(--line);border-radius:8px;padding:0 4.8px 0 8.8px;font-size:.82rem;max-width:100%;overflow-wrap:anywhere}

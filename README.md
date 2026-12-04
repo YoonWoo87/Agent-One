@@ -11,7 +11,7 @@ Agent-One은 Orca에서 받은 작업의 원본과 시험 근거를 개인 NAS�
 
 ## 선택 설치 · 웹 대시보드
 
-대시보드는 본체와 별도 패키지로 다운로드합니다. **서버 설치와 Orca 연동은 Mac에서만 검증했습니다.** Windows 서버 설치는 미검증입니다. [대시보드 다운로드](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.3) · [설치 안내](docs/optional/dashboard.md)
+대시보드는 본체와 별도 패키지로 다운로드합니다. **서버 설치와 Orca 연동은 Mac에서만 검증했습니다.** Windows 서버 설치는 미검증입니다. [대시보드 다운로드](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4) · [설치 안내](docs/optional/dashboard.md)
 
 ## 비서와 독립 OT의 도구
 
