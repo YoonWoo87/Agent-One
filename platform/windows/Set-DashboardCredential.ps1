@@ -17,7 +17,23 @@ $settings=Get-Content -LiteralPath (Join-Path $dashboard 'settings.json') -Raw |
 $origin=[Uri]$settings.origin
 if ($origin.Scheme -ne 'https' -or $origin.UserInfo -or $origin.AbsolutePath -ne '/' -or
     $origin.Host -notlike '*.ts.net') { throw '대시보드 사설 HTTPS 주소를 확인할 수 없습니다.' }
-$health=Invoke-RestMethod "http://127.0.0.1:$($settings.port)/__agent_one_dashboard_health" -TimeoutSec 5
+$healthUri="http://127.0.0.1:$($settings.port)/__agent_one_dashboard_health"
+function Read-DashboardHealth {
+    try { Invoke-RestMethod $healthUri -NoProxy -TimeoutSec 2 }
+    catch { $null }
+}
+$health=Read-DashboardHealth
+if (!$health) {
+    $task=Get-ScheduledTask -TaskName 'Agent-One Dashboard'
+    if ($task.State -ne 'Running') { Start-ScheduledTask -InputObject $task }
+    Write-Host '대시보드를 시작하는 중입니다.'
+    foreach ($attempt in 1..20) {
+        Start-Sleep -Milliseconds 400
+        $health=Read-DashboardHealth
+        if ($health) { break }
+    }
+    if (!$health) { throw '대시보드가 시작되지 않았습니다. 창의 오류 내용을 확인해 주세요.' }
+}
 if ($health.credentialSchema -ne 1) { throw '새 로그인 설정을 지원하는 대시보드가 실행 중이어야 합니다.' }
 $path=Join-Path $dashboard 'credentials.json'
 $temp=Join-Path $dashboard ('credentials-'+[guid]::NewGuid().ToString('N')+'.tmp')
