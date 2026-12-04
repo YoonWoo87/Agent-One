@@ -25,13 +25,18 @@ function Write-Text([string]$File,[string]$Text){
     [IO.File]::WriteAllText($File,$Text)
 }
 function Invoke-WebRequest {
-    param($Uri,$Method,$TimeoutSec,$MaximumRedirection,[switch]$SkipHttpErrorCheck,$ErrorAction,$Headers)
+    param([uri]$Uri,$Method,$TimeoutSec,$MaximumRedirection,[switch]$SkipHttpErrorCheck,$ErrorAction,$Headers)
+    if($Uri.Host -eq '127.0.0.1' -and $Uri.AbsolutePath -ceq '/__agent_one_local_health'){
+        if(!$env:AGENT_ONE_FIXTURE_LEGACY_VIEWER -or $Headers -or $MaximumRedirection -ne 0){throw 'Unexpected local viewer probe'}
+        return @{StatusCode=200;Content='ready';Headers=@{}}
+    }
     if($Uri.Host -ne 'example.invalid' -or $Method -ne 'Head' -or $MaximumRedirection -ne 0 -or !$SkipHttpErrorCheck){
         throw 'The viewer setup used a different transport'
     }
-    if($Headers -or $Uri.AbsolutePath -cne '/agent-one-i02/original'){throw 'Expected the private original route with Tailscale identity only'}
-    if($script:denyViewer){return @{StatusCode=401;Headers=@{'X-Content-Type-Options'='nosniff'}}}
-    @{StatusCode=404;Headers=@{'X-Content-Type-Options'='nosniff'}}
+    if($Headers -or $Uri.AbsolutePath -cne '/agent-one-i02/__agent_one_viewer_owner'){throw 'Expected the viewer readiness route with Tailscale identity only'}
+    if($env:AGENT_ONE_FIXTURE_DENY_VIEWER){return @{StatusCode=401;Headers=@{}}}
+    if($env:AGENT_ONE_FIXTURE_WRONG_VIEWER){return @{StatusCode=404;Headers=@{'X-Content-Type-Options'='nosniff'}}}
+    @{StatusCode=204;Headers=@{'X-Agent-One-Viewer'='windows-tailscale-owner-v1'}}
 }
 try {
     Write-Text (Join-Path $source $entry) @'
@@ -167,11 +172,26 @@ exit 0
         $second.readiness.librarianMcp -ne 'verified' -or @($second.roles.skills).Count -ne 8){
         throw 'Role installation or repeat setup differs'
     }
-    $script:denyViewer=$true
+    $env:AGENT_ONE_FIXTURE_DENY_VIEWER='1'
     $refused=$false
     try {$null=& $setup @options -VerifyViewer} catch {$refused=$_.Exception.Message -like '*Tailscale owner*'}
-    finally {$script:denyViewer=$false}
+    finally {Remove-Item Env:AGENT_ONE_FIXTURE_DENY_VIEWER}
     if(!$refused){throw 'The setup accepted missing Tailscale owner identity'}
+    $env:AGENT_ONE_FIXTURE_WRONG_VIEWER='1'
+    $refused=$false
+    try {$null=& $setup @options -VerifyViewer} catch {$refused=$_.Exception.Message -like '*updated Windows viewer*'}
+    finally {Remove-Item Env:AGENT_ONE_FIXTURE_WRONG_VIEWER}
+    if(!$refused){throw 'The setup accepted a different route with a generic not-found response'}
+    $resolver=Join-Path $scratch.FullName 'resolver.ps1'
+    Write-Text $resolver @'
+function Get-ProjectPort { param($Project,$Profile,$Service) 18443 }
+function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer before checking a free port' }
+'@
+    $env:AGENT_ONE_FIXTURE_LEGACY_VIEWER='1'
+    $refused=$false
+    try {$null=& $setup @options -PortResolver $resolver} catch {$refused=$_.Exception.Message -like '*older Agent-One viewer*'}
+    finally {Remove-Item Env:AGENT_ONE_FIXTURE_LEGACY_VIEWER}
+    if(!$refused){throw 'The setup did not diagnose an older viewer still on the registered port'}
     $configured=Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
     if($configured.producerId -ne 'bot_secretary' -or $configured.evaluatorId -ne 'bot_ot' -or
         $configured.librarianId -ne 'bot_wiki' -or !$configured.checkpointCapture -or
@@ -206,5 +226,5 @@ exit 0
     }
     $scratch.Delete($true)
 }
-[pscustomobject]@{roles=8;tools=3;offerDeduplicated=$true;reportCreated=$true;viewerOwnerRequired=$true;viewerPasswordless=$true;mcpFailureRejected=$true;
+[pscustomobject]@{roles=8;tools=3;offerDeduplicated=$true;reportCreated=$true;viewerOwnerRequired=$true;viewerPasswordless=$true;legacyViewerDetected=$true;wrongRouteRejected=$true;mcpFailureRejected=$true;
     repeat=$true;tamperRejected=$true;ownerConfigGenerated=$true;fixtureReclaimed=$true} | ConvertTo-Json -Compress

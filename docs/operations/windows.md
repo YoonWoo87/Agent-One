@@ -29,7 +29,7 @@ $Setup = @{
 
 재실행 시 요청한 생성 카드, 같은 지침·스킬 파일과 도구 등록을 재사용합니다. `waiting_for_seed_bot`, `waiting_for_report_route`, `waiting_for_bot_approval`, `waiting_for_private_config`가 표시되면 해당 소유자 설정을 마치고 이어갑니다. `offer_unconfirmed`이면 지정된 봇의 Home에서 실제 수신을 먼저 확인합니다. `skills_pending`이면 역할별 `unavailableSkills`를 확인합니다. 비공개 원전에는 승인된 GitHub 계정의 CLI 로그인이 필요합니다. 다운로드 문제를 해결한 뒤 새 절대 경로를 `-SkillStage`에 전달해 다시 준비할 수 있습니다.
 
-`ready`는 개인 NAS와 로컬 원장, 보고 수신함 명의, 두 MCP의 실제 초기화 및 권한별 도구 목록, 사설 원문 경로의 소유자 인증을 모두 확인한 상태입니다. NAS의 기존 승인 디렉터리와 Windows SMB 인증, Orca 및 Tailscale 로그인은 소유자에게 속합니다. `-PortResolver`를 지정하면 등록된 루프백 뷰어를 시작하거나 재사용하고, 로그인된 이 PC의 사설 Tailscale Serve에 전용 경로를 추가하거나 확인합니다. 이미 별도 승인된 사설 연결이 있는 경우 그 경로를 사용합니다. 이미 등록된 사설 경로를 시험할 때는 `-VerifyViewer`를 사용합니다. 소유자의 Tailscale 신원이 확인되면 `ready`가 됩니다.
+`ready`는 개인 NAS와 로컬 원장, 보고 수신함 명의, 두 MCP의 실제 초기화 및 권한별 도구 목록, 사설 원문 경로의 소유자 인증을 모두 확인한 상태입니다. NAS의 기존 승인 디렉터리와 Windows SMB 인증, Orca 및 Tailscale 로그인은 소유자에게 속합니다. `-PortResolver`를 지정하면 등록된 루프백 뷰어를 시작하거나 재사용하고, 로그인된 이 PC의 사설 Tailscale Serve에 전용 경로를 추가하거나 확인합니다. 이미 별도 승인된 사설 연결이 있는 경우 그 경로를 사용합니다. 이미 등록된 사설 경로를 시험할 때는 `-VerifyViewer`를 사용합니다. 소유자의 Tailscale 신원이 확인되면 `ready`가 됩니다. 이전 뷰어가 등록된 포트에서 계속 실행 중이면 그 뷰어만 종료한 뒤 같은 `-PortResolver`로 설정을 다시 실행해 선택한 새 설치판을 시작합니다.
 
 각 봇의 **봇 설정 → 스킬**에는 역할별 스킬이 표시됩니다. **봇 설정 → 도구**에서 BISEO에는 생산자용 `agent-one`, 독립 OT에는 평가자용 `agent-one-ot`가 표시됩니다. 조회 전용 도서관을 지원하는 설치판은 도서관 봇에 `agent-one-library`를 등록하고 `search` 및 `read_original` 응답을 확인합니다. 그 외 전문 역할은 역할별 스킬과 승인된 Orca 공용 도구를 사용합니다. 설정시험은 실제 사용자 목표의 수락, 보고 발신과 휴대폰 열람을 검증하는 I02 실사용 시험과 별개입니다.
 

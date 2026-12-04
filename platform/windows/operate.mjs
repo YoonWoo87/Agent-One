@@ -8,6 +8,9 @@ import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.
 import { compatibleOrca, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
 
 const viewerMount = "/agent-one-i02";
+const viewerModeHeader = "x-agent-one-viewer";
+const viewerMode = "windows-tailscale-owner-v1";
+const ownerReady = "/__agent_one_viewer_owner";
 
 function publicOriginal(href) {
   const url = new URL(href);
@@ -24,11 +27,12 @@ function viewerIdentity(config) {
 }
 
 export function createWindowsViewerServer(config, runtime) {
-  const view = runtime.viewer(viewerIdentity(config));
+  const authenticate = viewerIdentity(config);
+  const view = runtime.viewer(authenticate);
   return createServer(async (request, response) => {
     try {
       if (request.method === "GET" && request.url === "/__agent_one_local_health") {
-        response.writeHead(200, { "cache-control": "no-store" }).end("ready");
+        response.writeHead(200, { "cache-control": "no-store", [viewerModeHeader]: viewerMode }).end("ready");
         return;
       }
       if (!request.url?.startsWith("/")) {
@@ -36,7 +40,16 @@ export function createWindowsViewerServer(config, runtime) {
         return;
       }
       const path = request.url.startsWith(viewerMount + "/") ? request.url.slice(viewerMount.length) : request.url;
-      const result = await view(new Request(config.origin + path, { method: request.method, headers: request.headers }));
+      const input = new Request(config.origin + path, { method: request.method, headers: request.headers });
+      if (path === ownerReady && request.method === "HEAD") {
+        if (await authenticate(input)) {
+          response.writeHead(204, { "cache-control": "no-store", [viewerModeHeader]: viewerMode }).end();
+        } else {
+          response.writeHead(401, { "cache-control": "no-store" }).end();
+        }
+        return;
+      }
+      const result = await view(input);
       response.writeHead(result.status, Object.fromEntries(result.headers)).end(Buffer.from(await result.arrayBuffer()));
     } catch {
       if (!response.headersSent) response.writeHead(503, { "cache-control": "no-store" });
