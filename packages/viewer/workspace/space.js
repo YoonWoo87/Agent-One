@@ -6,6 +6,7 @@ function node(tag,text,cls) {
   return n;
 }
 const options={
+  layout:["레이아웃",{existing:"기존 화면",phone:"휴대폰",auto:"자동 전환"}],
   theme:["테마",{system:"시스템 설정",light:"밝게",dark:"어둡게"}],
   accent:["강조색",{blue:"블루",teal:"청록",plum:"보라"}],
   density:["메시지 간격",{normal:"기본",compact:"좁게"}],
@@ -18,6 +19,56 @@ try { prefs=JSON.parse(localStorage.getItem("a1.workspace.prefs")) || {}; } catc
 function savePrefs(){try{localStorage.setItem("a1.workspace.prefs",JSON.stringify(prefs));}catch{}}
 function panel(show){el("context").hidden=el("rightGrip").hidden=!show;el("panelToggle").setAttribute("aria-expanded",String(show));}
 function nav(show){el("nav").hidden=el("leftGrip").hidden=!show;el("navToggle").setAttribute("aria-expanded",String(show));}
+const phoneTabs=[...el("phoneTabs").querySelectorAll("button")];
+function usesPhoneLayout(){
+  return prefs.layout==="phone" || (prefs.layout==="auto" && mobile.matches);
+}
+function phonePane(state=history.state){
+  return ["bots","work"].includes(state?.phonePane)?state.phonePane:"chat";
+}
+function displayPhonePane(pane){
+  nav(pane==="bots");
+  panel(pane==="work");
+  el("chatPanel").hidden=pane!=="chat";
+  for(const button of phoneTabs){
+    if(button.dataset.pane===pane)button.setAttribute("aria-current","page");
+    else button.removeAttribute("aria-current");
+  }
+}
+function syncPhoneViewport(){
+  const viewport=window.visualViewport;
+  const root=document.documentElement;
+  if(usesPhoneLayout() && viewport?.scale===1)root.style.setProperty("--phone-height",viewport.height+"px");
+  else root.style.removeProperty("--phone-height");
+}
+window.visualViewport?.addEventListener("resize",syncPhoneViewport);
+function applyLayout(){
+  const root=document.documentElement;
+  const wasPhone=root.dataset.activeLayout==="phone";
+  const phone=usesPhoneLayout();
+  root.dataset.activeLayout=phone?"phone":"existing";
+  syncPhoneViewport();
+  if(phone){
+    displayPhonePane(phonePane());
+    return;
+  }
+  el("chatPanel").hidden=false;
+  if(wasPhone || !mobile.matches)nav(!mobile.matches);
+  panel(prefs.panel==="open" || (prefs.panel!=="closed" && !drawer.matches));
+}
+for(const tab of phoneTabs){
+  tab.onclick=()=>{
+    const next=tab.dataset.pane;
+    const current=phonePane();
+    if(next===current)return;
+    if(next==="chat"){
+      history.back();
+      return;
+    }
+    history[current==="chat"?"pushState":"replaceState"]({phonePane:next},"");
+    displayPhonePane(next);
+  };
+}
 function updateSendKey(){
   const ctrl=prefs.sendKey==="ctrl";
   el("sendKey").setAttribute("aria-checked",String(ctrl));
@@ -83,21 +134,34 @@ function applyPrefs(){
     const chosen=Object.hasOwn(values,prefs[key])?prefs[key]:Object.keys(values)[0];
     document.documentElement.dataset[key]=chosen;el("opt-"+key).value=chosen;
   }
-  panel(prefs.panel==="open" || (prefs.panel!=="closed" && !drawer.matches));
+  applyLayout();
 }
 for(const [key,[label,values]] of Object.entries(options)){
   const field=node("label",label), select=node("select");select.id="opt-"+key;
   for(const [value,name] of Object.entries(values))select.add(new Option(name,value));
   select.onchange=()=>{prefs[key]=select.value;savePrefs();applyPrefs();};field.append(select);el("options").append(field);
 }
-applyPrefs();nav(!mobile.matches);
-mobile.addEventListener("change",()=>nav(!mobile.matches));drawer.addEventListener("change",applyPrefs);
+nav(!mobile.matches);applyPrefs();
+mobile.addEventListener("change",()=>{
+  if(!usesPhoneLayout())nav(!mobile.matches);
+  applyLayout();
+});
+drawer.addEventListener("change",applyLayout);
 el("settings").onclick=()=>el("prefs").showModal();
 el("reset").onclick=()=>{prefs={};savePrefs();applyPrefs();};
 el("panelToggle").onclick=()=>{if(mobile.matches)nav(false);panel(el("context").hidden);};
 el("navToggle").onclick=()=>{if(mobile.matches)panel(false);nav(el("nav").hidden);};
-document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!el("prefs").open){if(mobile.matches)nav(false);if(drawer.matches)panel(false);}});
+document.addEventListener("keydown",event=>{
+  if(event.defaultPrevented || event.key!=="Escape" || el("prefs").open || el("fontPopover").matches(":popover-open"))return;
+  if(usesPhoneLayout()){
+    if(phonePane()!=="chat")history.back();
+    return;
+  }
+  if(mobile.matches)nav(false);
+  if(drawer.matches)panel(false);
+});
 let model={bots:[],jobs:[],recent:[]},bot,chat,chats=[],generation=0,busy=false,ready=false,linked=[],lastMessages="",reading=0;
+let activeRouteSearch;
 const drafts=new Map();
 const maxAttachmentBytes=8*1024*1024;
 let draftFiles=[];
@@ -303,6 +367,10 @@ async function thread(epoch){
 }
 async function open(nextBot,nextChat,push){
   if(busy)return;
+  if(push && usesPhoneLayout() && nextBot===bot && nextChat===chat && ready){
+    if(phonePane()!=="chat")history.back();
+    return;
+  }
   persistDraft();const epoch=++generation;bot=nextBot;chat=null;ready=false;draftFiles=[];enable();
   chats=[];linked=[];lastMessages="";el("messages").replaceChildren();el("message").value="";el("title").value="";jobs();
   const name=model.bots.find(b=>b.id===bot)?.name ?? "Orca";el("botName").textContent=name;el("threadTitle").textContent="대화 불러오는 중";
@@ -313,10 +381,17 @@ async function open(nextBot,nextChat,push){
     const selected=list.find(c=>c.id===chat);
     if(chat!=="new"&&!selected)throw Error("이 대화를 열 수 없습니다. 목록에서 다시 선택하세요.");
     const url=new URL(location.href);url.search=new URLSearchParams({bot,chat});url.hash="";
-    history[push?"pushState":"replaceState"](null,"",url);
+    const phone=usesPhoneLayout();
+    const fromPhonePane=phone && phonePane()!=="chat";
+    history[push && !fromPhonePane?"pushState":"replaceState"](push?null:history.state,"",url);
+    activeRouteSearch=url.search;
     el("threadTitle").textContent=selected?.displayTitle ?? selected?.title ?? "새 대화";el("titleLabel").hidden=chat!=="new";
     sessionDetails();
-    rows();if(mobile.matches)nav(false);
+    rows();
+    if(phone){
+      displayPhonePane(phonePane());
+      if(push && fromPhonePane)el("threadTitle").focus({preventScroll:true});
+    }else if(mobile.matches)nav(false);
     if(chat==="new")el("messages").append(node("p","제목과 첫 메시지를 입력하세요.","empty"));
     else await thread(epoch);
     if(epoch===generation){ready=true;restoreDraft();}
@@ -346,7 +421,15 @@ async function start(){
     await open(target,params.get("chat"),false);
   }catch(e){rows();feedback(e.message);}
 }
-addEventListener("popstate",()=>{if(!busy)start();});
+addEventListener("popstate",()=>{
+  if(usesPhoneLayout()){
+    const pane=phonePane();
+    const panelHadFocus=document.activeElement.closest("#nav,#context");
+    displayPhonePane(pane);
+    if(pane==="chat" && panelHadFocus)el("threadTitle").focus({preventScroll:true});
+  }
+  if(!busy && location.search!==activeRouteSearch)start();
+});
 el("composer").onsubmit=async e=>{
   e.preventDefault();if(el("send").disabled)return;
   const key=route(),draft=drafts.get(key) ?? {},id=draft.request ?? crypto.randomUUID();

@@ -6,7 +6,7 @@
 <label class="search">검색<input type="search" id="filter" placeholder="봇 또는 대화 찾기"></label>
 <h3>봇 <span class="count" id="botCount"></span></h3><div id="bots"></div>
 <h3>대화</h3><button id="newChat">＋ 새 대화</button><div id="chats"></div></nav>
-<div id="leftGrip" class="grip" role="separator" tabindex="0" aria-label="대화 목록 너비" aria-orientation="vertical" aria-controls="nav"></div><main><div class="threadhead"><div><span id="botName" class="eyebrow">Orca</span><h1 id="threadTitle">대화 불러오는 중</h1></div></div>
+<div id="leftGrip" class="grip" role="separator" tabindex="0" aria-label="대화 목록 너비" aria-orientation="vertical" aria-controls="nav"></div><main id="chatPanel"><div class="threadhead"><div><span id="botName" class="eyebrow">Orca</span><h1 id="threadTitle" tabindex="-1">대화 불러오는 중</h1></div></div>
 <div id="transcript" tabindex="0" aria-label="대화 내용"><div id="messages"></div><div id="typing" class="typing" role="status" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i></span><span class="visually-hidden" id="typingLabel">작업 중</span><span id="runningTime" aria-hidden="true"></span></div></div>
 <div class="bottom"><p id="feedback" role="status" aria-live="polite"></p>
 <form id="composer"><label id="titleLabel">새 대화 제목<input id="title" maxlength="80" placeholder="대화 제목"></label>
@@ -15,5 +15,10 @@
 <div id="rightGrip" class="grip" role="separator" tabindex="0" aria-label="업무 패널 너비" aria-orientation="vertical" aria-controls="context"></div><aside id="context" aria-label="업무 패널"><h2>업무 패널</h2>
 <label for="job">업무</label><select id="job"></select><div id="detail"></div>
 <section><h3>전송 기록</h3><div id="receipts"></div></section></aside></div>
+<nav id="phoneTabs" aria-label="휴대폰 화면">
+  <button type="button" data-pane="bots" aria-controls="nav">봇·대화 목록</button>
+  <button type="button" data-pane="chat" aria-controls="chatPanel" aria-current="page">대화</button>
+  <button type="button" data-pane="work" aria-controls="context">업무</button>
+</nav>
 <div id="fontPopover" popover><label for="fontSlider">전체 글자 크기</label><input type="range" id="fontSlider" min="0" max="4" step="1" list="fontSteps"><datalist id="fontSteps"><option value="0"><option value="1"><option value="2"><option value="3"><option value="4"></datalist><output id="fontSize" for="fontSlider"></output></div><dialog id="prefs"><form method="dialog"><header><h2>화면 설정</h2><button value="close" aria-label="설정 닫기">닫기</button></header>
 <p>이 브라우저에 저장됩니다.</p><div id="options"></div><footer><button id="reset" type="button">기본값 복원</button><button class="primary">완료</button></footer></form></dialog></body></html>
