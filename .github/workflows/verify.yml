@@ -17,3 +17,25 @@ jobs:
         with:
           node-version: '26.13.0'
       - run: node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
+  release-windows:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9fb0aefc18021f138d53dcad6bdb06c3b8056fb3
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26.13.0'
+      - name: Build reviewed Windows source
+        shell: pwsh
+        run: |
+          $commit = '9fb0aefc18021f138d53dcad6bdb06c3b8056fb3'
+          $zip = Join-Path $env:RUNNER_TEMP 'Agent-One-windows-x64-9fb0aef.zip'
+          & ./release/bundle-windows.ps1 -Commit $commit -NodeVersion '26.13.0' -OrcaVersion '1.4.287' -Output $zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agent-one-windows-v1.1.3
+          path: ${{ runner.temp }}/Agent-One-windows-x64-9fb0aef.zip
+          if-no-files-found: error
