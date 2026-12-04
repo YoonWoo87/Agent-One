@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createWorkspace } from "../../../platform/macos/work-space.mjs";
-import { openWorkIntake } from "../../../platform/macos/work-intake.mjs";
+import { openWorkIntake, readAttachments } from "../../../platform/macos/work-intake.mjs";
 
 test("workspace binds a reply and transcript to the selected registered bot and chat",async()=>{
   const bot="fixture-secretary", chat="fixture-thread-id", origin="https://owner.invalid";
@@ -42,4 +42,13 @@ test("workspace binds a reply and transcript to the selected registered bot and 
     assert.equal(sent.length,1);assert.deepEqual(sent[0].args.slice(0,5),["agent","send","--id","orca_session_id:"+chat,"--text=후속 요청"]);
     assert.equal((await request("/space/send?bot="+bot+"&chat=new","POST",h,form)).status,409);
   }finally{intake.close();}
+});
+
+
+test("attachments accept exact bytes and reject path components and invalid Base64",()=>{
+  const files=readAttachments([{name:"합성 자료.txt",data:"aGVsbG8="}]);
+  assert.equal(files[0].bytes.toString(),"hello");
+  for(const name of ["../sample.txt","folder/sample.txt","folder\\sample.txt","..","sample\n.txt"])
+    assert.equal(readAttachments([{name,data:"aGVsbG8="}]),null);
+  assert.equal(readAttachments([{name:"sample.txt",data:"aGVs-_-="}]),null);
 });

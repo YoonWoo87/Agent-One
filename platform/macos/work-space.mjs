@@ -1,4 +1,5 @@
 // All chat IDs are resolved against the bot's current Orca directory before use.
+import { readAttachments } from "./work-intake.mjs";
 import { readFileSync } from "node:fs";
 const assets = new Map([
   ["/", ["index.html", "text/html"]], ["/space.css", ["space.css","text/css"]], ["/space.js", ["space.js","text/javascript"]],
@@ -51,7 +52,7 @@ function visibleMessages(entries, marks=[]) {
   return messages;
 }
 
-export function createWorkspace({authenticate,intake,origin,config,call,jobs,linked,metadata}) {
+export function createWorkspace({authenticate,intake,origin,config,call,jobs,linked,metadata,versions}) {
   const directory=new Set([config.secretaryBot,...config.workspaceBots ?? []]);
   const avatars=new Map([...directory].map((id,index)=>[id,index%8]));
   async function read(args) {
@@ -78,7 +79,7 @@ export function createWorkspace({authenticate,intake,origin,config,call,jobs,lin
     try {
       if (path==="/space/index") {
         const {bots}=await read(["bot","list"]);
-        return json({secretary:config.secretaryBot,bots:bots.filter(b=>directory.has(b.id)).map(b=>({id:b.id,name:b.name,avatar:avatars.get(b.id),paused:!!b.paused})),
+        return json({versions:versions?.(),secretary:config.secretaryBot,bots:bots.filter(b=>directory.has(b.id)).map(b=>({id:b.id,name:b.name,avatar:avatars.get(b.id),paused:!!b.paused})),
           jobs:jobs(actor),recent:intake.recent().map(({id,title,state})=>({id,title,state}))});
       }
       if (!["/space/chats","/space/thread","/space/send"].includes(path)) return problem("페이지를 찾을 수 없습니다.",404);
@@ -101,11 +102,12 @@ export function createWorkspace({authenticate,intake,origin,config,call,jobs,lin
       let form;
       try { form=JSON.parse(body); } catch { return problem("입력을 확인하세요.",400); }
       const {id,title,message}=form ?? {};
+      const files=readAttachments(form?.attachments);
       if (Object.hasOwn(form ?? {}, "model")) return problem("이 대화의 모델은 봇 설정을 따릅니다.",400);
       if (typeof id!=="string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) ||
         typeof title!=="string" || !title.trim() || title.length>80 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title) ||
-        typeof message!=="string" || !message.trim() || message.length>3000 || message.includes("\0")) return problem("제목과 내용을 확인하세요.",400);
-      const state=await intake.send(id,title,message,{bot,chat});
+        typeof message!=="string" || !files || (!message.trim() && !files.length) || message.length>3000 || message.includes("\0")) return problem("제목과 내용을 확인하세요.",400);
+      const state=await intake.send(id,title,message,{bot,chat},files);
       return state==="conflict"?problem("이미 다른 내용으로 보낸 요청입니다.",409):json({state});
     } catch {return problem("대화에 연결하지 못했습니다. 잠시 후 다시 시도하세요.",503);}
   };

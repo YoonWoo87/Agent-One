@@ -4,12 +4,18 @@
 
 대시보드는 Agent-One 운영 원장과 Orca 대화에 연결합니다. 대시보드 패키지는 본체 설치 파일과 별개로 내려받습니다. 웹 대화와 전송 기록, 업무 상태, 공식 보고, NAS 원본, 모델·Effort와 Codex의 마지막 잔여량 기록을 표시합니다. 모델·시간·잔여량은 Orca 로컬 기록 형식에 의존하며 확인 가능한 기록이 없으면 비워 둡니다. 승인 카드는 Orca에서 처리합니다.
 
+## 화면 크기와 첨부
+
+오른쪽 위 `Aa`에서 대화 글자 크기를 16, 19, 22, 26, 32px로 바꿉니다. 넓은 화면에서는 양쪽 패널 경계를 끌거나, 경계에 포커스를 두고 방향 키로 너비를 조절합니다. 글자 크기와 패널 너비는 브라우저에 저장합니다. 상단에는 현재 Orca 버전, 선택된 Agent-One 설치판의 빌드, 대시보드 버전과 패키지 빌드를 표시합니다.
+
+입력창의 `＋`에서 이미지나 파일을 고릅니다. 한 번에 최대 4개, 합계 8MB를 보낼 수 있습니다. 파일은 대시보드 개인 설정 폴더 아래 `web-attachments`에 저장되며, 보낸 메시지는 같은 Orca 대화에 Mac 파일 경로를 전달합니다. Orca의 네이티브 첨부 카드 대신 파일을 여는 경로가 표시됩니다. 이전 대화에서도 파일을 읽을 수 있도록 보관 폴더를 유지합니다.
+
 ## 다운로드와 준비
 
-1. 비공개 GitHub 저장소에 로그인하고 [대시보드 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.0)에서 macOS `tar.gz`와 `SHA256SUMS`를 받습니다. 같은 폴더에서 아래 명령으로 대조한 뒤 압축을 풉니다.
+1. 비공개 GitHub 저장소에 로그인하고 [대시보드 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.1)에서 macOS `tar.gz`와 `SHA256SUMS`를 받습니다. 같은 폴더에서 아래 명령으로 대조한 뒤 압축을 풉니다.
    ```sh
    shasum -a 256 -c SHA256SUMS
-   tar -xzf agent-one-dashboard-v0.1.0-macos-arm64.tar.gz
+   tar -xzf agent-one-dashboard-v0.1.1-macos-arm64.tar.gz
    ```
 2. 같은 Mac에 Agent-One 운영 원장, Orca, 승인된 SMB 마운트, Tailscale을 준비합니다. 원장과 설정의 절대 경로는 심볼릭 링크를 제거한 경로를 사용합니다.
 3. 접근 권한이 0700인 별도 개인 폴더에 대시보드 설정 파일을 0600으로 만듭니다. 기존 Agent-One 설정의 `ownerId`, `projectId`, `libraryId`, `producerId`, `nas`를 그대로 사용합니다. 아래 필드는 대시보드 전용 값으로 입력합니다. 예시의 주소 및 ID는 합성 자료입니다.

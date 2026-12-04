@@ -22,6 +22,7 @@ const files = [
   "packages/viewer/workspace/index.html",
   "packages/viewer/workspace/space.css",
   "packages/viewer/workspace/space.js",
+  "packages/viewer/workspace/version.json",
   "platform/macos/bind-owner-nas.mts",
   "platform/macos/work-chat-metadata.mjs",
   "platform/macos/work-intake.mjs",

@@ -1,8 +1,9 @@
 // Serve the work dashboard from a read-only connection to the active runtime database.
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { openWorkIntake, submitWorkRequest } from "./work-intake.mjs";
+import { openWorkIntake, submitWorkRequest, maxAttachmentBytes } from "./work-intake.mjs";
 import { homedir } from "node:os";
 import { openChatMetadata } from "./work-chat-metadata.mjs";
 import { createWorkspace } from "./work-space.mjs";
@@ -53,8 +54,23 @@ const dashboard = createWorkDashboard(authenticate,actor=>listViewerWork(db,acto
 const orcaData = join(homedir(),"Library","Application Support","orca");
 const metadata = intake && openChatMetadata(join(orcaData,"agent-session-domain.db"),
   [join(homedir(),".codex"),join(orcaData,"codex-runtime-home","home")]);
+const dashboardVersion=JSON.parse(readFileSync(new URL("../../packages/viewer/workspace/version.json",import.meta.url)));
+function withoutFailure(read) { try {return read();} catch {return undefined;} }
+const orcaVersion=config.orcaIntake && withoutFailure(()=>execFileSync(config.orcaIntake.orcaExecutable,["--version"],
+  {encoding:"utf8",timeout:3000}).trim());
+function versions(){
+  const install=join(dirname(dirname(databasePath)),"install");
+  const core=withoutFailure(()=>{
+    const selected=readFileSync(join(install,"selected"),"utf8").trim();
+    if(!/^[a-f0-9]{64}$/.test(selected))return undefined;
+    const manifest=JSON.parse(readFileSync(join(install,"releases",selected,"manifest.json"),"utf8"));
+    return {version:manifest.version,build:manifest.commit?.slice(0,7)};
+  });
+  return {orca:orcaVersion,core,dashboard:{version:dashboardVersion.version,
+    build:/^[a-f0-9]{40}$/.test(dashboardVersion.build)?dashboardVersion.build.slice(0,7):undefined}};
+}
 const workspace = intake && createWorkspace({
-  authenticate, intake, origin, metadata, config:config.orcaIntake, call:compatibleOrca(config.orcaIntake.orcaExecutable),
+  authenticate, intake, origin, metadata, versions, config:config.orcaIntake, call:compatibleOrca(config.orcaIntake.orcaExecutable),
   jobs:actor=>listViewerWork(db,actor,scope,config,loc=>sourceUrl(origin,loc)),
   linked:(bot,chat)=>db.prepare("SELECT goal,revision FROM runtime_origin WHERE scope=? AND bot=? AND chat=?").all(scope,bot,chat),
 });
@@ -66,12 +82,12 @@ const original = createOriginalViewer({
   sourceArchive: ()=>binding.value,
 });
 
-async function readIntakeForm(incoming) {
+async function readIntakeForm(incoming, limit=40_000) {
   const chunks=[];
   let size=0;
   for await (const chunk of incoming.iterator({destroyOnReturn:false})) {
     size+=chunk.byteLength;
-    if (size>40_000) {incoming.resume();return;}
+    if (size>limit) {incoming.resume();return;}
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -96,7 +112,7 @@ const server = createServer(async (incoming,outgoing)=>{
       outgoing.writeHead(outcome.status,headers).end(intakeErrors[outcome.status] ?? "");
       return;
     }
-    const result = await workspace?.(request,()=>readIntakeForm(incoming)) ?? await (pathname==="/" ? dashboard(request) : original(request));
+    const result = await workspace?.(request,()=>readIntakeForm(incoming,Math.ceil(maxAttachmentBytes/3)*4+40_000)) ?? await (pathname==="/" ? dashboard(request) : original(request));
     outgoing.writeHead(result.status,Object.fromEntries(result.headers)).end(Buffer.from(await result.arrayBuffer()));
   } catch {
     if (!outgoing.headersSent) outgoing.writeHead(503,{"cache-control":"no-store"}).end();
