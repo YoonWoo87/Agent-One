@@ -29,8 +29,8 @@ function Invoke-WebRequest {
     if($Uri.Host -ne 'example.invalid' -or $Method -ne 'Head' -or $MaximumRedirection -ne 0 -or !$SkipHttpErrorCheck){
         throw 'The viewer setup used a different transport'
     }
-    if(!$Headers){return @{StatusCode=401;Headers=@{'WWW-Authenticate'='Basic realm="Agent-One"'}}}
-    if($Headers.Authorization -cne 'Basic YWdlbnQtb25lOmZpeHR1cmU='){throw 'The mock viewer received a different authorization'}
+    if($Headers -or $Uri.AbsolutePath -cne '/agent-one-i02/original'){throw 'Expected the private original route with Tailscale identity only'}
+    if($script:denyViewer){return @{StatusCode=401;Headers=@{'X-Content-Type-Options'='nosniff'}}}
     @{StatusCode=404;Headers=@{'X-Content-Type-Options'='nosniff'}}
 }
 try {
@@ -132,8 +132,7 @@ $own=if(Test-Path $path){Get-Content $path -Raw | ConvertFrom-Json}
 @{ok=$true;result=@{own=@($own)}} | ConvertTo-Json -Depth 4 -Compress
 exit 0
 '@
-    $viewerHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('fixture'))).ToLowerInvariant()
-    Write-Text $ownerInputs ('{"ownerId":"owner","projectId":"project","libraryId":"library","origin":"https://example.invalid","nas":{"uncRoot":"unused"},"viewer":{"login":"fixture","passwordSha256":"'+$viewerHash+'"}}')
+    Write-Text $ownerInputs '{"ownerId":"owner","projectId":"project","libraryId":"library","origin":"https://example.invalid","nas":{"uncRoot":"unused"},"viewer":{"login":"fixture"}}'
     $skill=Join-Path $stage 'tdd/SKILL.md'
     Write-Text $skill (@('---','name: tdd','description: 합성 스킬','---') -join [Environment]::NewLine)
     $fingerprint=(Get-FileHash $skill).Hash.ToLowerInvariant()
@@ -162,24 +161,28 @@ exit 0
     $waiting=& $setup @options | ConvertFrom-Json
     if($waiting.status -ne 'waiting_for_private_config'){throw 'Missing private configuration was not reported'}
     $first=& $setup @options -OwnerSettings $ownerInputs -ReportWorkspace $scratch.FullName | ConvertFrom-Json
-    $pwdSecure=ConvertTo-SecureString 'fixture' -AsPlainText -Force
-    $second=& $setup @options -ViewerPassword $pwdSecure -EnableLibraryCheckpoints | ConvertFrom-Json
+    $second=& $setup @options -VerifyViewer -EnableLibraryCheckpoints | ConvertFrom-Json
     if($first.status -ne 'waiting_for_viewer_verification' -or $second.status -ne 'ready' -or $second.roles.Count -ne 8 -or
         @($second.roles.ownTool | Where-Object {$_}).Count -ne 3 -or
         $second.readiness.librarianMcp -ne 'verified' -or @($second.roles.skills).Count -ne 8){
         throw 'Role installation or repeat setup differs'
     }
+    $script:denyViewer=$true
+    $refused=$false
+    try {$null=& $setup @options -VerifyViewer} catch {$refused=$_.Exception.Message -like '*Tailscale owner*'}
+    finally {$script:denyViewer=$false}
+    if(!$refused){throw 'The setup accepted missing Tailscale owner identity'}
     $configured=Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
     if($configured.producerId -ne 'bot_secretary' -or $configured.evaluatorId -ne 'bot_ot' -or
         $configured.librarianId -ne 'bot_wiki' -or !$configured.checkpointCapture -or
-        $configured.report.runId -ne 'run_fixture'){throw 'Private role or report bindings differ'}
+        $configured.viewer.PSObject.Properties['passwordSha256'] -or $configured.report.runId -ne 'run_fixture'){throw 'Private role or report bindings differ'}
     $software=$configured.roleProfiles | Where-Object roleId -CEQ 'software_pm'
     if($configured.roleProfiles.Count -ne 8 -or $software.botId -cne 'bot_software_pm' -or
         $software.skills.tdd.sha256 -cne $fingerprint -or
         ![IO.Path]::IsPathFullyQualified($software.skills.tdd.path)){throw 'The role assignment pins differ'}
     $env:AGENT_ONE_FIXTURE_DENY_MCP='1'
     $refused=$false
-    try {$null=& $setup @options -ViewerPassword $pwdSecure} catch {$refused=$_.Exception.Message -like '*capability list*'}
+    try {$null=& $setup @options -VerifyViewer} catch {$refused=$_.Exception.Message -like '*capability list*'}
     finally {Remove-Item Env:AGENT_ONE_FIXTURE_DENY_MCP}
     if(!$refused){throw 'The setup accepted a broken MCP'}
     [IO.File]::AppendAllText($skill,'tampered')
@@ -203,5 +206,5 @@ exit 0
     }
     $scratch.Delete($true)
 }
-[pscustomobject]@{roles=8;tools=3;offerDeduplicated=$true;reportCreated=$true;viewerAuthRequired=$true;mcpFailureRejected=$true;
+[pscustomobject]@{roles=8;tools=3;offerDeduplicated=$true;reportCreated=$true;viewerOwnerRequired=$true;viewerPasswordless=$true;mcpFailureRejected=$true;
     repeat=$true;tamperRejected=$true;ownerConfigGenerated=$true;fixtureReclaimed=$true} | ConvertTo-Json -Compress

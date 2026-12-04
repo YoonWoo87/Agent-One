@@ -18,34 +18,18 @@ function Test-SetupMcp([string]$Mode,[string[]]$Expected){
     }
 }
 
-function Get-SetupViewerDigest([securestring]$Password){
-    $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($Password)
-    try {Get-SetupFingerprint ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr))}
-    finally {[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)}
-}
-
-function Test-SetupViewer($Config,[securestring]$Password){
+function Test-SetupViewer($Config){
     $origin=[uri]$Config.origin
     if(!$origin.IsAbsoluteUri -or $origin.Scheme -cne 'https' -or $origin.UserInfo -or $origin.PathAndQuery -ne '/' -or $origin.Fragment){
         throw 'Use the configured private HTTPS viewer origin'
     }
+    # A synthetic missing original reaches lookup only after the owner's identity is accepted.
     $address=[uri]::new($origin,('/agent-one-i02/original?source=setup-'+[guid]::NewGuid().ToString('N')+
         '&revision=1&manifest='+('0'*64)+'&file=setup.txt'))
-    $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($Password)
-    try {
-        $secret=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
-        $request=@{Uri=$address; Method='Head'; TimeoutSec=8; MaximumRedirection=0; SkipHttpErrorCheck=$true; ErrorAction='Stop'}
-        $unauthorized=Invoke-WebRequest @request
-        if($unauthorized.StatusCode -ne 401 -or ($unauthorized.Headers['WWW-Authenticate'] -join '') -cne 'Basic realm="Agent-One"'){
-            throw 'The private viewer did not confirm the active owner identity'
-        }
-        $auth=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('agent-one:'+$secret))
-        $authorized=Invoke-WebRequest @request -Headers @{Authorization=('Basic '+$auth)}
-        if($authorized.StatusCode -ne 404 -or ($authorized.Headers['X-Content-Type-Options'] -join '') -ine 'nosniff'){
-            throw 'The private viewer did not accept the owner credentials'
-        }
-    } finally {
-        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
+    $response=Invoke-WebRequest -Uri $address -Method Head -TimeoutSec 8 -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction Stop
+    if($response.StatusCode -ne 404 -or ($response.Headers['X-Content-Type-Options'] -join '') -ine 'nosniff' -or
+        $response.Headers['WWW-Authenticate']){
+        throw 'The private viewer did not accept the current Tailscale owner without a password'
     }
 }
 
