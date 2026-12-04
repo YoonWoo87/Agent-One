@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { glob, open, realpath } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { join, dirname, sep } from "node:path";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const label = value => typeof value === "string" && /^[\w./:-]{1,100}$/.test(value) ? value : null;
@@ -62,7 +62,7 @@ async function readRateSnapshot(home, thread) {
   if (await realpath(sessions)!==sessions) return null;
   for await (const name of glob(`*/*/*/rollout-*-${thread}.jsonl`,{cwd:sessions})) {
     const path=join(sessions,name);
-    if (await realpath(path)!==path || !dirname(path).startsWith(sessions+"/")) continue;
+    if (await realpath(path)!==path || !dirname(path).startsWith(sessions+sep)) continue;
     const file=await open(path,"r");
     try {
       const {size}=await file.stat();

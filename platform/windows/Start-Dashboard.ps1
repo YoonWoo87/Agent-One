@@ -1,0 +1,49 @@
+# 중앙 포트 배정과 개인 파일 권한을 확인한 뒤 Windows 대시보드를 시작한다.
+#Requires -Version 5.1
+param(
+    [Parameter(Mandatory)][string]$RegistryResolver,
+    [Parameter(Mandatory)][string]$NodePath,
+    [Parameter(Mandatory)][string]$OrcaPath,
+    [Parameter(Mandatory)][string]$GitHubPath,
+    [switch]$AutoUpdate
+)
+$ErrorActionPreference='Stop'
+. $RegistryResolver
+$port=Get-ProjectPort -Project agent-one -Profile dashboard-windows -Service viewer
+$httpsPort=Get-ProjectPort -Project agent-one -Profile dashboard-windows -Service serve-https
+Assert-ProjectPortsAvailable -Project agent-one -Profile dashboard-windows -ExcludePort $httpsPort
+$base=Join-Path $env:LOCALAPPDATA 'Agent-One'
+$dashboard=Join-Path $base 'Dashboard'
+$production=Join-Path $base 'Production'
+$database=Join-Path $production 'runtime.sqlite'
+$config=Join-Path $production 'config.json'
+$owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$trusted=@($owner,'S-1-5-18','S-1-5-32-544')
+foreach($path in @($dashboard,$production,$database,$config)) {
+    $item=Get-Item -LiteralPath $path -Force
+    if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Dashboard paths cannot use reparse points'}
+    $parent=if($item -is [IO.FileInfo]){$item.Directory}else{$item.Parent}
+    for($ancestor=$parent; $ancestor; $ancestor=$ancestor.Parent) {
+        if($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Dashboard paths cannot use reparse points'}
+    }
+    $acl=Get-Acl -LiteralPath $path
+    $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+    if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted -or
+        @($rules | Where-Object {$_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $trusted}).Count){
+        throw 'Dashboard paths must be private to the Windows owner'
+    }
+}
+$status=tailscale status --json | ConvertFrom-Json
+if($LASTEXITCODE -ne 0 -or $status.BackendState -ne 'Running' -or !$status.Self.DNSName){throw 'Tailscale must be online'}
+$hostName=$status.Self.DNSName.TrimEnd('.')
+$settingsPath=Join-Path $dashboard 'settings.json'
+$settings=[ordered]@{
+    origin="https://${hostName}:$httpsPort"; port=$port; autoUpdate=$AutoUpdate.IsPresent
+    productionConfig=$config; database=$database; coreInstall=(Join-Path $base 'Runtime')
+    orcaExecutable=$OrcaPath; github=$GitHubPath
+    sshKeygen=(Get-Command ssh-keygen.exe).Source; tar=(Get-Command tar.exe).Source
+    releaseKey=(Join-Path $dashboard 'agent-one-release-ed25519.pub')
+}
+$settings | ConvertTo-Json | Set-Content -LiteralPath $settingsPath -Encoding utf8
+& $NodePath (Join-Path $dashboard 'dashboard-supervisor.mjs') $settingsPath
+exit $LASTEXITCODE

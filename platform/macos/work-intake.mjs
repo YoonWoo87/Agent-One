@@ -15,6 +15,8 @@ export function readAttachments(input) {
     const {name,data}=entry ?? {};
     if (typeof name!=="string" || !name.trim() || name==="." || name===".." || Buffer.byteLength(name)>160 ||
       /[\p{Cc}\p{Zl}\p{Zp}\\/]/u.test(name) || typeof data!=="string" || !data.length || data.length%4) return null;
+    if (process.platform==="win32" && (/[<>:"|?*]|[. ]$/u.test(name) ||
+      /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/iu.test(name.split(".",1)[0].trimEnd()))) return null;
     const bytes=Buffer.from(data,"base64");
     if (!bytes.length || bytes.toString("base64")!==data) return null;
     length+=bytes.length;
@@ -28,7 +30,8 @@ async function storeAttachments(ledger,id,files) {
   const root=join(dirname(ledger),"web-attachments");
   try {await mkdir(root,{mode:0o700});} catch(error) {if(error.code!=="EEXIST")throw error;}
   const dir=await lstat(root);
-  if(!dir.isDirectory() || dir.uid!==process.getuid() || (dir.mode&0o077) || await realpath(root)!==root)
+  if(!dir.isDirectory() || dir.isSymbolicLink() || await realpath(root)!==root ||
+    (process.platform!=="win32" && (dir.uid!==process.getuid() || (dir.mode&0o077))))
     throw Error("Attachment storage unavailable");
   const request=join(root,id);
   await mkdir(request,{mode:0o700});
@@ -70,7 +73,7 @@ export function openWorkIntake(path, config, call = compatibleOrca(config.orcaEx
       try {
         if(files.length){
           const stored=await storeAttachments(path,id,files);
-          message=(message.trim() || "첨부를 확인해 주세요.")+"\n\n첨부 파일 (Mac 경로)\n"+
+          message=(message.trim() || "첨부를 확인해 주세요.")+"\n\n첨부 파일 경로\n"+
             stored.map(file=>"- "+JSON.stringify(file.path)).join("\n");
         }
         const session = "orca_session_id:" + target.chat;

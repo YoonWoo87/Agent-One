@@ -14,14 +14,19 @@ import { createOriginalViewer, sourceUrl } from "../../packages/viewer/original-
 import { createWorkDashboard, listViewerWork, tailscaleViewerIdentity } from "./work-reader.mts";
 import { bindMacOwnerNas } from "./bind-owner-nas.mts";
 
-const [configPath, databasePath, directoryPath] = process.argv.slice(2);
-for (const file of [configPath,dirname(configPath),databasePath,dirname(databasePath),...(directoryPath?[directoryPath,dirname(directoryPath)]:[])]) {
+const [configPath, databasePath, optionsPath] = process.argv.slice(2);
+const windows = process.platform === "win32"
+  ? await import("../windows/dashboard-context.mjs").then(({ openWindowsDashboard }) =>
+      openWindowsDashboard(configPath, optionsPath))
+  : undefined;
+const directoryPath = windows ? undefined : optionsPath;
+for (const file of windows ? [] : [configPath,dirname(configPath),databasePath,dirname(databasePath),...(directoryPath?[directoryPath,dirname(directoryPath)]:[])]) {
   const stat = lstatSync(file);
   if (realpathSync(file)!==file || stat.uid!==process.getuid() || (stat.mode & 0o077))
     throw new Error("The viewer requires owner-only local files");
 }
-process.umask(0o077);
-const config = JSON.parse(readFileSync(configPath,"utf8"));
+if (!windows) process.umask(0o077);
+const config = windows?.config ?? JSON.parse(readFileSync(configPath,"utf8"));
 if (directoryPath) {
   const directory=JSON.parse(readFileSync(directoryPath,"utf8"));
   if (directory.projectId!==config.projectId || !Array.isArray(directory.botIds) ||
@@ -34,8 +39,8 @@ const { ownerId, projectId, libraryId, producerId, origin } = config;
 const port = config.viewer?.port;
 if (!Number.isInteger(port) || port < 1 || port > 65535 || new URL(origin).origin!==origin || !origin.startsWith("https://"))
   throw new Error("Invalid private viewer endpoint");
-const authenticate = tailscaleViewerIdentity(config);
-const binding = bindMacOwnerNas({ownerId,libraryId},config.nas,createFilesystemArchivePort);
+const authenticate = windows?.authenticate ?? tailscaleViewerIdentity(config);
+const binding = windows?.binding ?? bindMacOwnerNas({ownerId,libraryId},config.nas,createFilesystemArchivePort);
 if (binding.kind!=="ok") throw new Error("Owner NAS binding is unavailable");
 
 const db = new DatabaseSync(databasePath,{readOnly:true});
@@ -49,18 +54,19 @@ const edition = (loc) => {
   return request.manifest.manifestSha256===loc.manifestSha256
     ? {sourceId:loc.sourceId,projectId,request,receipt:JSON.parse(row.receipt)} : null;
 };
-const intake = config.orcaIntake && openWorkIntake(join(dirname(configPath),"web-intake.sqlite"),config.orcaIntake);
+const intake = config.orcaIntake && openWorkIntake(join(windows?.stateDirectory ?? dirname(configPath),"web-intake.sqlite"),config.orcaIntake);
 const dashboard = createWorkDashboard(authenticate,actor=>listViewerWork(db,actor,scope,config,loc=>sourceUrl(origin,loc)), "/", intake);
-const orcaData = join(homedir(),"Library","Application Support","orca");
+const orcaData = windows?.orcaData ?? join(homedir(),"Library","Application Support","orca");
 const metadata = intake && openChatMetadata(join(orcaData,"agent-session-domain.db"),
   [join(homedir(),".codex"),join(orcaData,"codex-runtime-home","home")]);
 const dashboardVersion=JSON.parse(readFileSync(new URL("../../packages/viewer/workspace/version.json",import.meta.url)));
 function withoutFailure(read) { try {return read();} catch {return undefined;} }
 const orcaVersion=config.orcaIntake && withoutFailure(()=>execFileSync(config.orcaIntake.orcaExecutable,["--version"],
-  {encoding:"utf8",timeout:3000}).trim());
+  {encoding:"utf8",timeout:3000,windowsHide:true}).trim());
 function versions(){
   const install=join(dirname(dirname(databasePath)),"install");
   const core=withoutFailure(()=>{
+    if (windows) return windows.coreVersion();
     const selected=readFileSync(join(install,"selected"),"utf8").trim();
     if(!/^[a-f0-9]{64}$/.test(selected))return undefined;
     const manifest=JSON.parse(readFileSync(join(install,"releases",selected,"manifest.json"),"utf8"));
@@ -103,8 +109,21 @@ const intakeErrors = {
 const server = createServer(async (incoming,outgoing)=>{
   try {
     if (!incoming.url?.startsWith("/")) {outgoing.writeHead(404).end();return;}
+    if (windows && incoming.method==="GET" && incoming.url==="/__agent_one_dashboard_health"
+      && incoming.headers.host===`127.0.0.1:${port}`) {
+      listViewerWork(db,{ownerId,projectId,principalId:producerId},scope,config,loc=>sourceUrl(origin,loc));
+      outgoing.writeHead(200,{"cache-control":"no-store","content-type":"application/json"})
+        .end(JSON.stringify({version:dashboardVersion.version,build:dashboardVersion.build,pid:process.pid}));
+      return;
+    }
     const request = new Request(origin+incoming.url,{method:incoming.method,headers:incoming.headers});
     const pathname=new URL(request.url).pathname;
+    if (windows && !await authenticate(request)) {
+      const headers={"cache-control":"no-store"};
+      if (windows.isOwner(request)) headers["www-authenticate"]='Basic realm="Agent-One Dashboard"';
+      outgoing.writeHead(headers["www-authenticate"] ? 401 : 403,headers).end();
+      return;
+    }
     if (intake && pathname==="/requests" && request.method==="POST") {
       const outcome=await submitWorkRequest(request,authenticate,intake,()=>readIntakeForm(incoming));
       const headers={"cache-control":"no-store","content-type":"text/plain; charset=utf-8","x-content-type-options":"nosniff"};
@@ -115,7 +134,8 @@ const server = createServer(async (incoming,outgoing)=>{
     const result = await workspace?.(request,()=>readIntakeForm(incoming,Math.ceil(maxAttachmentBytes/3)*4+40_000)) ?? await (pathname==="/" ? dashboard(request) : original(request));
     outgoing.writeHead(result.status,Object.fromEntries(result.headers)).end(Buffer.from(await result.arrayBuffer()));
   } catch {
-    if (!outgoing.headersSent) outgoing.writeHead(503,{"cache-control":"no-store"}).end();
+    if (!outgoing.headersSent) outgoing.writeHead(503,{"cache-control":"no-store"});
+    outgoing.end();
   }
 });
 server.on("close",()=>{intake?.close();metadata?.close();db.close();});
