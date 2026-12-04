@@ -8,7 +8,7 @@ param(
     [switch]$AutoUpdate
 )
 $ErrorActionPreference='Stop'
-. $RegistryResolver
+. $RegistryResolver -RegistryPath (Join-Path (Split-Path -Parent $RegistryResolver) 'port-registry.json')
 $port=Get-ProjectPort -Project agent-one -Profile dashboard-windows -Service viewer
 $httpsPort=Get-ProjectPort -Project agent-one -Profile dashboard-windows -Service serve-https
 Assert-ProjectPortsAvailable -Project agent-one -Profile dashboard-windows -ExcludePort $httpsPort
