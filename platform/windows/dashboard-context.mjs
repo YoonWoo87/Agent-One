@@ -57,7 +57,13 @@ export function windowsServeGate(port, check=ownsServeConnection) {
   const sockets=new WeakMap();
   return async socket => {
     if (socket.remoteAddress!=="127.0.0.1" || !Number.isInteger(socket.remotePort)) return false;
-    if (!sockets.has(socket)) sockets.set(socket,check(socket.remotePort,port).catch(()=>false));
+    if (!sockets.has(socket)) {
+      const ownership=Promise.resolve().then(()=>check(socket.remotePort,port)).catch(error=>{
+        sockets.delete(socket);
+        throw error;
+      });
+      sockets.set(socket,ownership);
+    }
     return sockets.get(socket);
   };
 }

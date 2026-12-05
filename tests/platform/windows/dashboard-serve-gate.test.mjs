@@ -19,18 +19,22 @@ test("accepts requests from only the configured Tailscale owner", async () => {
 
 test("checks the source process per loopback socket and denies unknown peers", async () => {
   const observed=[];
+  let transientFailure=true;
   const allow=windowsServeGate(13025,async (source,destination)=>{
     observed.push([source,destination]);
-    if (source===13026) throw Error("synthetic lookup failure");
-    return source===13027;
+    if (source===13026 && transientFailure) throw Error("synthetic lookup failure");
+    return source===13027 || source===13026;
   });
   const socket={remoteAddress:"127.0.0.1",remotePort:13027};
   assert.equal(await allow(socket),true);
   assert.equal(await allow(socket),true);
   assert.equal(await allow({remoteAddress:"127.0.0.1",remotePort:13028}),false);
-  assert.equal(await allow({remoteAddress:"127.0.0.1",remotePort:13026}),false);
+  const recovering={remoteAddress:"127.0.0.1",remotePort:13026};
+  await assert.rejects(allow(recovering),/synthetic lookup failure/);
+  transientFailure=false;
+  assert.equal(await allow(recovering),true);
   assert.equal(await allow({remoteAddress:"192.0.2.1",remotePort:13027}),false);
-  assert.deepEqual(observed,[[13027,13025],[13028,13025],[13026,13025]]);
+  assert.deepEqual(observed,[[13027,13025],[13028,13025],[13026,13025],[13026,13025]]);
 });
 
 test("matches the established loopback client tuple and the exact Tailscale service", () => {
