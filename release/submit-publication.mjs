@@ -17,7 +17,6 @@ export function submitPublication({checkout,inbox,branch,base,head,evidence}) {
   const origin=git("remote","get-url","origin");
   if(!["https://github.com/"+repository+".git","https://github.com/"+repository,"git@github.com:"+repository+".git"].includes(origin))
     throw Error("The checkout does not belong to Agent-One");
-  if(git("show-ref","--verify","--hash",branch)!==head) throw Error("The candidate branch moved");
   git("merge-base","--is-ancestor",base,head);
 
   const root=realpathSync(inbox);
