@@ -11,7 +11,7 @@ Agent-One은 Orca에서 받은 작업의 원본과 시험 근거를 개인 NAS�
 
 ## 선택 설치 · 웹 대시보드
 
-대시보드는 본체와 별도로 선택 설치합니다. Mac 프리릴리스와 Windows의 소스 설치 방법을 제공합니다. Windows에서 자동 업데이트를 켜면 main에서 게시된 서명 정식 Windows 패키지를 적용합니다. [Mac 다운로드](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.2) · [설치 안내](docs/optional/dashboard.md)
+대시보드는 본체와 별도로 선택 설치합니다. Mac 프리릴리스와 Windows의 소스 설치 방법을 제공합니다. Windows에서 자동 업데이트를 켜면 main에서 게시된 서명 정식 Windows 패키지를 적용합니다. [Mac 다운로드](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4) · [설치 안내](docs/optional/dashboard.md)
 
 ## 비서와 독립 OT의 도구
 
