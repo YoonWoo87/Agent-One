@@ -66,7 +66,7 @@ const tools={
     object({...baseline,files})],
   replay_archive:["producer","Resume a previously authorized archive event without supplying the source again.",
     object({goalId:string,revision:integer})],
-  search:["producer","Find authorized archived text and filenames in this project's library.",
+  search:["producer","Find authorized archived text and filenames in this project's library. If present, report the archiveVerificationFailures codes with incomplete results.",
     object({libraryId:string,text:string})],
   read_original:["librarian","Read a verified pinned small text original for comparison. Other formats return a private link.",
     object({libraryId:string,sourceId:string,revision:integer,manifestSha256:string,file:string})],
