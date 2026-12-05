@@ -8,7 +8,7 @@ import { sha256 } from "../../contracts/archive-v1.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 
-test("secretary receives correlated native mail, recovers a blocked PM and keeps the owner's original chat", async () => {
+for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a wake delivered to the "+wakeRoute+" mailbox", async () => {
   using tmp=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"secretary-mail-"));
   const bytes=Buffer.from("synthetic skill"), path=join(tmp.path,"skill.md");
   writeFileSync(path,bytes);
@@ -32,7 +32,8 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
             return {ok:true,result:{messageId:"msg_official"}};
           }
           if(arg("--subject").startsWith("Resume ")){
-            mail.push({id:"msg_wake",run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+arg("--chat"),
+            mail.push({id:"msg_wake",run_id:wakeRoute==="chat"?"run_test":"run_origin",from_handle:arg("--from"),
+              to_handle:wakeRoute==="chat"?"orca_session_id:"+arg("--chat"):"run:run_origin",
               type:arg("--type"),subject:arg("--subject"),body:Buffer.from(body).toString()});
             for(let i=0;i<100;i++) mail.push({id:"msg_chat"+i,run_id:"run_test",to_handle:"orca_session_id:"+origin});
             throw Error("Wake stored, response lost");
@@ -79,7 +80,19 @@ test("secretary receives correlated native mail, recovers a blocked PM and keeps
     await rt.reconcileWakes();
     const wakes=mail.filter(m=>m.id==="msg_wake");
     assert.equal(wakes.length,1);
-    assert.equal(wakes[0].to_handle,"orca_session_id:"+origin);
+    if (wakeRoute==="coordinator-run") {
+      const answer={id:"msg_answer",type:"status",run_id:"run_test",to_handle:"run:run_test",
+        from_handle:"orca_session_id:"+origin,subject:"Re: "+wakes[0].subject,thread_id:wakes[0].id,
+        payload:JSON.stringify({requestId:wakes[0].id,botAnswer:{}})};
+      mail.push({...answer,from_handle:"orca_session_id:another-chat"}, {...answer,thread_id:"msg_other"});
+      await rt.reconcileWakes();
+      assert.equal((await call("goal_status",goal)).assignments.find(a=>a.assignment===pm.assignmentId).wake,"unknown");
+      mail.push(answer);
+      await rt.reconcileWakes();
+      assert.equal(mail.filter(m=>m.id==="msg_wake").length,1);
+    } else {
+      assert.equal(wakes[0].to_handle,"orca_session_id:"+origin);
+    }
     assert.equal(JSON.parse(wakes[0].body).assignmentId,pm.assignmentId);
     assert.equal((await call("goal_status",goal)).assignments.find(a=>a.assignment===pm.assignmentId).wake,"verified");
     const result=await call("collect_role",pm);

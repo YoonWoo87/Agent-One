@@ -244,6 +244,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return [];
   }
 
+  function isBotAnswer(message,request) {
+    try {
+      const payload=typeof message.payload==="string"?JSON.parse(message.payload):message.payload;
+      return payload?.requestId===request && Boolean(payload.botAnswer);
+    } catch { return false; }
+  }
+
   async function mailboxReply(row, chat) {
     const worker="orca_session_id:"+chat, sender=row.sender, target="run:"+row.run;
     let request=row.message;
@@ -257,10 +264,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const answers=await matchingMail(row.run,sender.startsWith("orca_session_id:") ? null : target,m=>{
       if (m.run_id!==row.run || m.type!=="status" || m.from_handle!==worker || ![target,sender].includes(m.to_handle)
         || m.thread_id!==request || typeof m.body!=="string" || !m.body.trim()) return false;
-      try {
-        const payload=typeof m.payload==="string"?JSON.parse(m.payload):m.payload;
-        return payload?.requestId===request && Boolean(payload.botAnswer);
-      } catch { return false; }
+      return isBotAnswer(m,request);
     });
     const required=JSON.parse(row.snapshot).lock.requiredOutputs;
     // Orca gives acknowledgements and results the same reply metadata. Only role output is actionable.
@@ -356,6 +360,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       AND NOT EXISTS (SELECT 1 FROM runtime_editions edition WHERE edition.scope=a.scope AND edition.goal=a.goal AND edition.revision=a.revision AND edition.revoked=1)
       AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=? AND newer.project=?
         AND newer.goal=a.goal AND newer.revision>a.revision)`).all(scope,producer.ownerId,producer.projectId);
+    const coordinatorMail=new Map();
     for (const row of rows) {
       try {
         const origin={bot:row.secretary,chat:row.origin};
@@ -377,8 +382,21 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         }
         const hits=await matchingMail(row.run,target,m=>m.type==="handoff" && m.subject===subject && m.body===body &&
           m.from_handle===row.sender && m.run_id===row.run && m.to_handle===target && /^msg_[a-z0-9]+$/i.test(m.id));
-        if (hits.length===1) db.prepare("UPDATE runtime_assignment_wake SET receipt=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
-          .run(hits[0].id,...params);
+        let receipt=hits.length===1 ? hits[0].id : undefined;
+        // Orca may deliver the wake in the secretary's own Run and return its native answer to the caller's Run.
+        if (!hits.length) {
+          const mailbox="run:"+row.run;
+          if (!coordinatorMail.has(row.run)) {
+            const answers=await matchingMail(row.run,mailbox,m=>m.type==="status" && m.run_id===row.run && m.to_handle===mailbox
+              && /^msg_[a-z0-9]+$/i.test(m.thread_id) && isBotAnswer(m,m.thread_id));
+            coordinatorMail.set(row.run,answers);
+          }
+          const ids=new Set(coordinatorMail.get(row.run).filter(m=>m.from_handle===target && m.subject==="Re: "+subject)
+            .map(m=>m.thread_id));
+          if (ids.size===1) [receipt]=ids;
+        }
+        if (receipt) db.prepare("UPDATE runtime_assignment_wake SET receipt=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+          .run(receipt,...params);
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
