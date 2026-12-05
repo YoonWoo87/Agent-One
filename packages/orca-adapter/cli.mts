@@ -72,10 +72,11 @@ const knownOptions = new Set([
   "--environment", "--json", "--full", "--limit", "--run", "--from", "--terminal",
   "--task-title", "--spec-file", "--bot", "--to", "--task-id", "--chat", "--type",
   "--subject", "--body-file", "--id", "--status", "--result", "--objective",
+  "--after", "--expected-version", "--note-file", "--comment-file",
 ]);
 
 function cliCommand(args: Arguments): string[] {
-  return args.slice(0, args[0] === "status" ? 1 : 2);
+  return args.slice(0, args[0] === "status" ? 1 : args[0] === "bot" && args[1] === "item" ? 3 : 2);
 }
 
 export function compatibleOrca(executable: string, timeoutMs = 15_000): CallOrca {

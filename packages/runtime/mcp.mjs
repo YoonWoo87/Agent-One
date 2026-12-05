@@ -8,18 +8,22 @@ const object=(properties)=>({type:"object",properties,required:Object.keys(prope
 const baseline={goalId:string,revision:integer,objective:string,requiredTestIds:strings};
 const files={type:"array",items:object({path:string,base64:string})};
 const assignment={goalId:string,revision:integer,assignmentId:string};
+const item={itemNumber:integer,expectedVersion:integer};
 const assignmentRequest=(properties,options={})=>({
   ...object(properties),
   properties:{...properties,taskTitle:{type:"string",maxLength:140,description:"Short user-facing task title, without credentials or private subject matter."},
     separateChat:{type:"boolean",description:"Use a distinct session when worktree, permissions, or review independence requires isolation."},...options},
 });
 const tools={
+  advance_item:["producer","Manage progress in the original Item chat. Pass the current Item version. Include any still executable authorized actions so work continues. Only a previously approved, linked and live Orca one-shot event can start a wait. Use an empty wakeId if absent. When blocked give existing attempts, missing evidence and prerequisite; this never opens an owner question. On item_changed read the Item and reassess.",object({...item,nextActions:strings,attempts:strings,missing:string,prerequisite:string,wakeId:string})],
+  item_progress:["producer","Read the current Item version and its Agent-One blocker, if any.",object({itemNumber:integer})],
+  resume_item_wait:["producer","In the original Item chat, resume a guarded wait only when Orca confirms its exact event and run. On item_changed, read the Item again.",object(item)],
   assign_role:["producer","Dispatch one registered goal assignment to its approved native role with the pinned primary skill.",assignmentRequest({...assignment,role:string,skill:string,instructions:string},{
     continueFrom:{type:"string",description:"Existing replied assignment ID for a new step in the same goal and role."},
   })],
   reassign_role:["producer","After collecting a blocked/incomplete handoff, choose a repair or a different authorized PM. Supply the resolved input and a new stable assignment ID. If only the owner can resolve it, report the specific decision in the original chat. Never mark it complete.",assignmentRequest({...assignment,role:string,skill:string,instructions:string,supersedes:string})],
   assign_rework:["producer","Link a failed observation on the current candidate to a specialist repair assignment.",assignmentRequest({...assignment,role:string,skill:string,instructions:string,candidateSha256:string,evidenceId:string,supersedes:string})],
-  wait_role:["producer","Wait briefly for the assigned bot in its original Orca chat. Resume the same assignment if still waiting.",object(assignment)],
+  wait_role:["producer","Wait briefly for the assigned bot in its original Orca chat. If it finished without a verified reply, act on blocked_no_wake. Use the original assignment ID if a verified reply later arrives.",object(assignment)],
   collect_role:["producer","On a native reply wake, collect by original assignment ID. Read the blocker and choose supported rework, redistribution or an owner decision. Review inline files; submit only verified originals, then ask wiki to re-query their exact edition and dispatch independent OT.",object(assignment)],
   propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],
   verify_experience:["evaluator","Verify a scoped lesson against accepted evidence.",object({role:string,id:string,evidenceId:string})],

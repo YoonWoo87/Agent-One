@@ -1,5 +1,6 @@
 // 양쪽 설치물이 같은 운영 원장과 보관·보고 흐름을 실행한다.
 import { openAssignments } from "./assignments.mjs";
+import { openItemProgress } from "./item-progress.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -53,6 +54,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     .get(scope, goalId, revision);
   const experiences = new ExperienceLedger(path,ledger);
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor, nativeSession});
+  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary")});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -294,6 +296,11 @@ export function openRuntime(config, directory, dependencies = {}) {
     return { state: "available", text: Buffer.from(bytes).toString("utf8"), url };
   }
   async function execute(role, action, input) {
+    if (role==="producer") {
+      if (action==="advance_item") return items.advance(input);
+      if (action==="item_progress") return items.status(input);
+      if (action==="resume_item_wait") return items.resume(input);
+    }
     if (role === "librarian") {
       if (librarian && action === "search") return search(librarian, input);
       if (librarian && action === "read_original") return readLibraryOriginal(input);

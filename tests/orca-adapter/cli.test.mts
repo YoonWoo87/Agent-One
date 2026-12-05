@@ -28,3 +28,12 @@ test("uses actual structured status and inbox responses, with no version compari
   await assert.rejects(probeOrcaReportRoute(async () => ({ ok: true, result: { runtime: { reachable: false } } }),
     "run_sample"), /Local Orca runtime unavailable/);
 });
+
+test("requires the native Item compare-and-set and stdin note contract", () => {
+  const args = ["bot", "item", "set", "fixture", "--expected-version", "2", "--status", "waiting",
+    "--note-file", "-", "--environment", "local", "--json"];
+  const help = "orca bot item set\nOptions: --expected-version --status --note-file --environment --json";
+  assert.deepEqual(negotiateOrcaCommand(args, help), args);
+  assert.throws(() => negotiateOrcaCommand(args, help.replace("--expected-version ", "")), /--expected-version/);
+  assert.throws(() => negotiateOrcaCommand(args, help.replace("--note-file ", "")), /--note-file/);
+});

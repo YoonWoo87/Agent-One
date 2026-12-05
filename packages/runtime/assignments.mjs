@@ -356,7 +356,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         const entries=trace?.result?.entries ?? [];
         const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
         if (trace?.ok && first>=0 && !entries.slice(first+1).some(e=>e.role==="user")) {
-          const last=entries.filter(e=>e.kind==="message" && e.role==="assistant").at(-1);
+          const last=entries.slice(first+1).findLast(e=>e.kind==="message" && e.role==="assistant");
           let reply = null;
           if (trace.result.state === "done") {
             reply = last?.text?.trim() && last.text.trim() !== "NO_REPLY" ? last.text : null;
@@ -364,7 +364,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           if (!fresh()) return {state:"stale"};
           db.prepare("UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?) WHERE scope=? AND goal=? AND revision=? AND assignment=?")
             .run(chat,reply,...key(a));
-          return reply ? response(row,chat,get(a).reply) : {state:"waiting",chat};
+          const stored=get(a);
+          if (stored.reply!==null) return response(stored,chat,stored.reply);
+          if (trace.result.state==="done") return {state:"blocked_no_wake",chat,
+            reason:"The assigned chat ended without a verified role response."};
+          return {state:"waiting",chat};
         }
       }
     } catch { /* Incomplete history is never proof of completion. */ }
