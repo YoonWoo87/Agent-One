@@ -7,23 +7,52 @@ import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { tailscaleViewerIdentity } from "../macos/work-reader.mts";
 
 const inspect = promisify(execFile);
-const inspectPeer = [
+export function loopbackPeerPid(output, peerPort, dashboardPort) {
+  const local=`127.0.0.1:${peerPort}`, remote=`127.0.0.1:${dashboardPort}`;
+  const matches=output.split(/\r?\n/u).map(line=>line.trim().split(/\s+/u))
+    .filter(([protocol,source,destination,state])=>protocol==="TCP" && source===local
+      && destination===remote && state==="ESTABLISHED");
+  const pid=matches.length===1 ? Number(matches[0][4]) : 0;
+  return Number.isSafeInteger(pid) && pid>0 ? pid : undefined;
+}
+
+export function tailscaleServicePid(output) {
+  const matches=Array.from(output.matchAll(/^"tailscaled\.exe","([1-9]\d*)","Tailscale"\s*$/gimu));
+  const pid=matches.length===1 ? Number(matches[0][1]) : 0;
+  return Number.isSafeInteger(pid) && pid>0 ? pid : undefined;
+}
+
+let serviceQuery;
+function readServicePid(system32) {
+  serviceQuery ??= inspect(join(system32,"tasklist.exe"),["/svc","/fi","SERVICES eq Tailscale","/fo","csv","/nh"],
+    {windowsHide:true,timeout:5500,maxBuffer:64*1024})
+    .then(({stdout})=>tailscaleServicePid(stdout))
+    .finally(()=>{serviceQuery=undefined;});
+  return serviceQuery;
+}
+
+const inspectChild = [
   "$ErrorActionPreference='Stop'",
-  "$connection=Get-NetTCPConnection -State Established -LocalAddress 127.0.0.1 -RemoteAddress 127.0.0.1 -LocalPort ([int]$env:AGENT_ONE_SERVE_PEER_PORT) -RemotePort ([int]$env:AGENT_ONE_DASHBOARD_PORT)",
-  "$service=Get-CimInstance Win32_Service -Filter \"Name='Tailscale' AND State='Running'\"",
-  "$peer=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $connection.OwningProcess)",
-  "if($service.ProcessId -and $peer.Name -ieq 'tailscaled.exe' -and ($peer.ProcessId -eq $service.ProcessId -or $peer.ParentProcessId -eq $service.ProcessId)){[Console]::Write('serve')}",
+  "$peer=Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$env:AGENT_ONE_SERVE_PEER_PID)",
+  "if($peer.Name -ieq 'tailscaled.exe' -and $peer.ParentProcessId -eq [int]$env:AGENT_ONE_SERVE_SERVICE_PID){[Console]::Write('serve')}",
 ].join("; ");
 
 async function ownsServeConnection(peerPort, dashboardPort) {
-  const powershell=join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe");
-  const {stdout}=await inspect(powershell,["-NoProfile","-NonInteractive","-Command",inspectPeer],{
-    env:{...process.env,AGENT_ONE_SERVE_PEER_PORT:String(peerPort),AGENT_ONE_DASHBOARD_PORT:String(dashboardPort)},
+  const system32=join(process.env.SystemRoot,"System32");
+  const [{stdout},servicePid]=await Promise.all([
+    inspect(join(system32,"netstat.exe"),["-ano","-p","tcp"],{windowsHide:true,timeout:5500,maxBuffer:2*1024*1024}),
+    readServicePid(system32),
+  ]);
+  const peerPid=loopbackPeerPid(stdout,peerPort,dashboardPort);
+  if (!peerPid || !servicePid) return false;
+  if (peerPid===servicePid) return true;
+  const powershell=join(system32,"WindowsPowerShell","v1.0","powershell.exe");
+  const child=await inspect(powershell,["-NoProfile","-NonInteractive","-Command",inspectChild],{
+    env:{...process.env,AGENT_ONE_SERVE_PEER_PID:String(peerPid),AGENT_ONE_SERVE_SERVICE_PID:String(servicePid)},
     windowsHide:true,timeout:5500,maxBuffer:16*1024,
   });
-  return stdout==="serve";
+  return child.stdout==="serve";
 }
-
 export function windowsServeGate(port, check=ownsServeConnection) {
   const sockets=new WeakMap();
   return async socket => {
