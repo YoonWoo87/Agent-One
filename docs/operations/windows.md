@@ -127,6 +127,8 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ## 목표 접수와 역할 배정
 
+같은 업무의 수정이나 재확인은 원래 배정 ID를 후속에 연결합니다. 같은 역할과 기존 채팅을 사용할 수 있으면 그곳에서 이어지며 후속 배정에는 별도의 메시지 영수증이 남습니다. 권한이나 작업트리를 분리해야 할 때는 별도 채팅을 지정합니다. 독립 검토는 후보가 바뀌면 새 채팅에서 진행합니다. 새 채팅에는 프로젝트, 업무, 역할이 표시됩니다.
+
 개인 config.json의 `roleProfiles`는 소유자가 승인한 native 봇 ID와 역할의 배열이다. 각 항목에 ownerId, roleId, botId, displayName, provider, model, effort, memoryRef, projectRevision, permissionRef와 skills를 둔다. skills는 스킬 이름을 키로 하고 승인된 원전의 로컬 절대 경로 path와 SHA-256 sha256을 값으로 둔다. 모델·effort 필드는 요청 설정이다. 실제 적용값은 native 증거에서 확인한다. 개인 원전과 바인딩은 로컬에 보관한다. 기존 제출·검색만 쓰는 설치는 roleProfiles 없이 동작한다.
 
 첫 설정 명령은 선택한 봇 및 검증된 스킬로 아직 없는 roleProfiles를 생성합니다. 이때 모델과 effort 요청은 해당 봇의 기존 기본값을 따릅니다.

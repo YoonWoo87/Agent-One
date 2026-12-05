@@ -8,10 +8,17 @@ const object=(properties)=>({type:"object",properties,required:Object.keys(prope
 const baseline={goalId:string,revision:integer,objective:string,requiredTestIds:strings};
 const files={type:"array",items:object({path:string,base64:string})};
 const assignment={goalId:string,revision:integer,assignmentId:string};
+const assignmentRequest=(properties,options={})=>({
+  ...object(properties),
+  properties:{...properties,taskTitle:{type:"string",maxLength:140,description:"Short user-facing task title, without credentials or private subject matter."},
+    separateChat:{type:"boolean",description:"Use a distinct session when worktree, permissions, or review independence requires isolation."},...options},
+});
 const tools={
-  assign_role:["producer","Dispatch one registered goal assignment to its approved native role with the pinned primary skill.",object({...assignment,role:string,skill:string,instructions:string})],
-  reassign_role:["producer","After collecting a blocked/incomplete handoff, choose a repair or a different authorized PM. Supply the resolved input and a new stable assignment ID. If only the owner can resolve it, report the specific decision in the original chat. Never mark it complete.",object({...assignment,role:string,skill:string,instructions:string,supersedes:string})],
-  assign_rework:["producer","Link a failed observation on the current candidate to a specialist repair assignment.",object({...assignment,role:string,skill:string,instructions:string,candidateSha256:string,evidenceId:string,supersedes:string})],
+  assign_role:["producer","Dispatch one registered goal assignment to its approved native role with the pinned primary skill.",assignmentRequest({...assignment,role:string,skill:string,instructions:string},{
+    continueFrom:{type:"string",description:"Existing replied assignment ID for a new step in the same goal and role."},
+  })],
+  reassign_role:["producer","After collecting a blocked/incomplete handoff, choose a repair or a different authorized PM. Supply the resolved input and a new stable assignment ID. If only the owner can resolve it, report the specific decision in the original chat. Never mark it complete.",assignmentRequest({...assignment,role:string,skill:string,instructions:string,supersedes:string})],
+  assign_rework:["producer","Link a failed observation on the current candidate to a specialist repair assignment.",assignmentRequest({...assignment,role:string,skill:string,instructions:string,candidateSha256:string,evidenceId:string,supersedes:string})],
   wait_role:["producer","Wait briefly for the assigned bot in its original Orca chat. Resume the same assignment if still waiting.",object(assignment)],
   collect_role:["producer","On a native reply wake, collect by original assignment ID. Read the blocker and choose supported rework, redistribution or an owner decision. Review inline files; submit only verified originals, then ask wiki to re-query their exact edition and dispatch independent OT.",object(assignment)],
   propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],

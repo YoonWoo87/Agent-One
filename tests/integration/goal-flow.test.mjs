@@ -18,7 +18,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     projectRevision:"baseline",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}};
   const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",librarianId:"wiki",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,{...profile,roleId:"secretary",botId:"synthetic-secretary-01"}]};
-  const chats=[],reports=[];
+  const chats=[],handoffs=[],reports=[];
   const replies=new Map();
   const completedPmReply=JSON.stringify({requiredOutputs:{ssrs:"Requirements",ssdd:"Design",
     subsystem_stp_std:"Test procedure",candidate_id:"fixture",red_green_evidence:"Test log",subsystem_str:"Results"}});
@@ -27,16 +27,20 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
   const archive=createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
   const deps={archive,environment:"macos-native",callOrca:async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
-    if(args[1]==="task-create")return {ok:true,result:{task:{id:"task_fixture"+chats.length,run_id:"run_test"}}};
+    if(args[1]==="task-create")return {ok:true,result:{task:{id:"task_fixture"+handoffs.length,run_id:"run_test"}}};
     if(args[1]==="send" && arg("--type")==="handoff"){
-      chats.push({id:"synthetic-chat-"+chats.length,title:arg("--subject"),body:Buffer.from(bytes).toString()});
+      const route=arg("--chat");
+      const id=route==="new" ? "synthetic-chat-"+chats.length : route;
+      const handoff={id,title:arg("--subject"),body:Buffer.from(bytes).toString()};
+      if (route==="new") chats.push(handoff);
+      handoffs.push(handoff);
       throw Error("Lost send receipt");
     }
     if(args[1]==="chats" && arg("--bot")==="synthetic-secretary-01")return {ok:true,result:{chats:[{id:"synthetic-origin-chat"}]}};
     if(args[1]==="chats")return {ok:true,result:{chats:visible?chats:[]}};
     if(args[1]==="read"){
       if(args.includes("orca_session_id:synthetic-origin-chat"))return {ok:true,result:{state:"done",entries:originEntries}};
-      const chat=chats.find(c=>args.includes("orca_session_id:"+c.id));
+      const chat=handoffs.findLast(c=>args.includes("orca_session_id:"+c.id));
       const {assignment}=JSON.parse(chat.body);
       if (replies.has(assignment)) {
         const reply=replies.get(assignment);
@@ -76,6 +80,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(reports.length,0);
     assert.equal((await producer("collect_role",job)).outputReview.state,"missing");
     await producer("assign_rework",{...job,assignmentId:"repair",supersedes:"develop",candidateSha256:a.candidate.candidateSha256,evidenceId:"ot:reopen",instructions:"Retest the reopen failure against this build."});
+    assert.equal(handoffs.at(-1).id,handoffs[0].id);
     const input={...goal,previousCandidateSha256:a.candidate.candidateSha256,files:files("saved")};
     const b=await producer("replace_candidate",input);
     assert.deepEqual(await producer("replace_candidate",input),b);

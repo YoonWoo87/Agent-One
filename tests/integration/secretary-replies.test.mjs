@@ -17,6 +17,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
   const cfg={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:["secretary","software_pm","wiki","ot"].map(binding)};
   const chats=[],mail=[];
+  let requests=0;
   const origin="synthetic-secretary-chat";
   let reportText;
   const deps={archive:createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:tmp.path},"owner"),
@@ -24,7 +25,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
       const arg=flag=>args[args.indexOf(flag)+1];
       switch(args[1]){
         case "task-create":return {ok:true,result:{task:{id:"task_fixture"+chats.length,run_id:"run_test"}}};
-        case "chats":return {ok:true,result:{chats:arg("--bot")===binding("secretary").botId?[{id:origin}]:chats}};
+        case "chats":return {ok:true,result:{chats:arg("--bot")===binding("secretary").botId?[{id:origin,title:"여행"}]:chats}};
         case "send":{
           if(arg("--type")==="status"){
             mail.push({id:"msg_official",run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+arg("--chat"),
@@ -38,11 +39,13 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
             for(let i=0;i<100;i++) mail.push({id:"msg_chat"+i,run_id:"run_test",to_handle:"orca_session_id:"+origin});
             throw Error("Wake stored, response lost");
           }
-          const id="synthetic-worker-chat-"+chats.length, request="msg_request"+chats.length;
-          chats.push({id,title:arg("--subject")});
+          const route=arg("--chat");
+          const id=route==="new" ? "synthetic-worker-chat-"+chats.length : route;
+          const request="msg_request"+requests++;
+          if (route==="new") chats.push({id,title:arg("--subject")});
           mail.push({id:request,run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+id,
             type:"handoff",subject:arg("--subject"),body:Buffer.from(body).toString()});
-          if (chats.length===1) throw Error("Original handoff stored, response lost");
+          if (requests===1) throw Error("Original handoff stored, response lost");
           return {ok:true,result:{messageId:request}};
         }
         case "read":return {ok:true,result:{state:"done",entries:[{kind:"message",role:"assistant",
@@ -56,11 +59,12 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     }};
   const rt=openRuntime(cfg,tmp.path,deps),call=(name,args)=>rt.execute("producer",name,args);
   const goal={goalId:"flow",revision:1,objective:"Deliver exact bytes",requiredTestIds:["exact-bytes"]};
-  const pm={goalId:"flow",revision:1,assignmentId:"pm",role:"software_pm",skill:"tdd",instructions:"Deliver report.txt"};
+  const pm={goalId:"flow",revision:1,assignmentId:"pm",role:"software_pm",skill:"tdd",instructions:"Deliver report.txt",taskTitle:"인터뷰 진행률 수정"};
   try {
     await call("register_chat_goal",{...goal,chatId:origin});
     assert.equal((await call("assign_role",pm)).state,"unknown");
     const request=mail[0];
+    assert.match(chats[0].title,/^여행 · 인터뷰 진행률 수정 · software_pm · [a-f0-9]{12}$/);
     const blockedFields=Object.fromEntries(JSON.parse(request.body).profile.lock.requiredOutputs.map(k=>[k,"Observed"]));
     blockedFields.subsystem_str={status:"BLOCKED",blocker:"No approved path"};
     for(let i=0;i<100;i++) mail.push({id:"msg_worker"+i,run_id:"run_test",to_handle:request.to_handle});
@@ -100,9 +104,13 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     assert.equal(result.outputReview.state,"blocked");
     assert.equal(request.from_handle,"term_test");
     await call("reassign_role",{...pm,assignmentId:"pm-inline",supersedes:"pm",instructions:"Return Base64 inline"});
-    assert.equal(chats.length,2);
+    assert.equal(chats.length,1);
+    const followup=mail.filter(m=>m.type==="handoff" && m.body.includes('"assignment":"pm-inline"')).at(-1);
+    assert.equal(followup.to_handle,request.to_handle);
+    assert.notEqual(followup.id,request.id);
+    assert.notEqual((await call("collect_role",{...pm,assignmentId:"pm-inline"})).state,"replied");
     await call("reassign_role",{...pm,assignmentId:"pm-inline",supersedes:"pm",instructions:"Return Base64 inline"});
-    assert.equal(chats.length,2);
+    assert.equal(mail.filter(m=>m.type==="handoff" && m.body.includes('"assignment":"pm-inline"')).length,1);
     await assert.rejects(call("reassign_role",{...pm,assignmentId:"redundant",supersedes:"pm"}));
     const file={path:"report.txt",base64:Buffer.from("FLOW-8IPNUC\n").toString("base64")};
     async function completeHandoff(job,outputs,extra={}) {
@@ -116,6 +124,18 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
       return JSON.parse(collected.reply);
     }
     const recovered=await completeHandoff({...pm,assignmentId:"pm-inline"},"synthetic PM evidence",{files:[file]});
+    const nextStep={...pm,assignmentId:"pm-next",continueFrom:"pm-inline",instructions:"Verify the same work once more"};
+    await call("assign_role",nextStep);
+    assert.equal(mail.at(-1).to_handle,request.to_handle);
+    await completeHandoff(nextStep,"A separate reply for the next step");
+    assert.equal((await call("collect_role",{...pm,assignmentId:"pm-inline"})).state,"replied");
+    const isolated={...nextStep,assignmentId:"pm-isolated",separateChat:true};
+    await call("assign_role",isolated);
+    assert.notEqual(mail.at(-1).to_handle,request.to_handle);
+    await completeHandoff(isolated,"A required isolated run");
+    const otherGoal={...goal,goalId:"unrelated-project-goal"};
+    await call("register_chat_goal",{...otherGoal,chatId:origin});
+    await assert.rejects(call("assign_role",{...nextStep,goalId:otherGoal.goalId}),/same goal and role/);
     const earlyWiki={...pm,role:"wiki",skill:"obsidian-markdown",assignmentId:"parallel-wiki",instructions:"Review the baseline"};
     await call("assign_role",earlyWiki);
     const archived=await call("submit",{...goal,files:recovered.files});
@@ -133,6 +153,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     assert.equal((await call("finish",{...candidate,unresolved:0})).reason,"role-outputs");
     const replacement={...oldCheck,assignmentId:"current-check",supersedes:"old-check"};
     await call("reassign_role",replacement);
+    assert.notEqual(mail.at(-1).to_handle,oldRequest.to_handle);
     await completeHandoff(replacement,"Evidence for the replacement only");
     const wiki={...pm,role:"wiki",skill:"obsidian-markdown",assignmentId:"wiki-source",instructions:"Look up the stored source"};
     const lookup=await call("search",{libraryId:"library",text:"FLOW-8IPNUC"});

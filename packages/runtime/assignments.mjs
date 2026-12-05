@@ -91,6 +91,20 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
         .get(scope,a.goalId,a.revision,a.supersedes)) throw Error("Assignment already replaced");
   }
+  function titlePart(value, limit) {
+    return Array.from(value?.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu, " ").trim() ?? "").slice(0, limit).join("").trim();
+  }
+  async function assignmentTitle(a, profile, origin) {
+    let project = producer.projectId;
+    if (origin) {
+      const list = await call(["bot","chats","--environment","local","--bot",origin.botId,"--json"]).catch(()=>null);
+      const chat = list?.ok && list.result.chats.find(c=>c.id===origin.chatId);
+      if (chat && !chat.home && !chat.closed && chat.title) project = chat.title;
+    }
+    const task = titlePart(a.taskTitle, 54) || titlePart(a.assignmentId, 54);
+    return [titlePart(project, 28), task, titlePart(profile.displayName, 24) || a.role,
+      randomUUID().replaceAll("-", "").slice(0, 12)].join(" · ");
+  }
   async function assign(a) {
     const instructions = a.instructions;
     if (!validArchiveReference(a.assignmentId) || typeof instructions !== "string" || !instructions.trim()
@@ -99,13 +113,26 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       throw Error("Invalid assignment");
     if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
     const b=binding(a.role), goal=baseline(a);
-    const input=JSON.stringify([a.role,a.instructions,a.skill,a.defect ?? null,a.supersedes ?? null]);
+    if ((a.taskTitle!==undefined && (typeof a.taskTitle!=="string" || !a.taskTitle.isWellFormed()
+      || a.taskTitle.length>140 || !titlePart(a.taskTitle,54)))
+      || (a.separateChat!==undefined && typeof a.separateChat!=="boolean")
+      || (a.continueFrom!==undefined && (a.supersedes || !validArchiveReference(a.continueFrom))))
+      throw Error("Invalid assignment chat options");
+    const inputValues=[a.role,a.instructions,a.skill,a.defect ?? null,a.supersedes ?? null];
+    if (a.taskTitle!==undefined || a.separateChat===true || a.continueFrom!==undefined)
+      inputValues.push(a.taskTitle ?? null,a.separateChat===true,a.continueFrom ?? null);
+    const input=JSON.stringify(inputValues);
     const old=get(a);
     if (old) {
       if (old.input!==input) throw Error("Assignment ID reused");
       return collect(a);
     }
     if (a.supersedes) predecessor(a);
+    if (a.continueFrom) {
+      const prior = get({...a,assignmentId:a.continueFrom});
+      if (!prior?.reply || prior.role!==a.role || prior.bot!==b.botId)
+        throw Error("Continue from a replied assignment for the same goal and role");
+    }
     const pin=b.skills?.[a.skill];
     if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
     const candidateSha256=anchor(a,goal);
@@ -117,14 +144,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const memories=await ports.experiences.listVerified(producer,identity);
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
     const snapshot=JSON.stringify({lock,experiences:memories.value});
-    const title="Agent-One "+randomUUID();
-    const origin=db.prepare("SELECT chat FROM runtime_origin WHERE scope=? AND goal=? AND revision=?").get(scope,a.goalId,a.revision);
-    const replyTo=origin && "orca_session_id:"+origin.chat;
+    const origin=originFor(a.goalId,a.revision);
+    const title=await assignmentTitle(a,b,origin);
+    const replyTo=origin && "orca_session_id:"+origin.chatId;
     const stageRecord=a.role==="wiki" ? {goal:JSON.parse(goal),assignments:list(a.goalId,a.revision),
       candidate:db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
         .get(producer.ownerId,producer.projectId,a.goalId,a.revision)?.hash ?? null} : undefined;
     const body=JSON.stringify({goal:JSON.parse(goal),assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,
-      anchor:candidateSha256,profile:JSON.parse(snapshot),returnFormat:"Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source."});
+      anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
+      profile:JSON.parse(snapshot),returnFormat:"Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. Pass the UTF-8 JSON through Orca reply --body-file so shell quoting cannot alter it. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source."});
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
     if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
     const {runId,senderHandle}=await assignmentRoute(a);
@@ -153,6 +181,21 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     } catch { /* Reconcile by immutable title and spec before any handoff. */ }
     return collect(a);
   }
+  async function continuationChat(a,row) {
+    const spec=JSON.parse(row.body);
+    const previousAssignment=row.supersedes ?? spec.continueFrom;
+    if (!previousAssignment || spec.separateChat) return null;
+    const prior=get({...a,assignmentId:previousAssignment});
+    if (!prior?.reply || !prior.chat || prior.role!==row.role || prior.bot!==row.bot
+      || prior.run!==row.run || prior.sender!==row.sender) return null;
+    const previous=JSON.parse(prior.body);
+    if (previous.replyTo!==spec.replyTo) return null;
+    const independent=row.role==="ot" || row.role==="audit_pm";
+    if (independent && previous.anchor!==spec.anchor) return null;
+    const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
+    if (!list?.ok || !Array.isArray(list.result?.chats)) throw Error("Cannot verify the original role chat");
+    return list.result.chats.some(c=>c.id===prior.chat && !c.closed) ? prior.chat : null;
+  }
   async function deliver(a,row) {
     let task=row.native_task;
     if (!task) {
@@ -163,12 +206,14 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       task=hits[0].id;
     }
     if (!currentAssignment(row,baseline(a))) return false;
+    const chat=await continuationChat(a,row);
     const send=["orchestration","send","--environment","local","--to","bot:"+row.bot,
-      "--run",row.run,...senderArgs(row.sender),"--task-id",task,"--chat","new","--type","handoff",
+      "--run",row.run,...senderArgs(row.sender),"--task-id",task,"--chat",chat ?? "new","--type","handoff",
       "--subject",row.title,"--body-file","-","--json"];
     await call.prepare?.(send);
-    const claim=db.prepare("UPDATE runtime_assignment SET native_task=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0")
-      .run(task,...key(a));
+    if (!currentAssignment(row,baseline(a))) return false;
+    const claim=db.prepare("UPDATE runtime_assignment SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0")
+      .run(task,chat,...key(a));
     if (claim.changes) {
       const receipt=await call(send,Buffer.from(row.body));
       if (receipt?.ok && /^msg_[a-z0-9]+$/i.test(receipt.result?.messageId)) {
