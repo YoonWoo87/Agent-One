@@ -22,36 +22,36 @@ export function tailscaleServicePid(output) {
   return Number.isSafeInteger(pid) && pid>0 ? pid : undefined;
 }
 
+const inspectChildren = [
+  "$ErrorActionPreference='Stop'",
+  "$parentId=[int]$env:AGENT_ONE_SERVE_SERVICE_PID",
+  "Get-CimInstance Win32_Process -Filter \"Name='tailscaled.exe' AND ParentProcessId=$parentId\" | ForEach-Object { [Console]::WriteLine($_.ProcessId) }",
+].join("; ");
+
 let serviceQuery;
-function readServicePid(system32) {
-  serviceQuery ??= inspect(join(system32,"tasklist.exe"),["/svc","/fi","SERVICES eq Tailscale","/fo","csv","/nh"],
-    {windowsHide:true,timeout:5500,maxBuffer:64*1024})
-    .then(({stdout})=>tailscaleServicePid(stdout))
-    .finally(()=>{serviceQuery=undefined;});
+function readServePids(system32) {
+  serviceQuery ??= (async()=>{
+    const {stdout}=await inspect(join(system32,"tasklist.exe"),
+      ["/svc","/fi","SERVICES eq Tailscale","/fo","csv","/nh"],{windowsHide:true,timeout:5500,maxBuffer:64*1024});
+    const servicePid=tailscaleServicePid(stdout);
+    if (!servicePid) return new Set();
+    const powershell=join(system32,"WindowsPowerShell","v1.0","powershell.exe");
+    const children=await inspect(powershell,["-NoProfile","-NonInteractive","-Command",inspectChildren],{
+      env:{...process.env,AGENT_ONE_SERVE_SERVICE_PID:String(servicePid)},
+      windowsHide:true,timeout:5500,maxBuffer:16*1024,
+    });
+    return new Set([servicePid,...children.stdout.split(/\r?\n/u).filter(line=>/^[1-9]\d*$/u.test(line)).map(Number)]);
+  })().finally(()=>{serviceQuery=undefined;});
   return serviceQuery;
 }
 
-const inspectChild = [
-  "$ErrorActionPreference='Stop'",
-  "$peer=Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$env:AGENT_ONE_SERVE_PEER_PID)",
-  "if($peer.Name -ieq 'tailscaled.exe' -and $peer.ParentProcessId -eq [int]$env:AGENT_ONE_SERVE_SERVICE_PID){[Console]::Write('serve')}",
-].join("; ");
-
 async function ownsServeConnection(peerPort, dashboardPort) {
   const system32=join(process.env.SystemRoot,"System32");
-  const [{stdout},servicePid]=await Promise.all([
+  const [{stdout},servePids]=await Promise.all([
     inspect(join(system32,"netstat.exe"),["-ano","-p","tcp"],{windowsHide:true,timeout:5500,maxBuffer:2*1024*1024}),
-    readServicePid(system32),
+    readServePids(system32),
   ]);
-  const peerPid=loopbackPeerPid(stdout,peerPort,dashboardPort);
-  if (!peerPid || !servicePid) return false;
-  if (peerPid===servicePid) return true;
-  const powershell=join(system32,"WindowsPowerShell","v1.0","powershell.exe");
-  const child=await inspect(powershell,["-NoProfile","-NonInteractive","-Command",inspectChild],{
-    env:{...process.env,AGENT_ONE_SERVE_PEER_PID:String(peerPid),AGENT_ONE_SERVE_SERVICE_PID:String(servicePid)},
-    windowsHide:true,timeout:5500,maxBuffer:16*1024,
-  });
-  return child.stdout==="serve";
+  return servePids.has(loopbackPeerPid(stdout,peerPort,dashboardPort));
 }
 export function windowsServeGate(port, check=ownsServeConnection) {
   const sockets=new WeakMap();
