@@ -142,6 +142,10 @@ Orca가 인증된 비서 채팅 신원을 전달하면 그 채팅이 소유한 R
 
 대기 전환 검증이 포함된 설치판에서 `item_progress`로 Item 버전을 읽고 `advance_item`을 호출합니다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건을 사용합니다. 차단된 Item은 Orca에서 Planned로 표시되며 사유는 Item 활동과 Agent-One 원장에서 확인할 수 있습니다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출합니다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정합니다.
 
+Codex 비서의 Windows 설치는 비서 전용 작업 폴더에 명령 검사 훅을 등록합니다. Codex에서 해당 프로젝트 훅의 신뢰를 확인하고 비서 대화에서 시험해야 합니다. 이 훅은 비서의 셸 도구가 직접 실행하는 `orca bot item set --status waiting`을 거부합니다. 검증된 대기는 `advance_item`을 거치며, 예정 Item에 진행 가능한 작업이나 활성 담당자가 있으면 진행 중으로 전환합니다.
+
+Agent-One의 GitHub 검토 수신 도구는 설치판의 `packages/runtime/receive-github-review.mjs`입니다. 운영자가 관리하는 경로 JSON에 `issue`, `item`, `itemUid`, `chat`을 등록하고, Node로 실행할 때 JSON 절대 경로, GitHub 댓글 ID, 영수증 SQLite 절대 경로를 전달합니다. 해당 PC에서 비공개 저장소를 조회할 수 있는 GitHub CLI와 원래 비서 대화로 전송할 수 있는 Orca CLI가 필요합니다. 같은 댓글은 영수증을 조회하며, 전송 결과가 불확실하면 원래 대화와 영수증을 대조합니다. 새 댓글이 자동으로 도착하려면 별도로 등록된 GitHub 이벤트 수신 경로가 필요합니다.
+
 Orca 설치판이 `bot item set --help`에서 `--wake-id`를 지원하면 Agent-One이 검증한 사건 ID를 Orca에도 전달합니다. 직접 명령의 대기 차단 설치 여부는 동일 호스트에서 사건 없는 전환 거부와 동일 Item의 등록 사건 수락을 대조합니다.
 
 FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지정한다. 수정 후보를 replace_candidate로 제출하고 원래 시험을 다시 수행한다. 독립 검수는 재시험한 ot: 증거를 인용한다. 권한 철회는 그 목표 판본의 과거 후보 링크까지 차단한다. 운영 전에는 격리 설치에서 첫 접수·반려·재검수·보고를 확인한다. 복귀 시 모든 writer를 정지하고 전환 직전 일관된 DB 백업과 검증된 설치판을 한 쌍으로 복원한다. 이후에 들어온 업무는 별도로 보존해 재조정한다.

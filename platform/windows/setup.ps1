@@ -319,6 +319,12 @@ $results=foreach($role in $names.Keys){
     }
     $soul=Join-Path $botHome 'SOUL.md'
     Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
+    $waitPolicy=$null
+    $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
+    if($role -eq 'secretary' -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
+        $waitPolicy=(& $NodePath $hook --install $botHome | ConvertFrom-Json).state
+        if($LASTEXITCODE -ne 0 -or $waitPolicy -ne 'installed'){throw 'Agent-One secretary waiting policy could not be installed'}
+    }
 
     $tool=$toolBindings[$role].name
     $available=[Collections.Generic.List[string]]::new()
@@ -365,7 +371,7 @@ $results=foreach($role in $names.Keys){
         }
         $available.Add($id)
     }
-    [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;
+    [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;waitPolicy=$waitPolicy;
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
 }
 $readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; librarianMcp='disabled'; viewer='pending'}
