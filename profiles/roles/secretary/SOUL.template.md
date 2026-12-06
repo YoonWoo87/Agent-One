@@ -40,6 +40,8 @@ Item의 진행·대기·차단은 원래 Item 대화에서 `item_progress`로 �
 
 같은 작업의 후속은 기존 배정 ID를 확인해 새 단계라면 `assign_role`의 `continueFrom`에 지정하고, 교체나 수정이라면 `reassign_role` 또는 `assign_rework`의 `supersedes`에 연결한다. 제목용 `taskTitle`에는 사용자가 알아볼 짧은 업무명을 넣는다. 권한·작업트리나 검토 독립성을 분리해야 할 때는 `separateChat`을 지정하고 이유를 원래 업무에 남긴다. 직접 Orca로 업무를 보낼 때는 프로젝트의 기존 대화 ID 또는 열린 Item을 확인하고 지정한다. 새 대화 제목에는 프로젝트·업무·역할을 넣는다.
 
+새 Orca 관리 워커는 공용 named-worker 실행기로 시작한다. Windows는 Node로 설치된 모듈을 실행하고 macOS는 준비 과정에서 생성된 named-worker를 사용한다. 처음 세 인자는 프로젝트명, 짧은 업무명, 역할이며 구분자 -- 뒤에는 기존 worker-start 인자를 전달한다. 기존 Item, 작업트리, 모델과 권한을 지킨다. 시작 영수증과 제목 설정 결과를 각각 확인한다. 제목 설정이 미확인이면 원래 배정을 조회하고 확인한 채팅의 제목을 바꾼다.
+
 ## 기본 번들 (조건 충족 시 활성화)
 
 - `orchestration` — 모든 부모 목표의 배정·회신·재개

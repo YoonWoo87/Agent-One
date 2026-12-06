@@ -308,6 +308,13 @@ $results=foreach($role in $names.Keys){
         if($toolBindings.wiki){$wikiSearch='비서가 위임한 판본 비교는 agent-one-library에서 검색하고 고정 원문을 읽어 검토한다. 승인된 라이브러리 ID는 '+$config.libraryId+' 이다.'}
         $text+=[Environment]::NewLine+$wikiSearch+' 반환된 정확한 판본·원문 링크와 자료의 한계를 비서에게 보고한다.'+[Environment]::NewLine
     }
+    if($role -eq 'secretary'){
+        $workerLauncher=Join-Path $release 'packages/orca-adapter/named-worker.mjs'
+        if(Test-Path -LiteralPath $workerLauncher -PathType Leaf){
+            $verifiedWorker=(Confirm-PlainPath $workerLauncher $false).FullName
+            $text+=[Environment]::NewLine+'공용 워커 실행기의 절대 경로는 '+$verifiedWorker+' 이다.'+[Environment]::NewLine
+        }
+    }
     $soul=Join-Path $botHome 'SOUL.md'
     Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
 

@@ -33,9 +33,9 @@ if (paths.includes("platform/macos/runtime.mjs")) {
   sharedModules.push("packages/runtime/runtime.mjs", "packages/runtime/mcp.mjs","packages/runtime/assignments.mjs");
 }
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
-  ...sharedModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "profiles/roles"]).toString("utf8").split("\n")
+  ...sharedModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs", "profiles/roles"]).toString("utf8").split("\n")
   .filter((path) => sharedModules.includes(path) || path === "packages/library/checkpoints.mjs" || path === "packages/runtime/item-progress.mjs"
-    || /^profiles\/roles\/[a-z_]+\/SOUL\.template\.md$/.test(path));
+    || path === "packages/orca-adapter/named-worker.mjs" || /^profiles\/roles\/[a-z_]+\/SOUL\.template\.md$/.test(path));
 if (sharedCommit !== commit || sharedPaths.length) {
   if (!sharedModules.every((path) => sharedPaths.includes(path))) throw new Error("Incomplete shared package");
   const roles = JSON.parse(git(["show", sharedCommit + ":profiles/roles.json"]).toString("utf8"));
