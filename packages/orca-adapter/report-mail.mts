@@ -11,6 +11,36 @@ export type ReportRoute = {
   origin?: {botId:string; chatId:string};
 };
 
+function originalLinks(originals: readonly string[]) {
+  return originals.map(url => {
+    const file = new URL(url).searchParams.get("file");
+    const name = file?.split("/").at(-1) || "첨부 파일";
+    const label = name.replaceAll("&", "&amp;").replace(/[\\[\]*_`~]/gu, "\\$&");
+    return `[${label}](<${url}>)`;
+  });
+}
+
+function nativeReportMessages(dispatch: ReportDispatch) {
+  const stored = JSON.parse(new TextDecoder().decode(dispatch.bytes));
+  const originals: string[] = stored.originals ?? [];
+  const header = [
+    "Agent-One 공식 수락 " + dispatch.report.acceptanceRef,
+    stored.objective,
+    "후보 " + dispatch.report.candidateSha256,
+  ].join("\n");
+  return {
+    linked: [header, ...originalLinks(originals)].join("\n\n"),
+    legacy: [header, ...originals].join("\n"),
+  };
+}
+
+function reportMailBody(dispatch: ReportDispatch): Uint8Array {
+  const { originals, ...metadata } = JSON.parse(new TextDecoder().decode(dispatch.bytes));
+  if (!originals?.length) return dispatch.bytes;
+  const header = "```json\n" + JSON.stringify(metadata) + "\n```";
+  return new TextEncoder().encode([header, ...originalLinks(originals)].join("\n\n"));
+}
+
 export async function recoverNativeChatReport(
   ledger: GoalLedger, context: CoreActor, candidate: Candidate, chatId: string, call: CallOrca,
 ): Promise<OfficialReport & { chatReply?: string }> {
@@ -29,25 +59,23 @@ export async function recoverNativeChatReport(
   }
   const dispatch = ledger.claimReport(context, candidate, route);
   if (dispatch.action === "done") return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
-  const stored = JSON.parse(new TextDecoder().decode(dispatch.bytes));
-  const chatReply = [
-    "Agent-One 공식 수락 " + dispatch.report.acceptanceRef,
-    stored.objective,
-    "후보 " + candidate.candidateSha256,
-    ...stored.originals ?? [],
-  ].join("\n");
+  const { linked: chatReply, legacy } = nativeReportMessages(dispatch);
+  const expected = new Set([chatReply, legacy]);
   const trace = firstRead ?? result(await call(read).catch(() => undefined));
   const observed = Array.isArray(trace?.entries) && (!trace.orcaSessionId || trace.orcaSessionId === chatId)
-    ? trace.entries.filter(entry => isRecord(entry) && entry.kind === "message"
-      && entry.role === "assistant" && typeof entry.text === "string" && entry.text.trim() === chatReply).length
+    ? trace.entries.flatMap(entry => {
+      if (!isRecord(entry) || entry.kind !== "message" || entry.role !== "assistant" || typeof entry.text !== "string") return [];
+      const text = entry.text.trim();
+      return expected.has(text) ? [text] : [];
+    })
     : undefined;
-  if (observed === 1) {
-    const receiptRef = "chat:" + chatId + ":" + sha256(new TextEncoder().encode(chatReply));
+  if (observed?.length === 1) {
+    const receiptRef = "chat:" + chatId + ":" + sha256(new TextEncoder().encode(observed[0]));
     ledger.confirmReport(context, dispatch.operationRef, route, receiptRef);
     return { ...dispatch.report, delivery: "verified", receiptRef };
   }
   return { ...dispatch.report, delivery: "unknown", requestRef: dispatch.operationRef,
-    ...(observed === 0 && dispatch.action === "send" ? { chatReply } : {}) };
+    ...(observed?.length === 0 && dispatch.action === "send" ? { chatReply } : {}) };
 }
 
 // The route must come from authenticated owner/project configuration, never from a worker result.
@@ -76,21 +104,24 @@ export async function recoverReportMail(
     return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
   }
   const subject = `Agent-One ${dispatch.operationRef}`;
+  const body = reportMailBody(dispatch);
   if (dispatch.action === "send") {
     try {
-      await call([...send, "--subject", subject], dispatch.bytes);
+      await call([...send, "--subject", subject], body);
     } catch {
       // Transports can lose the response after storing the message. Only inspect the mailbox below.
     }
   }
-  const receiptRef = await lookupStoredMail(dispatch, call, route, target, subject);
+  const receiptRef = await lookupStoredMail(call, route, target, subject, new Set([
+    sha256(body), dispatch.report.reportSha256,
+  ]));
   if (!receiptRef) return { ...dispatch.report, delivery: "unknown", requestRef: dispatch.operationRef };
   ledger.confirmReport(actor, dispatch.operationRef, binding, receiptRef);
   return { ...dispatch.report, delivery: "verified", receiptRef };
 }
 
 async function lookupStoredMail(
-  dispatch: ReportDispatch, call: CallOrca, route: ReportRoute, target: string, subject: string,
+  call: CallOrca, route: ReportRoute, target: string, subject: string, expectedHashes: ReadonlySet<string>,
 ): Promise<string | undefined> {
   try {
     const mailbox = result(await call(["orchestration", "inbox", "--environment", "local", ...(route.origin ? ["--run",route.runId] : ["--terminal",target]),
@@ -103,7 +134,7 @@ async function lookupStoredMail(
     const entry = matching[0];
     if (isRecord(entry) && typeof entry.id === "string" && /^msg_[a-z0-9]+$/i.test(entry.id)
       && entry.type === "status" && typeof entry.body === "string"
-      && sha256(new TextEncoder().encode(entry.body)) === dispatch.report.reportSha256) {
+      && expectedHashes.has(sha256(new TextEncoder().encode(entry.body)))) {
       return entry.id;
     }
   } catch {

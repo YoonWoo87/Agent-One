@@ -16,15 +16,44 @@ const evaluator: CoreActor = { ...caller, principalId: ot.evaluatorId, permissio
 const route: ReportRoute = { ownerId: caller.ownerId, projectId: caller.projectId,
   runId: "run_synthetic", senderHandle: "term_synthetic" };
 
-async function prepare(ledger: GoalLedger) {
+async function prepare(ledger: GoalLedger, originals?: readonly string[]) {
   ledger.recordGoal(actor, { ...goal, archiveRequired: false }, 0);
   ledger.recordCandidate(actor, candidate, evidence[0].environment);
   ledger.recordEvidence(actor, evidence[0]);
   ledger.recordEvidence(evaluator, evidence[1]);
   ledger.recordOt(evaluator, ot);
   ledger.recordDefectReview(actor, candidate, 0);
-  assert.equal((await ledger.evaluate(actor, candidate)).state, "accepted");
+  assert.equal((await ledger.evaluate(actor, candidate, undefined, originals)).state, "accepted");
 }
+
+test("a reserved legacy fallback containing raw originals is verified without another send", async () => {
+  const ledger = new GoalLedger(":memory:");
+  try {
+    await prepare(ledger, ["https://example.invalid/original?file=portfolio-demo.png"]);
+    const target = "run:" + route.runId;
+    const reservation = ledger.claimReport(actor, candidate, JSON.stringify([target, route.senderHandle]));
+    assert.equal(reservation.action, "send");
+    const legacy = { id: "msg_legacy", type: "status", subject: `Agent-One ${reservation.operationRef}`,
+      body: new TextDecoder().decode(reservation.bytes), to_handle: target, from_handle: route.senderHandle,
+      run_id: route.runId };
+    let messages = [{ ...legacy, body: legacy.body.replace("portfolio-demo.png", "other.png") }];
+    const cli: CallOrca = async (args) => {
+      assert.equal(args[1], "inbox");
+      return { ok: true, result: { messages } };
+    };
+    assert.equal((await recoverReportMail(ledger, actor, candidate, route, cli)).delivery, "unknown");
+    messages = [legacy];
+    const report = await recoverReportMail(ledger, actor, candidate, route, cli);
+    assert.equal(report.delivery, "verified");
+    assert.equal(report.receiptRef, legacy.id);
+    assert.equal(report.reportSha256, reservation.report.reportSha256);
+    assert.deepEqual(await recoverReportMail(ledger, actor, candidate, route, async () => {
+      assert.fail("A verified fallback should not read or send mail");
+    }), report);
+  } finally {
+    ledger.close();
+  }
+});
 
 test("lost response and process restart only look up the original mailbox delivery", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "agent-one-orca-mail-")), "outbox.sqlite");
