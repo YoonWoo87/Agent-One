@@ -17,11 +17,10 @@ pwsh -NoProfile -File release/bundle-windows.ps1 -Commit $Commit -NodeVersion $N
 ```powershell
 $Package = Join-Path $Distribution 'package'
 $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
-$ViewerPassword = Read-Host '개인 뷰어 비밀번호' -AsSecureString
 $Setup = @{
     ConfigPath=$Config; Package=$Package; ManifestSha256=$ManifestSha256
     OwnerSettings=$OwnerInputs; ReportWorkspace=$OrcaWorkspace; ApprovalWaitSeconds=300
-    PortResolver=$ResolveProjectPorts; ViewerPassword=$ViewerPassword
+    PortResolver=$ResolveProjectPorts
 }
 & (Join-Path $Distribution 'platform/windows/setup.ps1') @Runtime @Setup
 ```
@@ -30,7 +29,7 @@ $Setup = @{
 
 재실행 시 요청한 생성 카드, 같은 지침·스킬 파일과 도구 등록을 재사용합니다. `waiting_for_seed_bot`, `waiting_for_report_route`, `waiting_for_bot_approval`, `waiting_for_private_config`가 표시되면 해당 소유자 설정을 마치고 이어갑니다. `offer_unconfirmed`이면 지정된 봇의 Home에서 실제 수신을 먼저 확인합니다. `skills_pending`이면 역할별 `unavailableSkills`를 확인합니다. 비공개 원전에는 승인된 GitHub 계정의 CLI 로그인이 필요합니다. 다운로드 문제를 해결한 뒤 새 절대 경로를 `-SkillStage`에 전달해 다시 준비할 수 있습니다.
 
-`ready`는 개인 NAS와 로컬 원장, 보고 수신함 명의, 두 MCP의 실제 초기화 및 권한별 도구 목록, 사설 원문 경로의 소유자 인증을 모두 확인한 상태입니다. NAS의 기존 승인 디렉터리와 Windows SMB 인증, Orca 및 Tailscale 로그인은 소유자에게 속합니다. `-PortResolver`를 지정하면 등록된 루프백 뷰어를 시작하거나 재사용하고, 로그인된 이 PC의 사설 Tailscale Serve에 전용 경로를 추가하거나 확인합니다. 이미 별도 승인된 사설 연결이 있는 경우 그 경로를 사용합니다. 올바른 암호 입력 전에는 `waiting_for_viewer_verification`에서 기다립니다.
+`ready`는 개인 NAS와 로컬 원장, 보고 수신함 명의, 두 MCP의 실제 초기화 및 권한별 도구 목록, 사설 원문 경로의 소유자 인증을 모두 확인한 상태입니다. NAS의 기존 승인 디렉터리와 Windows SMB 인증, Orca 및 Tailscale 로그인은 소유자에게 속합니다. `-PortResolver`를 지정하면 등록된 루프백 뷰어를 시작하거나 재사용하고, 로그인된 이 PC의 사설 Tailscale Serve에 전용 경로를 추가하거나 확인합니다. 이미 별도 승인된 사설 연결이 있는 경우 그 경로를 사용합니다. 이미 등록된 사설 경로를 시험할 때는 `-VerifyViewer`를 사용합니다. 소유자의 Tailscale 신원이 확인되면 `ready`가 됩니다. 이전 뷰어가 등록된 포트에서 계속 실행 중이면 그 뷰어만 종료한 뒤 같은 `-PortResolver`로 설정을 다시 실행해 선택한 새 설치판을 시작합니다.
 
 각 봇의 **봇 설정 → 스킬**에는 역할별 스킬이 표시됩니다. **봇 설정 → 도구**에서 BISEO에는 생산자용 `agent-one`, 독립 OT에는 평가자용 `agent-one-ot`가 표시됩니다. 조회 전용 도서관을 지원하는 설치판은 도서관 봇에 `agent-one-library`를 등록하고 `search` 및 `read_original` 응답을 확인합니다. 그 외 전문 역할은 역할별 스킬과 승인된 Orca 공용 도구를 사용합니다. 설정시험은 실제 사용자 목표의 수락, 보고 발신과 휴대폰 열람을 검증하는 I02 실사용 시험과 별개입니다.
 
@@ -89,11 +88,11 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
     "smbAccount": "domain\\account",
     "uncRoot": "\\\\approved-nas\\Projects\\Agent-One"
   },
-  "viewer": {"login": "owner@example.invalid", "passwordSha256": "REPLACE_WITH_64_HEX"}
+  "viewer": {"login": "owner@example.invalid"}
 }
 ```
 
-비서와 OT에는 서로 다른 Orca 봇 식별자를 씁니다. 첫 연결은 해당 Windows 계정에서 승인된 UNC 폴더에 설정합니다. 유휴 SMB 세션이 닫히면 Agent-One이 해당 디렉터리의 메타데이터를 열어 저장된 연결을 복구하고 계정·공유·경로를 다시 확인합니다. 비밀번호는 사설 방법으로 전달하고 설정에는 임의의 강한 비밀번호의 SHA-256만 넣습니다. 전용 보고 Run과 발신 핸들을 확인한 뒤 진단을 실행합니다.
+비서와 OT에는 서로 다른 Orca 봇 식별자를 씁니다. 첫 연결은 해당 Windows 계정에서 승인된 UNC 폴더에 설정합니다. 유휴 SMB 세션이 닫히면 Agent-One이 해당 디렉터리의 메타데이터를 열어 저장된 연결을 복구하고 계정·공유·경로를 다시 확인합니다. `viewer.login`에는 사설 Tailscale Serve가 전달하는 소유자 계정을 지정합니다. 기존 설정에 남아 있는 뷰어 비밀번호 해시는 그대로 둬도 새 설치판이 읽지 않으며, 이전 설치판으로 복귀할 때는 기존 설정을 사용할 수 있습니다. 전용 보고 Run과 발신 핸들을 확인한 뒤 진단을 실행합니다.
 
 매니페스트의 Orca 버전은 패키지를 준비한 버전입니다. 설치된 버전이 바뀌면 현재 로컬 CLI의 지원 옵션을 조회해 같은 세션과 Run을 가리키는 호출 형식을 선택합니다. `Operate -Mode doctor`는 현재 런타임 도달과 실제 보고 수신함을 확인합니다. 새 CLI가 필요한 명령 계약을 제공하지 않으면 해당 Orca 작업을 보류하고 확인할 명령을 표시합니다. 서명된 설치 패키지의 무결성 검사와 개인 설정은 유지됩니다.
 
@@ -110,7 +109,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 & $Manager -Action Operate @Runtime -ConfigPath $Config -Mode revoke -GoalId $GoalId -Revision $Revision
 ```
 
-뷰어는 중앙 레지스트리의 `agent-one/i02-windows/viewer` 포트를 쓰고 IPv4 루프백에서만 수신합니다. 해당 포트가 이미 사용 중이면 실행을 거부합니다. 운영 승인 후 이 루프백 포트에 등록된 사설 Tailscale Serve `/agent-one-i02` 경로를 연결합니다. 발행된 원문 링크는 이 경로를 사용하며, 원문 요청에는 프록시 신원과 별도 비밀번호가 필요합니다.
+뷰어는 중앙 레지스트리의 `agent-one/i02-windows/viewer` 포트를 쓰고 IPv4 루프백에서만 수신합니다. 해당 포트가 이미 사용 중이면 실행을 거부합니다. 운영 승인 후 이 루프백 포트에 등록된 사설 Tailscale Serve `/agent-one-i02` 경로를 연결합니다. 발행된 원문 링크는 이 경로를 사용하며, 원문 요청은 Tailscale Serve가 전달하는 소유자 신원만 확인합니다. Serve는 외부 요청의 신원 헤더를 제거한 뒤 실제 로그인으로 채웁니다. 뷰어의 루프백 포트에는 같은 Windows 기기의 신뢰된 프로세스만 접근하는 구성을 사용합니다. [Tailscale Serve 신원 헤더](https://tailscale.com/docs/features/tailscale-serve#identity-headers)
 
 ## 복귀와 회수
 

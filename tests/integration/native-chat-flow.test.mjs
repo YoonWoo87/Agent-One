@@ -72,8 +72,12 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     const assigned = await producer("collect_role",job);
     assert.equal(assigned.outputReview.state,"present");
     assert.equal(assigned.taskSettled,true);
-    const {candidate} = await producer("submit",{...goal,files:[{path:"report.txt",base64:"b2s="}]});
-    const result = { ...candidate,expected:"verified",observed:"verified",sourceRef:"report.txt",verdict:"PASS" };
+    const files = [
+      {path:"images/portfolio-demo.png",base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwbX7xHwAFMQKguPiGAgAAAABJRU5ErkJggg=="},
+      {path:"자료/검토 (초안) [2]_&.txt",base64:"b2s="},
+    ];
+    const {candidate,links} = await producer("submit",{...goal,files});
+    const result = { ...candidate,expected:"verified",observed:"verified",sourceRef:files[0].path,verdict:"PASS" };
     await producer("evidence",{...result,id:"primary",testId:"signature"});
     await evaluator("evidence",{...result,id:"independent",testId:"ot:signature"});
     await evaluator("ot",{...candidate,verdict:"PASS",evidenceIds:["independent"]});
@@ -85,13 +89,30 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     assert.equal(first.decision.state,"accepted");
     assert.equal(first.report.delivery,"unknown");
     finalText = first.report.chatReply;
+    assert.equal(finalText, [
+      `Agent-One 공식 수락 ${first.decision.acceptanceRef}`,
+      goal.objective,
+      `후보 ${candidate.candidateSha256}`,
+      "",
+      `[portfolio-demo.png](<${links[0]}>)`,
+      "",
+      `[검토 (초안) \\[2\\]\\_&amp;.txt](<${links[1]}>)`,
+    ].join("\n"));
+    assert.deepEqual(first.links, links);
+    const viewer = rt.viewer(async () => ({ownerId:"owner", projectId:"project", principalId:"secretary"}));
+    for (const [index, link] of links.entries()) {
+      assert.equal(new URL(link).searchParams.get("file"), files[index].path);
+      const original = await viewer(new Request(link));
+      assert.equal(original.status, 200);
+      assert.equal(Buffer.from(await original.arrayBuffer()).toString("base64"), files[index].base64);
+    }
     const unconfirmed = (await finish()).report;
     assert.equal(unconfirmed.delivery,"unknown");
     assert.equal(unconfirmed.chatReply,undefined);
     chatMessageRole = "assistant";
     const receipt = (await finish()).report;
     assert.equal(receipt.delivery,"verified");
-    assert.match(receipt.receiptRef,/^chat:native-secretary-chat:/);
+    assert.equal(receipt.receiptRef,"chat:native-secretary-chat:"+sha256(Buffer.from(finalText)));
     assert.equal((await finish()).report.receiptRef,receipt.receiptRef);
     assert.equal(runCreates,1);
     assert.equal(sendCount,1);

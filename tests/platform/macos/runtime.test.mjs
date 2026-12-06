@@ -30,7 +30,14 @@ test("installed runtime flow keeps independent assessment, exact archive links a
     assert.equal((await runtime.execute("evaluator","inspect",{...candidate,file:"report.md"})).base64,input.files[0].base64);
     await runtime.execute("evaluator","evidence",{...standard,id:"o",testId:"ot:read"});
     await runtime.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:["o"]});
-    assert.equal((await runtime.execute("producer","finish",{...candidate,unresolved:0})).report.delivery,"verified");
+    const {report} = await runtime.execute("producer","finish",{...candidate,unresolved:0});
+    assert.equal(report.delivery,"verified");
+    const {subject,body} = messages[0];
+    assert.equal(subject,`Agent-One report:${report.acceptanceRef}`);
+    assert.equal(body, ["```json", JSON.stringify({
+      goalId:"goal",revision:1,candidateSha256:candidate.candidateSha256,
+      objective:"Verify report",acceptanceRef:report.acceptanceRef,verdict:"PASS",
+    }), "```", "", `[report.md](<${links[0]}>)`].join("\n"));
     runtime.close();runtime=openRuntime(config,directory,dependencies);
     assert.equal((await runtime.execute("producer","finish",{...candidate,unresolved:0})).report.delivery,"verified");
     assert.equal(messages.length,1);

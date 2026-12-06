@@ -1,12 +1,9 @@
-# 프로젝트 상태
+# Agent-One 프로젝트 상태
 
-현재 단계는 P0이다. 운영 환경의 지원 조합과 실제 인수 결과는 각 OS의 실증과 공식 릴리스 증거가 제출되면 갱신한다.
+2026년 12월 5일 확인. 공동 정식 설치판은 **v1.1.3**이며, 릴리스 소스와 확인 당시 GitHub main은 `9fb0aef`다. macOS arm64와 Windows x64 설치물이 제공된다. PR #44의 두 운영체제 합성 검사가 통과했고, 릴리스에는 비서의 진행·차단 보고 지침과 Windows 운영서 변경이 들어갔다. 각 사용자의 활성 설치와 운영 확인은 해당 PC의 설치 매니페스트와 진단으로 판단한다. [v1.1.3 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.3) · [PR #44](https://github.com/YoonWoo87/Agent-One/pull/44)
 
-| 작업 | 기준 상태 | 다음 증거 |
-| --- | --- | --- |
-| M00 | 최초 기반 | 원격 main과 최초 커밋 확인 |
-| M01 | Mac 실증 | 설치판 기능표와 격리된 합성 실증 |
-| W01 | Windows 실증 | Windows 설치판 기능표와 합성 실증 |
-| M02 | 공통 계약 초안 | 양 OS 증거와 Windows 교차 검토 |
-
-후속 작업의 선행 조건은 [작업 목록](docs/plan/TASKS.md)에 있다.
+| 확인 수준 | 결과 |
+| --- | --- |
+| 양 OS 공통 기능과 합성 수용 | Orca 보고, NAS 보관, 독립 OT, 원문 열람, 복귀의 시험 범위와 환경을 기록했다. Mac 재부팅 시험은 당시 미실행이었다. [I02 인계](docs/handoff/I02.md) |
+| 운영 업무와 보고 복구 | Mac 운영 E2E에서 차단 회신, 재배정, NAS 원본, 독립 OT와 원 대화 보고를 확인했다. Windows에서는 수정 후보 `b4fba30`과 실제 Orca로 여행 원장의 격리 복사본을 시험했다. 원래 대화에 이미 도착한 공식 응답의 해시를 대조해 영수증을 재발송 없이 `unknown`에서 `verified`로 복구했다. 실제 운영 원장은 변경하지 않았다. [Mac E2E 인계](docs/handoff/goal-flow.md) · [Windows 격리 파일럿 기록](https://github.com/YoonWoo87/Agent-One/pull/39#issuecomment-7371869569) |
+| 후속 변경과 선택 설치 | 공유 main 반영을 기다리는 항목과 별도 대시보드 프리릴리스의 상태를 작업 계획에서 추적한다. [구현 계획과 작업 목록](docs/plan/TASKS.md) |

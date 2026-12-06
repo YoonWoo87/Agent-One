@@ -16,7 +16,8 @@ param(
     [string]$ProvisioningBot,
     [ValidateRange(0,600)][int]$ApprovalWaitSeconds=0,
     [string]$PortResolver,
-    [securestring]$ViewerPassword,
+    [securestring]$ViewerPassword, # Existing callers can still pass this; no password is used.
+    [switch]$VerifyViewer,
     [switch]$EnableLibraryCheckpoints
 )
 $ErrorActionPreference='Stop'
@@ -52,10 +53,11 @@ function Initialize-PrivateConfig($Bindings,$Report){
     $inputs=Read-JsonFile $OwnerSettings
     if(!$inputs.ownerId -or !$inputs.projectId -or !$inputs.libraryId -or !$inputs.origin -or
         !$inputs.nas -or !$Report -or !$inputs.viewer){throw 'The owner setup inputs are incomplete'}
-    if(!$inputs.viewer.passwordSha256 -and $ViewerPassword){
-        $inputs.viewer.passwordSha256=Get-SetupViewerDigest $ViewerPassword
+    if($inputs.viewer.login -isnot [string] -or [string]::IsNullOrWhiteSpace($inputs.viewer.login)){
+        throw 'Provide the Tailscale owner login'
     }
-    if($inputs.viewer.passwordSha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'Provide the private viewer password or its approved digest'}
+    $inputs.viewer.login=$inputs.viewer.login.Trim()
+    $null=$inputs.viewer.Remove('passwordSha256')
     $folder=Split-Path -Parent $ConfigPath
     $drive=[IO.Path]::GetPathRoot($folder)
     $installation=[IO.Path]::TrimEndingDirectorySeparator($Root)
@@ -407,15 +409,12 @@ if(!$results.unavailableSkills){
     $readiness.producerMcp='verified'
     $readiness.evaluatorMcp='verified'
     $status='waiting_for_viewer_verification'
-    if($ViewerPassword){
-        if((Get-SetupViewerDigest $ViewerPassword) -cne $config.viewer.passwordSha256){
-            throw 'The viewer password does not match the configured digest'
-        }
+    if($PortResolver -or $VerifyViewer -or $ViewerPassword){
         if($PortResolver){
             $port=Start-SetupViewer $PortResolver
             Confirm-SetupServe $config $port
         }
-        Test-SetupViewer $config $ViewerPassword
+        Test-SetupViewer $config
         $readiness.viewer='verified'
         $status='ready'
     }

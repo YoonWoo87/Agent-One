@@ -105,20 +105,27 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
       db.prepare("UPDATE core_report_outbox SET route=? WHERE operation_ref=?").run(legacyRoute,result.report.requestRef);
     } finally { db.close(); }
     rt.close(); rt=openRuntime(config,scratch.path,deps);
-    const reply={kind:"message",role:"assistant",text:result.report.chatReply};
+    const linkedReply={kind:"message",role:"assistant",text:result.report.chatReply};
+    const reply={...linkedReply,text:[
+      `Agent-One 공식 수락 ${result.decision.acceptanceRef}`,
+      goal.objective,
+      `후보 ${b.candidate.candidateSha256}`,
+      ...b.links,
+    ].join("\n")};
     originEntries=[{...reply,role:"user"},{...reply,text:reply.text.split("\n")[0]}];
     await rt.reconcileWakes();
     assert.equal((await producer("goal_status",goal)).officialReport.delivery,"unknown");
-    originEntries=[reply,reply];
+    originEntries=[reply,linkedReply];
     await rt.reconcileWakes();
-    assert.equal((await producer("finish",{...b.candidate,unresolved:0})).report.chatReply,undefined);
+    const ambiguous=(await producer("finish",{...b.candidate,unresolved:0})).report;
+    assert.equal(ambiguous.delivery,"unknown");
+    assert.equal(ambiguous.chatReply,undefined);
     originEntries=[...originEntries.slice(0,1),{...reply,text:reply.text.split("\n")[0]}];
     await rt.reconcileWakes();
     const recovered=(await producer("finish",{...b.candidate,unresolved:0})).report;
     assert.equal(recovered.receiptRef,"chat:synthetic-origin-chat:"+sha256(Buffer.from(reply.text)));
     assert.equal(reports.length,0);
     assert.equal((await producer("goal_status",goal)).officialReport.delivery,"verified");
-    assert.deepEqual(reply.text.split("\n").slice(-b.links.length),b.links);
     const lesson={...b.candidate,role:"software_pm",id:"reopen",statement:"Reload saved state before accepting."};
     await producer("propose_experience",lesson);
     await evaluator("verify_experience",{...lesson,evidenceId:"ot:reopen"});
