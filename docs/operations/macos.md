@@ -95,6 +95,8 @@ FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지
 
 Codex 비서의 명령 검사를 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 비서 작업 폴더의 절대 경로를 전달해 Node로 실행한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
 
+외부 회신도 등록된 원본 요청에 결속해 기존 대화에서 받을 수 있습니다. [등록된 NAS 요청의 회신](registered-item-replies.md)을 참고합니다.
+
 Orca CLI가 `--wake-id`를 지원하면 Agent-One이 검증한 사건 ID를 함께 보낸다. 직접 명령의 차단 수용은 설치한 Orca 호스트에서 사건 없는 전환 거부와 동일 Item의 등록 사건 수락으로 확인한다.
 
 - PM은 작은 파일을 자기 임시 작업공간에서 작성·시험하고, 회신의 `files`에 파일명과 실제 Base64 바이트를 전달할 수 있다. 실제 프로젝트에 써야 하면 허가된 작업 경로가 필요하다.

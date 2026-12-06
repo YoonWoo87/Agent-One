@@ -108,8 +108,8 @@ export async function receiveReview({issue,item,itemUid,chat,commentId,ledger}, 
 }
 
 // First admission uses the same authenticated local RPC as the CLI, with an ID reserved before any write.
-function sendLocal({target,text,requestId,begin},orca){
-  const current=orca(["status","--environment","local","--json"]);
+export async function sendLocal({target,text,requestId,begin},orca){
+  const current=await orca(["status","--environment","local","--json"]);
   const folder=process.env.ORCA_USER_DATA_PATH??(process.platform==="win32"
     ? join(process.env.APPDATA,"orca"):join(homedir(),"Library","Application Support","orca"));
   if(!isAbsolute(folder)||!current?.ok)throw Error("Local Orca profile is unavailable");

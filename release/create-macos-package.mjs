@@ -33,7 +33,7 @@ if (paths.includes("platform/macos/runtime.mjs")) {
   sharedModules.push("packages/runtime/runtime.mjs", "packages/runtime/mcp.mjs","packages/runtime/assignments.mjs");
 }
 const optionalModules = ["packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs",
-  "packages/runtime/orca-wait-command-hook.mjs", "packages/runtime/receive-github-review.mjs"];
+  "packages/runtime/orca-wait-command-hook.mjs", "packages/runtime/receive-github-review.mjs", "packages/runtime/registered-item-replies.mjs"];
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
   ...sharedModules, ...optionalModules, "profiles/roles"]).toString("utf8").split("\n")
   .filter((path) => sharedModules.includes(path) || optionalModules.includes(path)

@@ -1,6 +1,7 @@
 // 양쪽 설치물이 같은 운영 원장과 보관·보고 흐름을 실행한다.
 import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
+import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -431,6 +432,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     throw new Error("Action unavailable to this role");
   }
+  const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca);
   async function reconcileWakes() {
     await assignments.reconcileWakes();
     // Observe already reserved chat reports on the existing viewer host, including after a restart.
@@ -445,6 +447,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     for (const {chatId,...pending} of waiting) {
       await recoverNativeChatReport(ledger,producer,{...pending,ownerId},chatId,callOrca).catch(()=>{});
     }
+    await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,
     close(){experiences.close();ledger.close();},

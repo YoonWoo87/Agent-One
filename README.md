@@ -36,7 +36,7 @@ Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve�
 
 ## Item 진행과 대기
 
-대기 전환 검증을 포함한 설치판에서 비서는 실행 가능한 작업을 먼저 진행합니다. 기다려야 할 때는 원래 Orca Item에 연결된 활성 사건을 확인합니다. 재개 경로가 없으면 Item 활동에 시도한 일, 부족한 근거, 필요한 조건을 남깁니다.
+대기 전환 검증을 포함한 설치판에서 비서는 실행 가능한 작업을 먼저 진행합니다. 기다려야 할 때는 원래 Orca Item에 연결된 활성 사건을 확인합니다. 재개 경로가 없으면 Item 활동에 시도한 일, 부족한 근거, 필요한 조건을 남깁니다. 등록된 NAS 응답은 [원래 Item 대화](docs/operations/registered-item-replies.md)로 전달할 수 있습니다.
 
 Codex 비서를 쓰는 Agent-One은 비서 작업 폴더의 명령 검사로 직접 대기 설정을 차단할 수 있습니다. 정식 검토와 연결된 GitHub 댓글은 등록한 검토 수신 도구에서 원래 Item 대화로 전달할 수 있습니다. 연결과 검증 방법은 [Windows 운영 가이드](docs/operations/windows.md)와 [macOS 운영 가이드](docs/operations/macos.md)에 있습니다.
 
