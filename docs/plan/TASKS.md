@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 보고의 첨부 파일명 링크 | [PR #42](https://github.com/YoonWoo87/Agent-One/pull/42)가 열려 있다. | 정확 후보에서 파일명, 링크, 기존 보고 영수증을 확인한다. |
 | Orca 작업 대화 재사용과 신규 설치 기본값 | [PR #43](https://github.com/YoonWoo87/Agent-One/pull/43)이 열려 있다. 신규 설정 변경도 별도 후보에서 시험됐다. | 양 OS에서 같은 작업 재개, 다른 작업 분리, 기존 개인 설정 보존을 확인하고 공유 릴리스에서 적용 여부를 확인한다. |
-| 별도 Dashboard | [PR #45](https://github.com/YoonWoo87/Agent-One/pull/45)가 열려 있다. macOS arm64 [v0.1.4 프리릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4)가 있으며 Windows는 별도 검증 후보를 시험했다. | Windows의 공유 서명 패키지·업데이트·복귀, Mac의 실물 휴대폰·DeX 전환을 해당 설치판에서 확인한다. |
+| 별도 Dashboard | [PR #45](https://github.com/YoonWoo87/Agent-One/pull/45)가 열려 있다. macOS arm64 [v0.1.4 프리릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4)가 있으며 Windows는 별도 검증 후보를 시험했다. | Mac은 병합된 정확한 커밋에서 별도 서명 정식판을 게시하고, 선택 설치 후 자동 갱신을 켠 경우에만 더 새로운 정식판을 적용하는지 확인한다. 실제 Mac에서 서명·해시 검증, 프리릴리스·잘못된 서명 거부, 동일 판본 재적용 방지, 설정과 접수 기록 보존, 정상 갱신과 기동·상태 확인 실패 시 직전 판본 복귀를 검증한다. 해당 설치판에서 실물 스마트폰과 DeX 전환도 확인한다. Windows는 공유 서명 패키지·업데이트·복귀를 검증한다. [Mac 정식판 갱신 요청](https://github.com/YoonWoo87/Agent-One/pull/45#issuecomment-7407461132) |
 | Windows 뷰어 인증 단순화 | [PR #46](https://github.com/YoonWoo87/Agent-One/pull/46)이 열려 있다. v1.1.3 운영서는 Tailscale 소유자와 뷰어 비밀번호를 확인한다. | 새 후보와 배포판에서 승인된 소유자 접근과 다른 계정 거부를 확인한다. |
 | 업데이트 및 수용 · M07, W07, I02 | 양 OS 합성 검사와 과거 실기기 수용 근거가 있다. | 새 패키지의 공동 소스·서명, 각 운영자의 설치·진단과 변경 범위의 실기기 시험, 영향을 받은 사용 문서를 같은 릴리스 기록에 연결한다. |
 

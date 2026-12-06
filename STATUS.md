@@ -5,5 +5,5 @@
 | 확인 수준 | 결과 |
 | --- | --- |
 | 양 OS 공통 기능과 합성 수용 | Orca 보고, NAS 보관, 독립 OT, 원문 열람, 복귀의 시험 범위와 환경을 기록했다. Mac 재부팅 시험은 당시 미실행이었다. [I02 인계](docs/handoff/I02.md) |
-| 운영 업무와 보고 복구 | Mac 운영 E2E에서 차단 회신, 재배정, NAS 원본, 독립 OT와 원 대화 보고를 확인했다. Windows에서는 v1.1.2의 여행 파일럿에서 원래 대화의 공식 보고 영수증을 재발송 없이 복구했다. 증거는 시험 당시 후보와 환경에 적용한다. [Mac E2E 인계](docs/handoff/goal-flow.md) · [v1.1.2 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.2) |
+| 운영 업무와 보고 복구 | Mac 운영 E2E에서 차단 회신, 재배정, NAS 원본, 독립 OT와 원 대화 보고를 확인했다. Windows에서는 수정 후보 `b4fba30`과 실제 Orca로 여행 원장의 격리 복사본을 시험했다. 원래 대화에 이미 도착한 공식 응답의 해시를 대조해 영수증을 재발송 없이 `unknown`에서 `verified`로 복구했다. 실제 운영 원장은 변경하지 않았다. [Mac E2E 인계](docs/handoff/goal-flow.md) · [Windows 격리 파일럿 기록](https://github.com/YoonWoo87/Agent-One/pull/39#issuecomment-7371869569) |
 | 후속 변경과 선택 설치 | 공유 main 반영을 기다리는 항목과 별도 대시보드 프리릴리스의 상태를 작업 계획에서 추적한다. [구현 계획과 작업 목록](docs/plan/TASKS.md) |
