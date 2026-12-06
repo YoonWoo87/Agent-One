@@ -16,7 +16,7 @@ NAS는 네트워크로 연결하는 개인 파일 보관함입니다. Agent-One�
 
 1. **준비합니다.** Orca와 사용할 AI 에이전트(예: Codex), 본인의 NAS 공유 폴더와 Tailscale 연결을 준비합니다. 지원되는 도구 버전은 운영서와 함께 확인합니다. [호환 기록](release/compatibility.json)
 2. **운영체제에 맞는 파일을 받습니다.** 현재 공동 정식판은 **v1.1.3**입니다. Windows x64는 ZIP, Apple Silicon Mac(arm64)은 `.tar.gz`를 받습니다. 같은 페이지의 안내에 따라 서명과 파일 해시를 확인한 뒤 압축을 풉니다. [v1.1.3 정식판](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.3)
-3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다. [Windows 운영서](docs/operations/windows.md) · [macOS 운영서](docs/operations/macos.md)
+3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다. [Windows v1.1.3 운영서](https://github.com/YoonWoo87/Agent-One/blob/agent-one-v1.1.3/docs/operations/windows.md) · [macOS v1.1.3 운영서](https://github.com/YoonWoo87/Agent-One/blob/agent-one-v1.1.3/docs/operations/macos.md)
 4. **작은 일부터 맡겨 봅니다.** 위의 준비물 목록처럼 확인할 조건이 분명한 요청을 비서에게 보냅니다. Orca 채팅에 결과가 돌아오는지 보고, 파일 링크까지 직접 열어 봅니다.
 
 ## 봇이 하는 일
