@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const manage = new URL("../../../platform/macos/manage.mjs", import.meta.url);
@@ -57,4 +58,28 @@ test("Mac private install selects verified bytes and returns to a staged previou
   writeFileSync(join(corrupt.directory, "packages/core/goal-ledger.mts"), "changed");
   assert.equal(command("stage", root, corrupt.expected, corrupt.directory).status, 1);
   assert.equal(status(), one.expected);
+});
+
+test("the exact Mac distribution stages with its bundled manager and includes the review guide", {
+  skip: process.platform !== "darwin",
+}, () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "agent-one-mac-bundle-"));
+  const repo = fileURLToPath(new URL("../../../", import.meta.url));
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  const archive = join(scratch.path, "release.tar.gz");
+  const built = JSON.parse(execFileSync(process.execPath,
+    [join(repo, "release/bundle-macos.mjs"), commit, "1.4.291", archive], { cwd: repo, encoding: "utf8" }));
+  assert.equal(built.commit, commit);
+  assert.equal(built.sha256, hash(readFileSync(archive)));
+  execFileSync("/usr/bin/tar", ["-xzf", archive, "-C", scratch.path]);
+  const distribution = join(scratch.path, "Agent-One");
+  const manager = join(distribution, "platform/macos/manage.mjs");
+  const root = join(scratch.path, "private");
+  const digest = readFileSync(join(distribution, "manifest.sha256"), "utf8").trim();
+  assert.equal(digest, built.manifestSha256);
+  execFileSync(process.execPath, [manager, "stage", root, digest, join(distribution, "package")]);
+  assert.equal(hash(readFileSync(join(root, "releases", digest, "manifest.json"))), digest);
+  const guide = join(distribution, "docs/operations/macos.md");
+  assert.match(readFileSync(guide, "utf8"), /\]\(github-review-receipt\.md\)/u);
+  assert.match(readFileSync(join(dirname(guide), "github-review-receipt.md"), "utf8"), /receive-github-review\.mjs/u);
 });

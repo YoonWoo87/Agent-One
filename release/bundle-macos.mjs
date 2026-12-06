@@ -16,7 +16,8 @@ const builder = join(repo, "release/create-macos-package.mjs");
 if (!readFileSync(builder).equals(source("release/create-macos-package.mjs")))
   throw new Error("Use the release builder from the reviewed commit");
 const digest = execFileSync(process.execPath, [builder, join(contents,"package"), commit, orcaVersion], {encoding:"utf8"}).trim();
-for (const path of ["release/prepare-macos-operations.mjs","platform/macos/manage.mjs","docs/operations/macos.md"]) {
+for (const path of ["release/prepare-macos-operations.mjs","platform/macos/manage.mjs",
+  "docs/operations/macos.md","docs/operations/github-review-receipt.md"]) {
   mkdirSync(dirname(join(contents,path)),{recursive:true});
   writeFileSync(join(contents,path),source(path),{flag:"wx"});
 }
