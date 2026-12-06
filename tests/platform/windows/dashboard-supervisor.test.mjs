@@ -1,7 +1,12 @@
 // Windows 대시보드의 정식판 선택과 실패 복귀를 검증한다.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectUpdate, switchVersion } from "../../../platform/windows/dashboard-supervisor.mjs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { selectUpdate, switchVersion, verifyPackage } from "../../../platform/windows/dashboard-supervisor.mjs";
 
 const release=(version,overrides={})=>{
   const tag=`dashboard-v${version}`;
@@ -37,4 +42,37 @@ test("persists a healthy candidate only after it starts",async()=>{
     async()=>{calls.push("stop");},()=>calls.push("persist"));
   assert.deepEqual(calls,["stop","healthy","persist"]);
   assert.deepEqual(result,{active:next});
+});
+
+test("verifies a dashboard signature using only the pinned Ed25519 public key",()=>{
+  using scratch=mkdtempDisposableSync(join(tmpdir(),"agent-one-signature-"));
+  const ssh="ssh-keygen";
+  const invoke=(...args)=>execFileSync(ssh,args,{stdio:["ignore","pipe","pipe"],encoding:"utf8"});
+  const key=join(scratch.path,"release");
+  const other=join(scratch.path,"other");
+  for(const path of [key,other])invoke("-q","-t","ed25519","-N","","-f",path);
+  const expected=invoke("-lf",key+".pub").trim().split(/\s+/u)[1];
+  const publicKey=readFileSync(key+".pub","utf8");
+  const otherKey=readFileSync(other+".pub","utf8");
+  function check(name,keys,tamper=false){
+    const directory=join(scratch.path,name);
+    mkdirSync(directory);
+    const filename="agent-one-dashboard-v1.0.0-windows-x64.zip";
+    const archive=join(directory,filename);
+    const sums=join(directory,"SHA256SUMS");
+    const supplied=join(directory,"release.pub");
+    const content=Buffer.from("synthetic dashboard package");
+    writeFileSync(archive,content);
+    writeFileSync(supplied,keys);
+    writeFileSync(sums,createHash("sha256").update(content).digest("hex")+"  "+filename+"\n");
+    invoke("-Y","sign","-f",key,"-n","agent-one-release",sums);
+    if(tamper)writeFileSync(sums+".sig","invalid signature\n");
+    verifyPackage(archive,sums,sums+".sig",supplied,ssh,expected);
+    const record=publicKey.trim().split(/\s+/u).slice(0,2).join(" ");
+    assert.equal(readFileSync(join(directory,"allowed-signers"),"utf8"),"agent-one-release "+record+"\n");
+  }
+  check("signed",publicKey);
+  assert.throws(()=>check("wrong-key",otherKey),/Dashboard release key differs/);
+  assert.throws(()=>check("multiple-keys",publicKey+otherKey),/single Ed25519 public key/);
+  assert.throws(()=>check("invalid-signature",publicKey,true),/ssh-keygen.*failed/);
 });

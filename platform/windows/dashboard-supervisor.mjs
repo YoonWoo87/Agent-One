@@ -31,11 +31,14 @@ function run(command,args,input) {
   return result.stdout.toString("utf8");
 }
 
-export function verifyPackage(archive,sums,signature,key,sshKeygen) {
-  const keyInfo=run(sshKeygen,["-lf",key]);
-  if (!keyInfo.split(/\s+/u).includes(fingerprint)) throw Error("Dashboard release key differs");
+export function verifyPackage(archive,sums,signature,key,sshKeygen,expectedFingerprint=fingerprint) {
+  const record=/^ssh-ed25519[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t]+[^\r\n]*)?\r?\n?$/u.exec(readFileSync(key,"utf8"));
+  if (!record) throw Error("Dashboard release key must be a single Ed25519 public key");
+  const publicKey="ssh-ed25519 "+record[1];
+  const keyInfo=run(sshKeygen,["-lf","-"],publicKey+"\n");
+  if (keyInfo.trim().split(/\s+/u)[1]!==expectedFingerprint) throw Error("Dashboard release key differs");
   const signer=join(dirname(archive),"allowed-signers");
-  writeFileSync(signer,"agent-one-release "+readFileSync(key,"utf8").trim()+"\n",{flag:"wx"});
+  writeFileSync(signer,"agent-one-release "+publicKey+"\n",{flag:"wx"});
   const bytes=readFileSync(sums);
   run(sshKeygen,["-Y","verify","-f",signer,"-I","agent-one-release","-n","agent-one-release","-s",signature],bytes);
   const name=archive.split(/[\\/]/u).at(-1);
