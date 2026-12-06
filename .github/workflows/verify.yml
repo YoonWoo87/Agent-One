@@ -17,3 +17,7 @@ jobs:
         with:
           node-version: '26.13.0'
       - run: node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
+      - name: Windows viewer setup smoke test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/platform/windows/setup-smoke.ps1 -NodePath (Get-Command node.exe).Source

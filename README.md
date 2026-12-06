@@ -10,13 +10,15 @@ Agent-One은 **Orca에서 AI에게 일을 맡기고, 결과가 맞는지 확인�
 4. **처음 채팅으로 알려 줘요.** 검사와 파일 보관이 확인되면 비서가 처음 부탁받은 채팅에 결과를 남겨요. 사용자 승인이나 자료가 필요해 멈추면, 같은 채팅에서 어디가 막혔고 무엇이 필요한지 알려 줘요.
 5. **다시 찾아요.** 나중에 “여행 준비물 목록을 찾아 줘”라고 프로젝트 이름과 함께 말해요. 결과의 링크를 열면 당시 저장한 파일을 볼 수 있어요.
 
-NAS는 네트워크로 연결하는 개인 파일 보관함입니다. Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLite)에 진행 상태와 검색 정보를 저장합니다. 휴대폰에서는 Tailscale에 로그인한 뒤 비서가 준 사설 링크를 열고 뷰어 비밀번호를 입력합니다. 링크를 보려면 뷰어가 실행 중이어야 합니다.
+NAS는 네트워크로 연결하는 개인 파일 보관함입니다. Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLite)에 진행 상태와 검색 정보를 저장합니다. 공동 정식판 v1.1.3에서 휴대폰으로 원문을 보려면 Tailscale에 로그인한 뒤 비서가 준 사설 링크를 열고 뷰어 비밀번호를 입력합니다. 링크를 보려면 뷰어가 실행 중이어야 합니다.
+
+Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve의 소유자 확인 한 단계로 줄입니다. 설정에는 소유자의 Tailscale 로그인을 지정합니다. [PR #46](https://github.com/YoonWoo87/Agent-One/pull/46) · [Windows 뷰어 설정](docs/operations/windows.md#개인-설정과-실행)
 
 ## 처음 설치하는 순서
 
 1. **준비합니다.** Orca와 사용할 AI 에이전트(예: Codex), 본인의 NAS 공유 폴더와 Tailscale 연결을 준비합니다. 지원되는 도구 버전은 운영서와 함께 확인합니다. [호환 기록](release/compatibility.json)
 2. **운영체제에 맞는 파일을 받습니다.** 현재 공동 정식판은 **v1.1.3**입니다. Windows x64는 ZIP, Apple Silicon Mac(arm64)은 `.tar.gz`를 받습니다. 같은 페이지의 안내에 따라 서명과 파일 해시를 확인한 뒤 압축을 풉니다. [v1.1.3 정식판](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.3)
-3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다. [Windows 운영서](docs/operations/windows.md) · [macOS 운영서](docs/operations/macos.md)
+3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다. [Windows v1.1.3 운영서](https://github.com/YoonWoo87/Agent-One/blob/agent-one-v1.1.3/docs/operations/windows.md) · [macOS v1.1.3 운영서](https://github.com/YoonWoo87/Agent-One/blob/agent-one-v1.1.3/docs/operations/macos.md)
 4. **작은 일부터 맡겨 봅니다.** 위의 준비물 목록처럼 확인할 조건이 분명한 요청을 비서에게 보냅니다. Orca 채팅에 결과가 돌아오는지 보고, 파일 링크까지 직접 열어 봅니다.
 
 ## 봇이 하는 일

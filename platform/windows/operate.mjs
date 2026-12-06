@@ -1,5 +1,4 @@
 // 검증된 Windows 환경을 공통 운영 MCP와 사설 원문 뷰어에 연결한다.
-import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute } from "node:path";
@@ -9,6 +8,9 @@ import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.
 import { compatibleOrca, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
 
 const viewerMount = "/agent-one-i02";
+const viewerModeHeader = "x-agent-one-viewer";
+const viewerMode = "windows-tailscale-owner-v1";
+const ownerReady = "/__agent_one_viewer_owner";
 
 function publicOriginal(href) {
   const url = new URL(href);
@@ -17,34 +19,20 @@ function publicOriginal(href) {
 }
 
 function viewerIdentity(config) {
-  const { login, passwordSha256 } = config.viewer ?? {};
-  if (typeof login !== "string" || !login.trim() || !/^[a-f0-9]{64}$/.test(passwordSha256)) {
-    throw new Error("Use a private viewer login and password digest");
-  }
-  const expected = Buffer.from(passwordSha256, "hex");
-  const isOwner = (value) => typeof value === "string" && value.toLowerCase() === login.toLowerCase();
-  return {
-    isOwner,
-    async authenticate(request) {
-      if (!isOwner(request.headers.get("tailscale-user-login"))) return null;
-      const header = request.headers.get("authorization") ?? "";
-      if (!header.startsWith("Basic ")) return null;
-      const presented = Buffer.from(header.slice(6), "base64").toString("utf8");
-      if (!presented.startsWith("agent-one:")
-          || !timingSafeEqual(expected, createHash("sha256").update(presented.slice(10)).digest())) return null;
-      return { ownerId: config.ownerId, projectId: config.projectId, principalId: config.producerId };
-    },
-  };
+  const login = typeof config.viewer?.login === "string" ? config.viewer.login.trim().toLowerCase() : "";
+  if (!login) throw new Error("Configure the Tailscale owner login");
+  return async (request) => request.headers.get("tailscale-user-login")?.toLowerCase() === login
+    ? { ownerId: config.ownerId, projectId: config.projectId, principalId: config.producerId }
+    : null;
 }
 
-async function runViewer(config, runtime, port) {
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("A registered viewer port is required");
-  const { authenticate, isOwner } = viewerIdentity(config);
+export function createWindowsViewerServer(config, runtime) {
+  const authenticate = viewerIdentity(config);
   const view = runtime.viewer(authenticate);
-  const server = createServer(async (request, response) => {
+  return createServer(async (request, response) => {
     try {
       if (request.method === "GET" && request.url === "/__agent_one_local_health") {
-        response.writeHead(200, { "cache-control": "no-store" }).end("ready");
+        response.writeHead(200, { "cache-control": "no-store", [viewerModeHeader]: viewerMode }).end("ready");
         return;
       }
       if (!request.url?.startsWith("/")) {
@@ -52,17 +40,27 @@ async function runViewer(config, runtime, port) {
         return;
       }
       const path = request.url.startsWith(viewerMount + "/") ? request.url.slice(viewerMount.length) : request.url;
-      const result = await view(new Request(config.origin + path, { method: request.method, headers: request.headers }));
-      const headers = Object.fromEntries(result.headers);
-      if (result.status === 401 && isOwner(request.headers["tailscale-user-login"])) {
-        headers["www-authenticate"] = 'Basic realm="Agent-One"';
+      const input = new Request(config.origin + path, { method: request.method, headers: request.headers });
+      if (path === ownerReady && request.method === "HEAD") {
+        if (await authenticate(input)) {
+          response.writeHead(204, { "cache-control": "no-store", [viewerModeHeader]: viewerMode }).end();
+        } else {
+          response.writeHead(401, { "cache-control": "no-store" }).end();
+        }
+        return;
       }
-      response.writeHead(result.status, headers).end(Buffer.from(await result.arrayBuffer()));
+      const result = await view(input);
+      response.writeHead(result.status, Object.fromEntries(result.headers)).end(Buffer.from(await result.arrayBuffer()));
     } catch {
       if (!response.headersSent) response.writeHead(503, { "cache-control": "no-store" });
       response.end();
     }
   });
+}
+
+async function runViewer(config, runtime, port) {
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("A registered viewer port is required");
+  const server = createWindowsViewerServer(config, runtime);
   let stopWakes;
   const stop = () => server.close();
   process.once("SIGINT", stop);
@@ -111,10 +109,12 @@ async function operate(configPath, mode, orcaExecutable, extra) {
   }
 }
 
-try {
-  const [configPath, mode, orca, ...extra] = process.argv.slice(2);
-  await operate(configPath, mode, orca, extra);
-} catch (error) {
-  process.stderr.write((error instanceof Error ? error.message : "Windows operations failed") + "\n");
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    const [configPath, mode, orca, ...extra] = process.argv.slice(2);
+    await operate(configPath, mode, orca, extra);
+  } catch (error) {
+    process.stderr.write((error instanceof Error ? error.message : "Windows operations failed") + "\n");
+    process.exitCode = 1;
+  }
 }
