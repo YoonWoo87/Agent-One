@@ -61,6 +61,11 @@ export function negotiateOrcaCommand(args: Arguments, help: string): string[] {
       adapted.splice(index, 2, "--run", adapted[index + 1]!.slice(4));
     }
   }
+  // The Agent-One caller already checked this wake. New hosts also check the structured ID.
+  if (command === "bot item set" && !flags.has("--wake-id")) {
+    const index = adapted.indexOf("--wake-id");
+    if (index >= 0) adapted.splice(index, 2);
+  }
   const missing = adapted.filter(arg => knownOptions.has(arg) && !flags.has(arg));
   if (help.split(/\r?\n/u, 1)[0]?.trim() !== "orca " + command || missing.length) {
     throw new Error(`Unsupported local Orca contract for ${command}${missing.length ? ": " + missing.join(", ") : ""}`);
@@ -72,7 +77,7 @@ const knownOptions = new Set([
   "--environment", "--json", "--full", "--limit", "--run", "--from", "--terminal",
   "--task-title", "--spec-file", "--bot", "--to", "--task-id", "--chat", "--type",
   "--subject", "--body-file", "--id", "--status", "--result", "--objective",
-  "--after", "--expected-version", "--note-file", "--comment-file",
+  "--after", "--expected-version", "--note-file", "--comment-file", "--wake-id",
 ]);
 
 function cliCommand(args: Arguments): string[] {

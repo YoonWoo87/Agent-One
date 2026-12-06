@@ -90,6 +90,8 @@ test("WAIT-03/04: an active same-item wake resumes only once for the correlated 
   f.link();
   assert.equal((await f.call("advance_item",{...noWake,wakeId})).state,"waiting");
   assert.match(f.writes[0].body,/Production deploy/);
+  const write=f.calls.find(args=>args[2]==="set");
+  assert.equal(write[write.indexOf("--wake-id")+1],wakeId);
   const resume=() => f.call("resume_item_wait",{itemNumber,expectedVersion:f.item.version});
   const event={kind:"wait_ended",data:{id:wakeId,chatId,runId:"run_deploy",
     ending:{kind:"event",at:Date.now(),event:{source:"github",event:"workflow_run.completed"}}}};

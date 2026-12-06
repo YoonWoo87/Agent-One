@@ -36,4 +36,7 @@ test("requires the native Item compare-and-set and stdin note contract", () => {
   assert.deepEqual(negotiateOrcaCommand(args, help), args);
   assert.throws(() => negotiateOrcaCommand(args, help.replace("--expected-version ", "")), /--expected-version/);
   assert.throws(() => negotiateOrcaCommand(args, help.replace("--note-file ", "")), /--note-file/);
+  const withWake = [...args, "--wake-id", "registered-wake"];
+  assert.deepEqual(negotiateOrcaCommand(withWake, help + " --wake-id"), withWake);
+  assert.deepEqual(negotiateOrcaCommand(withWake, help), args);
 });

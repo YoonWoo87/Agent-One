@@ -35,11 +35,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary}) {
     return view;
   }
 
-  async function move(item,status,bodyFlag,body) {
+  async function move(item,status,bodyFlag,body,wakeId) {
     let response;
     try {
       response = await call(["bot","item","set",item.uid,"--expected-version",String(item.version),
-        "--status",status,...(bodyFlag ? [bodyFlag,"-"] : []),...local],bodyFlag ? Buffer.from(body) : undefined);
+        "--status",status,...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),...local],
+        bodyFlag ? Buffer.from(body) : undefined);
     } catch {
       // An uncertain write is never replayed automatically.
     }
@@ -106,7 +107,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary}) {
         if (item.wait?.text === note) return {state:"waiting",...route,...summary(item)};
         return rejected(item,"existing_wait");
       }
-      const moved = await move(item,"waiting","--note-file",note);
+      const moved = await move(item,"waiting","--note-file",note,wakeId);
       return moved.error ?? {state:"waiting",...route,...summary(moved.item)};
     }
     if (!attempts.length || !text(missing) || !text(prerequisite)) return rejected(item,"missing_wake");
