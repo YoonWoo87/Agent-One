@@ -20,7 +20,7 @@ test("the Agent-One tool hook denies direct Orca waiting and preserves normal wr
   ]) assert.equal(deniesDirectItemWait(command),false,command);
 });
 
-test("the registered Mac review wakes the original Item chat just once",()=>{
+test("the registered Mac review wakes the original Item chat just once",async()=>{
   using directory=mkdtempDisposableSync(join(tmpdir(),"agent-one-review-"));
   const args={issue:48,item:137,itemUid:"item-id",chat:"original-chat",commentId:10,ledger:join(directory.path,"receipt.sqlite")};
   const api="https://api.github.com/repos/YoonWoo87/Agent-One/issues/48";
@@ -30,23 +30,49 @@ test("the registered Mac review wakes the original Item chat just once",()=>{
   let sent=0;
   const github=path=>path.endsWith("/comments/10")?review:path.endsWith("/48")?
     {number:48,html_url:url,assignees:[reviewer]}:{id:1479445429,private:true};
+  const completed=new Map();
   const orca=argv=>{
     if(argv[0]==="bot")return {ok:true,result:{item:{number:137,uid:"item-id",status:"planned",
       owner:{name:"Agent-One BISEO"},chat:{id:"original-chat"}}}};
-    sent++;
     assert.equal(argv[2],"orca_session_id:original-chat");
-    return {ok:true,result:{receipt:{orcaSessionId:"original-chat",requestId:"original-request"}}};
+    assert.equal(argv[4],"--retry-request");
+    const stored=completed.get(argv[5]);
+    return stored?.text===argv[3]?stored.reply:{ok:false};
   };
-  assert.throws(()=>receiveReview({...args,chat:"other-chat"},{github,orca}),/Original/);
-  assert.throws(()=>receiveReview(args,{github:path=>path.endsWith("/comments/10")?{...review,user:{id:2,type:"User"}}:github(path),orca}),/outside/);
-  assert.equal(receiveReview(args,{github,orca}).requestId,"original-request");
+  const send=({target,text,requestId,begin},lost=false)=>{
+    assert.equal(target,"orca_session_id:original-chat");
+    if(!begin())return null;
+    sent++;
+    const reply={ok:true,result:{receipt:{orcaSessionId:"original-chat",requestId}}};
+    completed.set(requestId,{text,reply});
+    return lost?null:reply;
+  };
+  await assert.rejects(receiveReview({...args,chat:"other-chat"},{github,orca,send}),/Original/);
+  await assert.rejects(receiveReview(args,{github:path=>path.endsWith("/comments/10")?{...review,user:{id:2,type:"User"}}:github(path),orca,send}),/outside/);
+  const first=await receiveReview(args,{github,orca,send});
+  assert.equal(first.state,"received");
   const unavailable=()=>{throw Error("No lookup should be needed to read a previous receipt");};
-  assert.deepEqual(receiveReview(args,{github:unavailable,orca:unavailable}),{state:"received",item:137,commentId:10,
-    source:url+"#issuecomment-10",requestId:"original-request",duplicate:true});
-  assert.throws(()=>receiveReview({...args,chat:"other-chat"},{github:unavailable,orca:unavailable}),/already been bound/);
+  assert.deepEqual(await receiveReview(args,{github:unavailable,orca:unavailable,send:unavailable}),{...first,duplicate:true});
+  await assert.rejects(receiveReview({...args,chat:"other-chat"},{github:unavailable,orca:unavailable,send}),/already been bound/);
   assert.equal(sent,1);
-  assert.equal(receiveReview({...args,ledger:join(directory.path,"uncertain.sqlite")},{github,
-    orca:argv=>argv[0]==="bot"?orca(argv):{ok:false}}).state,"delivery_unconfirmed");
-  assert.equal(receiveReview({...args,ledger:join(directory.path,"uncertain.sqlite")},{github,orca}).state,"delivery_unconfirmed");
-  assert.equal(sent,1);
+
+  const lost={...args,ledger:join(directory.path,"lost.sqlite")};
+  assert.equal((await receiveReview(lost,{github,orca,send:input=>send(input,true)})).state,"delivery_unconfirmed");
+  assert.equal((await receiveReview(lost,{github:unavailable,orca,send:unavailable})).state,"received");
+  assert.equal(sent,2);
+
+  const unsent={...args,ledger:join(directory.path,"unsent.sqlite")};
+  assert.equal((await receiveReview(unsent,{github,orca,send:unavailable})).state,"delivery_unconfirmed");
+  const recovered=await Promise.all([
+    receiveReview(unsent,{github,orca,send}),receiveReview(unsent,{github,orca,send}),
+  ]);
+  assert.equal(recovered[0].state,"received");
+  assert.equal(recovered[1].requestId,recovered[0].requestId);
+  assert.equal(sent,3);
+
+  // The process stopped after arming the write gate, with no positive receipt.
+  const uncertain={...args,ledger:join(directory.path,"uncertain.sqlite")};
+  assert.equal((await receiveReview(uncertain,{github,orca,send:input=>{assert.equal(input.begin(),true);return null;}})).state,"delivery_unconfirmed");
+  assert.equal((await receiveReview(uncertain,{github,orca,send:unavailable})).state,"delivery_unconfirmed");
+  assert.equal(sent,3);
 });
