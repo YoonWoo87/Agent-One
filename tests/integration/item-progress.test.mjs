@@ -443,10 +443,12 @@ test("WAIT-01/02/05: continue authorized work and record unproven inputs without
   assert.equal(result.state,"blocked_no_wake");
   assert.equal(result.missing,noWake.missing);
   assert.equal(result.userAction,"none");
-  assert.equal(f.item.status,"planned");
+  assert.equal(f.item.status,"in_progress");
   assert.match(f.writes[0].body,/blocked_no_wake/);
   f.restart();
   assert.deepEqual(await f.call("item_progress",{itemNumber}),result);
+  assert.deepEqual(await f.call("advance_item",{...noWake,expectedVersion:f.item.version}),result);
+  assert.equal(f.writes.length,1);
   await f.call("advance_item",{...noWake,expectedVersion:f.item.version,nextActions:["Read the newly authorized record"]});
   assert.equal((await f.call("item_progress",{itemNumber})).state,"in_progress");
   assert.ok(f.calls.every(args => !args.some(arg => ["create","--ask","needs-you"].includes(arg))));
@@ -545,13 +547,13 @@ test("A new authoritative Item receipt permits recovery of the next stalled step
   assert.notEqual(f.deliveries[0].requestId,f.deliveries[1].requestId);
 });
 
-test("A new completed specialist report rearms an already Planned Item after restarting the viewer",async t => {
+test("A new completed specialist report rearms a blocked Item after restarting the viewer",async t => {
   t.mock.timers.enable({apis:["Date"],now:Date.now()});
   const f=fixture(t);
   assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
   await f.reconcile();
   assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
-  assert.equal(f.item.status,"planned");
+  assert.equal(f.item.status,"in_progress");
   t.mock.timers.tick(31_000);
   f.item.links=[{kind:"dispatch",ref:"original",latest:"result-2",state:"completed",settledAt:Date.now(),
     report:{body:"Recovered the original receipt and verified its hash."}}];
@@ -665,6 +667,7 @@ test("WAIT-03/04: an active same-item wake resumes only once for the correlated 
   f.link();
   assert.equal((await f.call("advance_item",{...noWake,wakeId})).state,"waiting");
   assert.match(f.writes[0].body,/Production deploy/);
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).reason,"existing_wait");
   const write=f.calls.find(args=>args[2]==="set");
   assert.equal(write[write.indexOf("--wake-id")+1],wakeId);
   const resume=() => f.call("resume_item_wait",{itemNumber,expectedVersion:f.item.version});
