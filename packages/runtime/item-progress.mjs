@@ -663,7 +663,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
     if (approvalQuestion !== undefined) {
       const comment=["확인한 시도",...attempts.map(value=>"- "+value),
-        "확인되지 않은 근거 — "+missing,"승인이 필요한 범위 — "+prerequisite].join("\n");
+        "확인되지 않은 근거 — "+missing,"승인이 필요한 범위 — "+prerequisite].join("\n").trim();
       const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion);
       if (moved.error) return moved.error;
       retireContinued.run(scope,item.uid,item.version);

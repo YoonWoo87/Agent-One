@@ -87,7 +87,7 @@ function fixture(t,legacyItemCompletions) {
         item.question=null;
         if (status==="needs-you" || status==="done") {
           const at=Date.now(), actor={kind:"bot",botId,chatId};
-          const eventId="e"+(++item.version), context=bytes.toString();
+          const eventId="e"+(++item.version), context=status==="needs-you" ? bytes.toString().trim() : bytes.toString();
           const data={text:context};
           if (status==="needs-you") {
             const prompt=arg("--ask"), options=args.flatMap((flag,index)=>
@@ -284,6 +284,20 @@ test("A lost owner decision write is confirmed by its two native events without 
   assert.equal(f.item.question.eventId,"e9");
   assert.equal(f.item.lastEventId,"e10");
   assert.equal(f.writes.length,1);
+});
+
+test("A lost owner decision write is recovered when Orca trims the approval context",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  f.loseWrite=true;
+  const approvalQuestion="Approve the isolated run?";
+  const prerequisite=noWake.prerequisite+"  \n\t";
+  assert.deepEqual(await f.call("advance_item",{...noWake,approvalQuestion,prerequisite}),{
+    state:"needs_you",itemNumber,version:10,approvalQuestion
+  });
+  assert.equal(f.writes.length,1);
+  assert.ok(f.writes[0].body.endsWith(noWake.prerequisite));
+  assert.equal(f.events[0].data.ask.context,f.writes[0].body);
 });
 
 test("An ambiguous owner decision requires matching fresh history and approval scope",async t => {
