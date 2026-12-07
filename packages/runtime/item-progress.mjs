@@ -33,6 +33,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     ON CONFLICT(scope,item,checkpoint) DO UPDATE SET version=excluded.version,details=excluded.details
     WHERE runtime_item_recovery.submitted=0 AND excluded.version>runtime_item_recovery.version
     AND excluded.bot=runtime_item_recovery.bot AND excluded.chat=runtime_item_recovery.chat`);
+  const retireRecovery = db.prepare("DELETE FROM runtime_item_recovery WHERE transport=? AND version=? AND submitted=0");
+  const retireContinued = db.prepare("DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=? AND submitted=0");
+  const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1 WHERE transport=? AND version=? AND submitted=0");
   const hasReplyLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_item_reply'");
 
   function checkpoint(item,bot,chat) {
@@ -42,6 +45,27 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
       ORDER BY rowid DESC LIMIT 1`).get(item,bot,chat)?.transport_id ?? "initial";
   }
 
+  async function recoveryItem(job) {
+    const reply = await call(["bot","item","show",String(job.item_number),...local]);
+    const item = reply?.ok && reply.result?.item;
+    if (item?.number === job.item_number && Number.isSafeInteger(item.version) && Array.isArray(item.links)) return item;
+  }
+
+  function activeRecoveryRoute(job,item) {
+    return secretary().botId === job.bot && item.uid === job.item && item.owner?.botId === job.bot &&
+      item.assignee?.botId === job.bot && item.chat?.id === job.chat && !item.chat?.gone &&
+      (isWorking(item.status) || item.status === "planned");
+  }
+
+  function canStartRecovery(job,item) {
+    if (!item || item.version < job.version) return false;
+    if (!activeRecoveryRoute(job,item) || item.version > job.version || checkpoint(job.item,job.bot,job.chat) !== job.checkpoint) {
+      retireRecovery.run(job.transport,job.version);
+      return false;
+    }
+    return !item.links.some(link => link.kind === "dispatch" && link.state === "working");
+  }
+
   async function reconcile() {
     const now = Date.now();
     const pending = db.prepare(`SELECT * FROM runtime_item_recovery WHERE scope=? AND accepted=0 AND checked_at<=?
@@ -49,20 +73,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     for (const job of pending) {
       try {
         db.prepare("UPDATE runtime_item_recovery SET checked_at=? WHERE transport=?").run(now,job.transport);
-        const reply = await call(["bot","item","show",String(job.item_number),...local]);
-        const item = reply?.ok && reply.result?.item;
+        const item = await recoveryItem(job);
         if (!item) continue;
-        const sameRoute = secretary().botId === job.bot && item.uid === job.item && item.owner?.botId === job.bot &&
-          item.assignee?.botId === job.bot && item.chat?.id === job.chat && !item.chat?.gone;
-        const activeItem = isWorking(item.status) || item.status === "planned";
-        const eligible = sameRoute && activeItem && checkpoint(job.item,job.bot,job.chat) === job.checkpoint;
-        if (!job.submitted && !eligible) {
-          db.prepare("DELETE FROM runtime_item_recovery WHERE transport=? AND version=? AND submitted=0")
-            .run(job.transport,job.version);
-          continue;
-        }
-        if (!sameRoute || !activeItem) continue;
-        if (!job.submitted && item.links?.some(link=>link.kind==="dispatch" && link.state==="working")) continue;
+        if (job.submitted ? !activeRecoveryRoute(job,item) : !canStartRecovery(job,item)) continue;
         const target = "orca_session_id:" + job.chat;
         const message = [
           `Agent-One이 이 대화의 Item ${job.item_number}에서 막힌 작업의 복구를 시작합니다.`,
@@ -74,9 +87,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
         ].join("\n");
         const result = job.submitted
           ? await call(["agent","send",target,message,"--retry-request",job.transport,...local])
-          : await sendRecovery({target,text:message,requestId:job.transport,begin:() => db.prepare(
-            "UPDATE runtime_item_recovery SET submitted=1 WHERE transport=? AND version=? AND submitted=0"
-          ).run(job.transport,job.version).changes===1});
+          : await sendRecovery({target,text:message,requestId:job.transport,
+            prepare:async () => canStartRecovery(job,await recoveryItem(job)),
+            begin:() => submitRecovery.run(job.transport,job.version).changes===1});
         const receipt = result?.ok && result.result?.receipt;
         if (receipt?.orcaSessionId===job.chat && receipt.requestId===job.transport) {
           db.prepare("UPDATE runtime_item_recovery SET accepted=1 WHERE transport=? AND submitted=1").run(job.transport);
@@ -159,9 +172,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
       .map(link=>link.latest ?? link.ref);
     if (nextActions.length || activeWorkers.length) {
       const progress = {state:"continue",nextActions,activeWorkers};
-      if (isWorking(item.status)) return {...progress,...summary(item)};
-      const moved = await move(item,"in-progress");
-      return moved.error ?? {...progress,...summary(moved.item)};
+      const moved = isWorking(item.status) ? {item} : await move(item,"in-progress");
+      if (moved.error) return moved.error;
+      retireContinued.run(scope,item.uid,item.version);
+      return {...progress,...summary(moved.item)};
     }
     if (wakeId) {
       let verified;
