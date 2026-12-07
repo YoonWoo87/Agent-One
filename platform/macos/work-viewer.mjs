@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { openWorkIntake, submitWorkRequest, maxAttachmentBytes } from "./work-intake.mjs";
 import { homedir } from "node:os";
 import { openChatMetadata } from "./work-chat-metadata.mjs";
-import { createWorkspace } from "./work-space.mjs";
+import { createWorkspace, loadWorkspaceRoles } from "./work-space.mjs";
 import { compatibleOrca } from "../../packages/orca-adapter/cli.mts";
 import { DatabaseSync } from "node:sqlite";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
@@ -54,7 +54,13 @@ const edition = (loc) => {
   return request.manifest.manifestSha256===loc.manifestSha256
     ? {sourceId:loc.sourceId,projectId,request,receipt:JSON.parse(row.receipt)} : null;
 };
-const intake = config.orcaIntake && openWorkIntake(join(windows?.stateDirectory ?? dirname(configPath),"web-intake.sqlite"),config.orcaIntake);
+const orcaConfig = config.orcaIntake && {...config.orcaIntake,ownerId,projectId,libraryId,
+  roleProfiles:config.roleProfiles,projectBriefDirectory:config.projectBriefDirectory ?? dirname(databasePath)};
+if (orcaConfig) {
+  const runtimeConfig = windows ? undefined : join(dirname(databasePath),"config.json");
+  orcaConfig.workspaceRoles=loadWorkspaceRoles(runtimeConfig,orcaConfig);
+}
+const intake = orcaConfig && openWorkIntake(join(windows?.stateDirectory ?? dirname(configPath),"web-intake.sqlite"),orcaConfig);
 const dashboard = createWorkDashboard(authenticate,actor=>listViewerWork(db,actor,scope,config,loc=>sourceUrl(origin,loc)), "/", intake);
 const orcaData = windows?.orcaData ?? join(homedir(),"Library","Application Support","orca");
 const metadata = intake && openChatMetadata(join(orcaData,"agent-session-domain.db"),
@@ -75,10 +81,23 @@ function versions(){
   return {orca:orcaVersion,core,dashboard:{version:dashboardVersion.version,
     build:/^[a-f0-9]{40}$/.test(dashboardVersion.build)?dashboardVersion.build.slice(0,7):undefined}};
 }
+const hasTable = intake ? db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?") : undefined;
+const originChats = hasTable?.get("runtime_origin") && db.prepare("SELECT goal,revision FROM runtime_origin WHERE scope=? AND bot=? AND chat=?");
+const assignmentChats = hasTable?.get("runtime_assignment") && db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND bot=? AND chat=? LIMIT 1");
+const formalProjects = assignmentChats && hasTable.get("runtime_formal_item_goal") &&
+  db.prepare("PRAGMA table_info(runtime_formal_item_goal)").all().some(column=>column.name==="project_ref") &&
+  db.prepare(`SELECT DISTINCT g.project_ref FROM runtime_assignment a JOIN runtime_formal_item_goal g
+    ON g.scope=a.scope AND g.goal=a.goal WHERE a.scope=? AND a.bot=? AND a.chat=?`);
 const workspace = intake && createWorkspace({
-  authenticate, intake, origin, metadata, versions, config:config.orcaIntake, call:compatibleOrca(config.orcaIntake.orcaExecutable),
+  authenticate, intake, origin, metadata, versions, config:orcaConfig, call:compatibleOrca(orcaConfig.orcaExecutable),
   jobs:actor=>listViewerWork(db,actor,scope,config,loc=>sourceUrl(origin,loc)),
-  linked:(bot,chat)=>db.prepare("SELECT goal,revision FROM runtime_origin WHERE scope=? AND bot=? AND chat=?").all(scope,bot,chat),
+  linked:(bot,chat)=>originChats?.all(scope,bot,chat) ?? [],
+  projectRefs:()=>formalProjects ? db.prepare("SELECT DISTINCT project_ref FROM runtime_formal_item_goal WHERE scope=? ORDER BY project_ref").all(scope).map(row=>row.project_ref) : [],
+  runtimeProject:(bot,chat)=>{
+    const projects=formalProjects ? formalProjects.all(scope,bot,chat) : [];
+    return projects.length===1 ? projects[0].project_ref : undefined;
+  },
+  ownsRuntimeChat:(bot,chat)=>Boolean(originChats?.get(scope,bot,chat)||assignmentChats?.get(scope,bot,chat)),
 });
 const original = createOriginalViewer({
   authenticate,

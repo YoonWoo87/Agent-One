@@ -7,12 +7,14 @@ param(
 $ErrorActionPreference='Stop'
 $repo=Join-Path $PSScriptRoot '..'
 if (!(Test-Path -LiteralPath (Split-Path -Parent $Output) -PathType Container) -or
-    ![IO.Path]::IsPathFullyQualified($Output) -or (Test-Path -LiteralPath $Output)) {
+    ![IO.Path]::IsPathFullyQualified($Output) -or [IO.Path]::GetExtension($Output) -ine '.zip' -or
+    (Test-Path -LiteralPath $Output)) {
     throw 'Use a new absolute ZIP path'
 }
 $files=@(
     'contracts/archive-v1.mts','contracts/draft.mts','docs/optional/dashboard.md',
-    'packages/library/filesystem-archive.mts','packages/orca-adapter/cli.mts','packages/viewer/original-viewer.mts',
+    'packages/library/filesystem-archive.mts','packages/orca-adapter/cli.mts','packages/runtime/project-session.mjs',
+    'packages/viewer/original-viewer.mts',
     'packages/viewer/workspace','platform/macos/bind-owner-nas.mts','platform/macos/work-chat-metadata.mjs',
     'platform/macos/work-intake.mjs','platform/macos/work-reader.mts','platform/macos/work-space.mjs',
     'platform/macos/work-viewer.mjs','platform/windows/bind-owner-nas.mts','platform/windows/dashboard-context.mjs'

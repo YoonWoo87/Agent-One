@@ -58,10 +58,12 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 
 ## 실제 업무
 
-1. 비서는 원래 대화에서 register_chat_goal로 기준선을 고정한다. 비서는 Orca native 워커 결과에서 실제 파일명과 바이트를 받아 submit으로 목표·판본·필수 시험과 함께 제출한다. 텍스트와 첨부는 모두 표준 Base64 바이트다. 같은 요청은 같은 goalId와 revision을 사용한다. 요구 변경은 새 revision, 같은 요구의 수정본은 직전 후보 해시와 replace_candidate를 쓴다.
+1. 정식 업무는 원래 Item에서 bind_formal_item으로 모든 프로젝트·목표 ID·담당 PM 역할을 먼저 등록한다. 비서는 각 목표를 register_chat_goal로 고정하고 assign_role로 배정한다. 등록된 PM의 검증된 회신에서 실제 파일명과 바이트를 받아 submit으로 목표·판본·필수 시험과 함께 제출한다. 텍스트와 첨부는 모두 표준 Base64 바이트다. 같은 요청은 같은 goalId와 revision을 사용한다. 요구 변경은 새 revision, 같은 요구의 수정본은 직전 후보 해시와 replace_candidate를 쓴다.
 2. 비서는 실제 확인한 각 필수 시험을 evidence로 제출하고 candidate를 독립 OT 비서에 전달한다. OT 비서는 inspect로 NAS 판본을 직접 읽어 검사하고 별도 evidence와 ot를 제출한다. OT 증거의 testId는 ot:로 시작한다. 각 도구의 구체적인 인자는 Orca 도구 스키마에서 확인할 수 있다.
 3. 비서는 확인한 미해결 결함 수와 candidate로 finish를 호출한다. 수락된 후보에 report.chatReply가 반환되면 원래 대화에서 그 본문 전체를 한 번 답한다. 같은 후보의 실제 응답을 확인하면 report.delivery가 verified로 바뀐다. 이미 확인한 본문은 다시 보내지 않는다.
 4. 권한 회수 시 `"$LAUNCHERS/revoke" "$GOAL_ID" "$REVISION"`을 사용한다. 다음 열람에서 해당 판본을 차단한다.
+
+업그레이드 전에 이미 접수했거나 운영자가 확인한 비정식 Item은 운영자가 실제 완료 근거를 확인한 뒤 비공개 `config.json`의 `legacyItemCompletions` 배열에 등록한다. 각 항목에 `itemUid`, `itemNumber`, `version`, `botId`, `chatId`를 Orca 조회 결과와 같게 적는다. 비서는 원래 대화에서 해당 버전으로 `complete_existing_item`을 호출한다. 버전이 바뀌면 운영자가 다시 확인한다. 정식 업무로 묶인 Item은 `complete_formal_item`의 PM·독립 OT·원본 보관·보고 검증을 거친다.
 
 ## 중지와 복구
 
@@ -73,7 +75,7 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 
 ## 목표 접수와 역할 배정
 
-새 Orca 워커는 설치 준비에서 생성된 named-worker로 시작합니다. 프로젝트·업무·역할을 문자열 세 개로 주고 -- 뒤에 기존 worker-start 인자를 전달합니다.
+PM이 보조 작업을 분리할 필요가 있을 때 새 Orca 워커는 설치 준비에서 생성된 named-worker로 시작합니다. 프로젝트·업무·역할을 문자열 세 개로 주고 -- 뒤에 기존 worker-start 인자를 전달합니다.
 
 같은 업무의 수정이나 재확인은 원래 배정 ID를 후속에 연결합니다. 같은 역할과 기존 채팅을 사용할 수 있으면 그곳에서 이어지며 후속 배정에는 별도의 메시지 영수증이 남습니다. 권한이나 작업트리를 분리해야 할 때는 별도 채팅을 지정합니다. 독립 검토는 후보가 바뀌면 새 채팅에서 진행합니다. 새 채팅에는 프로젝트, 업무, 역할이 표시됩니다.
 
@@ -93,7 +95,7 @@ FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지
 
 대기 전환 검증이 포함된 설치판에서 비서는 원래 Item 대화의 `item_progress`와 `advance_item`을 사용한다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건을 사용한다. 재개 사건이 없고 실행 가능한 일도 끝난 Item은 Planned에 두고 차단 사유를 Item 활동과 Agent-One 원장에 기록한다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출한다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정한다.
 
-Codex 비서의 명령 검사를 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 비서 작업 폴더의 절대 경로를 전달해 Node로 실행한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
+Codex 비서·검수·위키·조사 봇의 워커 실행 제한을 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 각 봇 작업 폴더의 절대 경로를 전달해 Node로 실행한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
 
 외부 회신도 등록된 원본 요청에 결속해 기존 대화에서 받을 수 있습니다. [등록된 NAS 요청의 회신](registered-item-replies.md)을 참고합니다.
 
@@ -111,3 +113,9 @@ Orca CLI가 `--wake-id`를 지원하면 Agent-One이 검증한 사건 ID를 함�
 ## 선택 설치 · 웹 대시보드
 
 브라우저에서 Orca 대화와 Agent-One 업무를 함께 열려면 별도 대시보드 패키지를 설치합니다. [대시보드 설치 안내](../optional/dashboard.md)
+
+### 프로젝트 인수인계
+
+비서는 목표 등록 후 `record_project_progress`로 마지막 결정, 다음 행동과 근거를 남깁니다. 새 PM 배정은 이 기록을 작업 지시보다 먼저 전달받습니다. 개인 설정 폴더의 브리프를 다른 프로젝트와 공유하지 마세요. [파일 위치와 대시보드에서 찾는 방법](../optional/dashboard.md#프로젝트-진행현황과-pm-세션)
+
+여러 프로젝트를 한 답변으로 보고하려면 각 `finish`가 돌려준 `report.chatReplyBlock`을 같은 원래 대화에 한 번씩 그대로 싣는다. 프로젝트별 PM 회신과 필요한 독립 판정, 공식 보고 도착이 모두 확인되어야 전체 Item을 완료할 수 있다. 원래 비서 대화를 자동으로 다시 깨우려면 본체 뷰어 서비스가 실행 중이어야 한다. 선택 설치 대시보드만 실행하면 공식 회신의 자동 확인과 후속 호출이 진행되지 않는다.

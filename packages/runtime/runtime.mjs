@@ -2,6 +2,7 @@
 import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
+import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -15,6 +16,14 @@ import { recoverNativeChatReport, recoverReportMail } from "../../packages/orca-
 import { isAbsolute, join } from "node:path";
 
 const indexableText = (path, size) => size <= 65_536 && /\.(?:txt|md|csv|json)$/iu.test(path);
+const finishBlockers = {
+  "formal-pm":"정식 PM 배정 및 검증된 회신 미확인",
+  "role-outputs":"필수 역할 산출물 미확인",
+  "evidence":"필수 시험 근거 미충족",
+  "independent-ot":"독립 검수 판정 미충족",
+  "required-archive":"필수 NAS 보관 미확인",
+  "blocking-defects":"해결할 결함 또는 재시험이 남아 있음",
+};
 
 export function openRuntime(config, directory, dependencies = {}) {
   const { ownerId, projectId, libraryId, producerId, evaluatorId, librarianId, origin } = config;
@@ -45,18 +54,30 @@ export function openRuntime(config, directory, dependencies = {}) {
     CREATE TABLE IF NOT EXISTS runtime_history(scope TEXT, goal TEXT, revision INTEGER, manifest TEXT,
       request TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(scope,goal,revision,manifest)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_search_text(scope TEXT, goal TEXT, revision INTEGER,
-      text_by_path TEXT NOT NULL, PRIMARY KEY(scope,goal,revision)) STRICT;`);
+      text_by_path TEXT NOT NULL, PRIMARY KEY(scope,goal,revision)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_ot_evidence(scope TEXT, goal TEXT, revision INTEGER, candidate TEXT, assignment TEXT, evidence TEXT,
+      PRIMARY KEY(scope,goal,revision,candidate,assignment,evidence)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_ot_verdict(scope TEXT, goal TEXT, revision INTEGER, candidate TEXT, assignment TEXT, value TEXT NOT NULL,
+      PRIMARY KEY(scope,goal,revision,candidate,assignment)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_formal_completion(scope TEXT, goal TEXT, revision INTEGER, candidate TEXT, value TEXT NOT NULL,
+      PRIMARY KEY(scope,goal,revision,candidate)) STRICT;`);
   const scope = JSON.stringify([ownerId, projectId, libraryId]);
   const producer = { ownerId, projectId, principalId: producerId, permissions: ["manage","produce","read","accept"] };
   const evaluator = { ownerId, projectId, principalId: evaluatorId, permissions: ["evaluate","read"] };
   const callOrca = dependencies.callOrca ?? compatibleOrca(config.orcaExecutable);
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
+  const briefDirectory = config.projectBriefDirectory ?? directory;
   const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
     .get(scope, goalId, revision);
+  const latestGoal = goalId => db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
+    .get(ownerId,projectId,goalId);
+  const writeProgress = progress => updateProjectProgress(briefDirectory,ownerId,projectId,
+    {...progress,projectRef:items.formalProjectFor(progress.goalId)});
   const experiences = new ExperienceLedger(path,ledger);
-  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor, nativeSession});
+  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
+    projectRefFor:goalId=>items.formalProjectFor(goalId),nativeSession,briefDirectory});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
-    sendRecovery:dependencies.sendItemRecovery});
+    transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,sendRecovery:dependencies.sendItemRecovery});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -82,6 +103,100 @@ export function openRuntime(config, directory, dependencies = {}) {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+  const candidateKey=({goalId,revision,candidateSha256})=>[scope,goalId,revision,candidateSha256];
+  function formalProofFor(candidate) {
+    const record=db.prepare("SELECT value FROM runtime_formal_completion WHERE scope=? AND goal=? AND revision=? AND candidate=?")
+      .get(...candidateKey(candidate));
+    return record ? JSON.parse(record.value) : null;
+  }
+  function currentOt(candidate,assignment) {
+    if (row(candidate.goalId,candidate.revision)?.revoked || !assignments.hasOtAssignment(candidate,assignment))
+      throw Error("OT assignment is stale");
+  }
+  function registeredOt(candidate) {
+    const verdicts=db.prepare(`SELECT assignment,value FROM runtime_ot_verdict WHERE scope=? AND goal=? AND revision=? AND candidate=?
+      ORDER BY assignment`).all(...candidateKey(candidate))
+      .filter(({assignment})=>assignments.hasOtAssignment(candidate,assignment))
+      .map(({assignment,value})=>({assignment,verdict:JSON.parse(value)}));
+    if (verdicts.some(({verdict})=>verdict.verdict!=="PASS")) return;
+    for (const {assignment,verdict} of verdicts) {
+      const proof=assignments.otProof(candidate,assignment,verdict);
+      if (proof) return {verdict,proof};
+    }
+  }
+  function registerGoal({goalId,revision,objective,requiredTestIds}, originChat) {
+    transaction(()=>{
+      items.requireBoundGoalOrigin(goalId,originChat);
+      if (revision!==latestGoal(goalId)?.revision) items.requireGoalOpenForChange(goalId);
+      if (originChat) {
+        const prior=originFor(goalId,revision);
+        if (prior && (prior.botId!==originChat.botId || prior.chatId!==originChat.chatId)) throw Error("Origin changed");
+        if (!prior && row(goalId,revision)) throw Error("Bind origin before submitting results");
+      }
+      ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
+      if (originChat) db.prepare("INSERT INTO runtime_origin VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING")
+        .run(scope,goalId,revision,originChat.botId,originChat.chatId);
+    });
+    const result={goalId,revision,state:"registered",...(originChat && {chatId:originChat.chatId})};
+    try {
+      writeProgress({goalId,revision,initial:true,summary:objective,next:"승인된 역할에 과제를 배정하고 필수 시험의 근거를 기록합니다.",
+        evidence:"목표 원장 판본 "+revision});
+      return result;
+    } catch {
+      return {...result,projectProgress:"unavailable"};
+    }
+  }
+  function formalGoal(goalId,botId,chatId) {
+    const revision=latestGoal(goalId)?.revision;
+    if (!revision) return {reason:"goal_unregistered"};
+    const origin=originFor(goalId,revision);
+    if (origin?.botId!==botId || origin.chatId!==chatId) return {revision,reason:"goal_origin_changed"};
+    const current=edition(goalId,revision);
+    if (!current || !archiveReceiptMatches(current.request,archive.sink,current.receipt))
+      return {revision,reason:"candidate_archive_unverified"};
+    const {candidateSha256}=current.request.manifest;
+    const candidate={ownerId,goalId,revision,candidateSha256};
+    if (!ledger.isCurrentArchiveCandidate(producer,candidate)) return {revision,reason:"candidate_changed"};
+    const accepted=ledger.readReport(producer,candidate)?.report;
+    if (!accepted) return {revision,reason:"goal_unaccepted"};
+    const proof=formalProofFor(candidate);
+    if (proof?.candidateSha256!==candidateSha256 || !proof.pm?.assignmentId
+      || !proof.ot?.assignmentId || proof.ot.verdict!=="PASS" || !proof.ot.evidenceIds?.length)
+      return {revision,reason:"formal_role_proof_missing"};
+    const receipt=db.prepare(`SELECT r.receipt FROM core_report_outbox r JOIN core_candidate c ON c.sequence=r.candidate
+      WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=? AND r.state='verified' AND r.route=?`)
+      .get(ownerId,projectId,goalId,revision,candidateSha256,JSON.stringify(["orca_session_id:"+chatId,"assistant-reply"]));
+    if (!receipt?.receipt?.startsWith("chat:"+chatId+":") || !/^[a-f0-9]{64}$/u.test(receipt.receipt.split(":").at(-1)))
+      return {revision,reason:"official_report_unverified"};
+    return {revision,candidateSha256,acceptanceRef:accepted.acceptanceRef,reportReceipt:receipt.receipt,
+      projectRef:proof.projectRef,pmRole:proof.pm.role,pmAssignmentId:proof.pm.assignmentId,otAssignmentId:proof.ot.assignmentId};
+  }
+  function recordFinishProgress(candidate, blocker) {
+    const {goalId,revision,candidateSha256}=candidate;
+    try {
+      transaction(()=>{
+        const latest=latestGoal(goalId);
+        const current=row(goalId,revision);
+        if (latest?.revision!==revision || !current?.receipt || current.revoked
+          || JSON.parse(current.request).manifest.candidateSha256!==candidateSha256) return;
+        const report=ledger.readReport(producer,candidate)?.report;
+        const confirmed=report && ledger.reportDeliveryState(producer,candidate)==="verified";
+        if (!confirmed && (report || !Object.hasOwn(finishBlockers,blocker))) return;
+        const status=confirmed ? "공식 수락 및 보고 확인 · "+report.acceptanceRef : "수락 보류 · "+finishBlockers[blocker];
+        writeProgress({goalId,revision,status,summary:JSON.parse(latest.value).objective,
+          next:confirmed ? "필요하면 보관 원본과 공식 보고를 확인합니다." : "보류 사유를 확인하고 해당 근거를 보완합니다.",
+          evidence:"후보 "+candidateSha256});
+      });
+      return {};
+    } catch {
+      return {projectProgress:"unavailable"};
+    }
+  }
+
+  function recordRevocationProgress(goalId, revision, objective) {
+    return writeProgress({goalId,revision,existingOnly:true,status:"보관 원본 접근 철회 · 공식 완료 근거 확인 필요",summary:objective,
+      next:"접근 권한과 공식 완료에 필요한 근거를 다시 확인합니다.",evidence:"보관 원장 판본 "+revision});
   }
   const checkpoints = openCheckpoints({
     db, scope, ownerId, projectId, archive, transaction, indexableText,
@@ -184,6 +299,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     const serialized = JSON.stringify(request);
     const event = {...candidate, eventId:idempotencyKey, kind:"archive.requested"};
     transaction(() => {
+      items.requireBoundGoalOrigin(goalId,originFor(goalId,revision));
       ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
       if (previous !== undefined) {
         const old = row(goalId, revision);
@@ -302,11 +418,40 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="advance_item") return items.advance(input);
       if (action==="item_progress") return items.status(input);
       if (action==="resume_item_wait") return items.resume(input);
+      if (action==="bind_formal_item") return items.bindFormal(input);
+      if (action==="complete_formal_item") return items.completeFormal(input);
+      if (action==="complete_existing_item") return items.completeExisting(input);
     }
     if (role === "librarian") {
       if (librarian && action === "search") return search(librarian, input);
       if (librarian && action === "read_original") return readLibraryOriginal(input);
       throw new Error("Action unavailable to the read-only librarian");
+    }
+    if (action==="read_project_progress" && ["producer","evaluator"].includes(role)) {
+      const goalId=input?.goalId;
+      if (goalId!==undefined && (!validArchiveReference(goalId) || !latestGoal(goalId))) throw Error("Unknown goal");
+      const projectRef=goalId===undefined ? undefined : items.formalProjectFor(goalId);
+      const revoked=db.prepare(`SELECT g.goal AS goalId,g.revision,g.value FROM core_goal g JOIN runtime_editions e
+        ON e.scope=? AND e.goal=g.goal AND e.revision=g.revision AND e.revoked=1
+        WHERE g.owner=? AND g.project=? AND NOT EXISTS (SELECT 1 FROM core_goal n WHERE n.owner=g.owner
+          AND n.project=g.project AND n.goal=g.goal AND n.revision>g.revision)`).all(scope,ownerId,projectId);
+      for (const goal of revoked) {
+        if (items.formalProjectFor(goal.goalId)===projectRef)
+          recordRevocationProgress(goal.goalId,goal.revision,JSON.parse(goal.value).objective);
+      }
+      return {projectId,...(projectRef && {projectRef}),brief:readProjectBrief(briefDirectory,ownerId,projectId,projectRef)};
+    }
+    if (action==="record_project_progress") {
+      if (role!=="producer") throw Error("Only the secretary can record project progress");
+      const {goalId,revision,summary,next,evidence}=input;
+      if (!validArchiveReference(goalId) || !Number.isSafeInteger(revision)
+        || ![[summary,400],[next,260],[evidence,180]].every(([value,max])=>validArchiveReference(value) && Array.from(value).length<=max))
+        throw Error("Specify the current goal, a summary, next action and evidence reference");
+      return transaction(()=>{
+        if (latestGoal(goalId)?.revision!==revision) throw Error("Use the latest registered goal revision");
+        if (nativeSession && originFor(goalId,revision)?.chatId!==nativeSession) throw Error("Use the registered secretary chat");
+        return {state:"recorded",goalId,revision,brief:writeProgress({goalId,revision,summary,next,evidence})};
+      });
     }
     if (action==="assign_role" && role==="producer") return assignments.assign({...input,defect:undefined,supersedes:undefined});
     if (action==="reassign_role" && role==="producer") {
@@ -344,23 +489,11 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (nativeSession && chatId !== nativeSession) throw Error("Use the current authenticated secretary chat");
       const result=await callOrca(["bot","chats","--environment","local","--bot",bot,"--json"]);
       if (!result?.ok || !result.result.chats.some(chat=>chat.id===chatId)) throw Error("Chat outside secretary binding");
-      return transaction(()=>{
-        const prior=db.prepare("SELECT bot,chat FROM runtime_origin WHERE scope=? AND goal=? AND revision=?").get(scope,goalId,revision);
-        if (prior && (prior.bot!==bot || prior.chat!==chatId)) throw Error("Origin changed");
-        if (!prior && row(goalId,revision)) throw Error("Bind origin before submitting results");
-        ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
-        db.prepare("INSERT INTO runtime_origin VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING").run(scope,goalId,revision,bot,chatId);
-        return {goalId,revision,state:"registered",chatId};
-      });
+      return registerGoal({goalId,revision,objective,requiredTestIds},{botId:bot,chatId});
     }
-    if (action==="register_goal" && role==="producer") {
-      const {goalId, revision, objective, requiredTestIds} = input;
-      ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
-      return {goalId,revision,state:"registered"};
-    }
+    if (action==="register_goal" && role==="producer") return registerGoal(input);
     if (action==="goal_status" && role==="producer") {
-      const latest = db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
-        .get(ownerId,projectId,input.goalId);
+      const latest = latestGoal(input.goalId);
       if (!latest) throw new Error("Unknown goal");
       const active = row(input.goalId,latest.revision);
       const candidate = active && JSON.parse(active.request).manifest.candidateSha256;
@@ -372,7 +505,8 @@ export function openRuntime(config, directory, dependencies = {}) {
         JOIN core_report_outbox o ON o.candidate=c.sequence
         WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=?`)
         .get(ownerId,projectId,input.goalId,latest.revision,candidate??"");
-      return {goal:JSON.parse(latest.value), officialReport:decision??null, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
+      const formalProof=decision && !active.revoked ? formalProofFor({goalId:input.goalId,revision:latest.revision,candidateSha256:candidate}) : null;
+      return {goal:JSON.parse(latest.value), officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
     }
     if (action==="replace_candidate" && role==="producer") {
       if (!/^[a-f0-9]{64}$/.test(input.previousCandidateSha256)) throw new Error("Expected prior candidate hash");
@@ -395,8 +529,17 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (input.candidateSha256!==candidateSha256) throw new Error("Candidate mismatch");
     if (action==="evidence" && ["producer","evaluator"].includes(role)) {
       const actor=role==="producer"?producer:evaluator;
-      ledger.recordEvidence(actor,{...candidate,id:input.id,testId:input.testId,submittedBy:actor.principalId,
-        environment,verdict:input.verdict,expected:input.expected,observed:input.observed,sourceRef:input.sourceRef});
+      const observation={...candidate,id:input.id,testId:input.testId,submittedBy:actor.principalId,
+        environment,verdict:input.verdict,expected:input.expected,observed:input.observed,sourceRef:input.sourceRef};
+      if (role==="evaluator") {
+        const assignment=await assignments.evaluatorAssignment(candidate);
+        transaction(()=>{
+          currentOt(candidate,assignment);
+          ledger.recordEvidence(actor,observation);
+          db.prepare("INSERT INTO runtime_ot_evidence VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING")
+            .run(...candidateKey(candidate),assignment,input.id);
+        });
+      } else ledger.recordEvidence(actor,observation);
       if (checkpointCapture && ["PASS", "FAIL"].includes(input.verdict)) {
         const checkpointId = sha256(Buffer.from(JSON.stringify([actor.principalId, input.id])));
         const summary = Buffer.from(JSON.stringify({ testId: input.testId, verdict: input.verdict, candidateSha256 }));
@@ -413,29 +556,64 @@ export function openRuntime(config, directory, dependencies = {}) {
       return {state:"recorded"};
     }
     if (action==="ot" && role==="evaluator") {
-      ledger.recordOt(evaluator,{...candidate,evaluatorId,verdict:input.verdict,evidenceIds:input.evidenceIds});
+      const assignment=await assignments.evaluatorAssignment(candidate);
+      const verdict={...candidate,evaluatorId,verdict:input.verdict,evidenceIds:input.evidenceIds};
+      transaction(()=>{
+        currentOt(candidate,assignment);
+        const key=[...candidateKey(candidate),assignment];
+        const value=JSON.stringify(verdict);
+        const prior=db.prepare(`SELECT value FROM runtime_ot_verdict WHERE scope=? AND goal=? AND revision=? AND candidate=? AND assignment=?`)
+          .get(...key);
+        if (prior?.value===value) return;
+        if (prior) throw Error("A different OT verdict is already registered for this assignment");
+        ledger.checkOt(evaluator,verdict);
+        const cited=db.prepare(`SELECT e.value FROM runtime_ot_evidence p JOIN core_candidate c
+          ON c.owner=? AND c.project=? AND c.goal=p.goal AND c.revision=p.revision AND c.hash=p.candidate
+          JOIN core_evidence e ON e.candidate=c.sequence AND e.id=p.evidence
+          WHERE p.scope=? AND p.goal=? AND p.revision=? AND p.candidate=? AND p.assignment=? AND p.evidence=?`);
+        const sources=verdict.evidenceIds.map(id=>cited.get(ownerId,projectId,...key,id));
+        if (sources.some(source=>!source)) throw Error("Cite evidence recorded by this OT assignment");
+        if (verdict.verdict==="PASS" && sources.some(source=>JSON.parse(source.value).verdict!=="PASS"))
+          throw Error("A PASS verdict requires passing cited OT evidence");
+        db.prepare("INSERT INTO runtime_ot_verdict VALUES(?,?,?,?,?,?)").run(...key,value);
+      });
       return {state:"recorded"};
     }
     if (action==="finish" && role==="producer") {
+      if (nativeSession && originFor(goalId,revision)?.chatId!==nativeSession) throw Error("Use the registered secretary chat");
+      const expectedPm=items.formalPMFor(goalId);
       if (!ledger.readReport(producer,candidate)) {
         const unfinished=assignments.unfinished(goalId,revision);
-        if (unfinished.length) return {state:"blocked",reason:"role-outputs",assignments:unfinished};
+        if (unfinished.length) return {state:"blocked",reason:"role-outputs",assignments:unfinished,...recordFinishProgress(candidate,"role-outputs")};
+        if (!assignments.pmProof(candidate,expectedPm)) return {state:"blocked",reason:"formal-pm",...recordFinishProgress(candidate,"formal-pm")};
         ledger.recordDefectReview(producer,candidate,input.unresolved);
       }
+      let ot;
       const decision=await ledger.evaluate(producer,candidate,{...current,port:archive},links(current.request),
-        ()=>!row(goalId,revision)?.revoked && assignments.unfinished(goalId,revision).length===0);
-      if (decision.state!=="accepted") return decision;
+        ()=>{
+          const pm=assignments.pmProof(candidate,expectedPm);
+          if (row(goalId,revision)?.revoked || !pm || !ot || assignments.unfinished(goalId,revision).length) return false;
+          const projectRef=items.formalProjectFor(goalId);
+          db.prepare("INSERT INTO runtime_formal_completion VALUES(?,?,?,?,?)")
+            .run(...candidateKey(candidate),JSON.stringify({candidateSha256,projectRef,pm,ot:ot.proof}));
+          return true;
+        },
+        ()=>{
+          ot=registeredOt(candidate);
+          return ot?.verdict;
+        });
+      if (decision.state!=="accepted") return {...decision,...recordFinishProgress(candidate,decision.reason)};
       const origin=originFor(goalId,revision);
       const report=origin
         ? await recoverNativeChatReport(ledger,producer,candidate,origin.chatId,callOrca)
         : await recoverReportMail(ledger,producer,candidate,{...config.report,ownerId,projectId},callOrca);
-      return {decision,report,links:links(current.request)};
+      const progress=report.delivery==="verified" ? recordFinishProgress(candidate) : {};
+      return {decision,report,links:links(current.request),formalProof:formalProofFor(candidate),...progress};
     }
     throw new Error("Action unavailable to this role");
   }
   const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca);
   async function reconcileWakes() {
-    await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
     await assignments.reconcileWakes();
     // Observe already reserved chat reports on the existing viewer host, including after a restart.
     const waiting=db.prepare(`SELECT c.goal AS goalId,c.revision,c.hash AS candidateSha256,o.chat AS chatId
@@ -447,21 +625,33 @@ export function openRuntime(config, directory, dependencies = {}) {
       AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=c.owner AND newer.project=c.project
         AND newer.goal=c.goal AND newer.revision>c.revision)`).all(scope,ownerId,projectId);
     for (const {chatId,...pending} of waiting) {
-      await recoverNativeChatReport(ledger,producer,{...pending,ownerId},chatId,callOrca).catch(()=>{});
+      const candidate={...pending,ownerId};
+      const report=await recoverNativeChatReport(ledger,producer,candidate,chatId,callOrca).catch(()=>{});
+      if (report?.delivery==="verified") recordFinishProgress(candidate);
     }
+    await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
-      return transaction(() => {
+      const revoked = transaction(() => {
+        const latest=latestGoal(goal);
+        const current=revision===latest?.revision;
+        if (current) items.requireGoalOpenForChange(goal);
         const result = db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?")
           .run(scope, goal, revision);
         clearOriginals.run(scope, goal, revision);
         db.prepare("DELETE FROM runtime_search_text WHERE scope=? AND goal=? AND revision=?")
           .run(scope, goal, revision);
-        return result.changes + checkpoints.revoke(goal, revision);
+        return {count:result.changes + checkpoints.revoke(goal, revision),
+          objective:result.changes && current ? JSON.parse(latest.value).objective : undefined};
       });
+      if (revoked.objective) {
+        try { recordRevocationProgress(goal,revision,revoked.objective); }
+        catch { /* The ledger revocation remains in effect; reading project progress retries the brief update. */ }
+      }
+      return revoked.count;
     },
     viewer(authenticate){return createOriginalViewer({authenticate,resolve:async (_,loc)=>published(loc.sourceId,loc.revision,loc.manifestSha256),
       allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(published(e.sourceId,e.request.manifest.revision,e.request.manifest.manifestSha256)),

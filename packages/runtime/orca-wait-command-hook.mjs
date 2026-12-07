@@ -19,6 +19,34 @@ export function deniesDirectItemWait(command) {
   });
 }
 
+// Install in managed non-PM Codex workspaces. PMs can delegate from their own workspaces.
+export function secretaryPolicy(input) {
+  if(input?.hook_event_name!=="PreToolUse")return null;
+  const tool=String(input.tool_name ?? "");
+  if(/(?:^|[._/])spawn_agent$/iu.test(tool))
+    return "정식 업무는 운영비서가 assign_role로 등록된 PM에게 배정합니다. 보조 워커는 담당 PM에게 요청하세요.";
+  const command=input.tool_input?.command ?? input.tool_input?.cmd;
+  if(typeof command!=="string")return null;
+  if(deniesDirectItemWait(command))return "Agent-One handles Item waiting through advance_item after checking a registered wake event.";
+  // Recognize direct Orca, the published named-worker wrapper and the configured CLI spelling.
+  const normalized=command.replace(/\$\{ORCA_CLI_COMMAND:-orca\}|\$ORCA_CLI_COMMAND\b|\$env:ORCA_CLI_COMMAND\b/giu,"orca")
+    .replace(/["']/gu,"");
+  for(const segment of normalized.split(/[;&|\r\n]+/u)){
+    if(/(?:^|\s)--help(?:\s|$)/u.test(segment))continue;
+    const native=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+(.*)/iu)?.[1] ?? "";
+    const directHelper=/^(?:orchestration\s+worker-start|agent\s+launch)(?:\s|$)/iu.test(native)
+      || /^worktree\s+create\b/iu.test(native) && /(?:^|\s)--agent(?:=|\s)/iu.test(native)
+      || /^orchestration\s+dispatch\b/iu.test(native) && /(?:^|\s)--inject(?:=|\s|$)/iu.test(native);
+    if(/(?:^|[\s/\\])named-worker(?:\.mjs)?(?:\s|$)/iu.test(segment)
+      || directHelper)
+      return "정식 업무는 등록된 PM에게 assign_role로 맡기고 원래 배정의 회신을 확인하세요.";
+    const item=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+bot\s+item\s+(done|set)\b(.*)/iu);
+    if(item && (item[1].toLowerCase()==="done" || /(?:^|\s)--status(?:=|\s+)done(?:\s|$)/iu.test(item[2])))
+      return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 운영자가 정확한 기존 Item을 승인한 경우 complete_existing_item을 사용하세요.";
+  }
+  return null;
+}
+
 function install(workspace) {
   if(!isAbsolute(workspace??"")||!lstatSync(workspace).isDirectory())throw Error("Use the real Agent-One secretary workspace path");
   const dir=join(workspace,".codex");
@@ -65,10 +93,11 @@ if (import.meta.main && process.argv[2]==="--install") {
 } else if (import.meta.main) {
   try {
     const input = JSON.parse(readFileSync(0,"utf8"));
-    if (input.hook_event_name === "PreToolUse" && deniesDirectItemWait(input.tool_input?.command)) {
+    const reason=secretaryPolicy(input);
+    if (reason) {
       process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",
         permissionDecision:"deny",
-        permissionDecisionReason:"Agent-One handles Item waiting through advance_item after checking a registered wake event."}}));
+        permissionDecisionReason:reason}}));
     }
   } catch {
     process.stderr.write("Agent-One could not read the tool policy input.\n");

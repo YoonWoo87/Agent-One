@@ -7,7 +7,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 
 const hex = /^[0-9a-f]{64}$/;
-const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/library\/checkpoints\.mjs|packages\/orca-adapter\/named-worker\.mjs|packages\/runtime\/(?:runtime|mcp|assignments|item-progress|orca-wait-command-hook|receive-github-review|registered-item-replies)\.mjs|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
+const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/library\/checkpoints\.mjs|packages\/orca-adapter\/named-worker\.mjs|packages\/runtime\/(?:runtime|mcp|assignments|item-progress|orca-wait-command-hook|project-session|receive-github-review|registered-item-replies)\.mjs|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fileInside(root, relative) {

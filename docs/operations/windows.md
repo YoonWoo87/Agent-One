@@ -126,7 +126,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ## 목표 접수와 역할 배정
 
-새 Orca 워커는 선택된 릴리스의 packages/orca-adapter/named-worker.mjs를 Node로 실행합니다. 프로젝트·업무·역할을 문자열 세 개로 주고 -- 뒤에 기존 worker-start 인자를 전달합니다.
+PM이 보조 작업을 분리할 필요가 있을 때 새 Orca 워커는 선택된 릴리스의 packages/orca-adapter/named-worker.mjs를 Node로 실행합니다. 프로젝트·업무·역할을 문자열 세 개로 주고 -- 뒤에 기존 worker-start 인자를 전달합니다.
 
 같은 업무의 수정이나 재확인은 원래 배정 ID를 후속에 연결합니다. 같은 역할과 기존 채팅을 사용할 수 있으면 그곳에서 이어지며 후속 배정에는 별도의 메시지 영수증이 남습니다. 권한이나 작업트리를 분리해야 할 때는 별도 채팅을 지정합니다. 독립 검토는 후보가 바뀌면 새 채팅에서 진행합니다. 새 채팅에는 프로젝트, 업무, 역할이 표시됩니다.
 
@@ -134,7 +134,9 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 첫 설정 명령은 선택한 봇 및 검증된 스킬로 아직 없는 roleProfiles를 생성합니다. 이때 모델과 effort 요청은 해당 봇의 기존 기본값을 따릅니다.
 
-사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
+정식 업무를 접수한 비서는 먼저 bind_formal_item으로 모든 프로젝트·목표 ID·담당 PM 역할을 묶는다. 그다음 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
+
+업그레이드 전에 이미 접수했거나 운영자가 확인한 비정식 Item은 운영자가 실제 완료 근거를 확인한 뒤 비공개 `config.json`의 `legacyItemCompletions` 배열에 등록한다. 각 항목에 `itemUid`, `itemNumber`, `version`, `botId`, `chatId`를 Orca 조회 결과와 같게 적는다. 비서는 원래 대화에서 해당 버전으로 `complete_existing_item`을 호출한다. 버전이 바뀌면 운영자가 다시 확인한다. 정식 업무로 묶인 Item은 `complete_formal_item`의 PM·독립 OT·원본 보관·보고 검증을 거친다.
 
 Orca가 인증된 비서 채팅 신원을 전달하면 그 채팅이 소유한 Run으로 배정합니다. 채팅에서 등록한 목표의 공식 보고는 원래 비서 대화로 연결합니다. `finish`가 `report.chatReply`를 반환하면 비서가 그 문구를 그대로 답합니다. 뷰어가 실행 중이면 원래 대화의 완전한 비서 응답 한 건을 읽어 영수증을 기록합니다. 같은 후보로 `finish`를 다시 호출해도 영수증을 확인할 수 있습니다. 이전 설치판의 미확인 상태 메일도 같은 원래 대화에서 완전한 본문 한 건을 확인할 때에만 확정합니다. 운영자 터미널에서 `register_goal`로 시작한 목표는 기존 전용 Run 보고 경로를 사용합니다.
 
@@ -155,3 +157,9 @@ Orca 설치판이 `bot item set --help`에서 `--wake-id`를 지원하면 Agent-
 FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지정한다. 수정 후보를 replace_candidate로 제출하고 원래 시험을 다시 수행한다. 독립 검수는 재시험한 ot: 증거를 인용한다. 권한 철회는 그 목표 판본의 과거 후보 링크까지 차단한다. 운영 전에는 격리 설치에서 첫 접수·반려·재검수·보고를 확인한다. 복귀 시 모든 writer를 정지하고 전환 직전 일관된 DB 백업과 검증된 설치판을 한 쌍으로 복원한다. 이후에 들어온 업무는 별도로 보존해 재조정한다.
 
 공동 정식판 후보 접수는 [Agent-One 후보 접수](publication-intake.md)를 참고합니다.
+
+### 프로젝트 인수인계
+
+비서는 목표 등록 후 `record_project_progress`로 마지막 결정, 다음 행동과 근거를 남깁니다. 새 PM 배정은 이 기록을 작업 지시보다 먼저 전달받습니다. 개인 설정 폴더의 브리프를 다른 프로젝트와 공유하지 마세요. [파일 위치와 대시보드에서 찾는 방법](../optional/dashboard.md#프로젝트-진행현황과-pm-세션)
+
+여러 프로젝트를 한 답변으로 보고하려면 각 `finish`가 돌려준 `report.chatReplyBlock`을 같은 원래 대화에 한 번씩 그대로 싣는다. 프로젝트별 PM 회신과 필요한 독립 판정, 공식 보고 도착이 모두 확인되어야 전체 Item을 완료할 수 있다. 원래 비서 대화를 자동으로 다시 깨우려면 본체 뷰어 서비스가 실행 중이어야 한다. 선택 설치 대시보드만 실행하면 공식 회신의 자동 확인과 후속 호출이 진행되지 않는다.

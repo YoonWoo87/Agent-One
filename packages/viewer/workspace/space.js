@@ -204,7 +204,7 @@ document.addEventListener("keydown",event=>{
   if(drawer.matches)panel(false);
 });
 let model={bots:[],jobs:[],recent:[]},bot,chat,chats=[],generation=0,busy=false,ready=false,linked=[],lastMessages="",reading=0;
-let activeRouteSearch;
+let activeRouteSearch,visit;
 const drafts=new Map();
 const maxAttachmentBytes=8*1024*1024;
 let draftFiles=[];
@@ -248,19 +248,21 @@ async function api(path,params,body){
   const url=new URL("/space/"+path,location.origin);
   for(const [k,v] of Object.entries(params ?? {}))url.searchParams.set(k,v);
   const response=await fetch(url,{cache:"no-store",...(body?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}:{})});
-  const data=await response.json();if(!response.ok)throw Error(data.error || "다시 시도하세요.");return data;
+  const data=await response.json();if(!response.ok){const error=Error(data.error || "다시 시도하세요.");error.status=response.status;throw error;}return data;
 }
 function persistDraft(){
   if(!chat)return;
-  const d=drafts.get(route()) ?? {};drafts.set(route(),{...d,title:el("title").value,message:el("message").value,files:[...draftFiles]});
+  const d=drafts.get(route()) ?? {};drafts.set(route(),{...d,projectRef:el("draftProject").value,title:el("title").value,message:el("message").value,files:[...draftFiles]});
 }
 function enable(){
+  el("draftProject").disabled=busy || !!pendingRequest();
   el("send").disabled=busy || !ready || (!el("message").value.trim()&&!draftFiles.length) || (chat==="new"&&!el("title").value.trim());
   renderFiles();
 }
 function restoreDraft(){
-  const d=drafts.get(route());el("title").value=d?.title ?? "";el("message").value=d?.message ?? "";draftFiles=[...(d?.files ?? [])];enable();
+  const d=drafts.get(route());el("draftProject").value=d?.projectRef ?? "";el("title").value=d?.title ?? "";el("message").value=d?.message ?? "";draftFiles=[...(d?.files ?? [])];enable();
 }
+el("draftProject").onchange=changedDraft;
 for(const id of ["title","message"])el(id).oninput=changedDraft;
 el("message").addEventListener("keydown",event=>{
   if(event.key!=="Enter" || event.isComposing || event.keyCode===229 || event.shiftKey || event.altKey || event.metaKey)return;
@@ -270,26 +272,44 @@ el("message").addEventListener("keydown",event=>{
   if(!event.repeat && !el("send").disabled)el("composer").requestSubmit();
 });
 
+let inspectedJob=null;
 function rows(){
   const q=el("filter").value.trim().toLocaleLowerCase();
-  const render=(id,items,selected,select,botRows)=>{
-    const parent=el(id);parent.replaceChildren();
-    for(const item of items){
-      const name=item.name ?? item.displayTitle ?? item.title;
-      if(!name.toLocaleLowerCase().includes(q))continue;
-      const b=node("button",undefined,"row"+(botRows?"":" chat"));b.setAttribute("aria-current",String(selected===item.id));
-      if(botRows){
-        const avatar=node("span",undefined,"avatar avatar-"+item.avatar);
-        avatar.setAttribute("aria-hidden","true");
-        b.append(avatar);
-      }
-      b.append(node("span",name));b.onclick=()=>select(item.id);parent.append(b);
+  const heading=model.bots.find(item=>item.id===bot)?.name ?? "봇";
+  const matches=name=>name.toLocaleLowerCase().includes(q);
+  const bots=el("bots");bots.replaceChildren();
+  for(const item of model.bots.filter(item=>matches(item.name))){
+    const b=node("button",undefined,"row");
+    b.setAttribute("aria-current",String(bot===item.id));
+    const avatar=node("span",undefined,"avatar avatar-"+item.avatar);
+    avatar.setAttribute("aria-hidden","true");
+    b.append(avatar,node("span",item.name));b.onclick=()=>open(item.id,null,true);bots.append(b);
+  }
+  el("botCount").textContent=String(bots.children.length);
+  if(!bots.children.length)bots.append(node("p",q?"검색 결과가 없습니다.":"표시할 봇이 없습니다.","empty"));
+  const parent=el("chats");
+  const collapsed=new Set([...parent.querySelectorAll("details:not([open])")].map(g=>g.dataset.key));
+  parent.replaceChildren();
+  const groups=new Map();
+  let count=0;
+  for(const item of chats){
+    const name=item.displayTitle ?? item.title;
+    if(!matches(name))continue;
+    const key=JSON.stringify([bot,item.projectId ?? null]);
+    let group=groups.get(key);
+    if(!group){
+      group=node("details",undefined,"chat-group");group.dataset.key=key;
+      group.open=Boolean(q) || !collapsed.has(key);
+      group.append(node("summary",item.projectId ?? "프로젝트 미분류"));
+      groups.set(key,group);
+      if(item.projectId===model.projectId)parent.prepend(group);else parent.append(group);
     }
-    if(!parent.children.length)parent.append(node("p",q?"검색 결과가 없습니다.":"대화가 없습니다.","empty"));
-  };
-  render("bots",model.bots,bot,id=>open(id,null,true),true);
-  render("chats",chats,chat,id=>open(bot,id,true),false);
-  el("botCount").textContent=model.bots.length;
+    const button=node("button",name,"row chat");
+    button.setAttribute("aria-current",String(chat===item.id));
+    button.onclick=()=>open(bot,item.id,true);group.append(button);count++;
+  }
+  el("chatListTitle").textContent=heading+"의 대화 ("+count+")";
+  if(!count)parent.append(node("p",q?"검색 결과가 없습니다.":"대화가 없습니다.","empty"));
 }
 el("filter").oninput=rows;
 function receipts(){
@@ -301,19 +321,23 @@ function jobDetail(){
   const job=model.jobs.find(j=>j.id===el("job").value), box=el("detail");box.replaceChildren();
   if(!job){box.append(node("p","표시할 업무가 없습니다.","empty"));return;}
   const related=linked.some(l=>l.goal===job.id&&l.revision===job.revision);
-  box.append(node("small",related?"이 대화의 업무":"프로젝트 업무"),node("h3",job.title),node("p",job.status+" · 판본 "+job.revision,"note"),
-    node("h3","최신 공식 보고"),node("p",job.report || "공식 보고를 기다리고 있습니다.","note"),node("h3","원본·첨부"));
+  box.append(node("p",related?"이 대화에 연결된 업무":"프로젝트 업무","job-scope"),node("h3",job.title,"job-title"),node("p",job.status+" · 판본 "+job.revision,"job-status"),
+    node("h3","공식 보고 상태"),node("p",job.report || "공식 보고를 기다리고 있습니다.","note"),node("h3","원본·첨부"));
   for(const file of job.originals){const a=node("a",file.name);a.href=file.href;box.append(a);}
   if(!job.originals.length)box.append(node("p","보관된 원본이 없습니다.","note"));
 }
 function jobs(){
-  const choice=el("job").value;
+  const choice=inspectedJob;
+  const previous=el("job").value;
   el("job").replaceChildren(...model.jobs.map(j=>new Option(j.title,j.id)));
   const related=model.jobs.find(j=>linked.some(l=>l.goal===j.id && l.revision===j.revision));
-  if(related)el("job").value=related.id;else if(model.jobs.some(j=>j.id===choice))el("job").value=choice;
+  el("job").disabled=!model.jobs.length;
+  if(model.jobs.some(j=>j.id===choice))el("job").value=choice;
+  else if(related)el("job").value=related.id;
+  else if(model.jobs.some(j=>j.id===previous))el("job").value=previous;
   jobDetail();
 }
-el("job").onchange=jobDetail;
+el("job").onchange=()=>{inspectedJob=el("job").value;jobDetail();};
 const clockFormat=new Intl.DateTimeFormat("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false});
 const dateFormat=new Intl.DateTimeFormat("ko-KR",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
 function updateClock(){
@@ -408,27 +432,85 @@ async function thread(epoch){
     data.state==="working"?"작업 중":"답변 준비 중");
   if(JSON.stringify(linked)!==JSON.stringify(data.linked)){linked=data.linked;jobs();}
 }
+const lastChatKey=()=>JSON.stringify(["a1.lastProjectChat",model.projectId,bot]);
+function preferredChat(list){
+  let last;
+  try{last=localStorage.getItem(lastChatKey());}catch{}
+  const project=list.filter(item=>item.projectId);
+  return project.find(item=>item.id===last)?.id ?? project[0]?.id ?? list[0]?.id ?? "new";
+}
+const pendingKey=()=>JSON.stringify(["a1.newChat",model.projectId,bot]);
+const pendingByBot=new Map();
+function pendingRequest(){
+  try{return sessionStorage.getItem(pendingKey()) ?? pendingByBot.get(pendingKey());}
+  catch{return pendingByBot.get(pendingKey());}
+}
+function rememberPending(id){
+  const key=pendingKey();
+  if(id)pendingByBot.set(key,id);else pendingByBot.delete(key);
+  try{if(id)sessionStorage.setItem(key,id);else sessionStorage.removeItem(key);}catch{}
+}
+function renameQueue(){
+  try{return JSON.parse(sessionStorage.getItem("a1.renames") || "[]");}catch{return [];}
+}
+function trackRename(id,needed){
+  const queue=renameQueue().filter(entry=>entry.id!==id);
+  if(needed)queue.push({project:model.projectId,bot,id});
+  try{sessionStorage.setItem("a1.renames",JSON.stringify(queue));}catch{}
+}
+async function retryNaming(){
+  const entry=renameQueue().find(item=>item.project===model.projectId && item.bot===bot);
+  if(!entry)return;
+  const epoch=generation;
+  const result=await api("send-status",{bot,id:entry.id},{});
+  if(epoch!==generation || result.renamePending)return;
+  trackRename(entry.id,false);
+  const list=await api("chats",{bot});
+  if(epoch===generation){chats=list;rows();const selected=list.find(c=>c.id===chat);
+    if(selected)el("threadTitle").textContent=selected.displayTitle ?? selected.title;}
+}
+async function resolvePending(epoch){
+  const id=pendingRequest();
+  if(!id || busy || chat!=="new")return;
+  let result;
+  try{result=await api("send-status",{bot,id},{});}catch(error){if(error.status===404)return;throw error;}
+  if(epoch!==generation || busy || pendingRequest()!==id)return;
+  if(result.chatId && ["sent","duplicate"].includes(result.state)){
+    const target=bot;
+    const list=await api("chats",{bot:target});
+    if(epoch!==generation || busy || !list.some(c=>c.id===result.chatId))return;
+    trackRename(id,result.renamePending);rememberPending(null);
+    await open(target,result.chatId,false);
+  }else feedback("첫 메시지의 전달 기록을 확인하고 있습니다.");
+}
 async function open(nextBot,nextChat,push){
   if(busy)return;
   if(push && usesPhoneLayout() && nextBot===bot && nextChat===chat && ready){
     if(phonePane()!=="chat")history.back();
     return;
   }
-  persistDraft();const epoch=++generation;bot=nextBot;chat=null;ready=false;draftFiles=[];enable();
+  if(nextBot!==bot || nextChat!==chat)inspectedJob=null;
+  persistDraft();visit=crypto.randomUUID();const epoch=++generation;bot=nextBot;chat=null;ready=false;draftFiles=[];enable();
   chats=[];linked=[];lastMessages="";el("messages").replaceChildren();el("message").value="";el("title").value="";jobs();
   const name=model.bots.find(b=>b.id===bot)?.name ?? "Orca";el("botName").textContent=name;el("threadTitle").textContent="대화 불러오는 중";
   awaitingReplyUntil=0;showActivity(false);rows();feedback("");
   try {
     const list=await api("chats",{bot});if(epoch!==generation)return;
-    chats=list;chat=nextChat ?? list[0]?.id ?? "new";
+    chats=list;chat=nextChat ?? (pendingRequest() ? "new" : preferredChat(list));
     const selected=list.find(c=>c.id===chat);
     if(chat!=="new"&&!selected)throw Error("이 대화를 열 수 없습니다. 목록에서 다시 선택하세요.");
+    if(selected?.projectId){
+      try{localStorage.setItem(lastChatKey(),chat);}catch{}
+    }
     const url=new URL(location.href);url.search=new URLSearchParams({bot,chat});url.hash="";
     const phone=usesPhoneLayout();
     const fromPhonePane=phone && phonePane()!=="chat";
     history[push && !fromPhonePane?"pushState":"replaceState"](push?null:history.state,"",url);
     activeRouteSearch=url.search;
     el("threadTitle").textContent=selected?.displayTitle ?? selected?.title ?? "새 대화";el("titleLabel").hidden=chat!=="new";
+    const refs=model.projectRefs ?? [];
+    el("projectLabel").hidden=chat!=="new" || !refs.length;
+    el("draftProject").replaceChildren(new Option(model.projectId,""),...refs.map(ref=>new Option(ref,ref)));
     sessionDetails();
     rows();
     if(phone){
@@ -437,7 +519,10 @@ async function open(nextBot,nextChat,push){
     }else if(mobile.matches)nav(false);
     if(chat==="new")el("messages").append(node("p","제목과 첫 메시지를 입력하세요.","empty"));
     else await thread(epoch);
-    if(epoch===generation){ready=true;restoreDraft();}
+    if(epoch===generation){
+      ready=true;restoreDraft();
+      if(chat==="new" && pendingRequest())await resolvePending(epoch);
+    }
   }catch(e){if(epoch===generation){el("threadTitle").textContent="대화 확인 필요";feedback(e.message);rows();}}
 }
 el("newChat").onclick=()=>open(bot,"new",true);
@@ -475,29 +560,30 @@ addEventListener("popstate",()=>{
 });
 el("composer").onsubmit=async e=>{
   e.preventDefault();if(el("send").disabled)return;
-  const key=route(),draft=drafts.get(key) ?? {},id=draft.request ?? crypto.randomUUID();
+  const key=route(),draft=drafts.get(key) ?? {},id=(chat==="new" && pendingRequest()) || draft.request || crypto.randomUUID();
   drafts.set(key,{...draft,request:id});busy=true;enable();el("title").readOnly=el("message").readOnly=true;feedback("");showActivity(true,"보내는 중");
   try{
     const title=chat==="new"?el("title").value.trim():"대화 이어쓰기";
     const attachments=await Promise.all(draftFiles.map(encodeFile));
-    const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments});
+    if(chat==="new")rememberPending(id);
+    const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments,visit,...(chat==="new" && el("draftProject").value ? {projectRef:el("draftProject").value} : {})});
     if(!["sent","duplicate"].includes(result.state)){showActivity(false);feedback("전달 여부를 확인할 수 없습니다. 초안을 보관했어요.");return;}
     drafts.delete(key);draftFiles=[];el("message").value="";el("title").value="";awaitingReplyUntil=Date.now()+15000;feedback("");
-    model=await api("index");receipts();
+    model=await api("index");receipts();jobs();
     if(chat==="new"){
       const refreshed=await api("chats",{bot});
-      const match=refreshed.find(c=>c.title==="[Agent-One 웹] "+title+" · "+id.slice(0,8));
+      const match=refreshed.find(c=>c.id===result.chatId);
       chats=refreshed;rows();
-      if(match){busy=false;await open(bot,match.id,true);}else{showActivity(false);feedback("보냈습니다. 새 대화가 목록에 나타날 때까지 잠시 기다려 주세요.");}
+      if(match){trackRename(id,result.renamePending);rememberPending(null);busy=false;await open(bot,match.id,true);}else{showActivity(false);feedback("보냈습니다. 새 대화가 목록에 나타날 때까지 잠시 기다려 주세요.");}
     }else await thread(generation);
-  }catch(e){showActivity(false);feedback(e.message);}
+  }catch(e){if(chat==="new" && [400,403,404,413,415].includes(e.status))rememberPending(null);showActivity(false);feedback(e.message);}
   finally{busy=false;el("title").readOnly=el("message").readOnly=false;enable();}
 };
 let polling=false;
 setInterval(async()=>{
-  if(document.hidden || polling || busy || !ready || chat==="new")return;
+  if(document.hidden || polling || busy || !ready || (chat==="new" && !pendingRequest()))return;
   polling=true;const epoch=generation;
-  try{await thread(epoch);}catch{if(epoch===generation)feedback("새 메시지를 불러오지 못했습니다.");}
+  try{if(chat==="new")await resolvePending(epoch);else{await retryNaming();await thread(epoch);}}catch{if(epoch===generation)feedback("대화 상태를 확인할 수 없습니다.");}
   finally{polling=false;}
 },7000);
 start();

@@ -20,7 +20,8 @@ test("Mac private install selects verified bytes and returns to a staged previou
   function make(version, n) {
     const directory = join(scratch, "candidate-" + n);
     const paths = ["platform/macos/manage.mjs", "packages/core/goal-ledger.mts"];
-    if (n === "2") paths.push("platform/macos/bind-owner-nas.mts", "packages/runtime/assignments.mjs", "packages/library/checkpoints.mjs");
+    if (n === "2") paths.push("platform/macos/bind-owner-nas.mts", "packages/runtime/assignments.mjs",
+      "packages/runtime/project-session.mjs", "packages/library/checkpoints.mjs");
     const files = paths.map((path) => {
       const target = join(directory, path);
       mkdirSync(dirname(target), { recursive: true });
@@ -49,6 +50,7 @@ test("Mac private install selects verified bytes and returns to a staged previou
   run("select", root, two.expected, cli);
   assert.equal(status(), two.expected);
   assert.equal(existsSync(join(root, "releases", two.expected, "platform/macos/bind-owner-nas.mts")), true);
+  assert.equal(existsSync(join(root, "releases", two.expected, "packages/runtime/project-session.mjs")), true);
   run("select", root, otherVersion.expected, cli);
   assert.equal(status(), otherVersion.expected);
   run("select", root, one.expected, cli);

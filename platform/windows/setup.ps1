@@ -310,7 +310,7 @@ $results=foreach($role in $names.Keys){
         if($toolBindings.wiki){$wikiSearch='비서가 위임한 판본 비교는 agent-one-library에서 검색하고 고정 원문을 읽어 검토한다. 승인된 라이브러리 ID는 '+$config.libraryId+' 이다.'}
         $text+=[Environment]::NewLine+$wikiSearch+' 반환된 정확한 판본·원문 링크와 자료의 한계를 비서에게 보고한다.'+[Environment]::NewLine
     }
-    if($role -eq 'secretary'){
+    if($role -in @('software_pm','ui_ux_pm','audit_pm','quant_pm')){
         $workerLauncher=Join-Path $release 'packages/orca-adapter/named-worker.mjs'
         if(Test-Path -LiteralPath $workerLauncher -PathType Leaf){
             $verifiedWorker=(Confirm-PlainPath $workerLauncher $false).FullName
@@ -321,7 +321,7 @@ $results=foreach($role in $names.Keys){
     Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
     $waitPolicy=$null
     $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
-    if($role -eq 'secretary' -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
+    if($role -in @('secretary','ot','wiki','technical_research') -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
         $waitPolicy=(& $NodePath $hook --install $botHome | ConvertFrom-Json).state
         if($LASTEXITCODE -ne 0 -or $waitPolicy -ne 'installed'){throw 'Agent-One secretary waiting policy could not be installed'}
     }
@@ -386,6 +386,13 @@ if(!$results.unavailableSkills){
         if($mcpText -match '(?m)^\s*reassign_role:'){ $producerTools+='reassign_role' }
         if(Test-Path -LiteralPath (Join-Path $release 'packages/runtime/item-progress.mjs') -PathType Leaf){
             $producerTools+=@('advance_item','item_progress','resume_item_wait')
+            if($mcpText -match '(?m)^\s*bind_formal_item:'){
+                $producerTools+=@('bind_formal_item','complete_formal_item')
+            }
+        }
+        if($mcpText -match '(?m)^\s*read_project_progress:'){
+            $producerTools+=@('read_project_progress','record_project_progress')
+            $evaluatorTools+='read_project_progress'
         }
         $evaluatorTools+='verify_experience'
         if(!$config.Contains('roleProfiles')){

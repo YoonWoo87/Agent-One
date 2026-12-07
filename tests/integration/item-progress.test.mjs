@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { GoalLedger } from "../../packages/core/goal-ledger.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { receiveRegisteredItemReply } from "../../packages/runtime/registered-item-replies.mjs";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
@@ -12,19 +13,20 @@ import { openRuntime } from "../../packages/runtime/runtime.mjs";
 const itemNumber = 127, wakeId = "synthetic-deploy-001", chatId = "synthetic-secretary-chat";
 const botId = "synthetic-secretary-bot";
 const ok = result => ({ok:true,result});
+const target = (goalId,pmRole="software_pm",projectRef=goalId) => ({goalId,pmRole,projectRef});
 const attempts = ["Official buying power and positions returned HTTP 200",
   "Official transactions returned their last page without an opening balance"];
 const noWake = {itemNumber,expectedVersion:8,wakeId:"",nextActions:[],attempts,
   missing:"Settled cash at the reference time remains unproven",
   prerequisite:"An authorized record of the opening settled balance"};
 
-function fixture(t) {
+function fixture(t,legacyItemCompletions) {
   const root = mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-item-"));
-  const item = {uid:"synthetic-item",number:itemNumber,version:8,status:"in_progress",
+  const item = {uid:"synthetic-item",number:itemNumber,version:8,lastEventId:"e8",status:"in_progress",
     owner:{botId},assignee:{kind:"bot",botId},chat:{id:chatId},links:[],wait:null};
   const automation = {id:wakeId,name:"Production deploy",enabled:true,once:{by:Date.now()+60_000},
     on:[{source:"github",event:"workflow_run.completed"}],bot:{botId,runsIn:"chat",chat:{sessionId:chatId}}};
-  const state = {item,automation,runs:[],events:[],calls:[],writes:[]};
+  const state = {item,items:[item],automation,runs:[],events:[],calls:[],writes:[]};
   state.deliveries = [];
   const replyTo = input => ok({receipt:{orcaSessionId:chatId,requestId:input.requestId}});
   const sendItemRecovery = async input => {
@@ -40,7 +42,13 @@ function fixture(t) {
     const arg = flag => args[args.indexOf(flag)+1];
     state.calls.push(args);
     switch (args.slice(0, args[0] === "bot" ? 3 : 2).join(" ")) {
-      case "bot item show": return ok(structuredClone({item,events:state.events}));
+      case "bot chats --environment": return ok({chats:[{id:chatId}]});
+      case "bot item show": {
+        const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
+        if (after && state.historyUnavailable) throw Error("Orca Item history temporarily unavailable");
+        const events=after ? state.events.filter(event=>Number(event.id?.slice(1))>after) : state.events;
+        return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3])),events}));
+      }
       case "automations show":
         if (state.readError) throw Error("automation lookup failed");
         return ok({automation:structuredClone(automation)});
@@ -49,21 +57,29 @@ function fixture(t) {
         assert.equal(arg("--retry-request"),state.deliveries[0].requestId);
         return replyTo(state.deliveries[0]);
       case "bot item set": {
-        state.beforeWrite?.(item);
+        const item = state.items.find(entry=>entry.uid===args[3]);
+        await state.beforeWrite?.(item);
         if (Number(arg("--expected-version")) !== item.version) return {ok:false,error:{code:"item_changed"}};
         const status = arg("--status");
+        const from = item.status;
         item.status = status === "in-progress" ? "in_progress" : status;
         item.wait = status === "waiting" ? {text:bytes.toString(),at:Date.now()} : null;
+        if (status==="done") {
+          const at=Date.now(), actor={kind:"bot",botId,chatId};
+          state.events.push({id:"e"+(++item.version),kind:"commented",actor,data:{text:bytes.toString()},at});
+          state.events.push({id:"e"+(item.version+1),kind:"status",actor,data:{from,to:"done"},at});
+        }
         item.version++;
         item.lastEventId = "e"+item.version;
         state.writes.push({status,body:bytes?.toString()});
+        if (state.loseWrite) throw Error("Item changed but the response was lost");
         return ok({item:structuredClone(item),eventId:item.lastEventId});
       }
       default: throw Error("Unexpected Orca operation: "+args.join(" "));
     }
   };
   const config = {ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
-    origin:"https://example.invalid",report:{runId:"run_fixture",senderHandle:"term_fixture"},
+    origin:"https://example.invalid",report:{runId:"run_fixture",senderHandle:"term_fixture"},legacyItemCompletions,
     roleProfiles:[{roleId:"secretary",ownerId:"owner",botId,provider:"codex",model:"fixture",effort:"fixture",
       displayName:"Secretary",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture"}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:root.path},"owner");
@@ -72,6 +88,7 @@ function fixture(t) {
   t.after(() => { runtime.close(); root.remove(); });
   return Object.assign(state,{
     call:(action,input) => runtime.execute("producer",action,input),
+    revoke:(goal,revision) => runtime.revoke(goal,revision),
     reconcile:() => runtime.reconcileWakes(),
     recoveryDue:() => {
       using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
@@ -86,6 +103,41 @@ function fixture(t) {
         read:async()=>({kind:"travel-delivery",request_id:requestId,sha:candidate,state:"deployed",nonce:"d".repeat(32)}),
         send:async input=>replyTo(input)
       });
+    },
+    async establishGoal(goalId,{formal=true,verifiedReport=true,reportChat=chatId,pmRole="software_pm",projectRef=goalId}={}) {
+      const goal={goalId,revision:1,objective:"Deliver a synthetic result for "+goalId,requiredTestIds:["bytes"]};
+      await runtime.execute("producer","register_chat_goal",{...goal,chatId});
+      const {candidate}=await runtime.execute("producer","submit",{...goal,files:[{path:"proof.txt",base64:"b2s="}]});
+      const db = new DatabaseSync(join(root.path,"runtime.sqlite"));
+      const ledger = new GoalLedger(db);
+      const producer={ownerId:"owner",projectId:"project",principalId:"secretary",permissions:["manage","produce","accept","read"]};
+      const evaluator={ownerId:"owner",projectId:"project",principalId:"ot",permissions:["evaluate","read"]};
+      try {
+        const evidence={...candidate,environment:"windows-native",verdict:"PASS",expected:"ok",observed:"ok",sourceRef:"proof.txt"};
+        ledger.recordEvidence(producer,{...evidence,id:"observed",testId:"bytes",submittedBy:"secretary"});
+        ledger.recordEvidence(evaluator,{...evidence,id:"independent",testId:"ot:bytes",submittedBy:"ot"});
+        ledger.recordOt(evaluator,{...candidate,evaluatorId:"ot",verdict:"PASS",evidenceIds:["independent"]});
+        ledger.recordDefectReview(producer,candidate,0);
+        const edition=db.prepare("SELECT request,receipt FROM runtime_editions WHERE goal=? AND revision=1").get(goalId);
+        const decision=await ledger.evaluate(producer,candidate,{request:JSON.parse(edition.request),receipt:JSON.parse(edition.receipt),port:archive});
+        assert.equal(decision.state,"accepted");
+        if (formal) {
+          db.exec(`CREATE TABLE IF NOT EXISTS runtime_formal_completion (
+            scope TEXT,goal TEXT,revision INTEGER,candidate TEXT,value TEXT,
+            PRIMARY KEY(scope,goal,revision,candidate)) STRICT`);
+          // Formal role provenance is written atomically by the independently tested role gate.
+          db.prepare("INSERT INTO runtime_formal_completion(scope,goal,revision,candidate,value) VALUES(?,?,?,?,?)")
+            .run(JSON.stringify(["owner","project","library"]),goalId,1,candidate.candidateSha256,
+              JSON.stringify({candidateSha256:candidate.candidateSha256,
+                projectRef,pm:{assignmentId:"pm",role:pmRole},ot:{assignmentId:"ot",verdict:"PASS",evidenceIds:["independent"]}}));
+        }
+        if (verifiedReport) {
+          const route=JSON.stringify(["orca_session_id:"+reportChat,"assistant-reply"]);
+          const report=ledger.claimReport(producer,candidate,route);
+          ledger.confirmReport(producer,report.operationRef,route,"chat:"+reportChat+":"+"a".repeat(64));
+        }
+      } finally { ledger.close(); }
+      return goal;
     },
     restart:({legacyRecovery=false}={}) => {
       runtime.close();
@@ -398,4 +450,158 @@ test("WAIT-04/06: closed, wrong-chat, unknown and raced wake claims do not chang
   assert.deepEqual(raced,{state:"rejected",reason:"item_changed",itemNumber,version:9,itemStatus:"needs_you"});
   assert.equal((await request()).reason,"item_changed");
   assert.deepEqual(f.writes,[]);
+});
+
+test("Formal Item freezes four new goals at intake, then completes once all four reports are verified",async t => {
+  const f=fixture(t);
+  const key={itemNumber,expectedVersion:8};
+  const goalIds=["results","diagnosis","fix","confirmation"];
+  const goals=goalIds.map(id=>target(id));
+  const bind=(entries=goals, item=key)=>f.call("bind_formal_item",{...item,goals:entries});
+  const complete=(expectedVersion=f.item.version)=>f.call("complete_formal_item",{itemNumber,expectedVersion});
+  assert.equal((await complete()).reason,"formal_binding_missing");
+  assert.equal((await bind(goals,{...key,expectedVersion:7})).reason,"item_changed");
+  await assert.rejects(bind([target("duplicate"),target("duplicate","ui_ux_pm")]),/distinct formal goal IDs/);
+  await assert.rejects(bind([target("invalid","ot")]),/responsible PM roles/);
+  const prior={goalId:"past-work",revision:1,objective:"Already registered outside this Item",requiredTestIds:["bytes"]};
+  await f.call("register_goal",prior);
+  assert.equal((await bind([target(prior.goalId),...goals])).reason,"formal_goal_already_used");
+  f.item.chat.id="unrelated-secretary-chat";
+  await assert.rejects(bind(),/outside the authenticated secretary chat/);
+  f.item.chat.id=chatId;
+  assert.deepEqual(await bind(),{state:"bound",itemNumber,version:8,goals:[...goalIds].sort().map(id=>target(id))});
+  assert.equal((await bind([...goals].reverse())).state,"bound");
+  assert.equal((await bind(goals.slice(0,3))).reason,"formal_binding_changed");
+  assert.equal((await bind([target(goalIds[0],"ui_ux_pm","other-project"),...goals.slice(1)])).reason,"formal_binding_changed");
+  f.items.push({...structuredClone(f.item),uid:"synthetic-other-item",number:itemNumber+1});
+  assert.equal((await bind([goals[0]],{...key,itemNumber:itemNumber+1})).reason,"formal_goal_already_used");
+  await assert.rejects(f.call("register_goal",{...prior,goalId:goalIds[0]}),/authenticated Item chat/);
+  await assert.rejects(f.call("submit",{...prior,goalId:goalIds[0],files:[{path:"proof.txt",base64:"b2s="}]}),/authenticated Item chat/);
+
+  for (const goal of goalIds.slice(0,3)) await f.establishGoal(goal);
+  assert.deepEqual(await complete(),{state:"blocked",reason:"formal_goals_incomplete",itemNumber,version:8,
+    missing:[{...goals[3],reason:"goal_unregistered"}]});
+  assert.deepEqual(f.writes,[]);
+  const finalGoal=await f.establishGoal(goalIds[3]);
+  f.item.links.push({kind:"dispatch",state:"working",ref:"still-active"});
+  assert.equal((await complete()).reason,"active_worker");
+  f.item.links.length=0;
+  f.beforeWrite=async ()=>{
+    await assert.rejects(f.call("register_chat_goal",{...finalGoal,revision:2,chatId}),/native Item completion is being verified/);
+    assert.throws(()=>f.revoke(finalGoal.goalId,1),/native Item completion is being verified/);
+  };
+  const results=await Promise.all([complete(8),complete(8)]);
+  const verified=results.find(result=>result.state==="completed");
+  assert.ok(results.every(result=>result.state==="completed" || result.reason==="item_changed"));
+  assert.deepEqual(verified.goals.map(goal=>goal.goalId),[...goalIds].sort());
+  assert.deepEqual(f.writes.map(write=>write.status),["done"]);
+  assert.match(f.writes[0].body,/^Agent-One 공식 완료 [a-f0-9]{64}$/u);
+  f.restart();
+  assert.deepEqual(await complete(),verified);
+  assert.equal(f.writes.length,1);
+});
+
+test("A ready formal completion supersedes an unsent specialist recovery for the same Item",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("finish-ready")]})).state,"bound");
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  await f.establishGoal("finish-ready");
+  t.mock.timers.tick(31_000);
+  f.item.links=[{kind:"dispatch",ref:"specialist",state:"completed",settledAt:Date.now(),report:{body:"Finished."}}];
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  assert.match(f.deliveries[1].text,/complete_formal_item/);
+});
+
+test("Formal Item checks the latest unrevoked candidate, same-chat report, and recorded PM and OT proof",async t => {
+  const f=fixture(t);
+  const key={itemNumber,expectedVersion:8};
+  const goalIds=["missing-proof","missing-report","wrong-report-route","revoked","revised","wrong-pm","wrong-project"];
+  assert.equal((await f.call("bind_formal_item",{...key,goals:goalIds.map(id=>target(id))})).state,"bound");
+  await f.establishGoal("missing-proof",{formal:false});
+  await f.establishGoal("missing-report",{verifiedReport:false});
+  await f.establishGoal("wrong-report-route",{reportChat:"unrelated-secretary-chat"});
+  await f.establishGoal("wrong-pm",{pmRole:"ui_ux_pm"});
+  await f.establishGoal("wrong-project",{projectRef:"different-project"});
+  await f.establishGoal("revoked");
+  f.revoke("revoked",1);
+  const revised=await f.establishGoal("revised");
+  await f.call("register_chat_goal",{...revised,revision:2,chatId});
+  const result=await f.call("complete_formal_item",key);
+  assert.deepEqual(result.missing,[
+    {...target("missing-proof"),revision:1,reason:"formal_role_proof_missing"},
+    {...target("missing-report"),revision:1,reason:"official_report_unverified"},
+    {...target("revised"),revision:2,reason:"candidate_archive_unverified"},
+    {...target("revoked"),revision:1,reason:"candidate_archive_unverified"},
+    {...target("wrong-pm"),revision:1,observedPMRole:"ui_ux_pm",reason:"formal_pm_mismatch"},
+    {...target("wrong-project"),revision:1,reason:"formal_project_mismatch"},
+    {...target("wrong-report-route"),revision:1,reason:"official_report_unverified"},
+  ]);
+  assert.deepEqual(f.writes,[]);
+});
+
+test("Only an operator-approved existing Item can close without a formal binding",async t => {
+  const approval={itemUid:"synthetic-item",itemNumber,version:8,botId,chatId};
+  const key={itemNumber,expectedVersion:8};
+  for (const entry of [undefined,{...approval,version:7},{...approval,chatId:"other-secretary-chat"}]) {
+    const f=fixture(t,entry ? [entry] : undefined);
+    assert.equal((await f.call("complete_existing_item",{...key,approval})).reason,"legacy_completion_not_approved");
+    assert.deepEqual(f.writes,[]);
+  }
+
+  const formal=fixture(t,[approval]);
+  assert.equal((await formal.call("bind_formal_item",{...key,goals:[target("formal-project")]})).state,"bound");
+  assert.equal((await formal.call("complete_existing_item",key)).reason,"formal_binding_exists");
+  assert.deepEqual(formal.writes,[]);
+
+  const existing=fixture(t,[approval]);
+  const prior={goalId:"in-flight",revision:1,objective:"A registered pre-upgrade goal",requiredTestIds:["bytes"]};
+  await existing.call("register_chat_goal",{...prior,chatId});
+  assert.equal((await existing.call("bind_formal_item",{...key,goals:[target(prior.goalId)]})).reason,"formal_goal_already_used");
+  existing.beforeWrite=async()=>{
+    const raced=await existing.call("bind_formal_item",{...key,goals:[target("new-formal-goal")]});
+    assert.equal(raced.reason,"legacy_completion_pending");
+  };
+  existing.loseWrite=true;
+  existing.historyUnavailable=true;
+  assert.equal((await existing.call("complete_existing_item",key)).reason,"legacy_completion_unverified");
+  assert.equal(existing.item.status,"done");
+  assert.equal(existing.writes.length,1);
+  existing.restart();
+  existing.historyUnavailable=false;
+  const completed=await existing.call("complete_existing_item",{...key,expectedVersion:existing.item.version});
+  assert.equal(completed.state,"completed");
+  assert.equal(completed.eventId,existing.item.lastEventId);
+  assert.equal(existing.writes.length,1);
+});
+
+test("Formal Item reconciles the exact lost completion receipt and rejects outside done transitions",async t => {
+  for (const source of ["outside","lost","wrong actor"]) await t.test(source,async t=>{
+    const f=fixture(t);
+    const complete=()=>f.call("complete_formal_item",{itemNumber,expectedVersion:f.item.version});
+    await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("goal")]});
+    await f.establishGoal("goal");
+    if (source!=="outside") {
+      f.loseWrite=true;
+      f.historyUnavailable=true;
+      assert.equal((await complete()).reason,"formal_completion_unverified");
+      f.historyUnavailable=false;
+      if (source==="wrong actor") f.events.at(-1).actor={kind:"owner"};
+    } else {
+      Object.assign(f.item,{status:"done",version:9,lastEventId:"e9"});
+    }
+    f.restart();
+    const result=await complete();
+    if (source==="lost") {
+      assert.equal(result.state,"completed");
+      assert.equal(result.eventId,f.item.lastEventId);
+    } else {
+      assert.equal(result.reason,"formal_completion_unverified");
+    }
+    assert.equal(f.writes.length,source==="outside"?0:1);
+  });
 });
