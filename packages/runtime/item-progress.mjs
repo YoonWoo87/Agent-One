@@ -34,8 +34,23 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     scope TEXT NOT NULL, item TEXT NOT NULL, checkpoint TEXT NOT NULL, version INTEGER NOT NULL,
     item_number INTEGER NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL, details TEXT NOT NULL,
     transport TEXT NOT NULL UNIQUE, submitted INTEGER NOT NULL DEFAULT 0, accepted INTEGER NOT NULL DEFAULT 0,
-    checked_at INTEGER NOT NULL DEFAULT 0,
+    checked_at INTEGER NOT NULL DEFAULT 0, rearm_after INTEGER,
     PRIMARY KEY(scope,item,checkpoint)) STRICT`);
+  const hasRearmCutoff = db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name='rearm_after'");
+  if (!hasRearmCutoff.get()) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!hasRearmCutoff.get()) {
+        db.exec("ALTER TABLE runtime_item_recovery ADD COLUMN rearm_after INTEGER");
+        // Older reservations have no first-admission time. Only evidence after the upgrade can rearm them.
+        db.prepare("UPDATE runtime_item_recovery SET rearm_after=? WHERE submitted=1").run(Date.now());
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   const getBlock = db.prepare("SELECT version,details FROM runtime_item_block WHERE scope=? AND item=?");
   const saveBlock = db.prepare(`INSERT INTO runtime_item_block VALUES(?,?,?,?)
     ON CONFLICT(scope,item) DO UPDATE SET version=excluded.version,details=excluded.details
@@ -48,9 +63,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     AND excluded.bot=runtime_item_recovery.bot AND excluded.chat=runtime_item_recovery.chat`);
   const retireRecovery = db.prepare("DELETE FROM runtime_item_recovery WHERE transport=? AND version=? AND submitted=0");
   const retireContinued = db.prepare("DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=? AND submitted=0");
-  const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1 WHERE transport=? AND version=? AND submitted=0");
+  const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1,rearm_after=? WHERE transport=? AND version=? AND submitted=0");
   const hasReplyLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_item_reply'");
-  const parked = db.prepare(`SELECT b.item,b.version,b.details,b.rowid AS cursor,r.item_number,r.bot,r.chat,r.checked_at
+  const parked = db.prepare(`SELECT b.item,b.version,b.details,b.rowid AS cursor,r.item_number,r.bot,r.chat,r.rearm_after
     FROM runtime_item_block b JOIN runtime_item_recovery r ON r.rowid=(
       SELECT max(a.rowid) FROM runtime_item_recovery a WHERE a.scope=b.scope AND a.item=b.item AND a.accepted=1)
     WHERE b.scope=? AND b.rowid>? AND b.version>r.version ORDER BY b.rowid LIMIT 8`);
@@ -86,10 +101,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
 
   function canStartRecovery(job,item) {
     if (!item || item.version<job.version) return false;
-    const sameCheckpoint=activeRecoveryRoute(job,item) && (checkpoint(item)===job.checkpoint ||
-      job.checkpoint===registeredCheckpoint(job.item,job.bot,job.chat) &&
-      (job.checked_at===0 || (latestWorkResult(item)?.settledAt ?? 0)<=job.checked_at));
-    if (!sameCheckpoint || item.version>job.version) {
+    if (!activeRecoveryRoute(job,item) || item.version>job.version || checkpoint(item)!==job.checkpoint) {
       retireRecovery.run(job.transport,job.version);
       return false;
     }
@@ -105,7 +117,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
       try {
         const item=await recoveryItem(job);
         if (!item || item.status!=="planned" || item.version!==job.version || !activeRecoveryRoute(job,item) ||
-            workInProgress(item).length || !(latestWorkResult(item)?.settledAt>job.checked_at)) continue;
+            workInProgress(item).length || job.rearm_after===null || !(latestWorkResult(item)?.settledAt>job.rearm_after)) continue;
         const origin=checkpoint(item);
         if (!getRecovery.get(scope,job.item,origin)) queueRecovery.run(scope,job.item,origin,job.version,
           job.item_number,job.bot,job.chat,job.details,randomUUID());
@@ -141,7 +153,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
           ? await call(["agent","send",target,message,"--retry-request",job.transport,...local])
           : await sendRecovery({target,text:message,requestId:job.transport,
             prepare:async () => canStartRecovery(job,await recoveryItem(job)),
-            begin:() => submitRecovery.run(job.transport,job.version).changes===1});
+            begin:() => submitRecovery.run(Date.now(),job.transport,job.version).changes===1});
         const receipt = result?.ok && result.result?.receipt;
         if (receipt?.orcaSessionId===job.chat && receipt.requestId===job.transport) {
           db.prepare("UPDATE runtime_item_recovery SET accepted=1 WHERE transport=? AND submitted=1").run(job.transport);
