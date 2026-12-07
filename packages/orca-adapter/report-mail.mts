@@ -28,10 +28,21 @@ function nativeReportMessages(dispatch: ReportDispatch) {
     stored.objective,
     "후보 " + dispatch.report.candidateSha256,
   ].join("\n");
-  return {
-    linked: [header, ...originalLinks(originals)].join("\n\n"),
-    legacy: [header, ...originals].join("\n"),
-  };
+  const linked = [header, ...originalLinks(originals)].join("\n\n");
+  const reference = dispatch.report.acceptanceRef;
+  return { linked, legacy: [header, ...originals].join("\n"),
+    block: [`<!-- Agent-One report ${reference} -->`, linked, `<!-- /Agent-One report ${reference} -->`].join("\n") };
+}
+
+function exactReportBlocks(text: string, block: string): string[] {
+  const matches = [];
+  let searchFrom = 0;
+  for (let index = text.indexOf(block); index !== -1; index = text.indexOf(block, searchFrom)) {
+    const end = index + block.length;
+    if ((index === 0 || text[index - 1] === "\n") && (end === text.length || text[end] === "\n")) matches.push(block);
+    searchFrom = end;
+  }
+  return matches;
 }
 
 function reportMailBody(dispatch: ReportDispatch): Uint8Array {
@@ -43,7 +54,7 @@ function reportMailBody(dispatch: ReportDispatch): Uint8Array {
 
 export async function recoverNativeChatReport(
   ledger: GoalLedger, context: CoreActor, candidate: Candidate, chatId: string, call: CallOrca,
-): Promise<OfficialReport & { chatReply?: string }> {
+): Promise<OfficialReport & { chatReply?: string; chatReplyBlock?: string }> {
   if (!/^[a-z0-9-]{12,128}$/i.test(chatId)) throw new CoreDenied("Invalid secretary chat binding");
   const target = "orca_session_id:" + chatId;
   const nativeRoute = JSON.stringify([target, "assistant-reply"]);
@@ -59,14 +70,14 @@ export async function recoverNativeChatReport(
   }
   const dispatch = ledger.claimReport(context, candidate, route);
   if (dispatch.action === "done") return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
-  const { linked: chatReply, legacy } = nativeReportMessages(dispatch);
+  const { linked: chatReply, legacy, block: chatReplyBlock } = nativeReportMessages(dispatch);
   const expected = new Set([chatReply, legacy]);
   const trace = firstRead ?? result(await call(read).catch(() => undefined));
   const observed = Array.isArray(trace?.entries) && (!trace.orcaSessionId || trace.orcaSessionId === chatId)
     ? trace.entries.flatMap(entry => {
       if (!isRecord(entry) || entry.kind !== "message" || entry.role !== "assistant" || typeof entry.text !== "string") return [];
       const text = entry.text.trim();
-      return expected.has(text) ? [text] : [];
+      return expected.has(text) ? [text] : exactReportBlocks(text, chatReplyBlock);
     })
     : undefined;
   if (observed?.length === 1) {
@@ -75,7 +86,7 @@ export async function recoverNativeChatReport(
     return { ...dispatch.report, delivery: "verified", receiptRef };
   }
   return { ...dispatch.report, delivery: "unknown", requestRef: dispatch.operationRef,
-    ...(observed?.length === 0 && dispatch.action === "send" ? { chatReply } : {}) };
+    ...(observed?.length === 0 && dispatch.action === "send" ? { chatReply, chatReplyBlock } : {}) };
 }
 
 // The route must come from authenticated owner/project configuration, never from a worker result.

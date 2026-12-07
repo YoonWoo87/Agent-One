@@ -1,5 +1,6 @@
 // 양쪽 설치물에서 동일한 역할별 MCP 표준입출력 인터페이스를 제공한다.
 import { createInterface } from "node:readline";
+import { formalPmRoles } from "./assignments.mjs";
 const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","FAIL","UNPROVEN","NOT_RUN"]};
 const strings={type:"array",items:string};
 const candidate={goalId:string,revision:integer,candidateSha256:string};
@@ -18,7 +19,9 @@ const tools={
   advance_item:["producer","Manage progress in the original Item chat. Pass the current Item version. Include any still executable authorized actions so work continues. Only a previously approved, linked and live Orca one-shot event can start a wait. Use an empty wakeId if absent. When blocked, give existing attempts, missing evidence and prerequisite. recovery_queued means the viewer will start a cause-resolution turn in this chat. In that turn act on the recovery and remaining independent work before recording an external blocker. On item_changed read the Item and reassess.",object({...item,nextActions:strings,attempts:strings,missing:string,prerequisite:string,wakeId:string})],
   item_progress:["producer","Read the current Item version and its Agent-One blocker, if any.",object({itemNumber:integer})],
   resume_item_wait:["producer","In the original Item chat, resume a guarded wait only when Orca confirms its exact event and run. On item_changed, read the Item again.",object(item)],
-  assign_role:["producer","Dispatch one registered goal assignment to its approved native role with the pinned primary skill.",assignmentRequest({...assignment,role:string,skill:string,instructions:string},{
+  bind_formal_item:["producer","In the original Item chat at intake, record the full approved set of unused goal IDs, their project references and each responsible PM role before registering any goal. The binding is fixed inside this Agent-One installation.",object({...item,goals:{type:"array",minItems:1,items:object({goalId:string,projectRef:string,pmRole:{enum:formalPmRoles}})}})],
+  complete_formal_item:["producer","In the original Item chat, mark the Item done only after every bound goal has current formal PM and independent OT proof, its NAS receipt and a verified official report in this chat. Use the current Item version.",object(item)],
+  assign_role:["producer","Dispatch a registered assignment to its approved native role with the pinned primary skill. Assign a formal specialist PM for each goal and independent OT for the archived candidate. PMs may delegate optional workers within their own role.",assignmentRequest({...assignment,role:string,skill:string,instructions:string},{
     continueFrom:{type:"string",description:"Existing replied assignment ID for a new step in the same goal and role."},
   })],
   reassign_role:["producer","After collecting a blocked/incomplete handoff, choose a repair or a different authorized PM. Supply the resolved input and a new stable assignment ID. If only the owner can resolve it, report the specific decision in the original chat. Never mark it complete.",assignmentRequest({...assignment,role:string,skill:string,instructions:string,supersedes:string})],
@@ -30,7 +33,8 @@ const tools={
   withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
   register_chat_goal:["producer","Bind the registered goal to its originating secretary chat for final reporting.",object({...baseline,chatId:string})],
   register_goal:["producer","Record the approved objective and acceptance tests before assigning work.",object(baseline)],
-  read_project_progress:["both","Read the current shared brief for this owner's project before starting or resuming work.",object({})],
+  read_project_progress:["both","Read the shared brief before starting or resuming work. For a formal Item goal, pass its goal ID to read the bound project's brief.",
+    {type:"object",properties:{goalId:string},additionalProperties:false}],
   record_project_progress:["producer","Update the shared brief with the confirmed decisions, open questions, next action, and evidence for the latest revision of a registered goal.",object({goalId:string,revision:integer,summary:string,next:string,evidence:string})],
   goal_status:["producer","Resume a goal by reading its current baseline, build and evidence history.",object({goalId:string})],
   replace_candidate:["producer","Submit a corrected build against the same baseline. Specify the superseded candidate hash.",object({...baseline,previousCandidateSha256:string,files})],
@@ -47,11 +51,11 @@ const tools={
   replay_checkpoint:["producer","Resume an approved checkpoint after the NAS becomes available.",object(checkpoint)],
   inspect:["evaluator","Read one exact archived original for independent testing.",
     object({goalId:string,revision:integer,file:string})],
-  evidence:["both","Record observed evidence. Independent evaluator evidence uses an ot: test ID.",
+  evidence:["both","Record observed evidence. Use an ot: test ID in the current candidate's assigned OT chat for independent evidence.",
     object({...candidate,id:string,testId:string,expected:string,observed:string,sourceRef:string,verdict})],
-  ot:["evaluator","Record an independent operational verdict citing the recorded evaluator evidence IDs.",
+  ot:["evaluator","Register a verdict in the assigned OT chat citing its own evidence IDs. Reply to the original handoff with the same candidate, verdict and evidence IDs.",
     object({...candidate,verdict,evidenceIds:strings})],
-  finish:["producer","Check the independent verdict and NAS receipt, reconcile the official Orca report and return exact original links.",
+  finish:["producer","Check the formal PM reply, current independent OT reply and evidence, and NAS receipt. For one goal report reply with report.chatReply once. For several goals in one Orca chat, paste each report.chatReplyBlock once in the same assistant response, including its two marker lines, and recheck receipts before closing the Item.",
     object({...candidate,unresolved:integer})],
 };
 

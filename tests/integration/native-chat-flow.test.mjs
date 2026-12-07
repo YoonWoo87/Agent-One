@@ -13,6 +13,7 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
   using scratch = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "agent-one-chat-"));
   const chat = "native-secretary-chat";
   const roleChat = "native-software-chat";
+  const otChat = "native-independent-ot-chat";
   const skill = Buffer.from("Release review fixture");
   const skillPath = join(scratch.path, "SKILL.md");
   writeFileSync(skillPath, skill);
@@ -21,10 +22,12 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     skills:{tdd:{path:skillPath,sha256:sha256(skill)}}};
   const run = {id:"run_native",objective:"Agent-One project"};
   let title, renamedTitle, body, finalText, reply, chatMessageRole = "user";
+  let otHandoff, otReply;
   let runCreates = 0, sendCount = 0, renameCount = 0, loseNextListing = false, showRoleReply = false;
   const config = {ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_terminal",senderHandle:"term_legacy"},
-    roleProfiles:[profile,{...profile,roleId:"secretary",botId:"native-secretary-bot"}]};
+    roleProfiles:[profile,{...profile,roleId:"secretary",botId:"native-secretary-bot"},
+      {...profile,roleId:"ot",botId:"native-independent-ot-bot",skills:{"product-acceptance":profile.skills.tdd}}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
   const dependencies = {archive,environment:"windows-native",nativeSession:chat,callOrca:async(args,bytes)=>{
     const arg = name => args[args.indexOf(name)+1];
@@ -39,6 +42,10 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     }}};
     if (args[1] === "task-list") return {ok:true,result:{tasks:[{id:"task_native",status:"completed"}]}};
     if (args[1] === "send") {
+      if (arg("--to")==="bot:native-independent-ot-bot") {
+        otHandoff={title:arg("--subject"),body:Buffer.from(bytes).toString()};
+        return {ok:true,result:{messageId:"msg_ot"}};
+      }
       sendCount++; title = arg("--subject"); body = Buffer.from(bytes).toString();
       reply = JSON.stringify(Object.fromEntries(JSON.parse(body).profile.lock.requiredOutputs.map(key=>[key, "Observed release evidence"])));
       return {ok:true,result:{messageId:"msg_original"}};
@@ -46,6 +53,10 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     if (args[1] === "rename") {
       assert.equal(args[0],"chat");
       assert.equal(arg("--environment"),"local");
+      if (arg("--session")===otChat) {
+        otHandoff.title=arg("--name");
+        return {ok:true};
+      }
       assert.equal(arg("--session"),roleChat);
       const db = new DatabaseSync(join(scratch.path,"runtime.sqlite"),{readOnly:true});
       try {
@@ -56,6 +67,8 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
       loseNextListing = true;
       throw new Error("Name applied, CLI response lost");
     }
+    if (args[1] === "chats" && arg("--bot")==="native-independent-ot-bot")
+      return {ok:true,result:{chats:otHandoff ? [{id:otChat,title:otHandoff.title}] : []}};
     if (args[1] === "chats" && loseNextListing) {
       loseNextListing = false;
       throw new Error("Runtime temporarily unavailable");
@@ -67,6 +80,8 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
         thread_id:"msg_original",payload:{requestId:"msg_original",botAnswer:{}}},
       {run_id:run.id,from_handle:"orca_session_id:"+roleChat,to_handle:"orca_session_id:"+chat,type:"status",body:reply,
         thread_id:"msg_original",payload:'{"requestId":"msg_original","botAnswer":{}}'},
+      {run_id:run.id,from_handle:"orca_session_id:"+otChat,to_handle:"orca_session_id:"+chat,type:"status",body:otReply,
+        thread_id:"msg_ot",payload:{requestId:"msg_ot",botAnswer:{}}},
     ] : []}};
     if (args[1] === "read") {
       const entries = args.includes("orca_session_id:"+roleChat) ?
@@ -123,14 +138,31 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     assert.match(blockedBrief.brief,/Inspect the final signature/);
     const result = { ...candidate,expected:"verified",observed:"verified",sourceRef:files[0].path,verdict:"PASS" };
     await producer("evidence",{...result,id:"primary",testId:"signature"});
-    await evaluator("evidence",{...result,id:"independent",testId:"ot:signature"});
-    await evaluator("ot",{...candidate,verdict:"PASS",evidenceIds:["independent"]});
+    const otJob={...job,assignmentId:"verify-independently",role:"ot",skill:"product-acceptance"};
+    await producer("assign_role",otJob);
+    await assert.rejects(evaluator("evidence",{...result,id:"independent",testId:"ot:signature"}),/assigned OT|OT assignment chat/);
+    assert.equal(JSON.parse(otHandoff.body).otManifest.candidateSha256,candidate.candidateSha256);
+    const independent=openRuntime(config,scratch.path,{...dependencies,nativeSession:otChat});
+    try {
+      await independent.execute("evaluator","evidence",{...result,id:"independent",testId:"ot:signature"});
+      await independent.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:["independent"]});
+    } finally {independent.close();}
+    const requiredOutputs=Object.fromEntries(JSON.parse(otHandoff.body).profile.lock.requiredOutputs.map(key=>[key,"Observed release evidence"]));
+    otReply=JSON.stringify({disposition:"ready",requiredOutputs:{...requiredOutputs,candidate_id:candidate.candidateSha256,
+      verdict:"PASS",evidence_refs:["independent"]}});
+    assert.equal((await producer("collect_role",otJob)).outputReview.state,"present");
     const initial = await Promise.all([finish(), finish()]);
     const offered = initial.filter(({report})=>report.chatReply);
     assert.equal(offered.length,1);
     const [first] = offered;
     assert.equal(first.decision.state,"accepted");
     assert.equal(first.report.delivery,"unknown");
+    finalText = first.report.chatReplyBlock+"\n\n"+first.report.chatReplyBlock;
+    chatMessageRole="assistant";
+    const duplicate=(await finish()).report;
+    assert.equal(duplicate.delivery,"unknown");
+    assert.equal(duplicate.chatReplyBlock,undefined);
+    chatMessageRole="user";
     finalText = first.report.chatReply;
     assert.equal(finalText, [
       `Agent-One 공식 수락 ${first.decision.acceptanceRef}`,

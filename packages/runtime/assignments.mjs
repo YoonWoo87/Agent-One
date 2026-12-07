@@ -7,7 +7,9 @@ import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatSessionName, readProjectBrief } from "./project-session.mjs";
 
-export function openAssignments({db, config, scope, call, producer, experiences, originFor, nativeSession, briefDirectory}) {
+export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
+
+export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, briefDirectory}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -90,9 +92,12 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   function predecessor(a) {
     const prior=get({...a,assignmentId:a.supersedes});
-    if (!prior || prior.assignment===a.assignmentId || (a.defect && prior.role!==a.role)) throw Error("Invalid predecessor");
+    if (!prior || prior.assignment===a.assignmentId || ((a.defect || prior.role==="ot") && prior.role!==a.role))
+      throw Error("Invalid predecessor");
     const stale=!currentAssignment(prior,baseline(a));
-    if (!a.defect && !stale && !legacyUnsent(prior) && (!prior.reply || reviewReply(prior,prior.reply).state==="present"))
+    const priorOt=prior.role==="ot" ? stagedVerdict(prior) : undefined;
+    const requiresResolution=priorOt && priorOt.verdict!=="PASS";
+    if (!a.defect && !stale && !legacyUnsent(prior) && !requiresResolution && (!prior.reply || reviewReply(prior,prior.reply).state==="present"))
       throw Error("Collect a blocked or incomplete handoff before reassigning");
     if (db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
         .get(scope,a.goalId,a.revision,a.supersedes)) throw Error("Assignment already replaced");
@@ -100,16 +105,14 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   function titlePart(value, limit) {
     return Array.from(value?.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu, " ").trim() ?? "").slice(0, limit).join("").trim();
   }
-  async function assignmentTitle(a, profile, origin) {
-    let project = producer.projectId;
-    if (origin) {
+  async function assignmentTitle(a, origin, projectRef) {
+    let project = projectRef ?? producer.projectId;
+    if (origin && !projectRef) {
       const list = await call(["bot","chats","--environment","local","--bot",origin.botId,"--json"]).catch(()=>null);
       const chat = list?.ok && list.result.chats.find(c=>c.id===origin.chatId);
       if (chat && !chat.home && !chat.closed && chat.title) project = chat.title;
     }
-    const task = titlePart(a.taskTitle, 54) || titlePart(a.assignmentId, 54);
-    return [titlePart(project, 28), task, titlePart(profile.displayName, 24) || a.role,
-      randomUUID().replaceAll("-", "").slice(0, 12)].join(" · ");
+    return formatSessionName(a.role,project,a.taskTitle,randomUUID());
   }
   async function assign(a) {
     const instructions = a.instructions;
@@ -152,16 +155,24 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const snapshot=JSON.stringify({lock,experiences:memories.value});
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
-    const title=a.taskTitle===undefined ? "AO "+randomUUID().replaceAll("-","") : await assignmentTitle(a,b,origin);
-    const sessionName=a.taskTitle===undefined ? formatSessionName(a.role,producer.projectId,registered.objective,title) : title;
+    const projectRef=projectRefFor(a.goalId);
+    const title=a.taskTitle===undefined ? "AO "+randomUUID().replaceAll("-","") : await assignmentTitle(a,origin,projectRef);
+    const sessionName=a.taskTitle===undefined ? formatSessionName(a.role,projectRef??producer.projectId,registered.objective,title) : title;
     const replyTo=origin && "orca_session_id:"+origin.chatId;
     const stageRecord=a.role==="wiki" ? {goal:registered,assignments:list(a.goalId,a.revision),
       candidate:db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
         .get(producer.ownerId,producer.projectId,a.goalId,a.revision)?.hash ?? null} : undefined;
-    const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId),
-      goal:registered,assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,sessionName,
+    const otEdition=a.role==="ot" && db.prepare(`SELECT request FROM runtime_editions
+      WHERE scope=? AND goal=? AND revision=? AND receipt IS NOT NULL AND revoked=0`).get(scope,a.goalId,a.revision);
+    const otManifest=otEdition ? JSON.parse(otEdition.request).manifest : undefined;
+    const jsonTransport=" Pass the UTF-8 JSON through Orca reply --body-file so shell quoting cannot alter it.";
+    const returnFormat=(a.role==="ot" && otManifest?.candidateSha256===candidateSha256
+      ? "In this assigned OT chat, use inspect to read the exact originals, evidence to record independent ot: test observations, and ot to register the verdict with their evidence IDs. Answer the original Orca handoff with one JSON object containing disposition and requiredOutputs. In requiredOutputs set candidate_id to the exact candidate hash, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs. Use blocked or needs_owner with a reason when testing cannot proceed."
+      : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
+    const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
+      projectRef,goal:registered,assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,sessionName,
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
-      profile:JSON.parse(snapshot),returnFormat:"Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. Pass the UTF-8 JSON through Orca reply --body-file so shell quoting cannot alter it. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source."});
+      ...(otManifest?.candidateSha256===candidateSha256 && {otManifest}),profile:JSON.parse(snapshot),returnFormat});
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
     if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
     const {runId,senderHandle}=await assignmentRoute(a);
@@ -193,14 +204,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   async function continuationChat(a,row) {
     const spec=JSON.parse(row.body);
     const previousAssignment=row.supersedes ?? spec.continueFrom;
-    if (!previousAssignment || spec.separateChat) return null;
+    if (!previousAssignment || spec.separateChat || row.role==="ot") return null;
     const prior=get({...a,assignmentId:previousAssignment});
     if (!prior?.reply || !prior.chat || prior.role!==row.role || prior.bot!==row.bot
       || prior.run!==row.run || prior.sender!==row.sender) return null;
     const previous=JSON.parse(prior.body);
     if (previous.replyTo!==spec.replyTo) return null;
-    const independent=row.role==="ot" || row.role==="audit_pm";
-    if (independent && previous.anchor!==spec.anchor) return null;
+    if (row.role==="audit_pm" && previous.anchor!==spec.anchor) return null;
     const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
     if (!list?.ok || !Array.isArray(list.result?.chats)) throw Error("Cannot verify the original role chat");
     return list.result.chats.some(c=>c.id===prior.chat && !c.closed) ? prior.chat : null;
@@ -256,7 +266,23 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       if (value!==null && typeof value==="object" && hasContent(value)) return [name,JSON.stringify(value)];
       return [name,typeof value==="string"?value:""];
     }));
-    return checkRoleOutputs(lock,lock.candidate,documents);
+    const review=checkRoleOutputs(lock,lock.candidate,documents);
+    if (review.state==="present" && row.role==="ot" && JSON.parse(row.body).otManifest) {
+      const verdict=stagedVerdict(row);
+      if (!verdict || !matchesOtOutput(lock.candidate.candidateSha256,fields,verdict))
+        return {state:"blocked",reason:"Reply must match the verdict and evidence registered by this OT assignment"};
+    }
+    return review;
+  }
+  function stagedVerdict(row) {
+    const candidate=JSON.parse(row.snapshot).lock.candidate.candidateSha256;
+    const saved=db.prepare(`SELECT value FROM runtime_ot_verdict WHERE scope=? AND goal=? AND revision=? AND candidate=? AND assignment=?`)
+      .get(scope,row.goal,row.revision,candidate,row.assignment);
+    return saved && JSON.parse(saved.value);
+  }
+  function matchesOtOutput(candidateSha256,fields,verdict) {
+    return fields.candidate_id===candidateSha256 && fields.verdict===verdict.verdict
+      && Array.isArray(fields.evidence_refs) && verdict.evidenceIds.every(id=>fields.evidence_refs.includes(id));
   }
   async function response(row, chat, reply) {
     const review=reviewReply(row,reply);
@@ -431,8 +457,55 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       WHERE a.scope=? AND a.goal=? AND a.revision=?`)
       .all(scope,goalId,revision);
   }
+  const forGoal=(goal,revision)=>db.prepare("SELECT * FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? ORDER BY assignment").all(scope,goal,revision);
+  function active(candidate) {
+    const {goalId,revision}=candidate;
+    const goal=baseline(candidate);
+    const projectRef=projectRefFor(goalId);
+    return forGoal(goalId,revision).filter(row=>row.sending && /^task_[a-z0-9]+$/i.test(row.native_task ?? "")
+      && bindings.some(binding=>binding.roleId===row.role && binding.ownerId===producer.ownerId && binding.botId===row.bot)
+      && (!projectRef || JSON.parse(row.body).projectRef===projectRef)
+      && currentAssignment(row,goal));
+  }
+  function verifiedReply(row) {
+    return row.chat && row.reply && reviewReply(row,row.reply).state==="present";
+  }
+  function replyProof(row) {
+    return {assignmentId:row.assignment,role:row.role,botId:row.bot,chatId:row.chat,taskId:row.native_task,
+      replySha256:sha256(Buffer.from(row.reply))};
+  }
+  function pmProof(candidate,expectedRole) {
+    const row=active(candidate).find(row=>formalPmRoles.includes(row.role) && (!expectedRole || row.role===expectedRole) && verifiedReply(row));
+    return row && replyProof(row);
+  }
+  function activeOt(candidate) {
+    return active(candidate).filter(row=>row.role==="ot"
+      && JSON.parse(row.snapshot).lock.candidate.candidateSha256===candidate.candidateSha256);
+  }
+  async function evaluatorAssignment(candidate) {
+    if (!nativeSession) throw Error("Use the current formal OT assignment chat for this candidate");
+    const rows=activeOt(candidate);
+    const matches=[];
+    for (const row of rows) {
+      const chat=await findChat(row);
+      if (chat===nativeSession && (row.message || await outgoingHandoff(row,chat))) matches.push(row.assignment);
+    }
+    if (matches.length!==1) throw Error("Use the current formal OT assignment chat for this candidate");
+    return matches[0];
+  }
+  function hasOtAssignment(candidate,assignment) {
+    return activeOt(candidate).some(row=>row.assignment===assignment);
+  }
+  function otProof(candidate,assignment,verdict) {
+    const row=activeOt(candidate).find(row=>row.assignment===assignment);
+    if (!row || !verifiedReply(row)) return;
+    const reply=JSON.parse(row.reply);
+    const fields=reply.requiredOutputs ?? reply;
+    if (matchesOtOutput(candidate.candidateSha256,fields,verdict))
+      return {...replyProof(row),evidenceIds:verdict.evidenceIds,verdict:verdict.verdict};
+  }
   function unfinished(goal,revision) {
-    const rows=db.prepare("SELECT * FROM runtime_assignment WHERE scope=? AND goal=? AND revision=?").all(scope,goal,revision);
+    const rows=forGoal(goal,revision);
     const replaced=new Set(rows.map(r=>r.supersedes).filter(Boolean));
     return rows.filter(r=>!replaced.has(r.assignment) && (!r.reply || reviewReply(r,r.reply).state!=="present"))
       .map(r=>r.assignment);
@@ -499,5 +572,5 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,collect,wait,list,unfinished,binding,reconcileWakes};
+  return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes};
 }

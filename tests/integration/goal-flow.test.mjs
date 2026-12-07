@@ -17,7 +17,9 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     model:"fixture",effort:"fixture",displayName:"Engineer",memoryRef:"fixture",permissionRef:"grant",
     projectRevision:"baseline",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}};
   const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",librarianId:"wiki",
-    origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,{...profile,roleId:"secretary",botId:"synthetic-secretary-01"}]};
+    origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,
+      {...profile,roleId:"secretary",botId:"synthetic-secretary-01"},
+      {...profile,roleId:"ot",botId:"synthetic-independent-ot",skills:{"product-acceptance":profile.skills.tdd}}]};
   const chats=[],handoffs=[],reports=[];
   const replies=new Map();
   const completedPmReply=JSON.stringify({requiredOutputs:{ssrs:"Requirements",ssdd:"Design",
@@ -34,6 +36,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
       const handoff={id,title:arg("--subject"),body:Buffer.from(bytes).toString()};
       if (route==="new") chats.push(handoff);
       handoffs.push(handoff);
+      if (arg("--to")==="bot:synthetic-independent-ot") return {ok:true,result:{messageId:"msg_ot"+handoffs.length}};
       throw Error("Lost send receipt");
     }
     if(args[1]==="chats" && arg("--bot")==="synthetic-secretary-01")return {ok:true,result:{chats:[{id:"synthetic-origin-chat"}]}};
@@ -56,13 +59,27 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     return {ok:true,result:{messages:reports}};
   }};
   let rt=openRuntime(config,scratch.path,deps);
+  let otAssignment;
   const producer=(name,args)=>rt.execute("producer",name,args);
-  const evaluator=(name,args)=>rt.execute("evaluator",name,args);
+  const evaluator=async(name,args)=>{
+    const handoff=handoffs.find(h=>JSON.parse(h.body).assignment===otAssignment);
+    const independent=openRuntime(config,scratch.path,{...deps,nativeSession:handoff?.id});
+    try {return await independent.execute("evaluator",name,args);} finally {independent.close();}
+  };
   const goal={goalId:"ui-save",revision:1,objective:"Preserve the saved value after reopening",requiredTestIds:["save"]};
   const job={goalId:goal.goalId,revision:1,assignmentId:"develop",role:"software_pm",skill:"tdd",instructions:"Test saving a synthetic value."};
   const files=text=>[{path:"result.txt",base64:Buffer.from(text).toString("base64")}];
   const evidence=(who,candidate,testId,verdict)=>who("evidence",{...candidate,id:testId,testId,verdict,
     sourceRef:"result.txt",expected:"saved",observed:verdict==="PASS"?"saved":"lost"});
+  const otJob=assignmentId=>({...job,assignmentId,role:"ot",skill:"product-acceptance",instructions:"Repeat the actual reopen check"});
+  async function completeOt(assignmentId,candidate,verdict) {
+    await evaluator("ot",{...candidate,verdict,evidenceIds:["ot:reopen"]});
+    const requiredOutputs={roc_id:"reopen",baseline_id:"ui-save:1",candidate_id:candidate.candidateSha256,
+      environment:"macos-native",independent_evaluator:"ot",expected:"saved",observed:verdict==="PASS"?"saved":"lost",
+      evidence_refs:["ot:reopen"],verdict,retest_conditions:"Repeat after changes"};
+    replies.set(assignmentId,JSON.stringify({disposition:"ready",requiredOutputs}));
+    assert.equal((await producer("collect_role",otJob(assignmentId))).outputReview.state,"present");
+  }
   try {
     await assert.rejects(producer("assign_role",job),/Register/);
     await producer("register_chat_goal",{...goal,chatId:"synthetic-origin-chat"});
@@ -75,7 +92,11 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(chats.length,1);
     const a=await producer("submit",{...goal,files:files("lost")});
     await evidence(producer,a.candidate,"save","PASS");
+    replies.set("test-first",null);
+    await producer("assign_role",otJob("test-first"));
+    otAssignment="test-first";
     await evidence(evaluator,a.candidate,"ot:reopen","FAIL");
+    await completeOt("test-first",a.candidate,"FAIL");
     assert.equal((await producer("finish",{...a.candidate,unresolved:0})).state,"blocked");
     assert.equal(reports.length,0);
     assert.equal((await producer("collect_role",job)).outputReview.state,"missing");
@@ -87,12 +108,17 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal((await producer("collect_role",job)).state,"stale");
     await assert.rejects(producer("replace_candidate",{...input,files:files("late")}),/stale/);
     await assert.rejects(evidence(evaluator,a.candidate,"ot:old","PASS"),/mismatch/);
+    replies.set("final-review",completedPmReply);
+    await producer("assign_role",{...job,assignmentId:"final-review"});
+    replies.set("test-replacement",null);
+    await producer("assign_role",otJob("test-replacement"));
+    otAssignment="test-replacement";
     await evidence(producer,b.candidate,"save","PASS");
     await evidence(evaluator,b.candidate,"ot:other","PASS");
     await assert.rejects(evaluator("ot",{...b.candidate,verdict:"PASS",evidenceIds:["ot:other"]}),/retest/);
     assert.equal((await producer("finish",{...b.candidate,unresolved:0})).state,"blocked");
     await evidence(evaluator,b.candidate,"ot:reopen","PASS");
-    await evaluator("ot",{...b.candidate,verdict:"PASS",evidenceIds:["ot:reopen"]});
+    await completeOt("test-replacement",b.candidate,"PASS");
     const result=await producer("finish",{...b.candidate,unresolved:0});
     assert.equal(result.report.delivery,"unknown");
     assert.match(result.report.chatReply,/^Agent-One 공식 수락 /);

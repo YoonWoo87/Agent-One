@@ -115,11 +115,32 @@ export class GoalLedger {
     });
   }
 
-  recordOt(actor: CoreActor, ot: OtVerdict): void {
+  #authorizeOt(actor: CoreActor, ot: OtVerdict): void {
     this.#authorize(actor, ot.ownerId, "evaluate");
     if (actor.principalId !== ot.evaluatorId) throw new CoreDenied("OT evaluator does not match caller");
     if (!ot.evidenceIds.length || !ot.evidenceIds.every(validArchiveReference)
       || !["PASS", "FAIL", "UNPROVEN", "NOT_RUN"].includes(ot.verdict)) throw new TypeError("Invalid OT verdict");
+  }
+
+  #checkOtRetests(actor: CoreActor, ot: OtVerdict, sequence: number): void {
+    if (ot.verdict !== "PASS") return;
+    const evidence=this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=?").all(sequence)
+      .map(row=>this.#json<Evidence>(row));
+    if (this.#openFailedTests(actor,ot,evidence,ot.evidenceIds).length) {
+      throw new CoreConflict("Failed tests require current, cited retest evidence before OT passes");
+    }
+  }
+
+  checkOt(actor: CoreActor, ot: OtVerdict): void {
+    this.#authorizeOt(actor, ot);
+    const current = this.#requireCurrent(actor, ot);
+    if (current.producer === actor.principalId) throw new CoreDenied("Producer cannot act as independent evaluator");
+    this.#requireOpen(current.sequence);
+    this.#checkOtRetests(actor, ot, current.sequence);
+  }
+
+  recordOt(actor: CoreActor, ot: OtVerdict): void {
+    this.#authorizeOt(actor, ot);
     this.#write(() => {
       const current = this.#requireCurrent(actor, ot);
       if (current.producer === actor.principalId) throw new CoreDenied("Producer cannot act as independent evaluator");
@@ -128,13 +149,7 @@ export class GoalLedger {
       if (prior?.value === value) return;
       this.#requireOpen(current.sequence);
       if (prior) throw new CoreConflict("Independent verdict already exists for this candidate");
-      if (ot.verdict==="PASS") {
-        const evidence=this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=?").all(current.sequence)
-          .map(row=>this.#json<Evidence>(row));
-        if (this.#openFailedTests(actor,ot,evidence,ot.evidenceIds).length) {
-          throw new CoreConflict("Failed tests require current, cited retest evidence before OT passes");
-        }
-      }
+      this.#checkOtRetests(actor, ot, current.sequence);
       this.#db.prepare("INSERT INTO core_ot VALUES (?,?)").run(current.sequence, value);
     });
   }
@@ -162,7 +177,7 @@ export class GoalLedger {
 
   async evaluate(
     caller: CoreActor, target: Candidate, archive?: ArchiveProof & { port: ArchivePort },
-    originals?: readonly string[], readyForAcceptance?: () => boolean,
+    originals?: readonly string[], readyForAcceptance?: () => boolean, preparedOt?: () => OtVerdict | undefined,
   ): Promise<CoreDecision> {
     const actor = structuredClone(caller);
     const candidate = { ...target };
@@ -185,7 +200,7 @@ export class GoalLedger {
       const evidence: Evidence[] = this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=? ORDER BY id")
         .all(current.sequence).map((row) => this.#json<Evidence>(row));
       const otRow = this.#db.prepare("SELECT value FROM core_ot WHERE candidate=?").get(current.sequence);
-      const ot = otRow ? this.#json<OtVerdict>(otRow) : undefined;
+      const ot = preparedOt ? preparedOt() : otRow ? this.#json<OtVerdict>(otRow) : undefined;
       const blocked = assessmentBlock({ goal, candidate, producerId: current.producer, evidence, ot }, archiveVerified);
       if (blocked) return blocked;
       // A failed test on a superseded build still needs its own passing rerun.
@@ -204,6 +219,8 @@ export class GoalLedger {
         objective: goal.objective, acceptanceRef, verdict: "PASS", ...(originals ? { originals } : {}),
       });
       const digest = sha256(new TextEncoder().encode(report));
+      if (preparedOt && ot) this.#db.prepare(`INSERT INTO core_ot VALUES (?,?)
+        ON CONFLICT(candidate) DO UPDATE SET value=excluded.value`).run(current.sequence, JSON.stringify(ot));
       this.#db.prepare("INSERT INTO core_acceptance VALUES (?,?,?,?,?)")
         .run(current.sequence, acceptanceRef, proof, report, digest);
       this.#db.prepare("INSERT INTO core_report_outbox (candidate, operation_ref, state) VALUES (?,?,'pending')")

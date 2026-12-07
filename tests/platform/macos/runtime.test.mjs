@@ -6,8 +6,9 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { openRuntime } from "../../../platform/macos/runtime.mjs";
 import { createFilesystemArchivePort } from "../../../packages/library/filesystem-archive.mts";
+import { GoalLedger } from "../../../packages/core/goal-ledger.mts";
 
-test("installed runtime flow keeps independent assessment, exact archive links and one official report", async () => {
+test("installed runtime keeps exact archive links and recovers one report for an already accepted legacy goal", async () => {
   const directory=mkdtempSync(join(realpathSync.native(tmpdir()),"agent-one-runtime-"));
   const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"}};
@@ -28,15 +29,26 @@ test("installed runtime flow keeps independent assessment, exact archive links a
     await runtime.execute("producer","evidence",{...standard,id:"p",testId:"check"});
     await assert.rejects(runtime.execute("producer","ot",{...candidate,verdict:"PASS",evidenceIds:["p"]}));
     assert.equal((await runtime.execute("evaluator","inspect",{...candidate,file:"report.md"})).base64,input.files[0].base64);
-    await runtime.execute("evaluator","evidence",{...standard,id:"o",testId:"ot:read"});
-    await runtime.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:["o"]});
-    const {report} = await runtime.execute("producer","finish",{...candidate,unresolved:0});
-    assert.equal(report.delivery,"verified");
+    await assert.rejects(runtime.execute("evaluator","evidence",{...standard,id:"o",testId:"ot:read"}),/formal OT/);
+    const database=new DatabaseSync(join(directory,"runtime.sqlite"));
+    const legacy=new GoalLedger(database);
+    try {
+      const {request,receipt}=database.prepare("SELECT request,receipt FROM runtime_editions").get();
+      const producer={ownerId:"owner",projectId:"project",principalId:"secretary",permissions:["manage","accept"]};
+      const evaluator={...producer,principalId:"ot",permissions:["evaluate"]};
+      legacy.recordEvidence(evaluator,{...standard,id:"o",testId:"ot:read",environment:"macos-native",submittedBy:"ot"});
+      legacy.recordOt(evaluator,{...candidate,evaluatorId:"ot",verdict:"PASS",evidenceIds:["o"]});
+      legacy.recordDefectReview(producer,candidate,0);
+      assert.equal((await legacy.evaluate(producer,candidate,{port:archive,request:JSON.parse(request),receipt:JSON.parse(receipt)},links)).state,"accepted");
+    } finally {legacy.close();}
+    const first=await runtime.execute("producer","finish",{...candidate,unresolved:0});
+    assert.equal(first.report.delivery,"verified");
+    assert.equal(first.formalProof,null);
     const {subject,body} = messages[0];
-    assert.equal(subject,`Agent-One report:${report.acceptanceRef}`);
+    assert.equal(subject,`Agent-One report:${first.report.acceptanceRef}`);
     assert.equal(body, ["```json", JSON.stringify({
       goalId:"goal",revision:1,candidateSha256:candidate.candidateSha256,
-      objective:"Verify report",acceptanceRef:report.acceptanceRef,verdict:"PASS",
+      objective:"Verify report",acceptanceRef:first.report.acceptanceRef,verdict:"PASS",
     }), "```", "", `[report.md](<${links[0]}>)`].join("\n"));
     runtime.close();runtime=openRuntime(config,directory,dependencies);
     assert.equal((await runtime.execute("producer","finish",{...candidate,unresolved:0})).report.delivery,"verified");

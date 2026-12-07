@@ -1,8 +1,11 @@
 // 원래 Orca 대화의 Item 진행·차단·재개를 실제 등록 사건으로 검증한다.
 import { randomUUID } from "node:crypto";
+import { sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
+import { formalPmRoles } from "./assignments.mjs";
 import { sendLocal } from "./receive-github-review.mjs";
 
 const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
+const itemEventId = /^e\d+$/u;
 const managedWait = /^Agent-One \[automation:([a-z0-9][a-z0-9_-]{0,127})\]/i;
 const defaultWaitLifetime = 30 * 24 * 60 * 60 * 1000; // Orca one-shot event without a deadline.
 const local = ["--environment","local","--json"];
@@ -12,8 +15,12 @@ const list = value => Array.isArray(value) && value.length <= 10 && value.every(
 const linked = (item,id) => item.links.find(link => link.kind === "automation" && link.ref === id);
 const summary = item => ({itemNumber:item.number,version:item.version});
 const rejected = (item,reason) => ({state:"rejected",reason,...summary(item),itemStatus:item.status});
+const compareGoalIds = (a,b) => a.goalId === b.goalId ? 0 : a.goalId < b.goalId ? -1 : 1;
+const setItem = (item,status,bodyFlag,wakeId) => ["bot","item","set",item.uid,"--expected-version",String(item.version),
+  "--status",status,...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),...local];
 
-export function openItemProgress({db,scope,call,nativeSession,secretary,sendRecovery = input => sendLocal(input,call)}) {
+export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,
+  sendRecovery = input => sendLocal(input,call)}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
@@ -22,7 +29,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     item_number INTEGER NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL, details TEXT NOT NULL,
     transport TEXT NOT NULL UNIQUE, submitted INTEGER NOT NULL DEFAULT 0, accepted INTEGER NOT NULL DEFAULT 0,
     checked_at INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY(scope,item,checkpoint)) STRICT`);
+    PRIMARY KEY(scope,item,checkpoint)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_formal_item (
+    item TEXT PRIMARY KEY NOT NULL, scope TEXT NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL,
+    closing_version INTEGER, closing TEXT, receipt TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_formal_item_goal (
+    scope TEXT NOT NULL, goal TEXT NOT NULL, item TEXT NOT NULL, pm_role TEXT NOT NULL, project_ref TEXT NOT NULL,
+    PRIMARY KEY(scope,goal)) STRICT`);
   const getBlock = db.prepare("SELECT version,details FROM runtime_item_block WHERE scope=? AND item=?");
   const saveBlock = db.prepare(`INSERT INTO runtime_item_block VALUES(?,?,?,?)
     ON CONFLICT(scope,item) DO UPDATE SET version=excluded.version,details=excluded.details
@@ -37,6 +50,165 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
   const retireContinued = db.prepare("DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=? AND submitted=0");
   const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1 WHERE transport=? AND version=? AND submitted=0");
   const hasReplyLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_item_reply'");
+  const formalItem = db.prepare("SELECT * FROM runtime_formal_item WHERE item=?");
+  const goalBindings = db.prepare("SELECT goal AS goalId, pm_role AS pmRole, project_ref AS projectRef FROM runtime_formal_item_goal WHERE scope=? AND item=?");
+  const goalItem = db.prepare("SELECT item, pm_role AS pmRole, project_ref AS projectRef FROM runtime_formal_item_goal WHERE scope=? AND goal=?");
+  const clearClosing = db.prepare("UPDATE runtime_formal_item SET closing_version=NULL,closing=NULL WHERE item=? AND scope=? AND closing_version=?");
+
+  const boundGoals = item => goalBindings.all(scope,item.uid).sort(compareGoalIds);
+  const formalPMFor = goalId => goalItem.get(scope,goalId)?.pmRole;
+  const formalProjectFor = goalId => goalItem.get(scope,goalId)?.projectRef;
+  const sameFormalRoute = (item,bound) => bound?.scope===scope && bound.bot===item.owner.botId && bound.chat===nativeSession;
+
+  function requireBoundGoalOrigin(goalId,origin) {
+    const binding = goalItem.get(scope,goalId);
+    if (!binding) return;
+    const bound = formalItem.get(binding.item);
+    if (!origin || !bound || origin.botId!==bound.bot || origin.chatId!==bound.chat || nativeSession!==bound.chat)
+      throw Error("Register and submit this formal goal in its authenticated Item chat");
+  }
+
+  function requireGoalOpenForChange(goalId) {
+    const binding = goalItem.get(scope,goalId);
+    if (binding && formalItem.get(binding.item)?.closing_version!=null)
+      throw Error("The native Item completion is being verified. Re-read the Item and retry complete_formal_item.");
+  }
+
+  async function bindFormal({itemNumber,expectedVersion,goals}) {
+    if (!Array.isArray(goals) || !goals.length || goals.some(goal=>!validArchiveReference(goal?.goalId)
+      || !validArchiveReference(goal.projectRef) || !formalPmRoles.includes(goal.pmRole))
+      || new Set(goals.map(goal=>goal.goalId)).size!==goals.length)
+      throw Error("Specify distinct formal goal IDs, their project references and their responsible PM roles");
+    const {item} = await show(itemNumber);
+    if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
+    const targets = goals.map(({goalId,pmRole,projectRef})=>({goalId,pmRole,projectRef})).sort(compareGoalIds);
+    return transaction(()=>{
+      const bound = formalItem.get(item.uid);
+      if (bound) {
+        if (!sameFormalRoute(item,bound) || JSON.stringify(boundGoals(item))!==JSON.stringify(targets))
+          return rejected(item,"formal_binding_changed");
+      } else {
+        if (targets.some(({goalId})=>goalItem.get(scope,goalId) || latestGoal(goalId))) return rejected(item,"formal_goal_already_used");
+        db.prepare("INSERT INTO runtime_formal_item(item,scope,bot,chat) VALUES(?,?,?,?)")
+          .run(item.uid,scope,item.owner.botId,nativeSession);
+        const insertGoal = db.prepare("INSERT INTO runtime_formal_item_goal VALUES(?,?,?,?,?)");
+        for (const {goalId,pmRole,projectRef} of targets) insertGoal.run(scope,goalId,item.uid,pmRole,projectRef);
+      }
+      return {state:"bound",goals:targets,...summary(item)};
+    });
+  }
+
+  function formalGoals(item) {
+    return boundGoals(item).map(target=>{
+      const proof=formalGoal(target.goalId,item.owner.botId,nativeSession);
+      if (proof.reason) return {...target,...proof};
+      if (proof.pmRole!==target.pmRole)
+        return {...target,revision:proof.revision,observedPMRole:proof.pmRole,reason:"formal_pm_mismatch"};
+      if (proof.projectRef!==target.projectRef)
+        return {...target,revision:proof.revision,reason:"formal_project_mismatch"};
+      return {...target,...proof};
+    });
+  }
+
+  async function completeFormal({itemNumber,expectedVersion}) {
+    const {item} = await show(itemNumber);
+    if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    if (item.status==="done") return recoverFormalCompletion(item);
+    // Negotiate the native compare-and-set before reserving current goal proofs.
+    if (isWorking(item.status) || item.status==="planned") {
+      try { await call.prepare?.(setItem(item,"done","--comment-file")); }
+      catch { return rejected(item,"formal_completion_unavailable"); }
+    }
+    const result=transaction(()=>prepareFormalCompletion(item));
+    if (result.state) return result;
+    const {bound,goals,reservation}=result;
+    const moved = await move(item,"done","--comment-file",reservation.comment);
+    if (moved.error) {
+      if (moved.error.itemStatus==="done") {
+        const current = await show(item.number).catch(()=>undefined);
+        if (current?.item.uid===item.uid && current.item.status==="done") return recoverFormalCompletion(current.item);
+        return moved.error;
+      }
+      if (moved.error.version>item.version) clearClosing.run(item.uid,scope,item.version);
+      return moved.error;
+    }
+    return transaction(()=>{
+      const completed=moved.item;
+      if (completed.owner?.botId!==bound.bot || completed.assignee?.botId!==bound.bot ||
+          completed.chat?.id!==bound.chat || completed.chat?.gone ||
+          sha256(Buffer.from(JSON.stringify(formalGoals(item))))!==reservation.digest)
+        return rejected(completed,"formal_completion_unverified");
+      return recordFormalCompletion(completed,item.version,goals);
+    });
+  }
+
+  function recordFormalCompletion(item,priorVersion,goals) {
+    clearClosing.run(item.uid,scope,priorVersion);
+    const receipt = {version:item.version,eventId:item.lastEventId,goals};
+    const saved = db.prepare(`UPDATE runtime_formal_item SET receipt=? WHERE item=? AND scope=?
+      AND (receipt IS NULL OR json_extract(receipt,'$.version')<=?)`).run(JSON.stringify(receipt),item.uid,scope,item.version);
+    if (!saved.changes) return rejected(item,"item_changed");
+    return {state:"completed",...receipt,...summary(item)};
+  }
+
+  async function recoverFormalCompletion(item) {
+    const bound = formalItem.get(item.uid);
+    if (!sameFormalRoute(item,bound)) return rejected(item,"formal_binding_missing");
+    const receipt = bound.receipt && JSON.parse(bound.receipt);
+    const goals = formalGoals(item);
+    const encoded = JSON.stringify(goals);
+    const allVerified = goals.length>0 && !goals.some(goal=>goal.reason);
+    if (allVerified && receipt?.version===item.version && receipt.eventId===item.lastEventId
+        && JSON.stringify(receipt.goals)===encoded) return {state:"completed",...receipt,...summary(item)};
+    const reservation = bound.closing && JSON.parse(bound.closing);
+    const unverified = rejected(item,"formal_completion_unverified");
+    if (!allVerified || !reservation || reservation.digest!==sha256(Buffer.from(encoded)) ||
+        ![2,3].includes(item.version-bound.closing_version)) return unverified;
+    const history = await show(item.number,reservation.after).catch(()=>undefined);
+    if (!history || history.item.uid!==item.uid || history.item.status!=="done" ||
+        history.item.version!==item.version || history.item.lastEventId!==item.lastEventId || history.nextCursor ||
+        history.events.length!==item.version-bound.closing_version) return unverified;
+    const [comment, ...rest] = history.events;
+    const status = rest.at(-1);
+    // Orca records comment, optional end of snooze, and final status in one Item mutation.
+    if (!Number.isFinite(comment?.at) || history.events.some(event=>event?.actor?.kind!=="bot" || event.actor.botId!==bound.bot ||
+        event.actor.chatId!==bound.chat || event.at!==comment.at || !itemEventId.test(event.id ?? "")) ||
+        comment.kind!=="commented" || comment.data?.text!==reservation.comment ||
+        (rest.length===2 && (rest[0].kind!=="unsnoozed" || rest[0].data?.early!==true)) ||
+        status.kind!=="status" || status.data?.to!=="done" ||
+        (status.data?.from!==reservation.status && !(isWorking(status.data?.from) && isWorking(reservation.status))) ||
+        status.id!==item.lastEventId ||
+        !history.events.every((event,index)=>BigInt(event.id.slice(1))>BigInt((history.events[index-1]?.id ?? reservation.after).slice(1))))
+      return unverified;
+    return transaction(()=>{
+      if (JSON.stringify(formalGoals(item))!==encoded) return unverified;
+      return recordFormalCompletion(item,bound.closing_version,goals);
+    });
+  }
+
+  function prepareFormalCompletion(item) {
+    const bound = formalItem.get(item.uid);
+    if (!sameFormalRoute(item,bound)) return rejected(item,"formal_binding_missing");
+    if (bound.closing_version>item.version) return rejected(item,"item_changed");
+    if (bound.closing_version!==null && bound.closing_version<item.version)
+      clearClosing.run(item.uid,scope,bound.closing_version);
+    const goals = formalGoals(item);
+    const missing = goals.filter(goal=>goal.reason);
+    if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
+    if (item.links.some(link=>link.kind==="dispatch" && link.state==="working")) return rejected(item,"active_worker");
+    if (!goals.length || missing.length) return {state:"blocked",reason:"formal_goals_incomplete",missing,...summary(item)};
+    if (!itemEventId.test(item.lastEventId ?? "")) return rejected(item,"formal_completion_unavailable");
+    // At this version the same transition can be safely retried after a lost acknowledgment.
+    // Until Orca advances the version, new revisions and revocations cannot invalidate its proof.
+    const digest = sha256(Buffer.from(JSON.stringify(goals)));
+    const reservation = bound.closing_version===item.version && bound.closing ? JSON.parse(bound.closing) :
+      {digest,after:item.lastEventId,status:item.status,comment:"Agent-One 공식 완료 "+sha256(Buffer.from(digest+randomUUID()))};
+    if (reservation.digest!==digest || reservation.after!==item.lastEventId) return rejected(item,"formal_completion_unverified");
+    db.prepare("UPDATE runtime_formal_item SET closing_version=?,closing=? WHERE item=? AND scope=?")
+      .run(item.version,JSON.stringify(reservation),item.uid,scope);
+    return {bound,goals,reservation};
+  }
 
   function checkpoint(item,bot,chat) {
     if (!hasReplyLedger.get()) return "initial";
@@ -118,9 +290,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
   async function move(item,status,bodyFlag,body,wakeId) {
     let response;
     try {
-      response = await call(["bot","item","set",item.uid,"--expected-version",String(item.version),
-        "--status",status,...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),...local],
-        bodyFlag ? Buffer.from(body) : undefined);
+      response = await call(setItem(item,status,bodyFlag,wakeId),bodyFlag ? Buffer.from(body) : undefined);
     } catch {
       // An uncertain write is never replayed automatically.
     }
@@ -128,7 +298,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     const eventId = response?.result?.eventId;
     const reachedStatus = status === "in-progress" ? isWorking(receipt?.status) : receipt?.status === status;
     if (receipt?.uid === item.uid && reachedStatus && receipt.version > item.version &&
-        /^e\d+$/u.test(eventId ?? "") && receipt.lastEventId === eventId &&
+        itemEventId.test(eventId ?? "") && receipt.lastEventId === eventId &&
         (status !== "waiting" || receipt.wait?.text === body)) return {item:receipt};
     let latest;
     try { latest = (await show(item.number)).item; } catch { latest = item; }
@@ -254,5 +424,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {advance,status,resume,reconcile};
+  return {advance,status,resume,reconcile,bindFormal,completeFormal,formalPMFor,formalProjectFor,
+    requireBoundGoalOrigin,requireGoalOpenForChange};
 }

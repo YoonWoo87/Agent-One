@@ -14,7 +14,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
   const bytes=Buffer.from("synthetic skill"), path=join(tmp.path,"skill.md");
   writeFileSync(path,bytes);
   const binding=role=>({ownerId:"owner",roleId:role,botId:"synthetic-bot-"+role.replaceAll("_","-"),provider:"codex",model:"fixture",
-    effort:"fixture",displayName:role,memoryRef:"fixture",permissionRef:"grant",projectRevision:"r1",skills:{[role==="wiki"?"obsidian-markdown":"tdd"]:{path,sha256:sha256(bytes)}}});
+    effort:"fixture",displayName:role,memoryRef:"fixture",permissionRef:"grant",projectRevision:"r1",skills:{[role==="wiki"?"obsidian-markdown":role==="ot"?"product-acceptance":"tdd"]:{path,sha256:sha256(bytes)}}});
   const cfg={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:["secretary","software_pm","wiki","ot"].map(binding)};
   const chats=[],mail=[];
@@ -75,7 +75,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     await call("register_chat_goal",{...goal,chatId:origin});
     assert.equal((await call("assign_role",pm)).state,"unknown");
     const request=mail[0];
-    assert.match(chats[0].title,/^여행 · 인터뷰 진행률 수정 · software_pm · [a-f0-9]{12}$/);
+    assert.match(chats[0].title,/^\[개발\] 여행 · 인터뷰 진행률 수정 · [a-f0-9]{8}$/);
     const blockedFields=Object.fromEntries(JSON.parse(request.body).profile.lock.requiredOutputs.map(k=>[k,"Observed"]));
     blockedFields.subsystem_str={status:"BLOCKED",blocker:"No approved path"};
     for(let i=0;i<100;i++) mail.push({id:"msg_worker"+i,run_id:"run_test",to_handle:request.to_handle});
@@ -175,7 +175,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     assert.equal(stage.candidate,candidate.candidateSha256);
     assert.ok(stage.assignments.some(a=>a.assignment==="pm-inline" && a.supersedes==="pm" && a.replied));
     assert.equal(new Set(chats.map(chat=>chat.title)).size,chats.length);
-    assert.match(chats[0].title,/^여행 · 인터뷰 진행률 수정 · software_pm · [a-f0-9]{12}$/);
+    assert.match(chats[0].title,/^\[개발\] 여행 · 인터뷰 진행률 수정 · [a-f0-9]{8}$/);
     assert.match(chats.at(-1).title,/^\[도서관\] project · Deliver exact bytes · [a-f0-9]{8}$/);
     await completeHandoff(wiki,lookup.results[0].url);
     const read=await rt.execute("evaluator","inspect",{...goal,file:file.path});
@@ -183,9 +183,20 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     const observation={...candidate,sourceRef:file.path,expected:"FLOW-8IPNUC plus LF",
       observed:Buffer.from(read.base64,"base64").toString(),verdict:"PASS"};
     await call("evidence",{...observation,id:"bytes",testId:"exact-bytes"});
-    assert.notEqual((await call("finish",{...candidate,unresolved:0})).decision?.state,"accepted");
-    await rt.execute("evaluator","evidence",{...observation,id:"ot:bytes",testId:"ot:bytes"});
-    await rt.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:["ot:bytes"]});
+    assert.equal((await call("finish",{...candidate,unresolved:0})).reason,"independent-ot");
+    const ot={...pm,role:"ot",skill:"product-acceptance",assignmentId:"independent-ot",instructions:"Read the exact archive"};
+    await call("assign_role",ot);
+    const nativeSession=mail.at(-1).to_handle.slice("orca_session_id:".length);
+    const evaluator=openRuntime(cfg,tmp.path,{...deps,nativeSession});
+    try {
+      await evaluator.execute("evaluator","evidence",{...observation,id:"ot:bytes",testId:"ot:bytes"});
+      await evaluator.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:["ot:bytes"]});
+    } finally {evaluator.close();}
+    assert.equal((await call("finish",{...candidate,unresolved:0})).reason,"role-outputs");
+    const requiredOutputs={roc_id:"exact-bytes",baseline_id:"flow:1",candidate_id:candidate.candidateSha256,
+      environment:"macos-native",independent_evaluator:"ot",expected:"Exact original",observed:observation.observed,
+      evidence_refs:["ot:bytes"],verdict:"PASS",retest_conditions:"repeat after any edit"};
+    await completeHandoff(ot,"",{requiredOutputs});
     const end=await call("finish",{...candidate,unresolved:0});
     assert.equal(end.decision.state,"accepted");
     assert.equal(end.report.delivery,"unknown");
