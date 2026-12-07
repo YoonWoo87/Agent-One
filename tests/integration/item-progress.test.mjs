@@ -82,16 +82,26 @@ function fixture(t,legacyItemCompletions) {
         if (Number(arg("--expected-version")) !== item.version) return {ok:false,error:{code:"item_changed"}};
         const status = arg("--status");
         const from = item.status;
-        item.status = status === "in-progress" ? "in_progress" : status;
+        item.status = status.replace("-", "_");
         item.wait = status === "waiting" ? {text:bytes.toString(),at:Date.now()} : null;
-        if (status==="done") {
+        item.question=null;
+        if (status==="needs-you" || status==="done") {
           const at=Date.now(), actor={kind:"bot",botId,chatId};
-          state.events.push({id:"e"+(++item.version),kind:"commented",actor,data:{text:bytes.toString()},at});
-          state.events.push({id:"e"+(item.version+1),kind:"status",actor,data:{from,to:"done"},at});
+          const eventId="e"+(++item.version), context=status==="needs-you" ? bytes.toString().trim() : bytes.toString();
+          const data={text:context};
+          if (status==="needs-you") {
+            const prompt=arg("--ask"), options=args.flatMap((flag,index)=>
+              flag==="--option" ? [{label:args[index+1]}] : []);
+            data.ask={context,questions:[{prompt,options}]};
+            item.question={eventId,decisions:[{question:prompt,replies:options}]};
+          }
+          state.events.push({id:eventId,kind:"commented",actor,data,at});
+          state.events.push({id:"e"+(item.version+1),kind:"status",actor,data:{from,to:item.status},at});
         }
         item.version++;
         item.lastEventId = "e"+item.version;
         state.writes.push({status,body:bytes?.toString()});
+        state.afterWrite?.();
         if (state.loseWrite) throw Error("Item changed but the response was lost");
         return ok({item:structuredClone(item),eventId:item.lastEventId});
       }
@@ -241,6 +251,81 @@ for (const outcome of ["verified-reply","native-collection","ended-without-reply
     assert.equal(next.state,"continue");
     assert.deepEqual(next.activeWorkers,[]);
   }
+});
+
+test("An owner decision puts the original planned Item in Needs you exactly once",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  const approvalQuestion="별도 등록 경로의 판독 전용 슬롯 1회 사용을 승인하시겠습니까?";
+  const request={...noWake,approvalQuestion};
+  assert.deepEqual(await f.call("advance_item",request),{
+    state:"needs_you",itemNumber,version:10,approvalQuestion
+  });
+  assert.equal(f.item.chat.id,chatId);
+  assert.equal(f.item.owner.botId,botId);
+  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["승인","보류"]);
+  assert.match(f.writes[0].body,/HTTP 200/);
+  assert.ok(f.writes[0].body.includes(noWake.prerequisite));
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"needs_you");
+  assert.equal((await f.call("advance_item",{...request,expectedVersion:10})).reason,"item_state_changed");
+  await f.reconcile();
+  assert.equal(f.writes.length,1);
+  assert.equal(f.deliveries.length,0);
+});
+
+test("A lost owner decision write is confirmed by its two native events without replay",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  f.loseWrite=true;
+  const approvalQuestion="Approve the isolated run?";
+  assert.deepEqual(await f.call("advance_item",{...noWake,approvalQuestion}),{
+    state:"needs_you",itemNumber,version:10,approvalQuestion
+  });
+  assert.equal(f.item.question.eventId,"e9");
+  assert.equal(f.item.lastEventId,"e10");
+  assert.equal(f.writes.length,1);
+});
+
+test("A lost owner decision write is recovered when Orca trims the approval context",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  f.loseWrite=true;
+  const approvalQuestion="Approve the isolated run?";
+  const prerequisite=noWake.prerequisite+"  \n\t";
+  assert.deepEqual(await f.call("advance_item",{...noWake,approvalQuestion,prerequisite}),{
+    state:"needs_you",itemNumber,version:10,approvalQuestion
+  });
+  assert.equal(f.writes.length,1);
+  assert.ok(f.writes[0].body.endsWith(noWake.prerequisite));
+  assert.equal(f.events[0].data.ask.context,f.writes[0].body);
+});
+
+test("An ambiguous owner decision requires matching fresh history and approval scope",async t => {
+  for (const [label,change] of [
+    ["different scope",f=>{f.events[0].data.ask.context+=" changed";}],
+    ["older question",f=>{f.events[0].id=f.item.question.eventId="e7";}],
+    ["missing history",f=>{f.historyUnavailable=true;}],
+    ["different options",f=>{f.events[0].data.ask.questions[0].options[0].label="다시 확인";}],
+  ]) await t.test(label,async t => {
+    const f=fixture(t);
+    f.loseWrite=true;
+    f.afterWrite=()=>change(f);
+    const result=await f.call("advance_item",{...noWake,approvalQuestion:"Approve the isolated run?"});
+    assert.equal(result.reason,"write_unconfirmed");
+    assert.equal(f.writes.length,1);
+  });
+});
+
+test("An owner decision requires evidence and yields to active work",async t => {
+  const f=fixture(t);
+  const request={...noWake,approvalQuestion:"Approve the isolated run?"};
+  assert.equal((await f.call("advance_item",{...request,attempts:[]})).reason,"approval_requires_blocker");
+  assert.equal((await f.call("advance_item",{...request,wakeId})).reason,"approval_conflicting_route");
+  assert.equal((await f.call("advance_item",{...request,approvalQuestion:"First line\nSecond line?"})).reason,
+    "invalid_approval_question");
+  f.item.links.push({kind:"dispatch",state:"working",ref:"worker-followup"});
+  assert.equal((await f.call("advance_item",request)).state,"continue");
+  assert.equal(f.writes.length,0);
 });
 
 test("A repair for a formal Item cannot use a different goal from the same BISEO chat",async t => {
