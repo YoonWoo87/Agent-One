@@ -172,6 +172,52 @@ test("A new authoritative Item receipt permits recovery of the next stalled step
   assert.notEqual(f.deliveries[0].requestId,f.deliveries[1].requestId);
 });
 
+test("A new completed specialist report rearms an already Planned Item after restarting the viewer",async t => {
+  const f=fixture(t);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+  f.recoveryDue();
+  f.item.links=[{kind:"dispatch",ref:"original",latest:"result-2",state:"completed",settledAt:Date.now(),
+    report:{body:"Recovered the original receipt and verified its hash."}}];
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  assert.notEqual(f.deliveries[0].requestId,f.deliveries[1].requestId);
+  assert.match(f.deliveries[1].text,/전문 작업 결과/);
+  f.item.links[0].latest="result-3";
+  f.item.links[0].report.body=" Recovered the original receipt\n and verified its hash. ";
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).state,"blocked_no_wake");
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+});
+
+test("Specialist completions with no actual report or a closed or changed Item do not start recovery",async t => {
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  await f.reconcile();
+  await f.call("advance_item",noWake);
+  f.recoveryDue();
+  f.item.links=[{kind:"dispatch",ref:"original",latest:"result-2",state:"completed",settledAt:Date.now()}];
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  f.item.links[0].report={body:"New evidence"};
+  for (const status of ["needs_you","done","canceled"]) {
+    f.item.status=status;
+    f.restart();
+    await f.reconcile();
+    assert.equal(f.deliveries.length,1);
+  }
+  f.item.status="planned";
+  f.item.version++;
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+});
+
 test("WAIT-03/04: an active same-item wake resumes only once for the correlated event",async t => {
   const f=fixture(t);
   assert.equal((await f.call("advance_item",{...noWake,wakeId})).reason,"wake_not_linked");
