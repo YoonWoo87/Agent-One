@@ -270,6 +270,7 @@ el("message").addEventListener("keydown",event=>{
   if(!event.repeat && !el("send").disabled)el("composer").requestSubmit();
 });
 
+let inspectedJob=null;
 function rows(){
   const q=el("filter").value.trim().toLocaleLowerCase();
   const render=(id,items,selected,select,botRows)=>{
@@ -285,11 +286,17 @@ function rows(){
       }
       b.append(node("span",name));b.onclick=()=>select(item.id);parent.append(b);
     }
-    if(!parent.children.length)parent.append(node("p",q?"검색 결과가 없습니다.":"대화가 없습니다.","empty"));
+    const count=parent.children.length;
+    if(botRows)el("botCount").textContent=String(count);
+    else{
+      const name=model.bots.find(item=>item.id===bot)?.name;
+      el("chatListTitle").textContent=(name ? name+"의 대화" : "대화")+" ("+count+")";
+    }
+    if(!count)parent.append(node("p",q?"검색 결과가 없습니다.":botRows?"표시할 봇이 없습니다.":"대화가 없습니다.","empty"));
   };
   render("bots",model.bots,bot,id=>open(id,null,true),true);
   render("chats",chats,chat,id=>open(bot,id,true),false);
-  el("botCount").textContent=model.bots.length;
+
 }
 el("filter").oninput=rows;
 function receipts(){
@@ -301,19 +308,23 @@ function jobDetail(){
   const job=model.jobs.find(j=>j.id===el("job").value), box=el("detail");box.replaceChildren();
   if(!job){box.append(node("p","표시할 업무가 없습니다.","empty"));return;}
   const related=linked.some(l=>l.goal===job.id&&l.revision===job.revision);
-  box.append(node("small",related?"이 대화의 업무":"프로젝트 업무"),node("h3",job.title),node("p",job.status+" · 판본 "+job.revision,"note"),
-    node("h3","최신 공식 보고"),node("p",job.report || "공식 보고를 기다리고 있습니다.","note"),node("h3","원본·첨부"));
+  box.append(node("p",related?"이 대화에 연결된 업무":"프로젝트 업무","job-scope"),node("h3",job.title,"job-title"),node("p",job.status+" · 판본 "+job.revision,"job-status"),
+    node("h3","공식 보고 상태"),node("p",job.report || "공식 보고를 기다리고 있습니다.","note"),node("h3","원본·첨부"));
   for(const file of job.originals){const a=node("a",file.name);a.href=file.href;box.append(a);}
   if(!job.originals.length)box.append(node("p","보관된 원본이 없습니다.","note"));
 }
 function jobs(){
-  const choice=el("job").value;
+  const choice=inspectedJob;
+  const previous=el("job").value;
   el("job").replaceChildren(...model.jobs.map(j=>new Option(j.title,j.id)));
   const related=model.jobs.find(j=>linked.some(l=>l.goal===j.id && l.revision===j.revision));
-  if(related)el("job").value=related.id;else if(model.jobs.some(j=>j.id===choice))el("job").value=choice;
+  el("job").disabled=!model.jobs.length;
+  if(model.jobs.some(j=>j.id===choice))el("job").value=choice;
+  else if(related)el("job").value=related.id;
+  else if(model.jobs.some(j=>j.id===previous))el("job").value=previous;
   jobDetail();
 }
-el("job").onchange=jobDetail;
+el("job").onchange=()=>{inspectedJob=el("job").value;jobDetail();};
 const clockFormat=new Intl.DateTimeFormat("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false});
 const dateFormat=new Intl.DateTimeFormat("ko-KR",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
 function updateClock(){
@@ -414,6 +425,7 @@ async function open(nextBot,nextChat,push){
     if(phonePane()!=="chat")history.back();
     return;
   }
+  if(nextBot!==bot || nextChat!==chat)inspectedJob=null;
   persistDraft();const epoch=++generation;bot=nextBot;chat=null;ready=false;draftFiles=[];enable();
   chats=[];linked=[];lastMessages="";el("messages").replaceChildren();el("message").value="";el("title").value="";jobs();
   const name=model.bots.find(b=>b.id===bot)?.name ?? "Orca";el("botName").textContent=name;el("threadTitle").textContent="대화 불러오는 중";
@@ -483,7 +495,7 @@ el("composer").onsubmit=async e=>{
     const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments});
     if(!["sent","duplicate"].includes(result.state)){showActivity(false);feedback("전달 여부를 확인할 수 없습니다. 초안을 보관했어요.");return;}
     drafts.delete(key);draftFiles=[];el("message").value="";el("title").value="";awaitingReplyUntil=Date.now()+15000;feedback("");
-    model=await api("index");receipts();
+    model=await api("index");receipts();jobs();
     if(chat==="new"){
       const refreshed=await api("chats",{bot});
       const match=refreshed.find(c=>c.title==="[Agent-One 웹] "+title+" · "+id.slice(0,8));
