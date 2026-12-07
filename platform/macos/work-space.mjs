@@ -17,6 +17,8 @@ export function loadWorkspaceRoles(runtimeConfigPath,config) {
   const allowed = new Set([config.secretaryBot,...config.workspaceBots ?? []]);
   let profiles = config.roleProfiles;
   if (!Array.isArray(profiles) || !profiles.length) {
+    // Windows supplies roles from its ACL-protected core configuration.
+    if (process.platform==="win32") return [];
     try {
       if (realpathSync(runtimeConfigPath) !== runtimeConfigPath) return [];
       const fd = openSync(runtimeConfigPath,constants.O_RDONLY | constants.O_NOFOLLOW);

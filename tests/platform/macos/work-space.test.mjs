@@ -162,7 +162,13 @@ test("the dashboard reads only allowlisted role labels from a private matching r
     {ownerId:"owner",botId:"not-allowlisted",roleId:"wiki"},
   ]};
   writeFileSync(file,JSON.stringify(runtime),{mode:0o600});
-  assert.deepEqual(loadWorkspaceRoles(file,config),[{botId:"fixture-software-pm",roleId:"software_pm"}]);
+  const allowed=[{botId:"fixture-software-pm",roleId:"software_pm"}];
+  assert.deepEqual(loadWorkspaceRoles(file,{...config,roleProfiles:runtime.roleProfiles}),allowed);
+  if(process.platform==="win32"){
+    assert.deepEqual(loadWorkspaceRoles(file,config),[]);
+    return;
+  }
+  assert.deepEqual(loadWorkspaceRoles(file,config),allowed);
   assert.deepEqual(loadWorkspaceRoles(file,{...config,projectId:"other"}),[]);
   symlinkSync(file,symlink);
   assert.deepEqual(loadWorkspaceRoles(symlink,config),[]);
