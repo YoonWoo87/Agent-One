@@ -57,7 +57,13 @@ Serve가 전달하는 소유자 로그인으로 인증합니다. 대시보드의
 
 ## 소스에서 패키지 만들기
 
-이 저장소의 검증한 커밋에서 `node release/bundle-dashboard-macos.mjs <commit SHA> <새 tar.gz 경로>`를 실행합니다. 커밋에 있는 명시적 파일 목록만 묶으며, 명령이 출력한 SHA-256을 다운로드 파일과 대조할 수 있습니다.
+Mac 대시보드 변경이 `main`에 병합되면 Windows 담당자가 같은 커밋의 Windows ZIP을 준비하고, Mac 담당자가 macOS arm64 압축 파일을 준비합니다. 공유 릴리스 검증에서 해당 커밋의 두 패키지를 이미 만들고 검증했다면 그 산출물과 해시를 확인해 사용합니다.
+
+- macOS에서는 `node release/bundle-dashboard-macos.mjs <commit SHA> <새 tar.gz 경로>`를 실행합니다.
+- Windows에서는 저장소 루트의 PowerShell에서 `./release/bundle-dashboard-windows.ps1 -Commit <commit SHA> -Output <새 ZIP의 절대 경로>`를 실행합니다.
+- 양쪽에서 압축을 푼 뒤 `node release/verify-dashboard-bundle.mjs <경로> <commit SHA> <버전>`으로 버전과 빌드를 확인합니다.
+
+등록 게시 담당자는 두 설치 파일을 하나의 `dashboard-vX.Y.Z` 정식 릴리스로 게시합니다. 태그는 두 파일을 만든 동일한 `main` 커밋을 가리킵니다. 자산은 `agent-one-dashboard-vX.Y.Z-macos-arm64.tar.gz`, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`, 두 파일의 해시가 담긴 `SHA256SUMS`, 기존 Agent-One 릴리스 키로 서명한 `SHA256SUMS.sig`입니다. SSH 서명 영역은 `agent-one-release`입니다. 게시 후 각 담당자는 해당 OS에서 빌드와 인증된 데이터 조회를 확인합니다. Windows에서 자동 업데이트를 켠 사용자는 다음 검사 때 호환되는 새 정식판을 받습니다.
 
 ## 프로젝트 진행현황과 PM 세션
 
