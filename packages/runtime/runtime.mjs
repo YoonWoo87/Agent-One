@@ -1,5 +1,6 @@
 // 양쪽 설치물이 같은 운영 원장과 보관·보고 흐름을 실행한다.
 import { openAssignments } from "./assignments.mjs";
+import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -13,6 +14,13 @@ import { recoverNativeChatReport, recoverReportMail } from "../../packages/orca-
 import { isAbsolute, join } from "node:path";
 
 const indexableText = (path, size) => size <= 65_536 && /\.(?:txt|md|csv|json)$/iu.test(path);
+const finishBlockers = {
+  "role-outputs":"필수 역할 산출물 미확인",
+  "evidence":"필수 시험 근거 미충족",
+  "independent-ot":"독립 검수 판정 미충족",
+  "required-archive":"필수 NAS 보관 미확인",
+  "blocking-defects":"해결할 결함 또는 재시험이 남아 있음",
+};
 
 export function openRuntime(config, directory, dependencies = {}) {
   const { ownerId, projectId, libraryId, producerId, evaluatorId, librarianId, origin } = config;
@@ -49,10 +57,14 @@ export function openRuntime(config, directory, dependencies = {}) {
   const evaluator = { ownerId, projectId, principalId: evaluatorId, permissions: ["evaluate","read"] };
   const callOrca = dependencies.callOrca ?? compatibleOrca(config.orcaExecutable);
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
+  const briefDirectory = config.projectBriefDirectory ?? directory;
   const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
     .get(scope, goalId, revision);
+  const latestGoal = goalId => db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
+    .get(ownerId,projectId,goalId);
+  const writeProgress = progress => updateProjectProgress(briefDirectory,ownerId,projectId,progress);
   const experiences = new ExperienceLedger(path,ledger);
-  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor, nativeSession});
+  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor, nativeSession, briefDirectory});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -77,6 +89,47 @@ export function openRuntime(config, directory, dependencies = {}) {
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
+    }
+  }
+  function registerGoal({goalId,revision,objective,requiredTestIds}, originChat) {
+    transaction(()=>{
+      if (originChat) {
+        const prior=originFor(goalId,revision);
+        if (prior && (prior.botId!==originChat.botId || prior.chatId!==originChat.chatId)) throw Error("Origin changed");
+        if (!prior && row(goalId,revision)) throw Error("Bind origin before submitting results");
+      }
+      ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
+      if (originChat) db.prepare("INSERT INTO runtime_origin VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING")
+        .run(scope,goalId,revision,originChat.botId,originChat.chatId);
+    });
+    const result={goalId,revision,state:"registered",...(originChat && {chatId:originChat.chatId})};
+    try {
+      writeProgress({goalId,revision,initial:true,summary:objective,next:"승인된 역할에 과제를 배정하고 필수 시험의 근거를 기록합니다.",
+        evidence:"목표 원장 판본 "+revision});
+      return result;
+    } catch {
+      return {...result,projectProgress:"unavailable"};
+    }
+  }
+  function recordFinishProgress(candidate, blocker) {
+    const {goalId,revision,candidateSha256}=candidate;
+    try {
+      transaction(()=>{
+        const latest=latestGoal(goalId);
+        const current=row(goalId,revision);
+        if (latest?.revision!==revision || !current?.receipt || current.revoked
+          || JSON.parse(current.request).manifest.candidateSha256!==candidateSha256) return;
+        const report=ledger.readReport(producer,candidate)?.report;
+        const confirmed=report && ledger.reportDeliveryState(producer,candidate)==="verified";
+        if (!confirmed && (report || !Object.hasOwn(finishBlockers,blocker))) return;
+        const status=confirmed ? "공식 수락 및 보고 확인 · "+report.acceptanceRef : "수락 보류 · "+finishBlockers[blocker];
+        writeProgress({goalId,revision,status,summary:JSON.parse(latest.value).objective,
+          next:confirmed ? "필요하면 보관 원본과 공식 보고를 확인합니다." : "보류 사유를 확인하고 해당 근거를 보완합니다.",
+          evidence:"후보 "+candidateSha256});
+      });
+      return {};
+    } catch {
+      return {projectProgress:"unavailable"};
     }
   }
   const checkpoints = openCheckpoints({
@@ -299,6 +352,20 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (librarian && action === "read_original") return readLibraryOriginal(input);
       throw new Error("Action unavailable to the read-only librarian");
     }
+    if (action==="read_project_progress" && ["producer","evaluator"].includes(role))
+      return {projectId,brief:readProjectBrief(briefDirectory,ownerId,projectId)};
+    if (action==="record_project_progress") {
+      if (role!=="producer") throw Error("Only the secretary can record project progress");
+      const {goalId,revision,summary,next,evidence}=input;
+      if (!validArchiveReference(goalId) || !Number.isSafeInteger(revision)
+        || ![[summary,400],[next,260],[evidence,180]].every(([value,max])=>validArchiveReference(value) && Array.from(value).length<=max))
+        throw Error("Specify the current goal, a summary, next action and evidence reference");
+      return transaction(()=>{
+        if (latestGoal(goalId)?.revision!==revision) throw Error("Use the latest registered goal revision");
+        if (nativeSession && originFor(goalId,revision)?.chatId!==nativeSession) throw Error("Use the registered secretary chat");
+        return {state:"recorded",goalId,revision,brief:writeProgress({goalId,revision,summary,next,evidence})};
+      });
+    }
     if (action==="assign_role" && role==="producer") return assignments.assign({...input,defect:undefined,supersedes:undefined});
     if (action==="reassign_role" && role==="producer") {
       if (!validArchiveReference(input.supersedes)) throw Error("Specify the blocked assignment");
@@ -335,23 +402,11 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (nativeSession && chatId !== nativeSession) throw Error("Use the current authenticated secretary chat");
       const result=await callOrca(["bot","chats","--environment","local","--bot",bot,"--json"]);
       if (!result?.ok || !result.result.chats.some(chat=>chat.id===chatId)) throw Error("Chat outside secretary binding");
-      return transaction(()=>{
-        const prior=db.prepare("SELECT bot,chat FROM runtime_origin WHERE scope=? AND goal=? AND revision=?").get(scope,goalId,revision);
-        if (prior && (prior.bot!==bot || prior.chat!==chatId)) throw Error("Origin changed");
-        if (!prior && row(goalId,revision)) throw Error("Bind origin before submitting results");
-        ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
-        db.prepare("INSERT INTO runtime_origin VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING").run(scope,goalId,revision,bot,chatId);
-        return {goalId,revision,state:"registered",chatId};
-      });
+      return registerGoal({goalId,revision,objective,requiredTestIds},{botId:bot,chatId});
     }
-    if (action==="register_goal" && role==="producer") {
-      const {goalId, revision, objective, requiredTestIds} = input;
-      ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
-      return {goalId,revision,state:"registered"};
-    }
+    if (action==="register_goal" && role==="producer") return registerGoal(input);
     if (action==="goal_status" && role==="producer") {
-      const latest = db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
-        .get(ownerId,projectId,input.goalId);
+      const latest = latestGoal(input.goalId);
       if (!latest) throw new Error("Unknown goal");
       const active = row(input.goalId,latest.revision);
       const candidate = active && JSON.parse(active.request).manifest.candidateSha256;
@@ -410,17 +465,18 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (action==="finish" && role==="producer") {
       if (!ledger.readReport(producer,candidate)) {
         const unfinished=assignments.unfinished(goalId,revision);
-        if (unfinished.length) return {state:"blocked",reason:"role-outputs",assignments:unfinished};
+        if (unfinished.length) return {state:"blocked",reason:"role-outputs",assignments:unfinished,...recordFinishProgress(candidate,"role-outputs")};
         ledger.recordDefectReview(producer,candidate,input.unresolved);
       }
       const decision=await ledger.evaluate(producer,candidate,{...current,port:archive},links(current.request),
         ()=>!row(goalId,revision)?.revoked && assignments.unfinished(goalId,revision).length===0);
-      if (decision.state!=="accepted") return decision;
+      if (decision.state!=="accepted") return {...decision,...recordFinishProgress(candidate,decision.reason)};
       const origin=originFor(goalId,revision);
       const report=origin
         ? await recoverNativeChatReport(ledger,producer,candidate,origin.chatId,callOrca)
         : await recoverReportMail(ledger,producer,candidate,{...config.report,ownerId,projectId},callOrca);
-      return {decision,report,links:links(current.request)};
+      const progress=report.delivery==="verified" ? recordFinishProgress(candidate) : {};
+      return {decision,report,links:links(current.request),...progress};
     }
     throw new Error("Action unavailable to this role");
   }
@@ -436,7 +492,9 @@ export function openRuntime(config, directory, dependencies = {}) {
       AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=c.owner AND newer.project=c.project
         AND newer.goal=c.goal AND newer.revision>c.revision)`).all(scope,ownerId,projectId);
     for (const {chatId,...pending} of waiting) {
-      await recoverNativeChatReport(ledger,producer,{...pending,ownerId},chatId,callOrca).catch(()=>{});
+      const candidate={...pending,ownerId};
+      const report=await recoverNativeChatReport(ledger,producer,candidate,chatId,callOrca).catch(()=>{});
+      if (report?.delivery==="verified") recordFinishProgress(candidate);
     }
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,

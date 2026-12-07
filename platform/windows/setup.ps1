@@ -369,6 +369,10 @@ if(!$results.unavailableSkills){
             'wait_role','collect_role','replace_candidate','propose_experience','withdraw_experience')
         $mcpText=[IO.File]::ReadAllText((Join-Path $release 'packages/runtime/mcp.mjs'))
         if($mcpText -match '(?m)^\s*reassign_role:'){ $producerTools+='reassign_role' }
+        if($mcpText -match '(?m)^\s*read_project_progress:'){
+            $producerTools+=@('read_project_progress','record_project_progress')
+            $evaluatorTools+='read_project_progress'
+        }
         $evaluatorTools+='verify_experience'
         if(!$config.Contains('roleProfiles')){
             $config.roleProfiles=@(foreach($result in $results){

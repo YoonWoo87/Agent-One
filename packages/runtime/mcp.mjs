@@ -19,6 +19,8 @@ const tools={
   withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
   register_chat_goal:["producer","Bind the registered goal to its originating secretary chat for final reporting.",object({...baseline,chatId:string})],
   register_goal:["producer","Record the approved objective and acceptance tests before assigning work.",object(baseline)],
+  read_project_progress:["both","Read the current shared brief for this owner's project before starting or resuming work.",object({})],
+  record_project_progress:["producer","Update the shared brief with the confirmed decisions, open questions, next action, and evidence for the latest revision of a registered goal.",object({goalId:string,revision:integer,summary:string,next:string,evidence:string})],
   goal_status:["producer","Resume a goal by reading its current baseline, build and evidence history.",object({goalId:string})],
   replace_candidate:["producer","Submit a corrected build against the same baseline. Specify the superseded candidate hash.",object({...baseline,previousCandidateSha256:string,files})],
   submit:["producer","Archive original bytes for a goal revision. Retry with identical inputs. A receipt alone does not accept the goal.",

@@ -204,7 +204,7 @@ document.addEventListener("keydown",event=>{
   if(drawer.matches)panel(false);
 });
 let model={bots:[],jobs:[],recent:[]},bot,chat,chats=[],generation=0,busy=false,ready=false,linked=[],lastMessages="",reading=0;
-let activeRouteSearch;
+let activeRouteSearch,visit;
 const drafts=new Map();
 const maxAttachmentBytes=8*1024*1024;
 let draftFiles=[];
@@ -248,7 +248,7 @@ async function api(path,params,body){
   const url=new URL("/space/"+path,location.origin);
   for(const [k,v] of Object.entries(params ?? {}))url.searchParams.set(k,v);
   const response=await fetch(url,{cache:"no-store",...(body?{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}:{})});
-  const data=await response.json();if(!response.ok)throw Error(data.error || "다시 시도하세요.");return data;
+  const data=await response.json();if(!response.ok){const error=Error(data.error || "다시 시도하세요.");error.status=response.status;throw error;}return data;
 }
 function persistDraft(){
   if(!chat)return;
@@ -273,30 +273,41 @@ el("message").addEventListener("keydown",event=>{
 let inspectedJob=null;
 function rows(){
   const q=el("filter").value.trim().toLocaleLowerCase();
-  const render=(id,items,selected,select,botRows)=>{
-    const parent=el(id);parent.replaceChildren();
-    for(const item of items){
-      const name=item.name ?? item.displayTitle ?? item.title;
-      if(!name.toLocaleLowerCase().includes(q))continue;
-      const b=node("button",undefined,"row"+(botRows?"":" chat"));b.setAttribute("aria-current",String(selected===item.id));
-      if(botRows){
-        const avatar=node("span",undefined,"avatar avatar-"+item.avatar);
-        avatar.setAttribute("aria-hidden","true");
-        b.append(avatar);
-      }
-      b.append(node("span",name));b.onclick=()=>select(item.id);parent.append(b);
+  const heading=model.bots.find(item=>item.id===bot)?.name ?? "봇";
+  const matches=name=>name.toLocaleLowerCase().includes(q);
+  const bots=el("bots");bots.replaceChildren();
+  for(const item of model.bots.filter(item=>matches(item.name))){
+    const b=node("button",undefined,"row");
+    b.setAttribute("aria-current",String(bot===item.id));
+    const avatar=node("span",undefined,"avatar avatar-"+item.avatar);
+    avatar.setAttribute("aria-hidden","true");
+    b.append(avatar,node("span",item.name));b.onclick=()=>open(item.id,null,true);bots.append(b);
+  }
+  el("botCount").textContent=String(bots.children.length);
+  if(!bots.children.length)bots.append(node("p",q?"검색 결과가 없습니다.":"표시할 봇이 없습니다.","empty"));
+  const parent=el("chats");
+  const collapsed=new Set([...parent.querySelectorAll("details:not([open])")].map(g=>g.dataset.key));
+  parent.replaceChildren();
+  const groups=new Map();
+  let count=0;
+  for(const item of chats){
+    const name=item.displayTitle ?? item.title;
+    if(!matches(name))continue;
+    const key=JSON.stringify([bot,item.projectId ?? null]);
+    let group=groups.get(key);
+    if(!group){
+      group=node("details",undefined,"chat-group");group.dataset.key=key;
+      group.open=Boolean(q) || !collapsed.has(key);
+      group.append(node("summary",item.projectId ?? "프로젝트 미분류"));
+      groups.set(key,group);
+      if(item.projectId===model.projectId)parent.prepend(group);else parent.append(group);
     }
-    const count=parent.children.length;
-    if(botRows)el("botCount").textContent=String(count);
-    else{
-      const name=model.bots.find(item=>item.id===bot)?.name;
-      el("chatListTitle").textContent=(name ? name+"의 대화" : "대화")+" ("+count+")";
-    }
-    if(!count)parent.append(node("p",q?"검색 결과가 없습니다.":botRows?"표시할 봇이 없습니다.":"대화가 없습니다.","empty"));
-  };
-  render("bots",model.bots,bot,id=>open(id,null,true),true);
-  render("chats",chats,chat,id=>open(bot,id,true),false);
-
+    const button=node("button",name,"row chat");
+    button.setAttribute("aria-current",String(chat===item.id));
+    button.onclick=()=>open(bot,item.id,true);group.append(button);count++;
+  }
+  el("chatListTitle").textContent=heading+"의 대화 ("+count+")";
+  if(!count)parent.append(node("p",q?"검색 결과가 없습니다.":"대화가 없습니다.","empty"));
 }
 el("filter").oninput=rows;
 function receipts(){
@@ -419,6 +430,57 @@ async function thread(epoch){
     data.state==="working"?"작업 중":"답변 준비 중");
   if(JSON.stringify(linked)!==JSON.stringify(data.linked)){linked=data.linked;jobs();}
 }
+const lastChatKey=()=>JSON.stringify(["a1.lastProjectChat",model.projectId,bot]);
+function preferredChat(list){
+  let last;
+  try{last=localStorage.getItem(lastChatKey());}catch{}
+  const project=list.filter(item=>item.projectId && item.projectId===model.projectId);
+  return project.find(item=>item.id===last)?.id ?? project[0]?.id ?? list[0]?.id ?? "new";
+}
+const pendingKey=()=>JSON.stringify(["a1.newChat",model.projectId,bot]);
+const pendingByBot=new Map();
+function pendingRequest(){
+  try{return sessionStorage.getItem(pendingKey()) ?? pendingByBot.get(pendingKey());}
+  catch{return pendingByBot.get(pendingKey());}
+}
+function rememberPending(id){
+  const key=pendingKey();
+  if(id)pendingByBot.set(key,id);else pendingByBot.delete(key);
+  try{if(id)sessionStorage.setItem(key,id);else sessionStorage.removeItem(key);}catch{}
+}
+function renameQueue(){
+  try{return JSON.parse(sessionStorage.getItem("a1.renames") || "[]");}catch{return [];}
+}
+function trackRename(id,needed){
+  const queue=renameQueue().filter(entry=>entry.id!==id);
+  if(needed)queue.push({project:model.projectId,bot,id});
+  try{sessionStorage.setItem("a1.renames",JSON.stringify(queue));}catch{}
+}
+async function retryNaming(){
+  const entry=renameQueue().find(item=>item.project===model.projectId && item.bot===bot);
+  if(!entry)return;
+  const epoch=generation;
+  const result=await api("send-status",{bot,id:entry.id},{});
+  if(epoch!==generation || result.renamePending)return;
+  trackRename(entry.id,false);
+  const list=await api("chats",{bot});
+  if(epoch===generation){chats=list;rows();const selected=list.find(c=>c.id===chat);
+    if(selected)el("threadTitle").textContent=selected.displayTitle ?? selected.title;}
+}
+async function resolvePending(epoch){
+  const id=pendingRequest();
+  if(!id || busy || chat!=="new")return;
+  let result;
+  try{result=await api("send-status",{bot,id},{});}catch(error){if(error.status===404)return;throw error;}
+  if(epoch!==generation || busy || pendingRequest()!==id)return;
+  if(result.chatId && ["sent","duplicate"].includes(result.state)){
+    const target=bot;
+    const list=await api("chats",{bot:target});
+    if(epoch!==generation || busy || !list.some(c=>c.id===result.chatId))return;
+    trackRename(id,result.renamePending);rememberPending(null);
+    await open(target,result.chatId,false);
+  }else feedback("첫 메시지의 전달 기록을 확인하고 있습니다.");
+}
 async function open(nextBot,nextChat,push){
   if(busy)return;
   if(push && usesPhoneLayout() && nextBot===bot && nextChat===chat && ready){
@@ -426,15 +488,18 @@ async function open(nextBot,nextChat,push){
     return;
   }
   if(nextBot!==bot || nextChat!==chat)inspectedJob=null;
-  persistDraft();const epoch=++generation;bot=nextBot;chat=null;ready=false;draftFiles=[];enable();
+  persistDraft();visit=crypto.randomUUID();const epoch=++generation;bot=nextBot;chat=null;ready=false;draftFiles=[];enable();
   chats=[];linked=[];lastMessages="";el("messages").replaceChildren();el("message").value="";el("title").value="";jobs();
   const name=model.bots.find(b=>b.id===bot)?.name ?? "Orca";el("botName").textContent=name;el("threadTitle").textContent="대화 불러오는 중";
   awaitingReplyUntil=0;showActivity(false);rows();feedback("");
   try {
     const list=await api("chats",{bot});if(epoch!==generation)return;
-    chats=list;chat=nextChat ?? list[0]?.id ?? "new";
+    chats=list;chat=nextChat ?? (pendingRequest() ? "new" : preferredChat(list));
     const selected=list.find(c=>c.id===chat);
     if(chat!=="new"&&!selected)throw Error("이 대화를 열 수 없습니다. 목록에서 다시 선택하세요.");
+    if(selected?.projectId && selected.projectId===model.projectId){
+      try{localStorage.setItem(lastChatKey(),chat);}catch{}
+    }
     const url=new URL(location.href);url.search=new URLSearchParams({bot,chat});url.hash="";
     const phone=usesPhoneLayout();
     const fromPhonePane=phone && phonePane()!=="chat";
@@ -449,7 +514,10 @@ async function open(nextBot,nextChat,push){
     }else if(mobile.matches)nav(false);
     if(chat==="new")el("messages").append(node("p","제목과 첫 메시지를 입력하세요.","empty"));
     else await thread(epoch);
-    if(epoch===generation){ready=true;restoreDraft();}
+    if(epoch===generation){
+      ready=true;restoreDraft();
+      if(chat==="new" && pendingRequest())await resolvePending(epoch);
+    }
   }catch(e){if(epoch===generation){el("threadTitle").textContent="대화 확인 필요";feedback(e.message);rows();}}
 }
 el("newChat").onclick=()=>open(bot,"new",true);
@@ -487,29 +555,30 @@ addEventListener("popstate",()=>{
 });
 el("composer").onsubmit=async e=>{
   e.preventDefault();if(el("send").disabled)return;
-  const key=route(),draft=drafts.get(key) ?? {},id=draft.request ?? crypto.randomUUID();
+  const key=route(),draft=drafts.get(key) ?? {},id=(chat==="new" && pendingRequest()) || draft.request || crypto.randomUUID();
   drafts.set(key,{...draft,request:id});busy=true;enable();el("title").readOnly=el("message").readOnly=true;feedback("");showActivity(true,"보내는 중");
   try{
     const title=chat==="new"?el("title").value.trim():"대화 이어쓰기";
     const attachments=await Promise.all(draftFiles.map(encodeFile));
-    const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments});
+    if(chat==="new")rememberPending(id);
+    const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments,visit});
     if(!["sent","duplicate"].includes(result.state)){showActivity(false);feedback("전달 여부를 확인할 수 없습니다. 초안을 보관했어요.");return;}
     drafts.delete(key);draftFiles=[];el("message").value="";el("title").value="";awaitingReplyUntil=Date.now()+15000;feedback("");
     model=await api("index");receipts();jobs();
     if(chat==="new"){
       const refreshed=await api("chats",{bot});
-      const match=refreshed.find(c=>c.title==="[Agent-One 웹] "+title+" · "+id.slice(0,8));
+      const match=refreshed.find(c=>c.id===result.chatId);
       chats=refreshed;rows();
-      if(match){busy=false;await open(bot,match.id,true);}else{showActivity(false);feedback("보냈습니다. 새 대화가 목록에 나타날 때까지 잠시 기다려 주세요.");}
+      if(match){trackRename(id,result.renamePending);rememberPending(null);busy=false;await open(bot,match.id,true);}else{showActivity(false);feedback("보냈습니다. 새 대화가 목록에 나타날 때까지 잠시 기다려 주세요.");}
     }else await thread(generation);
-  }catch(e){showActivity(false);feedback(e.message);}
+  }catch(e){if(chat==="new" && [400,403,404,413,415].includes(e.status))rememberPending(null);showActivity(false);feedback(e.message);}
   finally{busy=false;el("title").readOnly=el("message").readOnly=false;enable();}
 };
 let polling=false;
 setInterval(async()=>{
-  if(document.hidden || polling || busy || !ready || chat==="new")return;
+  if(document.hidden || polling || busy || !ready || (chat==="new" && !pendingRequest()))return;
   polling=true;const epoch=generation;
-  try{await thread(epoch);}catch{if(epoch===generation)feedback("새 메시지를 불러오지 못했습니다.");}
+  try{if(chat==="new")await resolvePending(epoch);else{await retryNaming();await thread(epoch);}}catch{if(epoch===generation)feedback("대화 상태를 확인할 수 없습니다.");}
   finally{polling=false;}
 },7000);
 start();

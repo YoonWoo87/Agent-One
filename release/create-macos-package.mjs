@@ -31,6 +31,8 @@ const sharedModules = [
 ];
 if (paths.includes("platform/macos/runtime.mjs")) {
   sharedModules.push("packages/runtime/runtime.mjs", "packages/runtime/mcp.mjs","packages/runtime/assignments.mjs");
+  if(git(["show",sharedCommit+":packages/runtime/runtime.mjs"]).includes("./project-session.mjs"))
+    sharedModules.push("packages/runtime/project-session.mjs");
 }
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
   ...sharedModules, "packages/library/checkpoints.mjs", "profiles/roles"]).toString("utf8").split("\n")

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { openWorkIntake, submitWorkRequest } from "../../../platform/macos/work-intake.mjs";
 import { createWorkDashboard, tailscaleViewerIdentity } from "../../../platform/macos/work-reader.mts";
 
@@ -10,8 +12,9 @@ test("web requests only reach a configured Orca secretary once and remain visibl
   const config={ownerId:"owner",projectId:"project",producerId:"secretary",viewer:{login:"owner@example.invalid"}};
   const authenticate=tailscaleViewerIdentity(config);
   const calls=[];
-  const intake=openWorkIntake(":memory:",{secretaryBot:"fixture-secretary",runId:"run_test",senderHandle:"term_test",
-    orcaExecutable:resolve("orca")},async (args,body)=>{
+  const intake=openWorkIntake(":memory:",{...config,secretaryBot:"fixture-secretary",runId:"run_test",senderHandle:"term_test",
+    orcaExecutable:resolve("orca"),projectBriefDirectory:mkdtempSync(join(tmpdir(),"agent-one-work-brief-"))},async (args,body)=>{
+    if (args[0] === "bot") return {ok:true,result:{chats:[]}};
     calls.push({args,body:body.toString()});
     if (body.toString().endsWith("확인 불가 예시")) throw new Error("response lost");
     return {ok:true,result:{messageId:"msg_fixture"}};
@@ -30,6 +33,7 @@ test("web requests only reach a configured Orca secretary once and remain visibl
     assert.deepEqual(results.map(r=>r.status),[303,303]);
     assert.equal(calls.length,1);
     assert.ok(calls[0].args.includes("bot:fixture-secretary") && calls[0].args.includes("new"));
+    assert.match(calls[0].body,/\[Agent-One 프로젝트 브리프\]/);
     assert.match(calls[0].body,/자료를 확인해 주세요\.$/);
     assert.equal((await submit({},new URLSearchParams({...Object.fromEntries(params),message:"바뀐 입력"}))).status,409);
     const uncertain = new URLSearchParams({id:randomUUID(),title:"확인 불가",message:"확인 불가 예시"});

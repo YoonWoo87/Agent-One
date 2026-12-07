@@ -13,6 +13,10 @@ Agent-One은 Orca에서 받은 작업의 원본과 시험 근거를 개인 NAS�
 
 대시보드는 본체와 별도 패키지로 다운로드합니다. **서버 설치와 Orca 연동은 Mac에서만 검증했습니다.** Windows 서버 설치는 미검증입니다. [대시보드 다운로드](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4) · [설치 안내](docs/optional/dashboard.md)
 
+### 소스 작업판의 프로젝트 세션
+
+프로젝트의 새 대화와 정식 PM 배정은 같은 진행현황 파일을 먼저 읽습니다. 대시보드에서 담당 봇을 고르면 프로젝트별 대화가 표시됩니다. 새 제목은 `[검수] 프로젝트 · 검토 주제 · 식별값` 형식입니다. [현황 기록과 세션 운영](docs/optional/dashboard.md#프로젝트-진행현황과-pm-세션)
+
 ## 비서와 독립 OT의 도구
 
 Orca의 **봇 설정 → 도구**에서 확인합니다. MCP는 봇이 Agent-One 기능을 호출할 수 있게 연결해 주는 도구입니다.
