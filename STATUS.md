@@ -1,5 +1,8 @@
 # Agent-One 프로젝트 상태
 
+12월 7일 통합 후보 [PR #51](https://github.com/YoonWoo87/Agent-One/pull/51)은 Mac·Windows 대시보드, 프로젝트별 대화·현황 파일, 정식 PM 배정과 독립 검수 확인을 포함한다. 정식판 게시와 운영 Mac 적용은 상대 담당자 검토 후 검증된 병합 커밋으로 진행한다.
+
+
 2026년 12월 5일 확인. 공동 정식 설치판은 **v1.1.3**이며, 릴리스 소스와 확인 당시 GitHub main은 `9fb0aef`다. macOS arm64와 Windows x64 설치물이 제공된다. PR #44의 두 운영체제 합성 검사가 통과했고, 릴리스에는 비서의 진행·차단 보고 지침과 Windows 운영서 변경이 들어갔다. 각 사용자의 활성 설치와 운영 확인은 해당 PC의 설치 매니페스트와 진단으로 판단한다. [v1.1.3 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.3) · [PR #44](https://github.com/YoonWoo87/Agent-One/pull/44)
 
 | 확인 수준 | 결과 |
