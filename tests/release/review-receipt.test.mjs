@@ -26,6 +26,9 @@ test("the secretary cannot launch workers for a formal review or mark the Item d
     assert.match(hook('"${ORCA_CLI_COMMAND:-orca}" orchestration worker-start --item 69 --task-title '+project),/assign_role/);
   }
   assert.match(hook('node /opt/Agent-One/named-worker.mjs A B C -- --item 69'),/assign_role/);
+  for(const command of ["orca agent launch --agent codex","orca worktree create --agent codex",
+    "orca orchestration dispatch --inject --task synthetic"])assert.match(hook(command),/assign_role/);
+  assert.equal(hook("orca worktree list"),null);
   assert.match(hook('orca bot item done 69'),/complete_formal_item/);
   assert.match(hook('orca bot item set 69 --status=done'),/complete_formal_item/);
   assert.equal(hook('orca orchestration worker-start --help'),null);
