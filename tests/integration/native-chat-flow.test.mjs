@@ -19,7 +19,7 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     effort:"default",displayName:"Software PM",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture",
     skills:{tdd:{path:skillPath,sha256:sha256(skill)}}};
   const run = {id:"run_native",objective:"Agent-One project"};
-  let title, body, finalText, reply, chatMessageRole = "user";
+  let title, body, finalText, reply, showRoleReply = false, chatMessageRole = "user";
   let runCreates = 0, sendCount = 0;
   const config = {ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_terminal",senderHandle:"term_legacy"},
@@ -43,15 +43,16 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     }
     if (args[1] === "chats") return {ok:true,result:{chats:arg("--bot") === "native-secretary-bot" ?
       [{id:chat}] : [{id:roleChat,title}]}};
-    if (args[1] === "inbox") return {ok:true,result:{messages:[
+    if (args[1] === "inbox") return {ok:true,result:{messages:showRoleReply ? [
       {run_id:run.id,from_handle:"orca_session_id:unrelated-chat",to_handle:"run:"+run.id,type:"status",body:reply,
         thread_id:"msg_original",payload:{requestId:"msg_original",botAnswer:{}}},
       {run_id:run.id,from_handle:"orca_session_id:"+roleChat,to_handle:"orca_session_id:"+chat,type:"status",body:reply,
         thread_id:"msg_original",payload:'{"requestId":"msg_original","botAnswer":{}}'},
-    ]}};
+    ] : []}};
     if (args[1] === "read") {
       const entries = args.includes("orca_session_id:"+roleChat) ?
-        [{kind:"message",role:"user",text:title+"\n"+body},{kind:"message",role:"assistant",text:"NO_REPLY"}] :
+        [{kind:"message",role:"assistant",text:"An older turn"},
+          {kind:"message",role:"user",text:title+"\n"+body}] :
         finalText ? [{kind:"message",role:chatMessageRole,text:finalText}] : [];
       return {ok:true,result:{state:"done",entries}};
     }
@@ -65,7 +66,10 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     await producer("register_chat_goal",{...goal,chatId:chat});
     const job = {goalId:goal.goalId,revision:1,assignmentId:"verify",role:"software_pm",skill:"tdd",
       instructions:"Read the release.\nRecord verifiable results."};
-    const assigned = await producer("assign_role",job);
+    assert.equal((await producer("assign_role",job)).state,"blocked_no_wake");
+    assert.equal((await producer("wait_role",job)).state,"blocked_no_wake");
+    showRoleReply = true;
+    const assigned = await producer("collect_role",job);
     assert.equal(assigned.outputReview.state,"present");
     assert.equal(assigned.taskSettled,true);
     const files = [

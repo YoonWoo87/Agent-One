@@ -310,8 +310,21 @@ $results=foreach($role in $names.Keys){
         if($toolBindings.wiki){$wikiSearch='비서가 위임한 판본 비교는 agent-one-library에서 검색하고 고정 원문을 읽어 검토한다. 승인된 라이브러리 ID는 '+$config.libraryId+' 이다.'}
         $text+=[Environment]::NewLine+$wikiSearch+' 반환된 정확한 판본·원문 링크와 자료의 한계를 비서에게 보고한다.'+[Environment]::NewLine
     }
+    if($role -eq 'secretary'){
+        $workerLauncher=Join-Path $release 'packages/orca-adapter/named-worker.mjs'
+        if(Test-Path -LiteralPath $workerLauncher -PathType Leaf){
+            $verifiedWorker=(Confirm-PlainPath $workerLauncher $false).FullName
+            $text+=[Environment]::NewLine+'공용 워커 실행기의 절대 경로는 '+$verifiedWorker+' 이다.'+[Environment]::NewLine
+        }
+    }
     $soul=Join-Path $botHome 'SOUL.md'
     Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
+    $waitPolicy=$null
+    $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
+    if($role -eq 'secretary' -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
+        $waitPolicy=(& $NodePath $hook --install $botHome | ConvertFrom-Json).state
+        if($LASTEXITCODE -ne 0 -or $waitPolicy -ne 'installed'){throw 'Agent-One secretary waiting policy could not be installed'}
+    }
 
     $tool=$toolBindings[$role].name
     $available=[Collections.Generic.List[string]]::new()
@@ -358,7 +371,7 @@ $results=foreach($role in $names.Keys){
         }
         $available.Add($id)
     }
-    [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;
+    [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;waitPolicy=$waitPolicy;
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
 }
 $readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; librarianMcp='disabled'; viewer='pending'}
@@ -371,6 +384,9 @@ if(!$results.unavailableSkills){
             'wait_role','collect_role','replace_candidate','propose_experience','withdraw_experience')
         $mcpText=[IO.File]::ReadAllText((Join-Path $release 'packages/runtime/mcp.mjs'))
         if($mcpText -match '(?m)^\s*reassign_role:'){ $producerTools+='reassign_role' }
+        if(Test-Path -LiteralPath (Join-Path $release 'packages/runtime/item-progress.mjs') -PathType Leaf){
+            $producerTools+=@('advance_item','item_progress','resume_item_wait')
+        }
         $evaluatorTools+='verify_experience'
         if(!$config.Contains('roleProfiles')){
             $config.roleProfiles=@(foreach($result in $results){

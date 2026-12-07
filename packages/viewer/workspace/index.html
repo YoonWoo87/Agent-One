@@ -1,0 +1,24 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Agent-One · 작업공간</title><link rel="manifest" href="/app.webmanifest"><link rel="icon" href="/app-icon-192.png"><link rel="apple-touch-icon" href="/app-icon-192.png"><meta name="theme-color" content="#13233c"><link rel="stylesheet" href="/space.css"><script type="module" src="/space.js"></script></head>
+<body><a class="skip" href="#message">메시지 입력으로</a>
+<header class="bar"><div class="brand"><span class="mark" aria-hidden="true">A</span><div>Agent-One<small id="versions" class="versions">대시보드 작업공간</small></div></div>
+<div class="actions"><time id="clock" class="clock" aria-label="현재 시각"></time><button id="sendKey" class="send-key" role="switch" aria-checked="false" aria-label="Ctrl + Enter로 전송"><span id="sendKeyLabel">Enter</span><span class="switch-track" aria-hidden="true"></span></button><button id="navToggle" aria-controls="nav" aria-expanded="false">대화 목록</button><button id="panelToggle" aria-controls="context">업무 패널</button><button id="fontMenu" type="button" popovertarget="fontPopover" aria-label="전체 글자 크기">Aa</button><button id="settings">화면 설정</button></div></header>
+<div class="shell"><nav id="nav" aria-label="봇과 대화"><div class="section-title"><h2>워크스페이스</h2></div>
+<label class="search">검색<input type="search" id="filter" placeholder="봇 또는 대화 찾기"></label>
+<h3>봇 <span class="count" id="botCount"></span></h3><div id="bots"></div>
+<h3>대화</h3><button id="newChat">＋ 새 대화</button><div id="chats"></div></nav>
+<div id="leftGrip" class="grip" role="separator" tabindex="0" aria-label="대화 목록 너비" aria-orientation="vertical" aria-controls="nav"></div><main id="chatPanel"><div class="threadhead"><div><span id="botName" class="eyebrow">Orca</span><h1 id="threadTitle" tabindex="-1">대화 불러오는 중</h1></div></div>
+<div id="transcript" tabindex="0" aria-label="대화 내용"><div id="messages"></div><div id="typing" class="typing" role="status" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i></span><span class="visually-hidden" id="typingLabel">작업 중</span><span id="runningTime" aria-hidden="true"></span></div></div>
+<div class="bottom"><p id="feedback" role="status" aria-live="polite"></p>
+<form id="composer"><label id="titleLabel">새 대화 제목<input id="title" maxlength="80" placeholder="대화 제목"></label>
+<label for="message" id="messageLabel">메시지</label><textarea id="message" maxlength="3000" rows="2" placeholder="메시지 입력"></textarea>
+<div id="files" class="files" aria-label="첨부한 파일"></div><div class="formfoot"><button id="attach" type="button" title="이미지 또는 파일 첨부" aria-label="이미지 또는 파일 첨부">＋</button><input id="filePicker" type="file" multiple hidden><div class="composer-meta"><div class="model-status"><span id="modelLabel">모델 —</span><span id="effortLabel">Effort —</span><span id="usage" class="usage-inline" aria-label="Codex 잔여량"></span></div><span id="keyHint"></span></div><button class="primary" id="send" disabled>보내기</button></div></form></div></main>
+<div id="rightGrip" class="grip" role="separator" tabindex="0" aria-label="업무 패널 너비" aria-orientation="vertical" aria-controls="context"></div><aside id="context" aria-label="업무 패널"><h2>업무 패널</h2>
+<label for="job">업무</label><select id="job"></select><div id="detail"></div>
+<section><h3>전송 기록</h3><div id="receipts"></div></section></aside></div>
+<nav id="phoneTabs" aria-label="휴대폰 화면">
+  <button type="button" data-pane="bots" aria-controls="nav">봇·대화 목록</button>
+  <button type="button" data-pane="chat" aria-controls="chatPanel" aria-current="page">대화</button>
+  <button type="button" data-pane="work" aria-controls="context">업무</button>
+</nav>
+<div id="fontPopover" popover><label for="fontSlider">전체 글자 크기</label><input type="range" id="fontSlider" min="0" max="4" step="1" list="fontSteps"><datalist id="fontSteps"><option value="0"><option value="1"><option value="2"><option value="3"><option value="4"></datalist><output id="fontSize" for="fontSlider"></output><span id="fontProfile" class="profile-label"></span></div><dialog id="prefs"><form method="dialog"><header><h2>화면 설정</h2><button value="close" aria-label="설정 닫기">닫기</button></header>
+<p><strong id="activeProfile"></strong> 설정은 이 브라우저에 따로 저장됩니다.</p><div id="options"></div><footer><button id="reset" type="button">현재 화면 기본값 복원</button><button class="primary">완료</button></footer></form></dialog></body></html>

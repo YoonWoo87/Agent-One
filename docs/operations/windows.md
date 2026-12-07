@@ -55,6 +55,18 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 & $Manager -Action Diagnose @Runtime
 ```
 
+## 선택 설치 대시보드
+
+대시보드는 현재 Windows 본체의 `Production/config.json`과 `runtime.sqlite`를 사용합니다. 운영 원장은 읽기 전용으로 열고, 웹 접수와 첨부는 개인 `%LOCALAPPDATA%\Agent-One\Dashboard` 폴더에 저장합니다. 접속할 때는 Tailscale에 소유자 계정으로 로그인한 뒤 사설 HTTPS 주소를 엽니다. 대시보드는 Serve가 전달한 소유자 신원과 연결을 연 Windows Tailscale 프로세스를 확인합니다. 대시보드에 별도 아이디와 비밀번호를 입력할 필요가 없습니다.
+
+1. 검증한 소스 커밋에서 `release/bundle-dashboard-windows.ps1 -Commit <SHA> -Output <새 ZIP 경로>`를 실행하고 ZIP 해시를 대조합니다. 개인 Dashboard 폴더의 `releases/dashboard-local-<짧은 SHA>`에 풉니다.
+2. Dashboard 폴더에 같은 커밋의 `Start-Dashboard.ps1`, `dashboard-supervisor.mjs`와 공식 릴리스 공개키를 둡니다. `active.json`에 압축 내부 `packages/viewer/workspace/version.json`의 `version`, `build`와 설치 폴더명 `directory`를 `active` 객체로 기록합니다.
+3. 중앙 포트 원장의 `agent-one/dashboard-windows`에서 루프백 `viewer`와 전용 `serve-https`를 할당 확인하고, Tailscale Serve에서 해당 HTTPS 포트를 루프백으로 연결합니다. `Start-Dashboard.ps1`에 `-RegistryResolver`, `-NodePath`, `-OrcaPath`, `-GitHubPath`를 전달합니다. 로그인 후 지속 실행하려면 같은 Windows 사용자의 로그온 작업에서 `wscript.exe //B //NoLogo Run-DashboardTask.vbs <PowerShell 경로> <인코딩한 시작 명령>`으로 실행합니다. 시작 명령은 PowerShell `-EncodedCommand` 형식으로 전달합니다.
+
+이미 사용 중인 사설 Tailscale HTTPS 기본 리스너의 루트 경로가 비어 있으면 그 경로를 대시보드 루프백에 연결할 수 있습니다. 시작 시 해당 루트의 대상과 Funnel 비활성 상태를 확인해 포트 번호 없는 주소를 선택합니다. 기존 전용 포트의 열람 요청은 새 주소로 이동합니다.
+
+`-AutoUpdate`를 선택한 경우 로그인 시 시작하여 한 시간마다 서명된 더 새 정식판을 확인합니다. `dashboard-vX.Y.Z` 정식 태그가 main에 포함돼 있고, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`과 기존 Agent-One 키로 서명한 `SHA256SUMS`, `SHA256SUMS.sig`가 모두 있어야 적용합니다. 새 프로세스의 빌드, 읽기 점검과 Tailscale Serve 인증 지원을 확인하고 활성 판본을 기록합니다. 점검에 실패하면 직전 판본을 다시 시작합니다. 적용 결과는 Dashboard 폴더의 `update.log`에서 확인합니다.
+
 ## 개인 설정과 실행
 
 `config.json`과 상위 디렉터리의 소유자는 실행 계정이어야 합니다. 현재 사용자, SYSTEM, Windows Administrators 외에는 허용 ACL이 없어야 합니다. 개인 상태 디렉터리의 전체 경로는 재분석 지점이 없는 로컬 고정 드라이브를 사용합니다.
@@ -114,6 +126,10 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ## 목표 접수와 역할 배정
 
+새 Orca 워커는 선택된 릴리스의 packages/orca-adapter/named-worker.mjs를 Node로 실행합니다. 프로젝트·업무·역할을 문자열 세 개로 주고 -- 뒤에 기존 worker-start 인자를 전달합니다.
+
+같은 업무의 수정이나 재확인은 원래 배정 ID를 후속에 연결합니다. 같은 역할과 기존 채팅을 사용할 수 있으면 그곳에서 이어지며 후속 배정에는 별도의 메시지 영수증이 남습니다. 권한이나 작업트리를 분리해야 할 때는 별도 채팅을 지정합니다. 독립 검토는 후보가 바뀌면 새 채팅에서 진행합니다. 새 채팅에는 프로젝트, 업무, 역할이 표시됩니다.
+
 개인 config.json의 `roleProfiles`는 소유자가 승인한 native 봇 ID와 역할의 배열이다. 각 항목에 ownerId, roleId, botId, displayName, provider, model, effort, memoryRef, projectRevision, permissionRef와 skills를 둔다. skills는 스킬 이름을 키로 하고 승인된 원전의 로컬 절대 경로 path와 SHA-256 sha256을 값으로 둔다. 모델·effort 필드는 요청 설정이다. 실제 적용값은 native 증거에서 확인한다. 개인 원전과 바인딩은 로컬에 보관한다. 기존 제출·검색만 쓰는 설치는 roleProfiles 없이 동작한다.
 
 첫 설정 명령은 선택한 봇 및 검증된 스킬로 아직 없는 roleProfiles를 생성합니다. 이때 모델과 effort 요청은 해당 봇의 기존 기본값을 따릅니다.
@@ -124,4 +140,18 @@ Orca가 인증된 비서 채팅 신원을 전달하면 그 채팅이 소유한 R
 
 터미널 코디네이터의 전용 Run은 뷰어 호스트가 실행 중일 때 정식 회신을 원래 비서 대화로 전달합니다. 비서가 자신의 Run을 소유하면 네이티브 Orca 회신을 같은 대화에서 받습니다. 차단된 배정은 사유를 확인한 뒤 `reassign_role`로 보완하고, 후보의 실제 시험 실패는 `assign_rework`로 처리합니다. 후보 제출 전에 병렬로 맡긴 기준선 검토는 첫 후보 제출 후에도 회수할 수 있습니다. 교체 전 후보를 명시한 답변은 현재 후보의 검증에 사용하지 않습니다.
 
+대기 전환 검증이 포함된 설치판에서 `item_progress`로 Item 버전을 읽고 `advance_item`을 호출합니다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건을 사용합니다. 차단된 Item은 Orca에서 Planned로 표시되며 사유는 Item 활동과 Agent-One 원장에서 확인할 수 있습니다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출합니다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정합니다.
+
+Codex 비서의 Windows 설치는 비서 전용 작업 폴더에 명령 검사 훅을 등록합니다. Codex에서 해당 프로젝트 훅의 신뢰를 확인하고 비서 대화에서 시험해야 합니다. 이 훅은 비서의 셸 도구가 직접 실행하는 `orca bot item set --status waiting`을 거부합니다. 검증된 대기는 `advance_item`을 거치며, 예정 Item에 진행 가능한 작업이나 활성 담당자가 있으면 진행 중으로 전환합니다.
+
+[GitHub 검토 수신 도구와 등록 절차](github-review-receipt.md)를 따릅니다. 원래 비서 대화가 있는 Windows PC에서 동일한 등록과 영수증을 사용합니다.
+
+외부 회신도 등록된 원본 요청에 결속해 기존 대화에서 받을 수 있습니다. [등록된 NAS 요청의 회신](registered-item-replies.md)을 참고합니다.
+
+Item 도구가 `recovery_queued`를 반환하면 운영 뷰어가 기존 대화에 복구 작업을 전달합니다. 비서는 문제의 원인을 확인하고 승인 범위에서 가능한 해결을 실행합니다. 뷰어를 다시 시작해도 실행 기록을 이어서 확인합니다. 같은 Item의 새 전문 작업 결과도 확인하여 차단된 기존 대화를 다시 시작합니다.
+
+Orca 설치판이 `bot item set --help`에서 `--wake-id`를 지원하면 Agent-One이 검증한 사건 ID를 Orca에도 전달합니다. 직접 명령의 대기 차단 설치 여부는 동일 호스트에서 사건 없는 전환 거부와 동일 Item의 등록 사건 수락을 대조합니다.
+
 FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지정한다. 수정 후보를 replace_candidate로 제출하고 원래 시험을 다시 수행한다. 독립 검수는 재시험한 ot: 증거를 인용한다. 권한 철회는 그 목표 판본의 과거 후보 링크까지 차단한다. 운영 전에는 격리 설치에서 첫 접수·반려·재검수·보고를 확인한다. 복귀 시 모든 writer를 정지하고 전환 직전 일관된 DB 백업과 검증된 설치판을 한 쌍으로 복원한다. 이후에 들어온 업무는 별도로 보존해 재조정한다.
+
+공동 정식판 후보 접수는 [Agent-One 후보 접수](publication-intake.md)를 참고합니다.

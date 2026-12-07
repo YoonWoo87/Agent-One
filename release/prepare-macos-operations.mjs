@@ -36,6 +36,11 @@ for (const mode of modes) {
   const args=[process.execPath,manager,"run",realpathSync(root),configFile,mode].map(quote).join(" ");
   writeFileSync(join(destination,mode), '#!/bin/sh\nexec '+args+' "$@"\n',{mode:0o700,flag:"wx"});
 }
+const workerPath=join(realpathSync(root),"releases",digest,"packages/orca-adapter/named-worker.mjs");
+if (manifest.files.some(entry=>entry.path==="packages/orca-adapter/named-worker.mjs")) {
+  const workerArgs=["/usr/bin/env","AGENT_ONE_ORCA_EXECUTABLE="+config.orcaExecutable,process.execPath,workerPath].map(quote).join(" ");
+  writeFileSync(join(destination,"named-worker"), '#!/bin/sh\nexec '+workerArgs+' "$@"\n',{mode:0o700,flag:"wx"});
+}
 const label="org.agent-one.viewer."+createHash("sha256").update(configFile).digest("hex").slice(0,16);
 const escape=(value)=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
 const plist=join(destination,label+".plist");

@@ -12,6 +12,10 @@ Agent-One은 **Orca에서 AI에게 일을 맡기고, 결과가 맞는지 확인�
 
 NAS는 네트워크로 연결하는 개인 파일 보관함입니다. Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLite)에 진행 상태와 검색 정보를 저장합니다. 공동 정식판 v1.1.3에서 휴대폰으로 원문을 보려면 Tailscale에 로그인한 뒤 비서가 준 사설 링크를 열고 뷰어 비밀번호를 입력합니다. 링크를 보려면 뷰어가 실행 중이어야 합니다.
 
+전문 봇은 같은 업무의 후속 배정을 기존 대화에서 이어갑니다. Orca 관리 워커 대화 제목에는 프로젝트, 업무, 역할이 표시됩니다.
+
+등록된 사건 없이 작업이 멈추면 뷰어가 원래 대화에서 복구 작업을 시작합니다. 비서는 막힌 원인을 해결할 수 있는지 확인하고 승인된 조치와 독립적으로 할 수 있는 일을 먼저 실행합니다. 새 등록 회신이나 해당 Item에 연결된 전문 작업 결과가 들어오면 다음에 막힌 단계도 같은 방식으로 처리합니다.
+
 Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve의 소유자 확인 한 단계로 줄입니다. 설정에는 소유자의 Tailscale 로그인을 지정합니다. [PR #46](https://github.com/YoonWoo87/Agent-One/pull/46) · [Windows 뷰어 설정](docs/operations/windows.md#개인-설정과-실행)
 
 ## 처음 설치하는 순서
@@ -32,6 +36,12 @@ Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve�
 
 봇의 연결은 Orca의 **봇 설정 → 도구**에서 확인합니다. MCP는 AI 봇이 이런 도구를 사용하게 해 주는 연결 방식입니다. Codex 등 봇에 연결된 에이전트가 권한을 요청하면 Orca에서 해당 봇의 채팅을 확인합니다.
 
+## Item 진행과 대기
+
+대기 전환 검증을 포함한 설치판에서 비서는 실행 가능한 작업을 먼저 진행합니다. 기다려야 할 때는 원래 Orca Item에 연결된 활성 사건을 확인합니다. 재개 경로가 없으면 Item 활동에 시도한 일, 부족한 근거, 필요한 조건을 남깁니다. 등록된 NAS 응답은 [원래 Item 대화](docs/operations/registered-item-replies.md)로 전달할 수 있습니다.
+
+Codex 비서를 쓰는 Agent-One은 비서 작업 폴더의 명령 검사로 직접 대기 설정을 차단할 수 있습니다. 정식 검토와 연결된 GitHub 댓글은 등록한 검토 수신 도구에서 원래 Item 대화로 전달할 수 있습니다. 연결과 검증 방법은 [Windows 운영 가이드](docs/operations/windows.md)와 [macOS 운영 가이드](docs/operations/macos.md)에 있습니다.
+
 ## 보관과 찾기
 
 - **파일 검색.** 비서에게 프로젝트와 파일 이름 또는 검색어를 알려 주세요. 보관이 확인된 파일의 이름과 원본 ID를 찾을 수 있고, 색인이 준비된 작은 텍스트 파일은 본문도 검색합니다. 도서관 역할을 설정했다면 여러 판본이나 근거의 비교를 맡길 수 있습니다.
@@ -42,6 +52,6 @@ Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve�
 
 v1.1.1에서는 목표 접수부터 전문 역할의 수정 작업, 재검사, 처음 채팅으로 돌아오는 보고 흐름을 연결했습니다. v1.1.2에서는 이미 도착한 보고를 다시 보내지 않고 도착 확인을 복구할 수 있게 했습니다. v1.1.3에서는 비서가 담당·회신·막힌 이유와 다시 시작할 조건을 알리는 지침과 Windows 운영서를 보강했습니다. [정식판 변경 내역](https://github.com/YoonWoo87/Agent-One/releases)
 
-Agent-One Dashboard는 별도 선택 설치입니다. 현재 macOS arm64 프리릴리스와 해당 패키지의 안내를 확인할 수 있습니다. [대시보드 v0.1.4](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4)
+Agent-One Dashboard는 별도 선택 설치입니다. Mac 프리릴리스와 Windows의 소스 설치 방법을 제공합니다. Windows에서 자동 업데이트를 켜면 main에서 게시된 서명 정식 Windows 패키지를 적용합니다. [대시보드 v0.1.4](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4) · [설치 안내](docs/optional/dashboard.md)
 
 개발 및 운영 담당자는 [현재 상태](STATUS.md), [구현 계획과 작업 목록](docs/plan/TASKS.md), [업데이트마다 문서를 확인하는 절차](AGENTS.md)를 참고하세요.

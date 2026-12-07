@@ -46,7 +46,8 @@ const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const mode = process.argv[3];
 const names = {
     producer: ["submit","replay_archive","search","evidence","finish","register_goal","register_chat_goal","goal_status",
-        "assign_role","assign_rework","reassign_role","wait_role","collect_role","replace_candidate","propose_experience","withdraw_experience"],
+        "assign_role","assign_rework","reassign_role","wait_role","collect_role","replace_candidate","propose_experience","withdraw_experience",
+        "advance_item","item_progress","resume_item_wait"],
     evaluator: ["inspect","evidence","ot","verify_experience"],
     librarian: ["search","read_original"],
 };
@@ -61,6 +62,7 @@ if (mode === "doctor") {
 '@
     Write-Text (Join-Path $source 'packages/library/checkpoints.mjs') '// 이 배포 시험의 체크포인트 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/assignments.mjs') '// 이 배포 시험의 역할 배정 지원 표식이다.'
+    Write-Text (Join-Path $source 'packages/runtime/item-progress.mjs') '// 이 배포 시험의 Item 전환 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/mcp.mjs') "const tools = {`n  reassign_role: true,`n};"
     $catalog=@{tdd=@{revision=('a'*40)}}
     Write-Text (Join-Path $source 'skills/catalog/sources.json') ($catalog | ConvertTo-Json -Depth 4)
