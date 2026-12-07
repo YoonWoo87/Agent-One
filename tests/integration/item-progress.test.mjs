@@ -82,8 +82,13 @@ function fixture(t,legacyItemCompletions) {
         if (Number(arg("--expected-version")) !== item.version) return {ok:false,error:{code:"item_changed"}};
         const status = arg("--status");
         const from = item.status;
-        item.status = status === "in-progress" ? "in_progress" : status;
+        item.status = status.replace("-", "_");
         item.wait = status === "waiting" ? {text:bytes.toString(),at:Date.now()} : null;
+        item.question = status === "needs-you" ? {
+          eventId:"e"+(item.version+1),
+          decisions:[{question:arg("--ask"),replies:args.flatMap((flag,index)=>
+            flag==="--option" ? [{label:args[index+1]}] : [])}]
+        } : null;
         if (status==="done") {
           const at=Date.now(), actor={kind:"bot",botId,chatId};
           state.events.push({id:"e"+(++item.version),kind:"commented",actor,data:{text:bytes.toString()},at});
@@ -241,6 +246,38 @@ for (const outcome of ["verified-reply","native-collection","ended-without-reply
     assert.equal(next.state,"continue");
     assert.deepEqual(next.activeWorkers,[]);
   }
+});
+
+test("An owner decision puts the original planned Item in Needs you exactly once",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  const approvalQuestion="별도 등록 경로의 판독 전용 슬롯 1회 사용을 승인하시겠습니까?";
+  const request={...noWake,approvalQuestion};
+  assert.deepEqual(await f.call("advance_item",request),{
+    state:"needs_you",itemNumber,version:9,approvalQuestion
+  });
+  assert.equal(f.item.chat.id,chatId);
+  assert.equal(f.item.owner.botId,botId);
+  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["승인","보류"]);
+  assert.match(f.writes[0].body,/HTTP 200/);
+  assert.ok(f.writes[0].body.includes(noWake.prerequisite));
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"needs_you");
+  assert.equal((await f.call("advance_item",{...request,expectedVersion:9})).reason,"item_state_changed");
+  await f.reconcile();
+  assert.equal(f.writes.length,1);
+  assert.equal(f.deliveries.length,0);
+});
+
+test("An owner decision requires evidence and yields to active work",async t => {
+  const f=fixture(t);
+  const request={...noWake,approvalQuestion:"Approve the isolated run?"};
+  assert.equal((await f.call("advance_item",{...request,attempts:[]})).reason,"approval_requires_blocker");
+  assert.equal((await f.call("advance_item",{...request,wakeId})).reason,"approval_conflicting_route");
+  assert.equal((await f.call("advance_item",{...request,approvalQuestion:"First line\nSecond line?"})).reason,
+    "invalid_approval_question");
+  f.item.links.push({kind:"dispatch",state:"working",ref:"worker-followup"});
+  assert.equal((await f.call("advance_item",request)).state,"continue");
+  assert.equal(f.writes.length,0);
 });
 
 test("A repair for a formal Item cannot use a different goal from the same BISEO chat",async t => {

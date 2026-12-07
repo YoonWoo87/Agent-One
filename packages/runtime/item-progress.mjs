@@ -18,8 +18,11 @@ const linked = (item,id) => item.links.find(link => link.kind === "automation" &
 const summary = item => ({itemNumber:item.number,version:item.version});
 const rejected = (item,reason) => ({state:"rejected",reason,...summary(item),itemStatus:item.status});
 const compareGoalIds = (a,b) => a.goalId === b.goalId ? 0 : a.goalId < b.goalId ? -1 : 1;
-const setItem = (item,status,bodyFlag,wakeId) => ["bot","item","set",item.uid,"--expected-version",String(item.version),
-  "--status",status,...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),...local];
+const approvalOptions = ["승인","보류"];
+const setItem = (item,status,bodyFlag,wakeId,approvalQuestion) =>
+  ["bot","item","set",item.uid,"--expected-version",String(item.version),"--status",status,
+    ...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),
+    ...(approvalQuestion ? ["--ask",approvalQuestion,...approvalOptions.flatMap(label=>["--option",label])] : []),...local];
 const workInProgress = item => item.links.filter(link => link.kind==="dispatch" && link.state==="working");
 
 function latestWorkResult(item) {
@@ -481,7 +484,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
             ["이전 차단 이후 연결된 전문 작업 결과의 원본을 읽고 그 결과로 실행할 수 있는 다음 조치를 진행하세요."] : []),
           "원래 목표·요청과 승인 범위를 대조하고, 막힌 단계의 원인 해결과 독립적으로 할 수 있는 일을 모두 확인하세요.",
           "별도로 해결할 수 있는 원인이면 이 대화의 등록 목표와 승인 역할로 advance_item의 remediation을 제출하세요. 같은 Item에 배정과 결과 확인이 연결됩니다. 독립 단계는 계속 진행하세요.",
-          "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 advance_item에 기록하세요.",
+          "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 사용자의 구체적인 승인만 필요하면 advance_item의 approvalQuestion으로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
         ]).join("\n");
         let receipt;
         if (job.submitted && job.payload===null) {
@@ -521,19 +524,25 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return view;
   }
 
-  async function move(item,status,bodyFlag,body,wakeId) {
+  async function move(item,status,bodyFlag,body,wakeId,approvalQuestion) {
     let response;
     try {
-      response = await call(setItem(item,status,bodyFlag,wakeId),bodyFlag ? Buffer.from(body) : undefined);
+      response = await call(setItem(item,status,bodyFlag,wakeId,approvalQuestion),bodyFlag ? Buffer.from(body) : undefined);
     } catch {
       // An uncertain write is never replayed automatically.
     }
     const receipt = response?.ok && response.result?.item;
     const eventId = response?.result?.eventId;
-    const reachedStatus = status === "in-progress" ? isWorking(receipt?.status) : receipt?.status === status;
+    const reachedStatus = status === "in-progress" ? isWorking(receipt?.status) : receipt?.status === status.replace("-","_");
+    const decisions=receipt?.question?.decisions;
+    const decision=decisions?.[0];
+    const questionPosted=!approvalQuestion || (itemEventId.test(receipt?.question?.eventId ?? "") &&
+      decisions?.length===1 && decision?.question===approvalQuestion &&
+      decision.replies?.length===approvalOptions.length &&
+      approvalOptions.every((label,index)=>decision.replies[index]?.label===label));
     if (receipt?.uid === item.uid && reachedStatus && receipt.version > item.version &&
         itemEventId.test(eventId ?? "") && receipt.lastEventId === eventId &&
-        (status !== "waiting" || receipt.wait?.text === body)) return {item:receipt};
+        questionPosted && (status !== "waiting" || receipt.wait?.text === body)) return {item:receipt};
     let latest;
     try { latest = (await show(item.number)).item; } catch { latest = item; }
     return {error:rejected(latest,response?.error?.code ?? "write_unconfirmed")};
@@ -566,12 +575,21 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return {wake,expiresAt};
   }
 
-  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation}) {
+  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion}) {
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
     if (!isWorking(item.status) && !["waiting","planned"].includes(item.status)) return rejected(item,"item_state_changed");
     if (!list(nextActions) || !list(attempts) || (wakeId !== "" && (typeof wakeId !== "string" || !safeId.test(wakeId))))
       throw Error("Invalid Item progress input");
+    if (approvalQuestion !== undefined) {
+      if (!text(approvalQuestion) || approvalQuestion!==approvalQuestion.trim() ||
+          approvalQuestion.length>=140 || !approvalQuestion.endsWith("?") ||
+          /^[?-]|[\u0000-\u001f\u007f\u2028\u2029]/u.test(approvalQuestion))
+        return rejected(item,"invalid_approval_question");
+      if (wakeId || remediation!==undefined) return rejected(item,"approval_conflicting_route");
+      if (!attempts.length || !text(missing) || !text(prerequisite))
+        return rejected(item,"approval_requires_blocker");
+    }
     const activeWorkers = workInProgress(item)
       .map(link=>link.latest ?? link.ref);
     if (remediation !== undefined) {
@@ -616,6 +634,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (moved.error) return moved.error;
       retireContinued.run(scope,item.uid,item.version);
       return {...progress,...summary(moved.item)};
+    }
+    if (approvalQuestion !== undefined) {
+      const comment=["확인한 시도",...attempts.map(value=>"- "+value),
+        "확인되지 않은 근거 — "+missing,"승인이 필요한 범위 — "+prerequisite].join("\n");
+      const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion);
+      if (moved.error) return moved.error;
+      retireContinued.run(scope,item.uid,item.version);
+      return {state:"needs_you",approvalQuestion,...summary(moved.item)};
     }
     if (wakeId) {
       let verified;
