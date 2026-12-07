@@ -600,7 +600,6 @@ export function openRuntime(config, directory, dependencies = {}) {
   }
   const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca);
   async function reconcileWakes() {
-    await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
     await assignments.reconcileWakes();
     // Observe already reserved chat reports on the existing viewer host, including after a restart.
     const waiting=db.prepare(`SELECT c.goal AS goalId,c.revision,c.hash AS candidateSha256,o.chat AS chatId
@@ -616,6 +615,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       const report=await recoverNativeChatReport(ledger,producer,candidate,chatId,callOrca).catch(()=>{});
       if (report?.delivery==="verified") recordFinishProgress(candidate);
     }
+    await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,

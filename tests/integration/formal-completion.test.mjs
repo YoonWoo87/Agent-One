@@ -137,11 +137,21 @@ test("one Item closes only after all four bound project leads and independent OT
   using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-formal-item-"));
   const fixture=createFormalWorkflowFixture(directory.path,"synthetic-installation");
   const runtime=fixture.open(fixture.origin);
+  let viewer=fixture.open();
   const produce=(action,args)=>runtime.execute("producer",action,args);
   const itemKey=()=>({itemNumber:fixture.item.number,expectedVersion:fixture.item.version});
   const complete=()=>produce("complete_formal_item",itemKey());
   const target=({goalId,role,project})=>({goalId,pmRole:role,projectRef:project});
   const reports=[];
+  let closed;
+  fixture.onWake(async text=>{
+    assert.match(text,/item_progress.*complete_formal_item/);
+    const nativeTurn=fixture.open(fixture.origin);
+    try {
+      const {version}=await nativeTurn.execute("producer","item_progress",{itemNumber:fixture.item.number});
+      closed=await nativeTurn.execute("producer","complete_formal_item",{itemNumber:fixture.item.number,expectedVersion:version});
+    } finally {nativeTurn.close();}
+  });
   try {
     const bound=await produce("bind_formal_item",{...itemKey(),goals:projects.map(target)});
     assert.equal(bound.state,"bound");
@@ -202,22 +212,42 @@ test("one Item closes only after all four bound project leads and independent OT
     }
     assert.equal((await complete()).missing.filter(row=>row.reason==="official_report_unverified").length,4);
     fixture.confirmReport(reports[0].block.replace("후보 ","다른 후보 "));
-    await runtime.reconcileWakes();
+    await viewer.reconcileWakes();
     assert.equal((await complete()).missing.filter(row=>row.reason==="official_report_unverified").length,4);
+    assert.equal(fixture.readyWakes.length,0);
     fixture.confirmReport(reports.map(({block})=>block).join("\n\n"));
-    await runtime.reconcileWakes();
+    const assigned=fixture.item.assignee;
+    fixture.item.assignee={...assigned,botId:"other-secretary"};
+    await viewer.reconcileWakes();
+    assert.equal(fixture.readyWakes.length,0);
+    assert.equal(fixture.itemWrites.length,0);
+    fixture.item.assignee=assigned;
+    viewer.close();
+    viewer=fixture.open();
+    fixture.interruptNextWake();
+    await Promise.all([viewer.reconcileWakes(),viewer.reconcileWakes()]);
+    assert.equal(fixture.readyWakes.length,1);
+    assert.equal(fixture.readyWakes[0].target,"orca_session_id:"+fixture.origin);
+    assert.equal(fixture.itemWrites.length,0);
+    viewer.close();
+    viewer=fixture.open();
+    fixture.recoveryDue();
+    await viewer.reconcileWakes();
+    assert.deepEqual(fixture.retriedWakes,[fixture.readyWakes[0].requestId]);
+    assert.equal(fixture.item.status,"done");
     for (const {candidate} of reports) {
       const verified=await produce("finish",{...candidate,unresolved:0});
       assert.equal(verified.report.delivery,"verified");
       assert.equal(verified.report.chatReplyBlock,undefined);
     }
-    const closed=await complete();
     assert.equal(closed.state,"completed");
     assert.deepEqual(closed.goals.map(({goalId,pmRole,projectRef})=>({goalId,pmRole,projectRef})).sort((a,b)=>a.goalId.localeCompare(b.goalId)),
       projects.map(target).sort((a,b)=>a.goalId.localeCompare(b.goalId)));
     assert.equal(fixture.item.status,"done");
     assert.equal(fixture.itemWrites.length,1);
     assert.deepEqual(await complete(),closed);
+    await viewer.reconcileWakes();
+    assert.equal(fixture.readyWakes.length,1);
     assert.equal(fixture.itemWrites.length,1);
-  } finally {runtime.close();}
+  } finally {viewer.close();runtime.close();}
 });

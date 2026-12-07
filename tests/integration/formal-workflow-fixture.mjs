@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { sha256 } from "../../contracts/archive-v1.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
@@ -22,7 +23,10 @@ export function createFormalWorkflowFixture(directory,projectId) {
   const item={uid:"fixture-formal-item",number:30,version:1,lastEventId:"e1",status:"in_progress",owner:{botId:botId("secretary")},
     assignee:{kind:"bot",botId:botId("secretary")},chat:{id:origin},links:[]};
   const itemWrites=[];
+  const readyWakes=[], retriedWakes=[];
   const assistantReports=[];
+  let continueSecretary;
+  let interruptWake=false;
   const callOrca=async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
     switch (args[1]) {
@@ -51,6 +55,13 @@ export function createFormalWorkflowFixture(directory,projectId) {
       }
       case "task-list":return {ok:true,result:{tasks}};
       case "send":{
+        if (args[0]==="agent") {
+          const wake=readyWakes.find(row=>row.requestId===arg("--retry-request")&&row.target===args[2]&&row.text===args[3]);
+          if (!wake) throw Error("Unknown wake receipt");
+          retriedWakes.push(wake.requestId);
+          await continueSecretary?.(wake.text);
+          return {ok:true,result:{receipt:{orcaSessionId:origin,requestId:wake.requestId}}};
+        }
         const subject=arg("--subject"), body=Buffer.from(bytes).toString(), messageId="msg_formal"+mail.length;
         const type=arg("--type");
         const target=arg("--to");
@@ -79,7 +90,23 @@ export function createFormalWorkflowFixture(directory,projectId) {
   function job(goal,role,assignmentId=role) {
     return {goalId:goal.goalId,revision:goal.revision,role,assignmentId,skill:skills[role],instructions:goal.objective};
   }
-  function open(nativeSession) { return openRuntime(config,directory,{archive,callOrca,environment:"macos-native",nativeSession}); }
-  return {open,job,reply,handoff,origin,item,itemWrites,
+  async function sendItemRecovery({target,text,requestId,prepare,begin}) {
+    if (target!=="orca_session_id:"+origin || !await prepare() || !begin()) return null;
+    readyWakes.push({target,text,requestId});
+    if (interruptWake) {
+      interruptWake=false;
+      throw Error("Wake admitted before the connection closed");
+    }
+    await continueSecretary?.(text);
+    return {ok:true,result:{receipt:{orcaSessionId:origin,requestId}}};
+  }
+  function open(nativeSession) { return openRuntime(config,directory,{archive,callOrca,environment:"macos-native",nativeSession,sendItemRecovery}); }
+  return {open,job,reply,handoff,origin,item,itemWrites,readyWakes,retriedWakes,
+    onWake:callback=>{continueSecretary=callback;},
+    interruptNextWake:()=>{interruptWake=true;},
+    recoveryDue:()=>{
+      using db=new DatabaseSync(join(directory,"runtime.sqlite"));
+      db.exec("UPDATE runtime_item_recovery SET checked_at=0");
+    },
     confirmReport:text=>assistantReports.push({kind:"message",role:"assistant",text})};
 }
