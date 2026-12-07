@@ -130,6 +130,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     return formatSessionName(a.role,project,a.taskTitle,randomUUID());
   }
+  function canContinue(a) {
+    if (a.continueFrom===undefined) return true;
+    const prior=get({...a,assignmentId:a.continueFrom});
+    return Boolean(prior?.reply && prior.role===a.role && prior.bot===binding(a.role).botId);
+  }
   async function assign(a) {
     validateAssignmentInput(a);
     if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
@@ -144,11 +149,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       return collect(a);
     }
     if (a.supersedes) predecessor(a);
-    if (a.continueFrom) {
-      const prior = get({...a,assignmentId:a.continueFrom});
-      if (!prior?.reply || prior.role!==a.role || prior.bot!==b.botId)
-        throw Error("Continue from a replied assignment for the same goal and role");
-    }
+    if (!canContinue(a)) throw Error("Continue from a replied assignment for the same goal and role");
     const pin=b.skills?.[a.skill];
     if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
     const candidateSha256=anchor(a,goal);
@@ -597,5 +598,5 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair};
+  return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,canContinue};
 }

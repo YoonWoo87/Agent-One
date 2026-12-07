@@ -263,6 +263,21 @@ test("An invalid repair title does not occupy the repair reservation",async t =>
   assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
 });
 
+test("An unknown continuation can be removed and the same repair is assigned exactly once",async t => {
+  const f=fixture(t),goalId="repair-unknown-predecessor",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover original evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence",continueFrom:"missing-predecessor"};
+  const invalid=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(invalid.reason,"repair_predecessor_unverified");
+  assert.equal(f.writes.length,0);
+  assert.equal(f.handoff(),undefined);
+  delete remediation.continueFrom;
+  const assigned=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(assigned.state,"repair_assigned");
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,remediation})).assignmentId,assigned.assignmentId);
+  assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,1);
+});
+
 test("Only an Item-bound repair may reuse the authenticated BISEO chat's existing run",async t => {
   const f=fixture(t),goalId="repair-original-run",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});

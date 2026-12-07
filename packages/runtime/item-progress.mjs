@@ -35,7 +35,7 @@ function latestWorkResult(item) {
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
-  repairRoute,assignRepair,observeRepair,sendRecovery = input => sendLocal(input,call)}) {
+  repairRoute,assignRepair,observeRepair,canContinueRepair,sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
     !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
@@ -593,6 +593,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const assignmentInput=`${instructions}\n\nItem ${item.number}의 차단 사유: ${cause}\n선행 조건: ${condition}`;
       const assignment={...plan,assignmentId:id,instructions:assignmentInput};
       try { validateAssignmentInput(assignment); } catch { return rejected(item,"invalid_repair"); }
+      if (continueFrom!==undefined && !canContinueRepair?.(assignment)) return rejected(item,"repair_predecessor_unverified");
       const details={attempts,missing,prerequisite};
       const encoded=JSON.stringify(plan);
       const inserted=saveRepair.run(scope,item.uid,item.number,botId,chatId,repairCheckpoint,id,JSON.stringify(details),encoded);

@@ -79,6 +79,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,observeRepair:assignments.observeRepair,
+    canContinueRepair:assignments.canContinue,
     repairRoute({goalId,revision,role,skill,chatId,botId}) {
       const origin=originFor(goalId,revision);
       if (origin?.chatId!==chatId || origin.botId!==botId || ["secretary","technical_research"].includes(role)) return false;
