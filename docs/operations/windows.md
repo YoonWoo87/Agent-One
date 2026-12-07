@@ -65,7 +65,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 이미 사용 중인 사설 Tailscale HTTPS 기본 리스너의 루트 경로가 비어 있으면 그 경로를 대시보드 루프백에 연결할 수 있습니다. 시작 시 해당 루트의 대상과 Funnel 비활성 상태를 확인해 포트 번호 없는 주소를 선택합니다. 기존 전용 포트의 열람 요청은 새 주소로 이동합니다.
 
-`-AutoUpdate`를 선택한 경우 로그인 시 시작하여 한 시간마다 서명된 더 새 정식판을 확인합니다. `dashboard-vX.Y.Z` 정식 태그가 main에 포함돼 있고, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`과 기존 Agent-One 키로 서명한 `SHA256SUMS`, `SHA256SUMS.sig`가 모두 있어야 적용합니다. 새 프로세스의 빌드, 읽기 점검과 Tailscale Serve 인증 지원을 확인하고 활성 판본을 기록합니다. 점검에 실패하면 직전 판본을 다시 시작합니다. 적용 결과는 Dashboard 폴더의 `update.log`에서 확인합니다.
+`-AutoUpdate`를 선택한 경우 로그인 시 시작하여 한 시간마다 서명된 더 새 정식판을 확인합니다. `dashboard-vX.Y.Z` 정식 태그가 main에 포함돼 있고, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`과 기존 Agent-One 키로 서명한 `SHA256SUMS`, `SHA256SUMS.sig`가 모두 있어야 적용합니다. 새 프로세스의 빌드, 읽기 점검과 Tailscale Serve 인증 지원을 확인하고 활성 판본을 기록합니다. 점검에 실패하면 직전 판본을 다시 시작합니다. 적용 결과는 Dashboard 폴더의 `update.log`에서 확인합니다. Mac 변경을 함께 배포할 때는 [양 OS 대시보드 게시 절차](../optional/dashboard.md#소스에서-패키지-만들기)에 따라 Windows 패키지를 같은 소스에서 준비합니다.
 
 ## 개인 설정과 실행
 
