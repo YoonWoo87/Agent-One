@@ -84,19 +84,24 @@ function fixture(t,legacyItemCompletions) {
         const from = item.status;
         item.status = status.replace("-", "_");
         item.wait = status === "waiting" ? {text:bytes.toString(),at:Date.now()} : null;
-        item.question = status === "needs-you" ? {
-          eventId:"e"+(item.version+1),
-          decisions:[{question:arg("--ask"),replies:args.flatMap((flag,index)=>
-            flag==="--option" ? [{label:args[index+1]}] : [])}]
-        } : null;
-        if (status==="done") {
+        item.question=null;
+        if (status==="needs-you" || status==="done") {
           const at=Date.now(), actor={kind:"bot",botId,chatId};
-          state.events.push({id:"e"+(++item.version),kind:"commented",actor,data:{text:bytes.toString()},at});
-          state.events.push({id:"e"+(item.version+1),kind:"status",actor,data:{from,to:"done"},at});
+          const eventId="e"+(++item.version), context=bytes.toString();
+          const data={text:context};
+          if (status==="needs-you") {
+            const prompt=arg("--ask"), options=args.flatMap((flag,index)=>
+              flag==="--option" ? [{label:args[index+1]}] : []);
+            data.ask={context,questions:[{prompt,options}]};
+            item.question={eventId,decisions:[{question:prompt,replies:options}]};
+          }
+          state.events.push({id:eventId,kind:"commented",actor,data,at});
+          state.events.push({id:"e"+(item.version+1),kind:"status",actor,data:{from,to:item.status},at});
         }
         item.version++;
         item.lastEventId = "e"+item.version;
         state.writes.push({status,body:bytes?.toString()});
+        state.afterWrite?.();
         if (state.loseWrite) throw Error("Item changed but the response was lost");
         return ok({item:structuredClone(item),eventId:item.lastEventId});
       }
@@ -254,7 +259,7 @@ test("An owner decision puts the original planned Item in Needs you exactly once
   const approvalQuestion="별도 등록 경로의 판독 전용 슬롯 1회 사용을 승인하시겠습니까?";
   const request={...noWake,approvalQuestion};
   assert.deepEqual(await f.call("advance_item",request),{
-    state:"needs_you",itemNumber,version:9,approvalQuestion
+    state:"needs_you",itemNumber,version:10,approvalQuestion
   });
   assert.equal(f.item.chat.id,chatId);
   assert.equal(f.item.owner.botId,botId);
@@ -262,10 +267,39 @@ test("An owner decision puts the original planned Item in Needs you exactly once
   assert.match(f.writes[0].body,/HTTP 200/);
   assert.ok(f.writes[0].body.includes(noWake.prerequisite));
   assert.equal((await f.call("item_progress",{itemNumber})).state,"needs_you");
-  assert.equal((await f.call("advance_item",{...request,expectedVersion:9})).reason,"item_state_changed");
+  assert.equal((await f.call("advance_item",{...request,expectedVersion:10})).reason,"item_state_changed");
   await f.reconcile();
   assert.equal(f.writes.length,1);
   assert.equal(f.deliveries.length,0);
+});
+
+test("A lost owner decision write is confirmed by its two native events without replay",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  f.loseWrite=true;
+  const approvalQuestion="Approve the isolated run?";
+  assert.deepEqual(await f.call("advance_item",{...noWake,approvalQuestion}),{
+    state:"needs_you",itemNumber,version:10,approvalQuestion
+  });
+  assert.equal(f.item.question.eventId,"e9");
+  assert.equal(f.item.lastEventId,"e10");
+  assert.equal(f.writes.length,1);
+});
+
+test("An ambiguous owner decision requires matching fresh history and approval scope",async t => {
+  for (const [label,change] of [
+    ["different scope",f=>{f.events[0].data.ask.context+=" changed";}],
+    ["older question",f=>{f.events[0].id=f.item.question.eventId="e7";}],
+    ["missing history",f=>{f.historyUnavailable=true;}],
+    ["different options",f=>{f.events[0].data.ask.questions[0].options[0].label="다시 확인";}],
+  ]) await t.test(label,async t => {
+    const f=fixture(t);
+    f.loseWrite=true;
+    f.afterWrite=()=>change(f);
+    const result=await f.call("advance_item",{...noWake,approvalQuestion:"Approve the isolated run?"});
+    assert.equal(result.reason,"write_unconfirmed");
+    assert.equal(f.writes.length,1);
+  });
 });
 
 test("An owner decision requires evidence and yields to active work",async t => {

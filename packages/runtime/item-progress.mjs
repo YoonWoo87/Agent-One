@@ -543,9 +543,35 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (receipt?.uid === item.uid && reachedStatus && receipt.version > item.version &&
         itemEventId.test(eventId ?? "") && receipt.lastEventId === eventId &&
         questionPosted && (status !== "waiting" || receipt.wait?.text === body)) return {item:receipt};
+    if (approvalQuestion && !response?.error && itemEventId.test(item.lastEventId ?? "")) {
+      const history=await show(item.number,item.lastEventId).catch(()=>undefined);
+      if (history && confirmsApproval(item,history,body,approvalQuestion)) return {item:history.item};
+      if (history) return {error:rejected(history.item,"write_unconfirmed")};
+    }
     let latest;
     try { latest = (await show(item.number)).item; } catch { latest = item; }
     return {error:rejected(latest,response?.error?.code ?? "write_unconfirmed")};
+  }
+
+  function confirmsApproval(before,{item,events,nextCursor},body,approvalQuestion) {
+    if (item.uid!==before.uid || item.status!=="needs_you" || nextCursor ||
+        ![2,3].includes(events.length) || item.version-before.version!==events.length) return false;
+    const [comment,...rest]=events;
+    const status=rest.at(-1);
+    const ask=comment?.data?.ask;
+    const question=ask?.questions?.[0];
+    // Orca appends the question, an optional end of snooze, and the status in one mutation.
+    return Number.isFinite(comment?.at) && events.every((event,index) =>
+      event?.actor?.kind==="bot" && event.actor.botId===before.owner.botId && event.actor.chatId===before.chat.id &&
+      event.at===comment.at && itemEventId.test(event.id ?? "") &&
+      BigInt(event.id.slice(1)) > BigInt((events[index-1]?.id ?? before.lastEventId).slice(1))) &&
+      comment.kind==="commented" && comment.id===item.question?.eventId &&
+      ask?.context===body && ask.questions?.length===1 && question?.prompt===approvalQuestion && !question.multi &&
+      question.options?.length===approvalOptions.length &&
+      approvalOptions.every((label,index)=>question.options[index]?.label===label && !question.options[index].detail) &&
+      (rest.length===1 || (rest[0].kind==="unsnoozed" && rest[0].data?.early===true)) &&
+      status.id===item.lastEventId && status.kind==="status" && status.data?.to==="needs_you" &&
+      (status.data.from===before.status || (isWorking(status.data.from) && isWorking(before.status)));
   }
 
   async function runs(id) {
