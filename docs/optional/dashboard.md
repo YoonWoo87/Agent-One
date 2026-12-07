@@ -63,7 +63,7 @@ Mac 대시보드 변경이 `main`에 병합되면 Windows 담당자가 같은 �
 - Windows에서는 저장소 루트의 PowerShell에서 `./release/bundle-dashboard-windows.ps1 -Commit <commit SHA> -Output <새 ZIP의 절대 경로>`를 실행합니다.
 - 양쪽에서 압축을 푼 뒤 `node release/verify-dashboard-bundle.mjs <경로> <commit SHA> <버전>`으로 버전과 빌드를 확인합니다.
 
-등록 게시 담당자는 두 설치 파일을 하나의 `dashboard-vX.Y.Z` 정식 릴리스로 게시합니다. 태그는 두 파일을 만든 동일한 `main` 커밋을 가리킵니다. 자산은 `agent-one-dashboard-vX.Y.Z-macos-arm64.tar.gz`, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`, 두 파일의 해시가 담긴 `SHA256SUMS`, 기존 Agent-One 릴리스 키로 서명한 `SHA256SUMS.sig`입니다. SSH 서명 영역은 `agent-one-release`입니다. 게시 후 각 담당자는 해당 OS에서 빌드와 인증된 데이터 조회를 확인합니다. Windows에서 자동 업데이트를 켠 사용자는 다음 검사 때 호환되는 새 정식판을 받습니다.
+두 설치 파일은 하나의 `dashboard-vX.Y.Z` 정식 릴리스로 게시합니다. 태그는 두 파일을 만든 동일한 `main` 커밋을 가리킵니다. 자산은 `agent-one-dashboard-vX.Y.Z-macos-arm64.tar.gz`, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`, 두 파일의 해시가 담긴 `SHA256SUMS`, 기존 Agent-One 릴리스 키로 서명한 `SHA256SUMS.sig`입니다. SSH 서명 영역은 `agent-one-release`입니다. Windows 담당자의 게시 위임과 기존 서명 담당자의 초안 전달은 [Dashboard 서명 요청과 게시 절차](../operations/publication-intake.md#dashboard-서명-요청과-게시)를 따릅니다. 게시 후 각 담당자는 해당 OS에서 빌드와 인증된 데이터 조회를 확인합니다. Windows에서 자동 업데이트를 켠 사용자는 다음 검사 때 호환되는 새 정식판을 받습니다.
 
 ## 프로젝트 진행현황과 PM 세션
 
