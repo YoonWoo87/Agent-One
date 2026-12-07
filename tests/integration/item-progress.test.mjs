@@ -54,7 +54,7 @@ function fixture(t,legacyItemCompletions) {
       }
       case "bot chats --environment": return ok({chats:arg("--bot")===botId ? [{id:chatId,title:"Demo"}] :
         handoff ? [{id:workerChat,title:handoff.subject}] : []});
-      case "orchestration run-current": return ok({run:{id:nativeRun,objective:"Agent-One project"}});
+      case "orchestration run-current": return ok({run:{id:nativeRun,objective:state.nativeObjective ?? "Agent-One project"}});
       case "orchestration task-create": return ok({task:{id:"task_repair",run_id:nativeRun}});
       case "orchestration send":
         assert.equal(arg("--to"),"bot:"+workerBot);
@@ -261,6 +261,20 @@ test("An invalid repair title does not occupy the repair reservation",async t =>
   assert.equal(f.writes.length,0);
   remediation.taskTitle="Recover evidence";
   assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
+});
+
+test("Only an Item-bound repair may reuse the authenticated BISEO chat's existing run",async t => {
+  const f=fixture(t),goalId="repair-original-run",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  f.nativeObjective="An earlier Item in the same chat";
+  await assert.rejects(f.call("assign_role",{...remediation,assignmentId:"unbound"}),/different Run/);
+  assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
+  assert.equal(f.calls.some(args=>args[1]==="run-create"),false);
+  const send=f.calls.find(args=>args[0]==="orchestration" && args[1]==="send");
+  assert.equal(send[send.indexOf("--run")+1],nativeRun);
+  assert.equal(JSON.parse(f.handoff().body).replyTo,"orca_session_id:"+chatId);
+  await assert.rejects(f.call("assign_role",{...remediation,assignmentId:"unbound-after-repair"}),/different Run/);
 });
 
 test("A repair cannot hand off after the original Item changes during send preparation",async t => {

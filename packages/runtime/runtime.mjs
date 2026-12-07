@@ -75,7 +75,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     {...progress,projectRef:items.formalProjectFor(progress.goalId)});
   const experiences = new ExperienceLedger(path,ledger);
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
-    projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:input=>items.verifyRepairSend(input),nativeSession,briefDirectory});
+    projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),nativeSession,briefDirectory});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,observeRepair:assignments.observeRepair,

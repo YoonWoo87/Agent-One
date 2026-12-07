@@ -88,7 +88,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const current = await call(["orchestration", "run-current", ...args]);
     if (!current?.ok) throw Error("Cannot verify the secretary's native Run");
     let run = current.result.run;
-    if (run && run.objective !== objective) throw Error("This Orca chat already has a different Run");
+    if (run && run.objective !== objective) {
+      // run-current resolves only the authenticated coordinator's bound Run.
+      if (!/^run_[a-z0-9]+$/i.test(run.id) || !await beforeAssignmentSend?.(a,{requireRepair:true}))
+        throw Error("This Orca chat already has a different Run");
+      // Keep this permitted reuse local to the Item repair.
+      return {runId:run.id,senderHandle};
+    }
     if (!run) {
       const create = ["orchestration", "run-create", "--objective", objective, ...args];
       await call.prepare?.(create);

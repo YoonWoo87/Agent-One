@@ -671,9 +671,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       markCollected.run(scope,nativeSession,secretary().botId,assignmentId,goalId,revision);
   }
 
-  async function verifyRepairSend({goalId,revision,assignmentId}) {
+  async function verifyRepairSend({goalId,revision,assignmentId},{requireRepair=false}={}) {
     const repair=repairForAssignment.get(scope,assignmentId,goalId,revision);
-    if (!repair) return true;
+    if (!repair) return !requireRepair;
     if (nativeSession!==repair.chat || repair.item_version===null) return false;
     const item=await recoveryItem(repair);
     return !!item && item.version===repair.item_version && isWorking(item.status) && activeRecoveryRoute(repair,item);
