@@ -1,11 +1,12 @@
 // 합성 Orca Item과 등록 사건으로 비서의 운영 상태 전환을 검증한다.
 import assert from "node:assert/strict";
-import { mkdtempDisposableSync, realpathSync } from "node:fs";
+import { mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { GoalLedger } from "../../packages/core/goal-ledger.mts";
+import { sha256 } from "../../contracts/archive-v1.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { receiveRegisteredItemReply } from "../../packages/runtime/registered-item-replies.mjs";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
@@ -14,6 +15,7 @@ const itemNumber = 127, wakeId = "synthetic-deploy-001", chatId = "synthetic-sec
 const botId = "synthetic-secretary-bot";
 const ok = result => ({ok:true,result});
 const target = (goalId,pmRole="software_pm",projectRef=goalId) => ({goalId,pmRole,projectRef});
+const workerBot="synthetic-repair-bot", workerChat="synthetic-repair-chat", nativeRun="run_repair";
 const attempts = ["Official buying power and positions returned HTTP 200",
   "Official transactions returned their last page without an opening balance"];
 const noWake = {itemNumber,expectedVersion:8,wakeId:"",nextActions:[],attempts,
@@ -28,6 +30,8 @@ function fixture(t,legacyItemCompletions) {
     on:[{source:"github",event:"workflow_run.completed"}],bot:{botId,runsIn:"chat",chat:{sessionId:chatId}}};
   const state = {item,items:[item],automation,runs:[],events:[],calls:[],writes:[]};
   state.deliveries = [];
+  state.mail=[];
+  let handoff;
   const replyTo = input => ok({receipt:{orcaSessionId:chatId,requestId:input.requestId}});
   const sendItemRecovery = async input => {
     assert.equal(input.target,"orca_session_id:"+chatId);
@@ -42,13 +46,23 @@ function fixture(t,legacyItemCompletions) {
     const arg = flag => args[args.indexOf(flag)+1];
     state.calls.push(args);
     switch (args.slice(0, args[0] === "bot" ? 3 : 2).join(" ")) {
-      case "bot chats --environment": return ok({chats:[{id:chatId}]});
       case "bot item show": {
         const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
         if (after && state.historyUnavailable) throw Error("Orca Item history temporarily unavailable");
         const events=after ? state.events.filter(event=>Number(event.id?.slice(1))>after) : state.events;
         return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3])),events}));
       }
+      case "bot chats --environment": return ok({chats:arg("--bot")===botId ? [{id:chatId,title:"Demo"}] :
+        handoff ? [{id:workerChat,title:handoff.subject}] : []});
+      case "orchestration run-current": return ok({run:{id:nativeRun,objective:"Agent-One project"}});
+      case "orchestration task-create": return ok({task:{id:"task_repair",run_id:nativeRun}});
+      case "orchestration send":
+        assert.equal(arg("--to"),"bot:"+workerBot);
+        handoff={id:"msg_repair",subject:arg("--subject"),body:bytes.toString()};
+        return ok({messageId:handoff.id});
+      case "orchestration inbox": return ok({messages:state.mail});
+      case "orchestration task-update": return ok({task:{id:arg("--id"),status:arg("--status")}});
+      case "agent read": return ok({state:"done",entries:state.trace ?? []});
       case "automations show":
         if (state.readError) throw Error("automation lookup failed");
         return ok({automation:structuredClone(automation)});
@@ -78,10 +92,14 @@ function fixture(t,legacyItemCompletions) {
       default: throw Error("Unexpected Orca operation: "+args.join(" "));
     }
   };
+  const skill=Buffer.from("Synthetic repair test skill"), skillPath=join(root.path,"skill.md");
+  writeFileSync(skillPath,skill);
+  const profile={ownerId:"owner",provider:"codex",model:"fixture",effort:"fixture",memoryRef:"fixture",
+    permissionRef:"fixture",projectRevision:"fixture"};
   const config = {ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_fixture",senderHandle:"term_fixture"},legacyItemCompletions,
-    roleProfiles:[{roleId:"secretary",ownerId:"owner",botId,provider:"codex",model:"fixture",effort:"fixture",
-      displayName:"Secretary",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture"}]};
+    roleProfiles:[{...profile,roleId:"secretary",botId,displayName:"Secretary"},
+      {...profile,roleId:"software_pm",botId:workerBot,displayName:"Repair",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:root.path},"owner");
   const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca,sendItemRecovery};
   let runtime = openRuntime(config,root.path,deps);
@@ -148,9 +166,77 @@ function fixture(t,legacyItemCompletions) {
       }
       runtime=openRuntime(config,root.path,deps);
     },
+    handoff:() => handoff,
     link:() => item.links.push({kind:"automation",ref:wakeId,active:true})
   });
 }
+
+for (const outcome of ["verified-reply","native-collection","ended-without-reply"]) test("The runtime reconciles a recovery assignment after "+outcome,async t => {
+  const f=fixture(t);
+  const goalId="repair-goal",revision=1,role="software_pm",skill="tdd";
+  const remediation={goalId,revision,role,skill,instructions:"Recover approved evidence."};
+  const request={...noWake,remediation};
+  f.item.status="planned";
+  assert.equal((await f.call("advance_item",request)).reason,"repair_route_unverified");
+  await f.call("register_chat_goal",{goalId,revision,objective:"Deliver approved evidence",requiredTestIds:["proof"],chatId});
+  const result=await f.call("advance_item",request);
+  assert.equal(result.state,"repair_assigned");
+  assert.equal(f.item.status,"in_progress");
+  const handoff=f.handoff();
+  assert.equal(JSON.parse(handoff.body).assignment,result.assignmentId);
+  assert.equal(JSON.parse(handoff.body).replyTo,"orca_session_id:"+chatId);
+  assert.match(f.writes[0].body,/Settled cash/);
+  assert.equal((await f.call("advance_item",{...request,expectedVersion:f.item.version})).assignmentId,result.assignmentId);
+  assert.equal(f.calls.filter(args=>args[1]==="send" && args[0]==="orchestration").length,1);
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).state,"continue");
+  const reply={id:"msg_answer",type:"status",run_id:nativeRun,from_handle:"orca_session_id:"+workerChat,
+    to_handle:"orca_session_id:"+chatId,thread_id:handoff.id,payload:{requestId:handoff.id,botAnswer:true},
+    body:JSON.stringify({disposition:"ready",requiredOutputs:Object.fromEntries(
+      JSON.parse(handoff.body).profile.lock.requiredOutputs.map(name=>[name,"Verified original result"]))})};
+  f.mail.push({...reply,thread_id:"msg_unrelated"});
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+  const assignment={goalId,revision,assignmentId:result.assignmentId};
+  if (outcome==="ended-without-reply") {
+    f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body},{role:"assistant",kind:"message",text:"NO_REPLY"}];
+  } else {
+    f.mail.push(reply);
+    if (outcome==="native-collection") assert.equal((await f.call("collect_role",assignment)).state,"replied");
+  }
+  f.restart();
+  await f.reconcile();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,outcome==="native-collection" ? 0 : 1);
+  if (outcome==="ended-without-reply") {
+    assert.match(f.deliveries[0].text,/"outcome":"ended"/);
+    assert.equal((await f.call("collect_role",assignment)).state,"blocked_no_wake");
+    f.restart();
+    await f.reconcile();
+    assert.equal(f.deliveries.length,1);
+    f.mail.push(reply);
+    f.restart();
+    await f.reconcile();
+    assert.equal(f.deliveries.length,2);
+    assert.match(f.deliveries[1].text,/"outcome":"replied"/);
+  } else if (outcome==="verified-reply") {
+    assert.match(f.deliveries[0].text,/"outcome":"replied"/);
+    assert.match(f.deliveries[0].text,new RegExp(result.assignmentId));
+    assert.equal((await f.call("collect_role",assignment)).outputReview.state,"present");
+    const next=await f.call("advance_item",{...noWake,expectedVersion:f.item.version,nextActions:["Verify the recovered evidence"]});
+    assert.equal(next.state,"continue");
+    assert.deepEqual(next.activeWorkers,[]);
+  }
+});
+
+test("A repair for a formal Item cannot use a different goal from the same BISEO chat",async t => {
+  const f=fixture(t);
+  assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("formal-item-goal")]})).state,"bound");
+  const goalId="unrelated-goal";
+  await f.call("register_chat_goal",{goalId,revision:1,objective:"Unrelated work",requiredTestIds:["proof"],chatId});
+  const result=await f.call("advance_item",{...noWake,remediation:{goalId,revision:1,role:"software_pm",skill:"tdd",instructions:"Recover evidence"}});
+  assert.equal(result.reason,"repair_wrong_formal_item");
+  assert.equal(f.handoff(),undefined);
+});
 
 test("WAIT-01/02/05: continue authorized work and record unproven inputs without creating a wait",async t => {
   const f=fixture(t);

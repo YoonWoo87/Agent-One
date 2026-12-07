@@ -395,6 +395,29 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     await nameChat(stored).catch(()=>{});
     return stored;
   }
+  async function readAssignmentTrace(row,chat) {
+    const trace=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]).catch(()=>undefined);
+    const entries=trace?.result?.entries ?? [];
+    const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
+    if (!trace?.ok || first<0 || entries.slice(first+1).some(e=>e.role==="user")) return;
+    const last=entries.slice(first+1).findLast(e=>e.kind==="message" && e.role==="assistant");
+    return {done:trace.result.state==="done",answer:last?.text?.trim() && last.text.trim()!=="NO_REPLY" ? last.text : null};
+  }
+  async function observeRepair(a) {
+    const row=get(a), origin=originFor(a.goalId,a.revision);
+    if (!row?.sending || row.sender!=="orca_session_id:"+a.chatId || origin?.chatId!==a.chatId ||
+        origin.botId!==a.botId || binding(row.role).botId!==row.bot) return;
+    const currentGoal=()=>{
+      try { return currentAssignment(row,baseline(a)); } catch { return false; }
+    };
+    if (!currentGoal()) return "stale";
+    const chat=await findChat(row);
+    if (!chat) return;
+    const reply=await mailboxReply(row,chat);
+    const state=reply?.body ? "replied" : reply?.conflict ? "conflict" :
+      (await readAssignmentTrace(row,chat))?.done ? "ended" : undefined;
+    return currentGoal() ? state : "stale";
+  }
   async function collect(a) {
     baseline(a);
     let row=get(a);
@@ -425,20 +448,14 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           const stored=await rememberChat(a,chat,mail.body);
           return stored ? response(stored,chat,stored.reply) : {state:"unknown"};
         }
-        const trace=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]).catch(()=>undefined);
-        const entries=trace?.result?.entries ?? [];
-        const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
-        if (trace?.ok && first>=0 && !entries.slice(first+1).some(e=>e.role==="user")) {
-          const last=entries.slice(first+1).findLast(e=>e.kind==="message" && e.role==="assistant");
-          let reply = null;
-          if (trace.result.state === "done") {
-            reply = last?.text?.trim() && last.text.trim() !== "NO_REPLY" ? last.text : null;
-          }
+        const trace=await readAssignmentTrace(row,chat);
+        if (trace) {
+          const reply=trace.done ? trace.answer : null;
           if (!fresh()) return {state:"stale"};
           const stored=await rememberChat(a,chat,reply);
           if (!stored) return {state:"unknown"};
           if (stored.reply!==null) return response(stored,chat,stored.reply);
-          if (trace.result.state==="done") return {state:"blocked_no_wake",chat,
+          if (trace.done) return {state:"blocked_no_wake",chat,
             reason:"The assigned chat ended without a verified role response."};
           return {state:"waiting",chat};
         }
@@ -572,5 +589,5 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes};
+  return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair};
 }
