@@ -94,7 +94,7 @@ export function readProjectBrief(directory,ownerId,projectId,projectRef) {
   return withBrief(directory,ownerId,projectId,projectRef,body=>body);
 }
 
-export function updateProjectProgress(directory,ownerId,projectId,{goalId,revision,summary,next,evidence,initial=false,status,projectRef}) {
+export function updateProjectProgress(directory,ownerId,projectId,{goalId,revision,summary,next,evidence,initial=false,status,projectRef,existingOnly=false}) {
   if(!line(goalId) || !Number.isSafeInteger(revision) || revision<1 || !line(summary) || !line(next))
     throw Error("Invalid project progress");
   const marker=digest(String(goalId)).slice(0,20);
@@ -104,6 +104,7 @@ export function updateProjectProgress(directory,ownerId,projectId,{goalId,revisi
     const records=body.slice(split+separator.length).split(/(?=^<!-- goal )/m).filter(item=>item.trim());
     const prefix="<!-- goal "+marker+" ";
     const prior=records.find(item=>item.startsWith(prefix));
+    if (existingOnly && !prior?.startsWith(prefix+revision+" -->\n")) return body;
     let statusLine=status ? "- 원장 상태: "+clip(status,240)+"\n" : "";
     let preserved;
     if(prior){
@@ -111,6 +112,7 @@ export function updateProjectProgress(directory,ownerId,projectId,{goalId,revisi
       if(savedRevision>revision || (initial && savedRevision===revision))return body;
       if(savedRevision===revision){
         const previousStatus=prior.match(/^- 원장 상태: .*\n/m)?.[0] ?? "";
+        if (status && previousStatus===statusLine) return body;
         if(status)preserved=prior.replace(previousStatus,"").trimEnd()+"\n";
         else statusLine=previousStatus;
       }

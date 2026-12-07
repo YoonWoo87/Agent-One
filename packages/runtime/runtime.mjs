@@ -77,7 +77,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
     projectRefFor:goalId=>items.formalProjectFor(goalId),nativeSession,briefDirectory});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
-    transaction,latestGoal,formalGoal,sendRecovery:dependencies.sendItemRecovery});
+    transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,sendRecovery:dependencies.sendItemRecovery});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -192,6 +192,11 @@ export function openRuntime(config, directory, dependencies = {}) {
     } catch {
       return {projectProgress:"unavailable"};
     }
+  }
+
+  function recordRevocationProgress(goalId, revision, objective) {
+    return writeProgress({goalId,revision,existingOnly:true,status:"보관 원본 접근 철회 · 공식 완료 근거 확인 필요",summary:objective,
+      next:"접근 권한과 공식 완료에 필요한 근거를 다시 확인합니다.",evidence:"보관 원장 판본 "+revision});
   }
   const checkpoints = openCheckpoints({
     db, scope, ownerId, projectId, archive, transaction, indexableText,
@@ -415,6 +420,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="resume_item_wait") return items.resume(input);
       if (action==="bind_formal_item") return items.bindFormal(input);
       if (action==="complete_formal_item") return items.completeFormal(input);
+      if (action==="complete_existing_item") return items.completeExisting(input);
     }
     if (role === "librarian") {
       if (librarian && action === "search") return search(librarian, input);
@@ -425,6 +431,14 @@ export function openRuntime(config, directory, dependencies = {}) {
       const goalId=input?.goalId;
       if (goalId!==undefined && (!validArchiveReference(goalId) || !latestGoal(goalId))) throw Error("Unknown goal");
       const projectRef=goalId===undefined ? undefined : items.formalProjectFor(goalId);
+      const revoked=db.prepare(`SELECT g.goal AS goalId,g.revision,g.value FROM core_goal g JOIN runtime_editions e
+        ON e.scope=? AND e.goal=g.goal AND e.revision=g.revision AND e.revoked=1
+        WHERE g.owner=? AND g.project=? AND NOT EXISTS (SELECT 1 FROM core_goal n WHERE n.owner=g.owner
+          AND n.project=g.project AND n.goal=g.goal AND n.revision>g.revision)`).all(scope,ownerId,projectId);
+      for (const goal of revoked) {
+        if (items.formalProjectFor(goal.goalId)===projectRef)
+          recordRevocationProgress(goal.goalId,goal.revision,JSON.parse(goal.value).objective);
+      }
       return {projectId,...(projectRef && {projectRef}),brief:readProjectBrief(briefDirectory,ownerId,projectId,projectRef)};
     }
     if (action==="record_project_progress") {
@@ -621,15 +635,23 @@ export function openRuntime(config, directory, dependencies = {}) {
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
-      return transaction(() => {
-        if (revision===latestGoal(goal)?.revision) items.requireGoalOpenForChange(goal);
+      const revoked = transaction(() => {
+        const latest=latestGoal(goal);
+        const current=revision===latest?.revision;
+        if (current) items.requireGoalOpenForChange(goal);
         const result = db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?")
           .run(scope, goal, revision);
         clearOriginals.run(scope, goal, revision);
         db.prepare("DELETE FROM runtime_search_text WHERE scope=? AND goal=? AND revision=?")
           .run(scope, goal, revision);
-        return result.changes + checkpoints.revoke(goal, revision);
+        return {count:result.changes + checkpoints.revoke(goal, revision),
+          objective:result.changes && current ? JSON.parse(latest.value).objective : undefined};
       });
+      if (revoked.objective) {
+        try { recordRevocationProgress(goal,revision,revoked.objective); }
+        catch { /* The ledger revocation remains in effect; reading project progress retries the brief update. */ }
+      }
+      return revoked.count;
     },
     viewer(authenticate){return createOriginalViewer({authenticate,resolve:async (_,loc)=>published(loc.sourceId,loc.revision,loc.manifestSha256),
       allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(published(e.sourceId,e.request.manifest.revision,e.request.manifest.manifestSha256)),

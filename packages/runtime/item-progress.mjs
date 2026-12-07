@@ -9,6 +9,7 @@ const itemEventId = /^e\d+$/u;
 const formalWakePrefix = "formal-completion:";
 const managedWait = /^Agent-One \[automation:([a-z0-9][a-z0-9_-]{0,127})\]/i;
 const defaultWaitLifetime = 30 * 24 * 60 * 60 * 1000; // Orca one-shot event without a deadline.
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const local = ["--environment","local","--json"];
 const isWorking = status => status === "in_progress" || status === "working";
 const text = value => typeof value === "string" && value.trim() && value.isWellFormed() && value.length <= 500;
@@ -33,8 +34,12 @@ function latestWorkResult(item) {
   return latest;
 }
 
-export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,
+export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
   sendRecovery = input => sendLocal(input,call)}) {
+  if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
+    ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
+    !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
+    throw Error("Invalid operator approval for existing Item completion");
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
@@ -49,7 +54,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     item_number INTEGER, closing_version INTEGER, closing TEXT, receipt TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_formal_item_goal (
     scope TEXT NOT NULL, goal TEXT NOT NULL, item TEXT NOT NULL, pm_role TEXT NOT NULL, project_ref TEXT NOT NULL,
-    PRIMARY KEY(scope,goal)) STRICT`);
+    PRIMARY KEY(scope,goal)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_existing_item_completion (
+    item TEXT PRIMARY KEY NOT NULL, scope TEXT NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL,
+    version INTEGER NOT NULL, closing TEXT NOT NULL, receipt TEXT) STRICT`);
   transaction(()=>{
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_formal_item') WHERE name='item_number'").get())
       db.exec("ALTER TABLE runtime_formal_item ADD COLUMN item_number INTEGER");
@@ -80,6 +88,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   let parkedCursor=0, nextParkedCheck=0;
 
   const formalItem = db.prepare("SELECT * FROM runtime_formal_item WHERE item=?");
+  const existingItem = db.prepare("SELECT * FROM runtime_existing_item_completion WHERE item=?");
   const goalBindings = db.prepare("SELECT goal AS goalId, pm_role AS pmRole, project_ref AS projectRef FROM runtime_formal_item_goal WHERE scope=? AND item=?");
   const goalItem = db.prepare("SELECT item, pm_role AS pmRole, project_ref AS projectRef FROM runtime_formal_item_goal WHERE scope=? AND goal=?");
   const clearClosing = db.prepare("UPDATE runtime_formal_item SET closing_version=NULL,closing=NULL WHERE item=? AND scope=? AND closing_version=?");
@@ -113,6 +122,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
     const targets = goals.map(({goalId,pmRole,projectRef})=>({goalId,pmRole,projectRef})).sort(compareGoalIds);
     return transaction(()=>{
+      if (existingItem.get(item.uid)?.version>=item.version) return rejected(item,"legacy_completion_pending");
       const bound = formalItem.get(item.uid);
       if (bound) {
         if (!sameFormalRoute(item,bound) || JSON.stringify(boundGoals(item))!==JSON.stringify(targets))
@@ -195,11 +205,20 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const reservation = bound.closing && JSON.parse(bound.closing);
     const unverified = rejected(item,"formal_completion_unverified");
     if (!allVerified || !reservation || reservation.digest!==sha256(Buffer.from(encoded)) ||
-        ![2,3].includes(item.version-bound.closing_version)) return unverified;
+        !await hasNativeCompletion(item,bound,reservation,bound.closing_version)) return unverified;
+    return transaction(()=>{
+      if (JSON.stringify(formalGoals(item))!==encoded) return unverified;
+      return recordFormalCompletion(item,bound.closing_version,goals);
+    });
+  }
+
+  async function hasNativeCompletion(item,bound,reservation,priorVersion) {
+    const eventCount=item.version-priorVersion;
+    if (![2,3].includes(eventCount)) return false;
     const history = await show(item.number,reservation.after).catch(()=>undefined);
     if (!history || history.item.uid!==item.uid || history.item.status!=="done" ||
         history.item.version!==item.version || history.item.lastEventId!==item.lastEventId || history.nextCursor ||
-        history.events.length!==item.version-bound.closing_version) return unverified;
+        history.events.length!==eventCount) return false;
     const [comment, ...rest] = history.events;
     const status = rest.at(-1);
     // Orca records comment, optional end of snooze, and final status in one Item mutation.
@@ -211,11 +230,67 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         (status.data?.from!==reservation.status && !(isWorking(status.data?.from) && isWorking(reservation.status))) ||
         status.id!==item.lastEventId ||
         !history.events.every((event,index)=>BigInt(event.id.slice(1))>BigInt((history.events[index-1]?.id ?? reservation.after).slice(1))))
-      return unverified;
-    return transaction(()=>{
-      if (JSON.stringify(formalGoals(item))!==encoded) return unverified;
-      return recordFormalCompletion(item,bound.closing_version,goals);
+      return false;
+    return true;
+  }
+
+  async function completeExisting({itemNumber,expectedVersion}) {
+    const {item}=await show(itemNumber);
+    if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
+    if (item.status==="done") return recoverExistingCompletion(item);
+    if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
+    const approved=legacyItemCompletions.some(entry=>entry.itemUid===item.uid && entry.itemNumber===item.number
+      && entry.version===item.version && entry.botId===item.owner.botId && entry.chatId===nativeSession);
+    if (!approved) return rejected(item,"legacy_completion_not_approved");
+    if (workInProgress(item).length) return rejected(item,"active_worker");
+    if (!itemEventId.test(item.lastEventId ?? "")) return rejected(item,"legacy_completion_unavailable");
+    try { await call.prepare?.(setItem(item,"done","--comment-file")); }
+    catch { return rejected(item,"legacy_completion_unavailable"); }
+    const resolution=transaction(()=>{
+      if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
+      const prior=existingItem.get(item.uid);
+      if (prior && (!sameFormalRoute(item,prior) || prior.version>item.version)) return rejected(item,"legacy_completion_unverified");
+      if (prior?.version===item.version) return {reservation:JSON.parse(prior.closing)};
+      const reservation={after:item.lastEventId,status:item.status,comment:"Agent-One 기존 Item 완료 "+randomUUID()};
+      db.prepare(`INSERT INTO runtime_existing_item_completion(item,scope,bot,chat,version,closing) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(item) DO UPDATE SET version=excluded.version,closing=excluded.closing,receipt=NULL`)
+        .run(item.uid,scope,item.owner.botId,nativeSession,item.version,JSON.stringify(reservation));
+      return {reservation};
     });
+    if (resolution.state) return resolution;
+    const {reservation}=resolution;
+    if (reservation.after!==item.lastEventId || reservation.status!==item.status) return rejected(item,"legacy_completion_unverified");
+    const moved=await move(item,"done","--comment-file",reservation.comment);
+    if (!moved.error) {
+      const completed=moved.item;
+      if (completed.owner?.botId!==item.owner.botId || completed.assignee?.botId!==item.owner.botId ||
+          completed.chat?.id!==nativeSession || completed.chat?.gone) return rejected(completed,"legacy_completion_unverified");
+      return recordExistingCompletion(completed,item.version);
+    }
+    if (moved.error.itemStatus==="done") {
+      const current=await show(itemNumber).catch(()=>undefined);
+      if (current?.item.uid===item.uid && current.item.status==="done") return recoverExistingCompletion(current.item);
+    }
+    return moved.error;
+  }
+
+  async function recoverExistingCompletion(item) {
+    const prior=existingItem.get(item.uid);
+    if (!sameFormalRoute(item,prior)) return rejected(item,"legacy_completion_not_approved");
+    const receipt=prior.receipt && JSON.parse(prior.receipt);
+    if (receipt?.version===item.version && receipt.eventId===item.lastEventId)
+      return {state:"completed",...summary(item),eventId:receipt.eventId};
+    if (!await hasNativeCompletion(item,prior,JSON.parse(prior.closing),prior.version))
+      return rejected(item,"legacy_completion_unverified");
+    return recordExistingCompletion(item,prior.version);
+  }
+
+  function recordExistingCompletion(item,priorVersion) {
+    const receipt={...summary(item),eventId:item.lastEventId};
+    const result=db.prepare("UPDATE runtime_existing_item_completion SET receipt=? WHERE item=? AND scope=? AND version=?")
+      .run(JSON.stringify(receipt),item.uid,scope,priorVersion);
+    return result.changes ? {state:"completed",...receipt} : rejected(item,"item_changed");
   }
 
   function prepareFormalCompletion(item) {
@@ -295,8 +370,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   function canStartRecovery(job,item) {
     if (!item || item.version < job.version) return false;
-    const current=job.checkpoint.startsWith(formalWakePrefix) ? formalWakeCheckpoint(job) : activeRecoveryRoute(job,item) && checkpoint(item);
-    if (!activeRecoveryRoute(job,item) || item.version > job.version || current !== job.checkpoint) {
+    const current=activeRecoveryRoute(job,item) && (formalWakeCheckpoint(job) ?? checkpoint(item));
+    if (item.version > job.version || current !== job.checkpoint) {
       retireRecovery.run(job.transport,job.version);
       return false;
     }
@@ -519,6 +594,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {advance,status,resume,reconcile,bindFormal,completeFormal,formalPMFor,formalProjectFor,
+  return {advance,status,resume,reconcile,bindFormal,completeFormal,completeExisting,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange};
 }

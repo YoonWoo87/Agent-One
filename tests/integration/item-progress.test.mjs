@@ -20,7 +20,7 @@ const noWake = {itemNumber,expectedVersion:8,wakeId:"",nextActions:[],attempts,
   missing:"Settled cash at the reference time remains unproven",
   prerequisite:"An authorized record of the opening settled balance"};
 
-function fixture(t) {
+function fixture(t,legacyItemCompletions) {
   const root = mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-item-"));
   const item = {uid:"synthetic-item",number:itemNumber,version:8,lastEventId:"e8",status:"in_progress",
     owner:{botId},assignee:{kind:"bot",botId},chat:{id:chatId},links:[],wait:null};
@@ -79,7 +79,7 @@ function fixture(t) {
     }
   };
   const config = {ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
-    origin:"https://example.invalid",report:{runId:"run_fixture",senderHandle:"term_fixture"},
+    origin:"https://example.invalid",report:{runId:"run_fixture",senderHandle:"term_fixture"},legacyItemCompletions,
     roleProfiles:[{roleId:"secretary",ownerId:"owner",botId,provider:"codex",model:"fixture",effort:"fixture",
       displayName:"Secretary",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture"}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:root.path},"owner");
@@ -501,6 +501,22 @@ test("Formal Item freezes four new goals at intake, then completes once all four
   assert.equal(f.writes.length,1);
 });
 
+test("A ready formal completion supersedes an unsent specialist recovery for the same Item",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("finish-ready")]})).state,"bound");
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  await f.establishGoal("finish-ready");
+  t.mock.timers.tick(31_000);
+  f.item.links=[{kind:"dispatch",ref:"specialist",state:"completed",settledAt:Date.now(),report:{body:"Finished."}}];
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  assert.match(f.deliveries[1].text,/complete_formal_item/);
+});
+
 test("Formal Item checks the latest unrevoked candidate, same-chat report, and recorded PM and OT proof",async t => {
   const f=fixture(t);
   const key={itemNumber,expectedVersion:8};
@@ -526,6 +542,41 @@ test("Formal Item checks the latest unrevoked candidate, same-chat report, and r
     {...target("wrong-report-route"),revision:1,reason:"official_report_unverified"},
   ]);
   assert.deepEqual(f.writes,[]);
+});
+
+test("Only an operator-approved existing Item can close without a formal binding",async t => {
+  const approval={itemUid:"synthetic-item",itemNumber,version:8,botId,chatId};
+  const key={itemNumber,expectedVersion:8};
+  for (const entry of [undefined,{...approval,version:7},{...approval,chatId:"other-secretary-chat"}]) {
+    const f=fixture(t,entry ? [entry] : undefined);
+    assert.equal((await f.call("complete_existing_item",{...key,approval})).reason,"legacy_completion_not_approved");
+    assert.deepEqual(f.writes,[]);
+  }
+
+  const formal=fixture(t,[approval]);
+  assert.equal((await formal.call("bind_formal_item",{...key,goals:[target("formal-project")]})).state,"bound");
+  assert.equal((await formal.call("complete_existing_item",key)).reason,"formal_binding_exists");
+  assert.deepEqual(formal.writes,[]);
+
+  const existing=fixture(t,[approval]);
+  const prior={goalId:"in-flight",revision:1,objective:"A registered pre-upgrade goal",requiredTestIds:["bytes"]};
+  await existing.call("register_chat_goal",{...prior,chatId});
+  assert.equal((await existing.call("bind_formal_item",{...key,goals:[target(prior.goalId)]})).reason,"formal_goal_already_used");
+  existing.beforeWrite=async()=>{
+    const raced=await existing.call("bind_formal_item",{...key,goals:[target("new-formal-goal")]});
+    assert.equal(raced.reason,"legacy_completion_pending");
+  };
+  existing.loseWrite=true;
+  existing.historyUnavailable=true;
+  assert.equal((await existing.call("complete_existing_item",key)).reason,"legacy_completion_unverified");
+  assert.equal(existing.item.status,"done");
+  assert.equal(existing.writes.length,1);
+  existing.restart();
+  existing.historyUnavailable=false;
+  const completed=await existing.call("complete_existing_item",{...key,expectedVersion:existing.item.version});
+  assert.equal(completed.state,"completed");
+  assert.equal(completed.eventId,existing.item.lastEventId);
+  assert.equal(existing.writes.length,1);
 });
 
 test("Formal Item reconciles the exact lost completion receipt and rejects outside done transitions",async t => {

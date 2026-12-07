@@ -170,7 +170,15 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
       manifestSha256:historical.get("manifest"), file:"result.txt"};
     assert.equal((await rt.execute("librarian","read_original",original)).text, "lost");
     await assert.rejects(producer("replace_candidate",{...input,previousCandidateSha256:b.candidate.candidateSha256,files:files("after acceptance")}));
+    const acceptedBrief=await producer("read_project_progress",{goalId:goal.goalId});
+    assert.match(acceptedBrief.brief,/공식 수락 및 보고 확인/);
     rt.revoke(goal.goalId,1);
+    const revokedStatus=await producer("goal_status",goal);
+    assert.equal(revokedStatus.archived,false);
+    assert.equal(revokedStatus.officialReport.delivery,"verified");
+    const revokedBrief=await producer("read_project_progress",{goalId:goal.goalId});
+    assert.match(revokedBrief.brief,/보관 원본 접근 철회/);
+    assert.doesNotMatch(revokedBrief.brief,/공식 수락 및 보고 확인/);
     assert.equal((await view(new Request(a.links[0]))).status,404);
     assert.equal((await view(new Request(b.links[0]))).status,404);
     await assert.rejects(rt.execute("librarian","read_original",original), /No authorized library original/);
