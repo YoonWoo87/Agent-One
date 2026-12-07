@@ -1,11 +1,12 @@
 // 합성 Orca Item과 등록 사건으로 비서의 운영 상태 전환을 검증한다.
 import assert from "node:assert/strict";
-import { mkdtempDisposableSync, realpathSync } from "node:fs";
+import { mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { GoalLedger } from "../../packages/core/goal-ledger.mts";
+import { sha256 } from "../../contracts/archive-v1.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { receiveRegisteredItemReply } from "../../packages/runtime/registered-item-replies.mjs";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
@@ -14,6 +15,7 @@ const itemNumber = 127, wakeId = "synthetic-deploy-001", chatId = "synthetic-sec
 const botId = "synthetic-secretary-bot";
 const ok = result => ({ok:true,result});
 const target = (goalId,pmRole="software_pm",projectRef=goalId) => ({goalId,pmRole,projectRef});
+const workerBot="synthetic-repair-bot", workerChat="synthetic-repair-chat", nativeRun="run_repair";
 const attempts = ["Official buying power and positions returned HTTP 200",
   "Official transactions returned their last page without an opening balance"];
 const noWake = {itemNumber,expectedVersion:8,wakeId:"",nextActions:[],attempts,
@@ -28,6 +30,8 @@ function fixture(t,legacyItemCompletions) {
     on:[{source:"github",event:"workflow_run.completed"}],bot:{botId,runsIn:"chat",chat:{sessionId:chatId}}};
   const state = {item,items:[item],automation,runs:[],events:[],calls:[],writes:[]};
   state.deliveries = [];
+  state.mail=[];
+  let handoff;
   const replyTo = input => ok({receipt:{orcaSessionId:chatId,requestId:input.requestId}});
   const sendItemRecovery = async input => {
     assert.equal(input.target,"orca_session_id:"+chatId);
@@ -42,20 +46,36 @@ function fixture(t,legacyItemCompletions) {
     const arg = flag => args[args.indexOf(flag)+1];
     state.calls.push(args);
     switch (args.slice(0, args[0] === "bot" ? 3 : 2).join(" ")) {
-      case "bot chats --environment": return ok({chats:[{id:chatId}]});
       case "bot item show": {
         const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
         if (after && state.historyUnavailable) throw Error("Orca Item history temporarily unavailable");
         const events=after ? state.events.filter(event=>Number(event.id?.slice(1))>after) : state.events;
         return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3])),events}));
       }
+      case "bot chats --environment": return ok({chats:arg("--bot")===botId ? [{id:chatId,title:"Demo"}] :
+        handoff ? [{id:workerChat,title:handoff.subject}] : []});
+      case "orchestration run-current": return ok({run:{id:nativeRun,objective:state.nativeObjective ?? "Agent-One project"}});
+      case "orchestration task-create": return ok({task:{id:"task_repair",run_id:nativeRun}});
+      case "orchestration send":
+        assert.equal(arg("--to"),"bot:"+workerBot);
+        handoff={id:"msg_repair",subject:arg("--subject"),body:bytes.toString()};
+        return ok({messageId:handoff.id});
+      case "orchestration inbox": return ok({messages:state.mail});
+      case "orchestration task-update": return ok({task:{id:arg("--id"),status:arg("--status")}});
+      case "agent read": return ok({state:"done",entries:state.trace ?? []});
       case "automations show":
         if (state.readError) throw Error("automation lookup failed");
         return ok({automation:structuredClone(automation)});
       case "automations runs": return ok({runs:structuredClone(state.runs),nextCursor:state.nextCursor});
       case "agent send":
         assert.equal(arg("--retry-request"),state.deliveries[0].requestId);
+        assert.equal(args[3],state.deliveries[0].text);
         return replyTo(state.deliveries[0]);
+      case "agent wait": {
+        const original=state.deliveries[0];
+        assert.equal(args[2],original.requestId);
+        return ok({requestId:original.requestId,orcaSessionId:chatId,status:"done",turn:"own",outcome:"success"});
+      }
       case "bot item set": {
         const item = state.items.find(entry=>entry.uid===args[3]);
         await state.beforeWrite?.(item);
@@ -78,10 +98,17 @@ function fixture(t,legacyItemCompletions) {
       default: throw Error("Unexpected Orca operation: "+args.join(" "));
     }
   };
+  callOrca.prepare=async args=>{
+    if (args[0]==="orchestration" && args[1]==="send") await state.beforeRoleSend?.();
+  };
+  const skill=Buffer.from("Synthetic repair test skill"), skillPath=join(root.path,"skill.md");
+  writeFileSync(skillPath,skill);
+  const profile={ownerId:"owner",provider:"codex",model:"fixture",effort:"fixture",memoryRef:"fixture",
+    permissionRef:"fixture",projectRevision:"fixture"};
   const config = {ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_fixture",senderHandle:"term_fixture"},legacyItemCompletions,
-    roleProfiles:[{roleId:"secretary",ownerId:"owner",botId,provider:"codex",model:"fixture",effort:"fixture",
-      displayName:"Secretary",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture"}]};
+    roleProfiles:[{...profile,roleId:"secretary",botId,displayName:"Secretary"},
+      {...profile,roleId:"software_pm",botId:workerBot,displayName:"Repair",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:root.path},"owner");
   const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca,sendItemRecovery};
   let runtime = openRuntime(config,root.path,deps);
@@ -93,6 +120,10 @@ function fixture(t,legacyItemCompletions) {
     recoveryDue:() => {
       using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
       db.exec("UPDATE runtime_item_recovery SET checked_at=0");
+    },
+    updateRecoveryDetails:details=>{
+      using db=new DatabaseSync(join(root.path,"runtime.sqlite"));
+      db.prepare("UPDATE runtime_item_recovery SET details=?").run(details);
     },
     registerReply:async (requestId,probe=false) => {
       using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
@@ -139,18 +170,172 @@ function fixture(t,legacyItemCompletions) {
       } finally { ledger.close(); }
       return goal;
     },
-    restart:({legacyRecovery=false}={}) => {
+    restart:({legacyRecovery=false,legacyPayload=false}={}) => {
       runtime.close();
-      if (legacyRecovery) {
+      if (legacyRecovery || legacyPayload) {
         using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
-        if (db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name='rearm_after'").get())
-          db.exec("ALTER TABLE runtime_item_recovery DROP COLUMN rearm_after");
+        for (const column of [legacyRecovery && "rearm_after",legacyPayload && "payload"].filter(Boolean)) {
+          if (db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name=?").get(column))
+            db.exec("ALTER TABLE runtime_item_recovery DROP COLUMN "+column);
+        }
       }
       runtime=openRuntime(config,root.path,deps);
     },
+    handoff:() => handoff,
     link:() => item.links.push({kind:"automation",ref:wakeId,active:true})
   });
 }
+
+for (const outcome of ["verified-reply","native-collection","ended-without-reply"]) test("The runtime reconciles a recovery assignment after "+outcome,async t => {
+  const f=fixture(t);
+  const goalId="repair-goal",revision=1,role="software_pm",skill="tdd";
+  const remediation={goalId,revision,role,skill,instructions:"Recover approved evidence."};
+  const request={...noWake,remediation};
+  f.item.status="planned";
+  assert.equal((await f.call("advance_item",request)).reason,"repair_route_unverified");
+  await f.call("register_chat_goal",{goalId,revision,objective:"Deliver approved evidence",requiredTestIds:["proof"],chatId});
+  const result=await f.call("advance_item",request);
+  assert.equal(result.state,"repair_assigned");
+  assert.equal(f.item.status,"in_progress");
+  const handoff=f.handoff();
+  assert.equal(JSON.parse(handoff.body).assignment,result.assignmentId);
+  assert.equal(JSON.parse(handoff.body).replyTo,"orca_session_id:"+chatId);
+  assert.match(f.writes[0].body,/Settled cash/);
+  assert.equal((await f.call("advance_item",{...request,expectedVersion:f.item.version})).assignmentId,result.assignmentId);
+  assert.equal(f.calls.filter(args=>args[1]==="send" && args[0]==="orchestration").length,1);
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).state,"continue");
+  const reply={id:"msg_answer",type:"status",run_id:nativeRun,from_handle:"orca_session_id:"+workerChat,
+    to_handle:"orca_session_id:"+chatId,thread_id:handoff.id,payload:{requestId:handoff.id,botAnswer:true},
+    body:JSON.stringify({disposition:"ready",requiredOutputs:Object.fromEntries(
+      JSON.parse(handoff.body).profile.lock.requiredOutputs.map(name=>[name,"Verified original result"]))})};
+  f.mail.push({...reply,thread_id:"msg_unrelated"});
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+  const assignment={goalId,revision,assignmentId:result.assignmentId};
+  if (outcome==="ended-without-reply") {
+    f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body},{role:"assistant",kind:"message",text:"NO_REPLY"}];
+  } else {
+    f.mail.push(reply);
+    if (outcome==="native-collection") assert.equal((await f.call("collect_role",assignment)).state,"replied");
+  }
+  f.restart();
+  await f.reconcile();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,outcome==="native-collection" ? 0 : 1);
+  if (outcome==="ended-without-reply") {
+    assert.match(f.deliveries[0].text,/"outcome":"ended"/);
+    assert.equal((await f.call("collect_role",assignment)).state,"blocked_no_wake");
+    f.restart();
+    await f.reconcile();
+    assert.equal(f.deliveries.length,1);
+    f.mail.push(reply);
+    f.restart();
+    await f.reconcile();
+    assert.equal(f.deliveries.length,2);
+    assert.match(f.deliveries[1].text,/"outcome":"replied"/);
+  } else if (outcome==="verified-reply") {
+    assert.match(f.deliveries[0].text,/"outcome":"replied"/);
+    assert.match(f.deliveries[0].text,new RegExp(result.assignmentId));
+    assert.equal((await f.call("collect_role",assignment)).outputReview.state,"present");
+    const next=await f.call("advance_item",{...noWake,expectedVersion:f.item.version,nextActions:["Verify the recovered evidence"]});
+    assert.equal(next.state,"continue");
+    assert.deepEqual(next.activeWorkers,[]);
+  }
+});
+
+test("A repair for a formal Item cannot use a different goal from the same BISEO chat",async t => {
+  const f=fixture(t);
+  assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("formal-item-goal")]})).state,"bound");
+  const goalId="unrelated-goal";
+  await f.call("register_chat_goal",{goalId,revision:1,objective:"Unrelated work",requiredTestIds:["proof"],chatId});
+  const result=await f.call("advance_item",{...noWake,remediation:{goalId,revision:1,role:"software_pm",skill:"tdd",instructions:"Recover evidence"}});
+  assert.equal(result.reason,"repair_wrong_formal_item");
+  assert.equal(f.handoff(),undefined);
+});
+
+test("An invalid repair title does not occupy the repair reservation",async t => {
+  const f=fixture(t), goalId="repair-title",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence",taskTitle:"x".repeat(141)};
+  assert.equal((await f.call("advance_item",{...noWake,remediation})).reason,"invalid_repair");
+  assert.equal(f.writes.length,0);
+  remediation.taskTitle="Recover evidence";
+  assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
+});
+
+test("An unknown continuation can be removed and the same repair is assigned exactly once",async t => {
+  const f=fixture(t),goalId="repair-unknown-predecessor",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover original evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence",continueFrom:"missing-predecessor"};
+  const invalid=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(invalid.reason,"repair_predecessor_unverified");
+  assert.equal(f.writes.length,0);
+  assert.equal(f.handoff(),undefined);
+  delete remediation.continueFrom;
+  const assigned=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(assigned.state,"repair_assigned");
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,remediation})).assignmentId,assigned.assignmentId);
+  assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,1);
+});
+
+test("Only an Item-bound repair may reuse the authenticated BISEO chat's existing run",async t => {
+  const f=fixture(t),goalId="repair-original-run",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  f.nativeObjective="An earlier Item in the same chat";
+  await assert.rejects(f.call("assign_role",{...remediation,assignmentId:"unbound"}),/different Run/);
+  assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
+  assert.equal(f.calls.some(args=>args[1]==="run-create"),false);
+  const send=f.calls.find(args=>args[0]==="orchestration" && args[1]==="send");
+  assert.equal(send[send.indexOf("--run")+1],nativeRun);
+  assert.equal(JSON.parse(f.handoff().body).replyTo,"orca_session_id:"+chatId);
+  await assert.rejects(f.call("assign_role",{...remediation,assignmentId:"unbound-after-repair"}),/different Run/);
+});
+
+test("A repair cannot hand off after the original Item changes during send preparation",async t => {
+  const f=fixture(t),goalId="repair-fence",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  f.beforeRoleSend=()=>{f.item.status="needs_you";f.item.version++;};
+  const held=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(held.state,"repair_unconfirmed");
+  assert.equal(f.handoff(),undefined);
+  f.beforeRoleSend=undefined;
+  f.restart();
+  await f.call("collect_role",{goalId,revision,assignmentId:held.assignmentId});
+  assert.equal(f.handoff(),undefined);
+});
+
+test("A submitted recovery from an older installation is observed by ID without sending again",async t => {
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  f.loseDelivery=true;
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  f.restart({legacyPayload:true});
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.equal(f.calls.filter(args=>args[0]==="agent" && args[1]==="send").length,0);
+  assert.equal(f.calls.filter(args=>args[0]==="agent" && args[1]==="wait").length,1);
+});
+
+test("Reconciliation uses an admitted recovery's original message after its prompt inputs change",async t => {
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  f.loseDelivery=true;
+  await f.reconcile();
+  const first=f.deliveries[0];
+  f.updateRecoveryDetails("New wording which was never submitted");
+  f.restart();
+  f.recoveryDue();
+  await f.reconcile();
+  const replays=f.calls.filter(args=>args[0]==="agent" && args[1]==="send");
+  assert.equal(replays.length,1);
+  assert.deepEqual(replays[0].slice(2,6),[first.target,first.text,"--retry-request",first.requestId]);
+  assert.equal(f.deliveries.length,1);
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+});
 
 test("WAIT-01/02/05: continue authorized work and record unproven inputs without creating a wait",async t => {
   const f=fixture(t);

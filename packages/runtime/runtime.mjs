@@ -75,9 +75,16 @@ export function openRuntime(config, directory, dependencies = {}) {
     {...progress,projectRef:items.formalProjectFor(progress.goalId)});
   const experiences = new ExperienceLedger(path,ledger);
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
-    projectRefFor:goalId=>items.formalProjectFor(goalId),nativeSession,briefDirectory});
+    projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),nativeSession,briefDirectory});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
-    transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,sendRecovery:dependencies.sendItemRecovery});
+    transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
+    sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,observeRepair:assignments.observeRepair,
+    canContinueRepair:assignments.canContinue,
+    repairRoute({goalId,revision,role,skill,chatId,botId}) {
+      const origin=originFor(goalId,revision);
+      if (origin?.chatId!==chatId || origin.botId!==botId || ["secretary","technical_research"].includes(role)) return false;
+      try { return Object.hasOwn(assignments.binding(role).skills ?? {},skill); } catch { return false; }
+    }});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -467,8 +474,11 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (evidence?.verdict!=="FAIL") throw Error("Rework requires a recorded failure");
       return assignments.assign({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}});
     }
-    if (action==="wait_role" && role==="producer") return assignments.wait(input);
-    if (action==="collect_role" && role==="producer") return assignments.collect(input);
+    if (["wait_role","collect_role"].includes(action) && role==="producer") {
+      const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
+      items.noteRepairCollected(input,result);
+      return result;
+    }
     if (["propose_experience","verify_experience","withdraw_experience"].includes(action)) {
       const {botId}=assignments.binding(input.role);
       const identity={ownerId,roleId:input.role,botId};

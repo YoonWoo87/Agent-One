@@ -9,7 +9,20 @@ import { formatSessionName, readProjectBrief } from "./project-session.mjs";
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
-export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, briefDirectory}) {
+export function validateAssignmentInput(a) {
+  const instructions=a.instructions;
+  if (!validArchiveReference(a.assignmentId) || typeof instructions!=="string" || !instructions.trim()
+      || !instructions.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions)
+      || instructions.length>4000) throw Error("Invalid assignment");
+  if ((a.taskTitle!==undefined && (typeof a.taskTitle!=="string" || !a.taskTitle.isWellFormed()
+      || a.taskTitle.length>140 || !a.taskTitle.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu," ").trim()))
+      || (a.separateChat!==undefined && typeof a.separateChat!=="boolean")
+      || (a.continueFrom!==undefined && (a.supersedes || !validArchiveReference(a.continueFrom))))
+    throw Error("Invalid assignment chat options");
+}
+
+export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession,
+  briefDirectory, beforeAssignmentSend}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -75,7 +88,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const current = await call(["orchestration", "run-current", ...args]);
     if (!current?.ok) throw Error("Cannot verify the secretary's native Run");
     let run = current.result.run;
-    if (run && run.objective !== objective) throw Error("This Orca chat already has a different Run");
+    if (run && run.objective !== objective) {
+      // run-current resolves only the authenticated coordinator's bound Run.
+      if (!/^run_[a-z0-9]+$/i.test(run.id) || !await beforeAssignmentSend?.(a,{requireRepair:true}))
+        throw Error("This Orca chat already has a different Run");
+      // Keep this permitted reuse local to the Item repair.
+      return {runId:run.id,senderHandle};
+    }
     if (!run) {
       const create = ["orchestration", "run-create", "--objective", objective, ...args];
       await call.prepare?.(create);
@@ -102,9 +121,6 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
         .get(scope,a.goalId,a.revision,a.supersedes)) throw Error("Assignment already replaced");
   }
-  function titlePart(value, limit) {
-    return Array.from(value?.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu, " ").trim() ?? "").slice(0, limit).join("").trim();
-  }
   async function assignmentTitle(a, origin, projectRef) {
     let project = projectRef ?? producer.projectId;
     if (origin && !projectRef) {
@@ -114,19 +130,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     return formatSessionName(a.role,project,a.taskTitle,randomUUID());
   }
+  function canContinue(a) {
+    if (a.continueFrom===undefined) return true;
+    const prior=get({...a,assignmentId:a.continueFrom});
+    return Boolean(prior?.reply && prior.role===a.role && prior.bot===binding(a.role).botId);
+  }
   async function assign(a) {
-    const instructions = a.instructions;
-    if (!validArchiveReference(a.assignmentId) || typeof instructions !== "string" || !instructions.trim()
-      || !instructions.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions)
-      || instructions.length > 4000)
-      throw Error("Invalid assignment");
+    validateAssignmentInput(a);
     if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
     const b=binding(a.role), goal=baseline(a);
-    if ((a.taskTitle!==undefined && (typeof a.taskTitle!=="string" || !a.taskTitle.isWellFormed()
-      || a.taskTitle.length>140 || !titlePart(a.taskTitle,54)))
-      || (a.separateChat!==undefined && typeof a.separateChat!=="boolean")
-      || (a.continueFrom!==undefined && (a.supersedes || !validArchiveReference(a.continueFrom))))
-      throw Error("Invalid assignment chat options");
     const inputValues=[a.role,a.instructions,a.skill,a.defect ?? null,a.supersedes ?? null];
     if (a.taskTitle!==undefined || a.separateChat===true || a.continueFrom!==undefined)
       inputValues.push(a.taskTitle ?? null,a.separateChat===true,a.continueFrom ?? null);
@@ -137,11 +149,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       return collect(a);
     }
     if (a.supersedes) predecessor(a);
-    if (a.continueFrom) {
-      const prior = get({...a,assignmentId:a.continueFrom});
-      if (!prior?.reply || prior.role!==a.role || prior.bot!==b.botId)
-        throw Error("Continue from a replied assignment for the same goal and role");
-    }
+    if (!canContinue(a)) throw Error("Continue from a replied assignment for the same goal and role");
     const pin=b.skills?.[a.skill];
     if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
     const candidateSha256=anchor(a,goal);
@@ -230,6 +238,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       "--run",row.run,...senderArgs(row.sender),"--task-id",task,"--chat",chat ?? "new","--type","handoff",
       "--subject",row.title,"--body-file","-","--json"];
     await call.prepare?.(send);
+    if (beforeAssignmentSend && !await beforeAssignmentSend(a)) return false;
     if (!currentAssignment(row,baseline(a))) return false;
     const claim=db.prepare("UPDATE runtime_assignment SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0")
       .run(task,chat,...key(a));
@@ -395,6 +404,29 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     await nameChat(stored).catch(()=>{});
     return stored;
   }
+  async function readAssignmentTrace(row,chat) {
+    const trace=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]).catch(()=>undefined);
+    const entries=trace?.result?.entries ?? [];
+    const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
+    if (!trace?.ok || first<0 || entries.slice(first+1).some(e=>e.role==="user")) return;
+    const last=entries.slice(first+1).findLast(e=>e.kind==="message" && e.role==="assistant");
+    return {done:trace.result.state==="done",answer:last?.text?.trim() && last.text.trim()!=="NO_REPLY" ? last.text : null};
+  }
+  async function observeRepair(a) {
+    const row=get(a), origin=originFor(a.goalId,a.revision);
+    if (!row?.sending || row.sender!=="orca_session_id:"+a.chatId || origin?.chatId!==a.chatId ||
+        origin.botId!==a.botId || binding(row.role).botId!==row.bot) return;
+    const currentGoal=()=>{
+      try { return currentAssignment(row,baseline(a)); } catch { return false; }
+    };
+    if (!currentGoal()) return "stale";
+    const chat=await findChat(row);
+    if (!chat) return;
+    const reply=await mailboxReply(row,chat);
+    const state=reply?.body ? "replied" : reply?.conflict ? "conflict" :
+      (await readAssignmentTrace(row,chat))?.done ? "ended" : undefined;
+    return currentGoal() ? state : "stale";
+  }
   async function collect(a) {
     baseline(a);
     let row=get(a);
@@ -425,20 +457,14 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           const stored=await rememberChat(a,chat,mail.body);
           return stored ? response(stored,chat,stored.reply) : {state:"unknown"};
         }
-        const trace=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]).catch(()=>undefined);
-        const entries=trace?.result?.entries ?? [];
-        const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
-        if (trace?.ok && first>=0 && !entries.slice(first+1).some(e=>e.role==="user")) {
-          const last=entries.slice(first+1).findLast(e=>e.kind==="message" && e.role==="assistant");
-          let reply = null;
-          if (trace.result.state === "done") {
-            reply = last?.text?.trim() && last.text.trim() !== "NO_REPLY" ? last.text : null;
-          }
+        const trace=await readAssignmentTrace(row,chat);
+        if (trace) {
+          const reply=trace.done ? trace.answer : null;
           if (!fresh()) return {state:"stale"};
           const stored=await rememberChat(a,chat,reply);
           if (!stored) return {state:"unknown"};
           if (stored.reply!==null) return response(stored,chat,stored.reply);
-          if (trace.result.state==="done") return {state:"blocked_no_wake",chat,
+          if (trace.done) return {state:"blocked_no_wake",chat,
             reason:"The assigned chat ended without a verified role response."};
           return {state:"waiting",chat};
         }
@@ -572,5 +598,5 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes};
+  return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,canContinue};
 }
