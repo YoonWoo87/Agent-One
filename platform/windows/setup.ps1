@@ -310,7 +310,7 @@ $results=foreach($role in $names.Keys){
         if($toolBindings.wiki){$wikiSearch='비서가 위임한 판본 비교는 agent-one-library에서 검색하고 고정 원문을 읽어 검토한다. 승인된 라이브러리 ID는 '+$config.libraryId+' 이다.'}
         $text+=[Environment]::NewLine+$wikiSearch+' 반환된 정확한 판본·원문 링크와 자료의 한계를 비서에게 보고한다.'+[Environment]::NewLine
     }
-    if($role -eq 'secretary'){
+    if($role -in @('software_pm','ui_ux_pm','audit_pm','quant_pm')){
         $workerLauncher=Join-Path $release 'packages/orca-adapter/named-worker.mjs'
         if(Test-Path -LiteralPath $workerLauncher -PathType Leaf){
             $verifiedWorker=(Confirm-PlainPath $workerLauncher $false).FullName

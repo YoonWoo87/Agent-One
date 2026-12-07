@@ -434,7 +434,7 @@ const lastChatKey=()=>JSON.stringify(["a1.lastProjectChat",model.projectId,bot])
 function preferredChat(list){
   let last;
   try{last=localStorage.getItem(lastChatKey());}catch{}
-  const project=list.filter(item=>item.projectId && item.projectId===model.projectId);
+  const project=list.filter(item=>item.projectId);
   return project.find(item=>item.id===last)?.id ?? project[0]?.id ?? list[0]?.id ?? "new";
 }
 const pendingKey=()=>JSON.stringify(["a1.newChat",model.projectId,bot]);
@@ -497,7 +497,7 @@ async function open(nextBot,nextChat,push){
     chats=list;chat=nextChat ?? (pendingRequest() ? "new" : preferredChat(list));
     const selected=list.find(c=>c.id===chat);
     if(chat!=="new"&&!selected)throw Error("이 대화를 열 수 없습니다. 목록에서 다시 선택하세요.");
-    if(selected?.projectId && selected.projectId===model.projectId){
+    if(selected?.projectId){
       try{localStorage.setItem(lastChatKey(),chat);}catch{}
     }
     const url=new URL(location.href);url.search=new URLSearchParams({bot,chat});url.hash="";

@@ -18,11 +18,15 @@ export function formatSessionName(roleId,projectId,topic,discriminator) {
   return "["+label+"] "+project+" · "+(clip(topic,64) || "프로젝트 상담")+" · "+digest(String(discriminator)).slice(0,8);
 }
 
-function projectFolder(directory,ownerId,projectId) {
+function scopeHash(ownerId,projectId,projectRef) {
+  return digest(JSON.stringify(projectRef ? [ownerId,projectId,projectRef] : [ownerId,projectId]));
+}
+
+function projectFolder(directory,ownerId,projectId,projectRef) {
   if(!directory || !line(ownerId) || !line(projectId))throw Error("Missing project identity");
   const root=realpathSync(resolve(directory));
   const parent=join(root,"project-briefs");
-  const folder=join(parent,digest(JSON.stringify([ownerId,projectId])));
+  const folder=join(parent,scopeHash(ownerId,projectId,projectRef));
   for(const path of [parent,folder]){
     try{mkdirSync(path,{mode:0o700});}catch(error){if(error.code!=="EEXIST")throw error;}
     if(!lstatSync(path).isDirectory() || realpathSync(path)!==path)throw Error("Unsafe project brief directory");
@@ -30,10 +34,10 @@ function projectFolder(directory,ownerId,projectId) {
   return folder;
 }
 
-function initialBrief(directory,projectId,ownerId) {
-  const lines=["# "+line(projectId)+" 진행현황","<!-- project-scope "+digest(JSON.stringify([ownerId,projectId]))+" -->","","## 인수인계","확정된 결정, 미결 사항, 다음 행동과 원본 위치를 이곳에 기록합니다."];
+function initialBrief(directory,projectId,ownerId,projectRef) {
+  const lines=["# "+line(projectRef ?? projectId)+" 진행현황","<!-- project-scope "+scopeHash(ownerId,projectId,projectRef)+" -->","","## 인수인계","확정된 결정, 미결 사항, 다음 행동과 원본 위치를 이곳에 기록합니다."];
   const ledger=join(directory,"runtime.sqlite");
-  if(existsSync(ledger)){
+  if(!projectRef && existsSync(ledger)){
     const db=new DatabaseSync(ledger,{readOnly:true});
     try{
       if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_goal'").get()){
@@ -60,8 +64,8 @@ function readBriefFile(file){
 }
 
 // All Agent-One processes serialize file updates with this project-local SQLite lock.
-function withBrief(directory,ownerId,projectId,apply) {
-  const folder=projectFolder(directory,ownerId,projectId);
+function withBrief(directory,ownerId,projectId,projectRef,apply) {
+  const folder=projectFolder(directory,ownerId,projectId,projectRef);
   const file=join(folder,"PROJECT_STATUS.md");
   const lock=join(folder,"brief-lock.sqlite");
   if(existsSync(lock) && !lstatSync(lock).isFile())throw Error("Invalid project brief lock");
@@ -70,9 +74,9 @@ function withBrief(directory,ownerId,projectId,apply) {
     db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS brief_created(id INTEGER PRIMARY KEY)");
     let previous;
     try{previous=readBriefFile(file);}catch(error){if(error.code!=="ENOENT" || db.prepare("SELECT id FROM brief_created").get())throw error;}
-    if(previous && previous.split("\n",2)[1]!=="<!-- project-scope "+digest(JSON.stringify([ownerId,projectId]))+" -->")
+    if(previous && previous.split("\n",2)[1]!=="<!-- project-scope "+scopeHash(ownerId,projectId,projectRef)+" -->")
       throw Error("Project brief belongs to a different scope");
-    const body=apply(previous ?? initialBrief(directory,projectId,ownerId));
+    const body=apply(previous ?? initialBrief(directory,projectId,ownerId,projectRef));
     if(body!==previous){
       if(Buffer.byteLength(body)>48*1024)throw Error("Project brief is too long");
       const tmp=join(folder,".brief-"+randomUUID());
@@ -86,15 +90,15 @@ function withBrief(directory,ownerId,projectId,apply) {
   }finally{db.close();}
 }
 
-export function readProjectBrief(directory,ownerId,projectId) {
-  return withBrief(directory,ownerId,projectId,body=>body);
+export function readProjectBrief(directory,ownerId,projectId,projectRef) {
+  return withBrief(directory,ownerId,projectId,projectRef,body=>body);
 }
 
-export function updateProjectProgress(directory,ownerId,projectId,{goalId,revision,summary,next,evidence,initial=false,status}) {
+export function updateProjectProgress(directory,ownerId,projectId,{goalId,revision,summary,next,evidence,initial=false,status,projectRef}) {
   if(!line(goalId) || !Number.isSafeInteger(revision) || revision<1 || !line(summary) || !line(next))
     throw Error("Invalid project progress");
   const marker=digest(String(goalId)).slice(0,20);
-  return withBrief(directory,ownerId,projectId,body=>{
+  return withBrief(directory,ownerId,projectId,projectRef,body=>{
     const split=body.indexOf(separator);
     const notes=body.slice(0,split);
     const records=body.slice(split+separator.length).split(/(?=^<!-- goal )/m).filter(item=>item.trim());

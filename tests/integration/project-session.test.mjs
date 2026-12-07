@@ -57,3 +57,12 @@ test("a brief copied from another scope is rejected before injection",()=>{
   writeFileSync(target,first);
   assert.throws(()=>readProjectBrief(root,"owner","B"),/scope/);
 });
+
+test("business projects in the same installation keep separate handoff files",()=>{
+  const directory=mkdtempSync(join(tmpdir(),"agent-one-projects-"));
+  updateProjectProgress(directory,"owner","installation",{projectRef:"V3",goalId:"g",revision:1,
+    summary:"V3 배포 승인",next:"배포",evidence:"PM 회신"});
+  assert.match(readProjectBrief(directory,"owner","installation","V3"),/V3 배포 승인/);
+  for(const ref of ["MyFolio","업무일지","가계부",undefined])
+    assert.doesNotMatch(readProjectBrief(directory,"owner","installation",ref),/V3 배포 승인/);
+});

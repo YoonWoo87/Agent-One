@@ -84,10 +84,18 @@ function versions(){
 const hasTable = intake ? db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?") : undefined;
 const originChats = hasTable?.get("runtime_origin") && db.prepare("SELECT goal,revision FROM runtime_origin WHERE scope=? AND bot=? AND chat=?");
 const assignmentChats = hasTable?.get("runtime_assignment") && db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND bot=? AND chat=? LIMIT 1");
+const formalProjects = assignmentChats && hasTable.get("runtime_formal_item_goal") &&
+  db.prepare("PRAGMA table_info(runtime_formal_item_goal)").all().some(column=>column.name==="project_ref") &&
+  db.prepare(`SELECT DISTINCT g.project_ref FROM runtime_assignment a JOIN runtime_formal_item_goal g
+    ON g.scope=a.scope AND g.goal=a.goal WHERE a.scope=? AND a.bot=? AND a.chat=?`);
 const workspace = intake && createWorkspace({
   authenticate, intake, origin, metadata, versions, config:orcaConfig, call:compatibleOrca(orcaConfig.orcaExecutable),
   jobs:actor=>listViewerWork(db,actor,scope,config,loc=>sourceUrl(origin,loc)),
   linked:(bot,chat)=>originChats?.all(scope,bot,chat) ?? [],
+  runtimeProject:(bot,chat)=>{
+    const projects=formalProjects ? formalProjects.all(scope,bot,chat) : [];
+    return projects.length===1 ? projects[0].project_ref : undefined;
+  },
   ownsRuntimeChat:(bot,chat)=>Boolean(originChats?.get(scope,bot,chat)||assignmentChats?.get(scope,bot,chat)),
 });
 const original = createOriginalViewer({

@@ -186,7 +186,7 @@ export function openWorkIntake(path, config, call = compatibleOrca(config.orcaEx
       const desired = newChat ? formatSessionName(role,projectId,title,id) : title;
       // Orca can leave only 38 characters for a subject after adding the sender prefix.
       const subject = id;
-      const brief = (newChat || target.projectOwned) ? await readProjectBrief(projectBriefDirectory,ownerId,projectId) : null;
+      const brief = (newChat || target.projectOwned) ? await readProjectBrief(projectBriefDirectory,ownerId,projectId,target.projectRef) : null;
       if ((newChat || target.projectOwned) && (typeof brief !== "string" || !brief.trim())) throw Error("Project brief is unavailable");
       const visit = brief && !newChat && requestIdentifier.test(target.visit) ? [ownerId,projectId,target.bot,target.chat,target.visit] : null;
       const briefHash = visit ? sha256(brief) : null;
