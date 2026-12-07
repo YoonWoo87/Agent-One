@@ -104,7 +104,6 @@ function fixture(t) {
         send:async input=>replyTo(input)
       });
     },
-    restart:() => { runtime.close(); runtime=openRuntime(config,root.path,deps); },
     async establishGoal(goalId,{formal=true,verifiedReport=true,reportChat=chatId,pmRole="software_pm",projectRef=goalId}={}) {
       const goal={goalId,revision:1,objective:"Deliver a synthetic result for "+goalId,requiredTestIds:["bytes"]};
       await runtime.execute("producer","register_chat_goal",{...goal,chatId});
@@ -139,6 +138,15 @@ function fixture(t) {
         }
       } finally { ledger.close(); }
       return goal;
+    },
+    restart:({legacyRecovery=false}={}) => {
+      runtime.close();
+      if (legacyRecovery) {
+        using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
+        if (db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name='rearm_after'").get())
+          db.exec("ALTER TABLE runtime_item_recovery DROP COLUMN rearm_after");
+      }
+      runtime=openRuntime(config,root.path,deps);
     },
     link:() => item.links.push({kind:"automation",ref:wakeId,active:true})
   });
@@ -265,6 +273,120 @@ test("A new authoritative Item receipt permits recovery of the next stalled step
   await f.reconcile();
   assert.equal(f.deliveries.length,2);
   assert.notEqual(f.deliveries[0].requestId,f.deliveries[1].requestId);
+});
+
+test("A new completed specialist report rearms an already Planned Item after restarting the viewer",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+  t.mock.timers.tick(31_000);
+  f.item.links=[{kind:"dispatch",ref:"original",latest:"result-2",state:"completed",settledAt:Date.now(),
+    report:{body:"Recovered the original receipt and verified its hash."}}];
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  assert.notEqual(f.deliveries[0].requestId,f.deliveries[1].requestId);
+  assert.match(f.deliveries[1].text,/전문 작업 결과/);
+  f.item.links[0].latest="result-3";
+  f.item.links[0].report.body=" Recovered the original receipt\n and verified its hash. ";
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).state,"blocked_no_wake");
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+});
+
+test("An unsent Item recovery cannot use the checkpoint from before a newly linked specialist report",async t => {
+  const f=fixture(t);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  f.item.links=[{kind:"dispatch",ref:"original",state:"completed",settledAt:Date.now(),
+    report:{body:"Recovered the missing report."}}];
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  f.beforeRecovery=() => {
+    f.item.links[0].report.body="The specialist added a corrected receipt.";
+  };
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  f.beforeRecovery=undefined;
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.match(f.deliveries[0].text,/전문 작업 결과/);
+});
+
+test("Replaying an ambiguous receipt does not hide a specialist report settled after first admission",async t => {
+  const admittedAt=Date.now();
+  t.mock.timers.enable({apis:["Date"],now:admittedAt});
+  const f=fixture(t);
+  f.loseDelivery=true;
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  t.mock.timers.tick(31_000);
+  await f.reconcile();
+  assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,1);
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  f.item.links=[{kind:"dispatch",ref:"original",state:"completed",settledAt:admittedAt+20_000,
+    report:{body:"The specialist result appeared after the receipt replay."}}];
+  f.loseDelivery=false;
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  assert.match(f.deliveries[1].text,/전문 작업 결과/);
+});
+
+test("Migration preserves an ambiguous legacy receipt and rearms only from evidence newer than the upgrade",async t => {
+  const originalTime=Date.now();
+  t.mock.timers.enable({apis:["Date"],now:originalTime});
+  const f=fixture(t);
+  f.loseDelivery=true;
+  await f.call("advance_item",noWake);
+  await f.reconcile();
+  t.mock.timers.tick(31_000);
+  f.restart({legacyRecovery:true});
+  await f.reconcile();
+  assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,1);
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  f.item.links=[{kind:"dispatch",ref:"original",state:"completed",settledAt:originalTime+20_000,
+    report:{body:"A report completed before the upgrade."}}];
+  f.loseDelivery=false;
+  t.mock.timers.tick(31_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+
+  f.item.links.push({kind:"dispatch",ref:"newer",state:"completed",settledAt:Date.now(),
+    report:{body:"A distinct report completed after the upgrade."}});
+  t.mock.timers.tick(31_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+});
+
+test("Specialist completions with no actual report or a closed or changed Item do not start recovery",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  await f.reconcile();
+  await f.call("advance_item",noWake);
+  t.mock.timers.tick(31_000);
+  f.item.links=[{kind:"dispatch",ref:"original",latest:"result-2",state:"completed",settledAt:Date.now()}];
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  f.item.links[0].report={body:"New evidence"};
+  for (const status of ["needs_you","done","canceled"]) {
+    f.item.status=status;
+    f.restart();
+    await f.reconcile();
+    assert.equal(f.deliveries.length,1);
+  }
+  f.item.status="planned";
+  f.item.version++;
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
 });
 
 test("WAIT-03/04: an active same-item wake resumes only once for the correlated event",async t => {
