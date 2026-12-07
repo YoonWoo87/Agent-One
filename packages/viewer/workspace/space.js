@@ -252,15 +252,17 @@ async function api(path,params,body){
 }
 function persistDraft(){
   if(!chat)return;
-  const d=drafts.get(route()) ?? {};drafts.set(route(),{...d,title:el("title").value,message:el("message").value,files:[...draftFiles]});
+  const d=drafts.get(route()) ?? {};drafts.set(route(),{...d,projectRef:el("draftProject").value,title:el("title").value,message:el("message").value,files:[...draftFiles]});
 }
 function enable(){
+  el("draftProject").disabled=busy || !!pendingRequest();
   el("send").disabled=busy || !ready || (!el("message").value.trim()&&!draftFiles.length) || (chat==="new"&&!el("title").value.trim());
   renderFiles();
 }
 function restoreDraft(){
-  const d=drafts.get(route());el("title").value=d?.title ?? "";el("message").value=d?.message ?? "";draftFiles=[...(d?.files ?? [])];enable();
+  const d=drafts.get(route());el("draftProject").value=d?.projectRef ?? "";el("title").value=d?.title ?? "";el("message").value=d?.message ?? "";draftFiles=[...(d?.files ?? [])];enable();
 }
+el("draftProject").onchange=changedDraft;
 for(const id of ["title","message"])el(id).oninput=changedDraft;
 el("message").addEventListener("keydown",event=>{
   if(event.key!=="Enter" || event.isComposing || event.keyCode===229 || event.shiftKey || event.altKey || event.metaKey)return;
@@ -506,6 +508,9 @@ async function open(nextBot,nextChat,push){
     history[push && !fromPhonePane?"pushState":"replaceState"](push?null:history.state,"",url);
     activeRouteSearch=url.search;
     el("threadTitle").textContent=selected?.displayTitle ?? selected?.title ?? "새 대화";el("titleLabel").hidden=chat!=="new";
+    const refs=model.projectRefs ?? [];
+    el("projectLabel").hidden=chat!=="new" || !refs.length;
+    el("draftProject").replaceChildren(new Option(model.projectId,""),...refs.map(ref=>new Option(ref,ref)));
     sessionDetails();
     rows();
     if(phone){
@@ -561,7 +566,7 @@ el("composer").onsubmit=async e=>{
     const title=chat==="new"?el("title").value.trim():"대화 이어쓰기";
     const attachments=await Promise.all(draftFiles.map(encodeFile));
     if(chat==="new")rememberPending(id);
-    const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments,visit});
+    const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments,visit,...(chat==="new" && el("draftProject").value ? {projectRef:el("draftProject").value} : {})});
     if(!["sent","duplicate"].includes(result.state)){showActivity(false);feedback("전달 여부를 확인할 수 없습니다. 초안을 보관했어요.");return;}
     drafts.delete(key);draftFiles=[];el("message").value="";el("title").value="";awaitingReplyUntil=Date.now()+15000;feedback("");
     model=await api("index");receipts();jobs();

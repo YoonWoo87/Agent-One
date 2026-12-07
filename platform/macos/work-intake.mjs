@@ -84,6 +84,9 @@ export function openWorkIntake(path, config, call = compatibleOrca(config.orcaEx
       renamed INTEGER NOT NULL DEFAULT 0 CHECK(renamed IN (0,1,2)),
       UNIQUE(owner,project,bot,chat)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS web_project_ref(
+      request TEXT PRIMARY KEY REFERENCES web_project_chat(request), project_ref TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS web_brief_visit(
       owner TEXT NOT NULL, project TEXT NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL,
       visit TEXT NOT NULL, brief TEXT NOT NULL, received INTEGER NOT NULL,
@@ -93,7 +96,7 @@ export function openWorkIntake(path, config, call = compatibleOrca(config.orcaEx
   const read = db.prepare("SELECT digest,state,receipt FROM web_request WHERE id=?");
   const update = db.prepare("UPDATE web_request SET state=?,receipt=? WHERE id=?");
   const readChat = db.prepare(`SELECT * FROM web_project_chat WHERE owner=? AND project=? AND request=? AND bot=?`);
-  const projectChat = db.prepare(`SELECT subject,desired,renamed FROM web_project_chat WHERE owner=? AND project=? AND bot=? AND chat=?`);
+  const projectChat = db.prepare(`SELECT subject,desired,renamed,project_ref AS projectRef FROM web_project_chat LEFT JOIN web_project_ref USING(request) WHERE owner=? AND project=? AND bot=? AND chat=?`);
   const visitBrief = db.prepare(`SELECT brief FROM web_brief_visit WHERE owner=? AND project=? AND bot=? AND chat=? AND visit=?`);
   const storeVisit = db.prepare(`INSERT INTO web_brief_visit VALUES(?,?,?,?,?,?,?)
     ON CONFLICT(owner,project,bot,chat,visit) DO UPDATE SET brief=excluded.brief,received=excluded.received`);
@@ -174,6 +177,7 @@ export function openWorkIntake(path, config, call = compatibleOrca(config.orcaEx
     async send(id, title, message, target = {bot:secretaryBot, chat:"new"}, files = []) {
       const newChat = target.chat === "new";
       const contents = target.bot===secretaryBot && newChat ? [title,message] : [title,message,target.bot,target.chat];
+      if(newChat && target.projectRef)contents.push({projectRef:target.projectRef});
       if(files.length)contents.push(files.map(({name,bytes})=>[name,createHash("sha256").update(bytes).digest("hex")]));
       const digest=sha256(JSON.stringify(contents));
       const prior=read.get(id);
@@ -183,7 +187,7 @@ export function openWorkIntake(path, config, call = compatibleOrca(config.orcaEx
         return newChat ? resolveChat(id,target.bot,state) : {state,chatId:target.chat};
       }
       const role = target.roleId ?? (target.bot === secretaryBot ? "secretary" : "unassigned");
-      const desired = newChat ? formatSessionName(role,projectId,title,id) : title;
+      const desired = newChat ? formatSessionName(role,target.projectRef ?? projectId,title,id) : title;
       // Orca can leave only 38 characters for a subject after adding the sender prefix.
       const subject = id;
       const brief = (newChat || target.projectOwned) ? await readProjectBrief(projectBriefDirectory,ownerId,projectId,target.projectRef) : null;
@@ -196,6 +200,8 @@ export function openWorkIntake(path, config, call = compatibleOrca(config.orcaEx
         const fresh = insert.run(id,digest,desired,new Date().toISOString()).changes;
         if (fresh && newChat) db.prepare(`INSERT INTO web_project_chat(request,owner,project,bot,subject,desired)
           VALUES(?,?,?,?,?,?)`).run(id,ownerId,projectId,target.bot,subject,desired);
+        if(fresh && newChat && target.projectRef)
+          db.prepare("INSERT INTO web_project_ref VALUES(?,?)").run(id,target.projectRef);
         db.exec("COMMIT");
         if (!fresh) return this.send(id,title,message,target,files);
       } catch (error) {

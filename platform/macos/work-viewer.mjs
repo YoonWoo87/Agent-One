@@ -92,6 +92,7 @@ const workspace = intake && createWorkspace({
   authenticate, intake, origin, metadata, versions, config:orcaConfig, call:compatibleOrca(orcaConfig.orcaExecutable),
   jobs:actor=>listViewerWork(db,actor,scope,config,loc=>sourceUrl(origin,loc)),
   linked:(bot,chat)=>originChats?.all(scope,bot,chat) ?? [],
+  projectRefs:()=>formalProjects ? db.prepare("SELECT DISTINCT project_ref FROM runtime_formal_item_goal WHERE scope=? ORDER BY project_ref").all(scope).map(row=>row.project_ref) : [],
   runtimeProject:(bot,chat)=>{
     const projects=formalProjects ? formalProjects.all(scope,bot,chat) : [];
     return projects.length===1 ? projects[0].project_ref : undefined;

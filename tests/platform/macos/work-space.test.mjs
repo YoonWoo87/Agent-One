@@ -104,6 +104,7 @@ test("a new web session keeps its unique recovery title until Orca returns the e
   const intake=openWorkIntake(":memory:",config,call);
   try{
     const handle=createWorkspace({authenticate:()=>true,intake,origin,config,call,jobs:()=>[],linked:()=>[],
+      projectRefs:()=>["MyFolio","V3"],
       ownsRuntimeChat:(candidate,session)=>candidate===bot && session===known});
     const get=async(path)=> (await handle(new Request(origin+path))).json();
     const post=(path,form,requestOrigin=origin)=>handle(new Request(origin+path,{method:"POST",headers:{origin:requestOrigin,"content-type":"application/json"}}),()=>JSON.stringify(form));
@@ -111,11 +112,14 @@ test("a new web session keeps its unique recovery title until Orca returns the e
     assert.equal(index.projectId,config.projectId);
     assert.equal(index.bots[0].roleId,"software_pm");
     const route="?bot="+bot;
-    const form={id:randomUUID(),title:"합성 업무",message:"합성 질문"};
+    const form={id:randomUUID(),title:"합성 업무",message:"합성 질문",projectRef:"MyFolio"};
+    assert.equal((await post("/space/send"+route+"&chat=new",{...form,projectRef:"외부"})).status,400);
     const sendNew=async()=> (await post("/space/send"+route+"&chat=new",form)).json();
     const statusPath="/space/send-status"+route+"&id="+form.id;
     assert.deepEqual(await sendNew(),{state:"unknown",renamePending:true});
     assert.ok(subject.includes(form.id));
+    assert.match(message,/MyFolio 진행현황/);
+    assert.equal((await post("/space/send"+route+"&chat=new",{...form,projectRef:"V3"})).status,409);
     assert.match(message,/\[Agent-One 프로젝트 브리프\] .*\n\n합성 질문$/u);
     assert.equal((await post(statusPath,{},"https://other.invalid")).status,403);
     assert.equal((await post(statusPath.replace(bot,secretary),{})).status,404);
@@ -127,14 +131,14 @@ test("a new web session keeps its unique recovery title until Orca returns the e
     mailReady=true;
     assert.deepEqual(await (await post(statusPath,{})).json(),{state:"sent",chatId:chat,renamePending:true});
     const pending=(await get("/space/chats"+route)).find(entry=>entry.id===chat);
-    assert.match(pending.displayTitle,/^\[개발\] fixture · 합성 업무/);
-    assert.equal(pending.projectId,config.projectId);
+    assert.match(pending.displayTitle,/^\[개발\] MyFolio · 합성 업무/);
+    assert.equal(pending.projectId,"MyFolio");
     assert.deepEqual(await (await post(statusPath,{})).json(),{state:"sent",chatId:chat,renamePending:false});
     assert.equal(renameCount,2);
     assert.ok(!nativeTitle.includes(form.id));
     nativeTitle="사용자가 골라 붙인 이름";
     const list=await get("/space/chats"+route);
-    assert.deepEqual(list.filter(item=>item.projectId===config.projectId).map(item=>item.id),[known,chat]);
+    assert.deepEqual(list.filter(item=>item.projectId===config.projectId).map(item=>item.id),[known]);
     assert.deepEqual(list.slice(0,98).map(({id,title})=>({id,title})),sightings);
     assert.equal(list.find(item=>item.id===chat).displayTitle,nativeTitle);
     assert.deepEqual(await (await post(statusPath,{})).json(),{state:"sent",chatId:chat,renamePending:false});
@@ -143,6 +147,7 @@ test("a new web session keeps its unique recovery title until Orca returns the e
     }
     assert.equal(nativeMessages[0],"다른 일");
     assert.match(nativeMessages[1],/프로젝트 브리프.*\n\n기존 관련 일$/u);
+    assert.match(nativeMessages[2],/MyFolio 진행현황/);
     assert.match(nativeMessages[2],/프로젝트 브리프.*\n\n후속 합성 질문$/u);
     const thread=await get("/space/thread"+route+"&chat="+chat);
     assert.deepEqual(thread.entries.map(entry=>entry.text),["합성 질문","다른 일","기존 관련 일","후속 합성 질문"]);

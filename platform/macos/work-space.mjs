@@ -77,7 +77,7 @@ function visibleMessages(entries, marks=[]) {
   return messages;
 }
 
-export function createWorkspace({authenticate,intake,origin,config,call,jobs,linked,metadata,versions,runtimeProject=()=>undefined,ownsRuntimeChat=()=>false}) {
+export function createWorkspace({authenticate,intake,origin,config,call,jobs,linked,metadata,versions,projectRefs=()=>[],runtimeProject=()=>undefined,ownsRuntimeChat=()=>false}) {
   const directory=new Set([config.secretaryBot,...config.workspaceBots ?? []]);
   const roles=new Map((config.workspaceRoles ?? loadWorkspaceRoles(undefined,config))
     .map(binding=>[binding.botId,binding.roleId]));
@@ -94,7 +94,7 @@ export function createWorkspace({authenticate,intake,origin,config,call,jobs,lin
       const tracked=intake.projectChat(bot,c.id);
       const displayTitle=tracked?.renamed===0 && matchesWebSubject(c.title,tracked.subject) ? tracked.desired :
         c.title?.replace(/^\[Agent-One 웹\] (.*) · [a-f0-9]{8}$/u,"$1") || "홈";
-      const projectRef=runtimeProject(bot,c.id);
+      const projectRef=runtimeProject(bot,c.id) ?? tracked?.projectRef;
       return {id:c.id,title:c.title || "홈",displayTitle,home:!!c.home,
         ...(projectRef ? {projectId:projectRef,projectRef} : (tracked || ownsRuntimeChat(bot,c.id)) ? {projectId:config.projectId} : {})};
     });
@@ -114,7 +114,7 @@ export function createWorkspace({authenticate,intake,origin,config,call,jobs,lin
     try {
       if (path==="/space/index") {
         const {bots}=await read(["bot","list"]);
-        return json({versions:versions?.(),projectId:config.projectId,secretary:config.secretaryBot,
+        return json({versions:versions?.(),projectRefs:projectRefs(),projectId:config.projectId,secretary:config.secretaryBot,
           bots:bots.filter(b=>directory.has(b.id)).map(b=>({id:b.id,name:b.name,avatar:avatars.get(b.id),paused:!!b.paused,roleId:roles.get(b.id) ?? null})),
           jobs:jobs(actor),recent:intake.recent().map(({id,title,state})=>({id,title,state}))});
       }
@@ -151,7 +151,10 @@ export function createWorkspace({authenticate,intake,origin,config,call,jobs,lin
         typeof title!=="string" || !title.trim() || !title.isWellFormed() || title.length>80 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title) ||
         typeof message!=="string" || !files || (!message.trim() && !files.length) || message.length>3000 || message.includes("\0") ||
         (visit!==undefined && (typeof visit!=="string" || !requestIdentifier.test(visit)))) return problem("제목과 내용을 확인하세요.",400);
-      const result=await intake.send(id,title,message,{bot,chat,visit,roleId:roles.get(bot),projectOwned:!!selected?.projectId,projectRef:selected?.projectRef},files);
+      const projectRef=chat==="new" ? form.projectRef : selected?.projectRef;
+      if(chat==="new" && projectRef!==undefined && !projectRefs().includes(projectRef))
+        return problem("등록된 프로젝트를 선택하세요.",400);
+      const result=await intake.send(id,title,message,{bot,chat,visit,roleId:roles.get(bot),projectOwned:!!selected?.projectId,projectRef},files);
       return result.state==="conflict"?problem("이미 다른 내용으로 보낸 요청입니다.",409):json(result);
     } catch {return problem("대화에 연결하지 못했습니다. 잠시 후 다시 시도하세요.",503);}
   };
