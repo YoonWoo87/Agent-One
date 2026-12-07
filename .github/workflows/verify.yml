@@ -21,3 +21,24 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./tests/platform/windows/setup-smoke.ps1 -NodePath (Get-Command node.exe).Source
+  release-windows:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 5fa4b0394aa0089014bf666155e38e3c6ee22c2e
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26.13.0'
+      - name: Build reviewed Windows source
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'Agent-One-windows-x64-5fa4b03.zip'
+          & ./release/bundle-windows.ps1 -Commit '5fa4b0394aa0089014bf666155e38e3c6ee22c2e' -NodeVersion '26.13.0' -OrcaVersion '1.4.291' -Output $zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agent-one-windows-v1.1.4
+          path: ${{ runner.temp }}/Agent-One-windows-x64-5fa4b03.zip
+          if-no-files-found: error
