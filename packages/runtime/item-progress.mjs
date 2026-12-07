@@ -1,7 +1,7 @@
 // 원래 Orca 대화의 Item 진행·차단·재개를 실제 등록 사건으로 검증한다.
 import { createHash, randomUUID } from "node:crypto";
 import { sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
-import { formalPmRoles } from "./assignments.mjs";
+import { formalPmRoles, validateAssignmentInput } from "./assignments.mjs";
 import { sendLocal } from "./receive-github-review.mjs";
 
 const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
@@ -47,12 +47,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     scope TEXT NOT NULL, item TEXT NOT NULL, checkpoint TEXT NOT NULL, version INTEGER NOT NULL,
     item_number INTEGER NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL, details TEXT NOT NULL,
     transport TEXT NOT NULL UNIQUE, submitted INTEGER NOT NULL DEFAULT 0, accepted INTEGER NOT NULL DEFAULT 0,
-    checked_at INTEGER NOT NULL DEFAULT 0, rearm_after INTEGER,
+    checked_at INTEGER NOT NULL DEFAULT 0, rearm_after INTEGER, payload TEXT,
     PRIMARY KEY(scope,item,checkpoint)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_repair (
       scope TEXT NOT NULL, item TEXT NOT NULL, item_number INTEGER NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL,
       checkpoint TEXT NOT NULL, assignment TEXT NOT NULL, details TEXT NOT NULL, plan TEXT NOT NULL,
-      assigned INTEGER NOT NULL DEFAULT 0, collected INTEGER NOT NULL DEFAULT 0,
+      assigned INTEGER NOT NULL DEFAULT 0, collected INTEGER NOT NULL DEFAULT 0, item_version INTEGER,
       PRIMARY KEY(scope,item,checkpoint)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_formal_item (
     item TEXT PRIMARY KEY NOT NULL, scope TEXT NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL,
@@ -71,6 +71,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // Existing rows have no first-admission time. Only evidence after the upgrade can rearm them.
       db.prepare("UPDATE runtime_item_recovery SET rearm_after=? WHERE submitted=1").run(Date.now());
     }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name='payload'").get())
+      db.exec("ALTER TABLE runtime_item_recovery ADD COLUMN payload TEXT");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_repair') WHERE name='item_version'").get())
+      db.exec("ALTER TABLE runtime_item_repair ADD COLUMN item_version INTEGER");
   });
   const getBlock = db.prepare("SELECT version,details FROM runtime_item_block WHERE scope=? AND item=?");
   const saveBlock = db.prepare(`INSERT INTO runtime_item_block VALUES(?,?,?,?)
@@ -84,7 +88,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     AND excluded.bot=runtime_item_recovery.bot AND excluded.chat=runtime_item_recovery.chat`);
   const retireRecovery = db.prepare("DELETE FROM runtime_item_recovery WHERE transport=? AND version=? AND submitted=0");
   const retireContinued = db.prepare("DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=? AND submitted=0");
-  const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1,rearm_after=? WHERE transport=? AND version=? AND submitted=0");
+  const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1,rearm_after=?,payload=? WHERE transport=? AND version=? AND submitted=0");
   const hasReplyLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_item_reply'");
   const parked = db.prepare(`SELECT b.item,b.version,b.details,b.rowid AS cursor,r.item_number,r.bot,r.chat,r.rearm_after
     FROM runtime_item_block b JOIN runtime_item_recovery r ON r.rowid=(
@@ -94,6 +98,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const getRepair=db.prepare("SELECT * FROM runtime_item_repair WHERE scope=? AND item=? AND checkpoint=?");
   const saveRepair=db.prepare(`INSERT INTO runtime_item_repair(scope,item,item_number,bot,chat,checkpoint,assignment,details,plan)
     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
+  const recordRepairVersion=db.prepare(`UPDATE runtime_item_repair SET item_version=?
+    WHERE scope=? AND item=? AND checkpoint=? AND (item_version IS NULL OR item_version<?)`);
+  const repairForAssignment=db.prepare(`SELECT * FROM runtime_item_repair WHERE scope=? AND assignment=?
+    AND json_extract(plan,'$.goalId')=? AND json_extract(plan,'$.revision')=?`);
   const markAssigned=db.prepare("UPDATE runtime_item_repair SET assigned=1 WHERE scope=? AND item=? AND checkpoint=?");
   const markCollected=db.prepare(`UPDATE runtime_item_repair SET collected=1
     WHERE scope=? AND chat=? AND bot=? AND assignment=?
@@ -475,12 +483,20 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           "별도로 해결할 수 있는 원인이면 이 대화의 등록 목표와 승인 역할로 advance_item의 remediation을 제출하세요. 같은 Item에 배정과 결과 확인이 연결됩니다. 독립 단계는 계속 진행하세요.",
           "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 advance_item에 기록하세요.",
         ]).join("\n");
-        const result = job.submitted
-          ? await call(["agent","send",target,message,"--retry-request",job.transport,...local])
-          : await sendRecovery({target,text:message,requestId:job.transport,
-            prepare:async () => canStartRecovery(job,await recoveryItem(job)),
-            begin:() => submitRecovery.run(Date.now(),job.transport,job.version).changes===1});
-        const receipt = result?.ok && result.result?.receipt;
+        let receipt;
+        if (job.submitted && job.payload===null) {
+          // Old ledgers did not retain the message bytes, so inspect the original admission only.
+          const lookup=await call(["agent","wait",job.transport,"--timeout","1",...local]);
+          const seen=lookup?.ok && lookup.result;
+          if (seen?.status==="done" || seen?.status==="timed_out" && seen.stage==="turn_running") receipt=seen;
+        } else {
+          const result=job.submitted
+            ? await call(["agent","send",target,job.payload,"--retry-request",job.transport,...local])
+            : await sendRecovery({target,text:message,requestId:job.transport,
+              prepare:async () => canStartRecovery(job,await recoveryItem(job)),
+              begin:() => submitRecovery.run(Date.now(),message,job.transport,job.version).changes===1});
+          receipt=result?.ok && result.result?.receipt;
+        }
         if (receipt?.orcaSessionId===job.chat && receipt.requestId===job.transport) {
           db.prepare("UPDATE runtime_item_recovery SET accepted=1 WHERE transport=? AND submitted=1").run(job.transport);
         }
@@ -575,7 +591,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const id="item-repair-"+createHash("sha256").update(JSON.stringify([item.uid,goalId,revision,cause,condition])).digest("hex");
       const repairCheckpoint="repair:"+id;
       const assignmentInput=`${instructions}\n\nItem ${item.number}의 차단 사유: ${cause}\n선행 조건: ${condition}`;
-      if (assignmentInput.length>4000) return rejected(item,"invalid_repair");
+      const assignment={...plan,assignmentId:id,instructions:assignmentInput};
+      try { validateAssignmentInput(assignment); } catch { return rejected(item,"invalid_repair"); }
       const details={attempts,missing,prerequisite};
       const encoded=JSON.stringify(plan);
       const inserted=saveRepair.run(scope,item.uid,item.number,botId,chatId,repairCheckpoint,id,JSON.stringify(details),encoded);
@@ -584,7 +601,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const note=inserted.changes ? `차단 원인 해결 작업 ${id}\n${missing}\n선행 조건 — ${prerequisite}` : undefined;
       const moved=isWorking(item.status) && !note ? {item} : await move(item,"in-progress",note && "--comment-file",note);
       if (moved.error) return moved.error;
-      const result=await assignRepair({...plan,assignmentId:id,instructions:assignmentInput});
+      recordRepairVersion.run(moved.item.version,scope,item.uid,repairCheckpoint,moved.item.version);
+      const result=await assignRepair(assignment);
       const assigned=["sent","waiting","replied"].includes(result.state);
       if (assigned) markAssigned.run(scope,item.uid,repairCheckpoint);
       return {state:assigned ? "repair_assigned" : "repair_unconfirmed",
@@ -653,6 +671,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       markCollected.run(scope,nativeSession,secretary().botId,assignmentId,goalId,revision);
   }
 
+  async function verifyRepairSend({goalId,revision,assignmentId}) {
+    const repair=repairForAssignment.get(scope,assignmentId,goalId,revision);
+    if (!repair) return true;
+    if (nativeSession!==repair.chat || repair.item_version===null) return false;
+    const item=await recoveryItem(repair);
+    return !!item && item.version===repair.item_version && isWorking(item.status) && activeRecoveryRoute(repair,item);
+  }
+
   async function resume({itemNumber,expectedVersion}) {
     let {item,events,nextCursor} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
@@ -684,5 +710,5 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
   return {advance,status,resume,reconcile,bindFormal,completeFormal,completeExisting,formalPMFor,formalProjectFor,
-    requireBoundGoalOrigin,requireGoalOpenForChange,noteRepairCollected};
+    requireBoundGoalOrigin,requireGoalOpenForChange,noteRepairCollected,verifyRepairSend};
 }

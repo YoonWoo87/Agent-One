@@ -9,7 +9,20 @@ import { formatSessionName, readProjectBrief } from "./project-session.mjs";
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
-export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, briefDirectory}) {
+export function validateAssignmentInput(a) {
+  const instructions=a.instructions;
+  if (!validArchiveReference(a.assignmentId) || typeof instructions!=="string" || !instructions.trim()
+      || !instructions.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions)
+      || instructions.length>4000) throw Error("Invalid assignment");
+  if ((a.taskTitle!==undefined && (typeof a.taskTitle!=="string" || !a.taskTitle.isWellFormed()
+      || a.taskTitle.length>140 || !a.taskTitle.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu," ").trim()))
+      || (a.separateChat!==undefined && typeof a.separateChat!=="boolean")
+      || (a.continueFrom!==undefined && (a.supersedes || !validArchiveReference(a.continueFrom))))
+    throw Error("Invalid assignment chat options");
+}
+
+export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession,
+  briefDirectory, beforeAssignmentSend}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -102,9 +115,6 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
         .get(scope,a.goalId,a.revision,a.supersedes)) throw Error("Assignment already replaced");
   }
-  function titlePart(value, limit) {
-    return Array.from(value?.replace(/[\p{Cc}\p{Cf}\p{Z}]+/gu, " ").trim() ?? "").slice(0, limit).join("").trim();
-  }
   async function assignmentTitle(a, origin, projectRef) {
     let project = projectRef ?? producer.projectId;
     if (origin && !projectRef) {
@@ -115,18 +125,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return formatSessionName(a.role,project,a.taskTitle,randomUUID());
   }
   async function assign(a) {
-    const instructions = a.instructions;
-    if (!validArchiveReference(a.assignmentId) || typeof instructions !== "string" || !instructions.trim()
-      || !instructions.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions)
-      || instructions.length > 4000)
-      throw Error("Invalid assignment");
+    validateAssignmentInput(a);
     if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
     const b=binding(a.role), goal=baseline(a);
-    if ((a.taskTitle!==undefined && (typeof a.taskTitle!=="string" || !a.taskTitle.isWellFormed()
-      || a.taskTitle.length>140 || !titlePart(a.taskTitle,54)))
-      || (a.separateChat!==undefined && typeof a.separateChat!=="boolean")
-      || (a.continueFrom!==undefined && (a.supersedes || !validArchiveReference(a.continueFrom))))
-      throw Error("Invalid assignment chat options");
     const inputValues=[a.role,a.instructions,a.skill,a.defect ?? null,a.supersedes ?? null];
     if (a.taskTitle!==undefined || a.separateChat===true || a.continueFrom!==undefined)
       inputValues.push(a.taskTitle ?? null,a.separateChat===true,a.continueFrom ?? null);
@@ -230,6 +231,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       "--run",row.run,...senderArgs(row.sender),"--task-id",task,"--chat",chat ?? "new","--type","handoff",
       "--subject",row.title,"--body-file","-","--json"];
     await call.prepare?.(send);
+    if (beforeAssignmentSend && !await beforeAssignmentSend(a)) return false;
     if (!currentAssignment(row,baseline(a))) return false;
     const claim=db.prepare("UPDATE runtime_assignment SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0")
       .run(task,chat,...key(a));

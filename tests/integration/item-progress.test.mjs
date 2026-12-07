@@ -69,7 +69,13 @@ function fixture(t,legacyItemCompletions) {
       case "automations runs": return ok({runs:structuredClone(state.runs),nextCursor:state.nextCursor});
       case "agent send":
         assert.equal(arg("--retry-request"),state.deliveries[0].requestId);
+        assert.equal(args[3],state.deliveries[0].text);
         return replyTo(state.deliveries[0]);
+      case "agent wait": {
+        const original=state.deliveries[0];
+        assert.equal(args[2],original.requestId);
+        return ok({requestId:original.requestId,orcaSessionId:chatId,status:"done",turn:"own",outcome:"success"});
+      }
       case "bot item set": {
         const item = state.items.find(entry=>entry.uid===args[3]);
         await state.beforeWrite?.(item);
@@ -92,6 +98,9 @@ function fixture(t,legacyItemCompletions) {
       default: throw Error("Unexpected Orca operation: "+args.join(" "));
     }
   };
+  callOrca.prepare=async args=>{
+    if (args[0]==="orchestration" && args[1]==="send") await state.beforeRoleSend?.();
+  };
   const skill=Buffer.from("Synthetic repair test skill"), skillPath=join(root.path,"skill.md");
   writeFileSync(skillPath,skill);
   const profile={ownerId:"owner",provider:"codex",model:"fixture",effort:"fixture",memoryRef:"fixture",
@@ -111,6 +120,10 @@ function fixture(t,legacyItemCompletions) {
     recoveryDue:() => {
       using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
       db.exec("UPDATE runtime_item_recovery SET checked_at=0");
+    },
+    updateRecoveryDetails:details=>{
+      using db=new DatabaseSync(join(root.path,"runtime.sqlite"));
+      db.prepare("UPDATE runtime_item_recovery SET details=?").run(details);
     },
     registerReply:async (requestId,probe=false) => {
       using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
@@ -157,12 +170,14 @@ function fixture(t,legacyItemCompletions) {
       } finally { ledger.close(); }
       return goal;
     },
-    restart:({legacyRecovery=false}={}) => {
+    restart:({legacyRecovery=false,legacyPayload=false}={}) => {
       runtime.close();
-      if (legacyRecovery) {
+      if (legacyRecovery || legacyPayload) {
         using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
-        if (db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name='rearm_after'").get())
-          db.exec("ALTER TABLE runtime_item_recovery DROP COLUMN rearm_after");
+        for (const column of [legacyRecovery && "rearm_after",legacyPayload && "payload"].filter(Boolean)) {
+          if (db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name=?").get(column))
+            db.exec("ALTER TABLE runtime_item_recovery DROP COLUMN "+column);
+        }
       }
       runtime=openRuntime(config,root.path,deps);
     },
@@ -236,6 +251,61 @@ test("A repair for a formal Item cannot use a different goal from the same BISEO
   const result=await f.call("advance_item",{...noWake,remediation:{goalId,revision:1,role:"software_pm",skill:"tdd",instructions:"Recover evidence"}});
   assert.equal(result.reason,"repair_wrong_formal_item");
   assert.equal(f.handoff(),undefined);
+});
+
+test("An invalid repair title does not occupy the repair reservation",async t => {
+  const f=fixture(t), goalId="repair-title",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence",taskTitle:"x".repeat(141)};
+  assert.equal((await f.call("advance_item",{...noWake,remediation})).reason,"invalid_repair");
+  assert.equal(f.writes.length,0);
+  remediation.taskTitle="Recover evidence";
+  assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
+});
+
+test("A repair cannot hand off after the original Item changes during send preparation",async t => {
+  const f=fixture(t),goalId="repair-fence",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  f.beforeRoleSend=()=>{f.item.status="needs_you";f.item.version++;};
+  const held=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(held.state,"repair_unconfirmed");
+  assert.equal(f.handoff(),undefined);
+  f.beforeRoleSend=undefined;
+  f.restart();
+  await f.call("collect_role",{goalId,revision,assignmentId:held.assignmentId});
+  assert.equal(f.handoff(),undefined);
+});
+
+test("A submitted recovery from an older installation is observed by ID without sending again",async t => {
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  f.loseDelivery=true;
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  f.restart({legacyPayload:true});
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.equal(f.calls.filter(args=>args[0]==="agent" && args[1]==="send").length,0);
+  assert.equal(f.calls.filter(args=>args[0]==="agent" && args[1]==="wait").length,1);
+});
+
+test("Reconciliation uses an admitted recovery's original message after its prompt inputs change",async t => {
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  f.loseDelivery=true;
+  await f.reconcile();
+  const first=f.deliveries[0];
+  f.updateRecoveryDetails("New wording which was never submitted");
+  f.restart();
+  f.recoveryDue();
+  await f.reconcile();
+  const replays=f.calls.filter(args=>args[0]==="agent" && args[1]==="send");
+  assert.equal(replays.length,1);
+  assert.deepEqual(replays[0].slice(2,6),[first.target,first.text,"--retry-request",first.requestId]);
+  assert.equal(f.deliveries.length,1);
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
 });
 
 test("WAIT-01/02/05: continue authorized work and record unproven inputs without creating a wait",async t => {
