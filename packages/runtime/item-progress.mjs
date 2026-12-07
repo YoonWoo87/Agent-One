@@ -46,6 +46,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     ON CONFLICT(scope,item,checkpoint) DO UPDATE SET version=excluded.version,details=excluded.details
     WHERE runtime_item_recovery.submitted=0 AND excluded.version>runtime_item_recovery.version
     AND excluded.bot=runtime_item_recovery.bot AND excluded.chat=runtime_item_recovery.chat`);
+  const retireRecovery = db.prepare("DELETE FROM runtime_item_recovery WHERE transport=? AND version=? AND submitted=0");
+  const retireContinued = db.prepare("DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=? AND submitted=0");
+  const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1 WHERE transport=? AND version=? AND submitted=0");
   const hasReplyLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_item_reply'");
   const parked = db.prepare(`SELECT b.item,b.version,b.details,b.rowid AS cursor,r.item_number,r.bot,r.chat,r.checked_at
     FROM runtime_item_block b JOIN runtime_item_recovery r ON r.rowid=(
@@ -69,9 +72,28 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     return `${registered}:work:${digest}`;
   }
 
-  function sameRoute(item,job) {
+  async function recoveryItem(job) {
+    const reply = await call(["bot","item","show",String(job.item_number),...local]);
+    const item = reply?.ok && reply.result?.item;
+    if (item?.number===job.item_number && Number.isSafeInteger(item.version) && Array.isArray(item.links)) return item;
+  }
+
+  function activeRecoveryRoute(job,item) {
     return secretary().botId===job.bot && item.uid===job.item && item.owner?.botId===job.bot &&
-      item.assignee?.botId===job.bot && item.chat?.id===job.chat && !item.chat?.gone && Array.isArray(item.links);
+      item.assignee?.botId===job.bot && item.chat?.id===job.chat && !item.chat?.gone &&
+      (isWorking(item.status) || item.status==="planned");
+  }
+
+  function canStartRecovery(job,item) {
+    if (!item || item.version<job.version) return false;
+    const sameCheckpoint=activeRecoveryRoute(job,item) && (checkpoint(item)===job.checkpoint ||
+      job.checkpoint===registeredCheckpoint(job.item,job.bot,job.chat) &&
+      (job.checked_at===0 || (latestWorkResult(item)?.settledAt ?? 0)<=job.checked_at));
+    if (!sameCheckpoint || item.version>job.version) {
+      retireRecovery.run(job.transport,job.version);
+      return false;
+    }
+    return !workInProgress(item).length;
   }
 
   async function reconcileParked(now) {
@@ -81,9 +103,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     parkedCursor=rows.length===8 ? rows.at(-1).cursor : 0;
     for (const job of rows) {
       try {
-        const reply=await call(["bot","item","show",String(job.item_number),...local]);
-        const item=reply?.ok && reply.result?.item;
-        if (!item || item.status!=="planned" || item.version!==job.version || !sameRoute(item,job) ||
+        const item=await recoveryItem(job);
+        if (!item || item.status!=="planned" || item.version!==job.version || !activeRecoveryRoute(job,item) ||
             workInProgress(item).length || !(latestWorkResult(item)?.settledAt>job.checked_at)) continue;
         const origin=checkpoint(item);
         if (!getRecovery.get(scope,job.item,origin)) queueRecovery.run(scope,job.item,origin,job.version,
@@ -102,21 +123,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
     for (const job of pending) {
       try {
         db.prepare("UPDATE runtime_item_recovery SET checked_at=? WHERE transport=?").run(now,job.transport);
-        const reply = await call(["bot","item","show",String(job.item_number),...local]);
-        const item = reply?.ok && reply.result?.item;
+        const item = await recoveryItem(job);
         if (!item) continue;
-        const originalRoute = sameRoute(item,job);
-        const activeItem = isWorking(item.status) || item.status === "planned";
-        const eligible = originalRoute && activeItem && (checkpoint(item)===job.checkpoint ||
-          job.checkpoint===registeredCheckpoint(job.item,job.bot,job.chat) &&
-          (job.checked_at===0 || (latestWorkResult(item)?.settledAt ?? 0)<=job.checked_at));
-        if (!job.submitted && !eligible) {
-          db.prepare("DELETE FROM runtime_item_recovery WHERE transport=? AND version=? AND submitted=0")
-            .run(job.transport,job.version);
-          continue;
-        }
-        if (!originalRoute || !activeItem) continue;
-        if (!job.submitted && workInProgress(item).length) continue;
+        if (job.submitted ? !activeRecoveryRoute(job,item) : !canStartRecovery(job,item)) continue;
         const target = "orca_session_id:" + job.chat;
         const message = [
           `Agent-One이 이 대화의 Item ${job.item_number}에서 막힌 작업의 복구를 시작합니다.`,
@@ -130,9 +139,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
         ].join("\n");
         const result = job.submitted
           ? await call(["agent","send",target,message,"--retry-request",job.transport,...local])
-          : await sendRecovery({target,text:message,requestId:job.transport,begin:() => db.prepare(
-            "UPDATE runtime_item_recovery SET submitted=1 WHERE transport=? AND version=? AND submitted=0"
-          ).run(job.transport,job.version).changes===1});
+          : await sendRecovery({target,text:message,requestId:job.transport,
+            prepare:async () => canStartRecovery(job,await recoveryItem(job)),
+            begin:() => submitRecovery.run(job.transport,job.version).changes===1});
         const receipt = result?.ok && result.result?.receipt;
         if (receipt?.orcaSessionId===job.chat && receipt.requestId===job.transport) {
           db.prepare("UPDATE runtime_item_recovery SET accepted=1 WHERE transport=? AND submitted=1").run(job.transport);
@@ -215,9 +224,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,sendReco
       .map(link=>link.latest ?? link.ref);
     if (nextActions.length || activeWorkers.length) {
       const progress = {state:"continue",nextActions,activeWorkers};
-      if (isWorking(item.status)) return {...progress,...summary(item)};
-      const moved = await move(item,"in-progress");
-      return moved.error ?? {...progress,...summary(moved.item)};
+      const moved = isWorking(item.status) ? {item} : await move(item,"in-progress");
+      if (moved.error) return moved.error;
+      retireContinued.run(scope,item.uid,item.version);
+      return {...progress,...summary(moved.item)};
     }
     if (wakeId) {
       let verified;

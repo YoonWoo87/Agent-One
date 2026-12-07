@@ -29,7 +29,9 @@ function fixture(t) {
   const replyTo = input => ok({receipt:{orcaSessionId:chatId,requestId:input.requestId}});
   const sendItemRecovery = async input => {
     assert.equal(input.target,"orca_session_id:"+chatId);
-    assert.equal(input.begin(),true);
+    await state.beforeRecovery?.();
+    if (input.prepare && !await input.prepare()) return null;
+    if (!input.begin()) return null;
     state.deliveries.push(input);
     if (state.loseDelivery) throw Error("response lost after delivery");
     return replyTo(input);
@@ -126,6 +128,8 @@ test("A recovery starts one turn, recovers a lost receipt after restart, and doe
   assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
   assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
   await f.reconcile();
+  assert.equal((await f.call("advance_item",{...noWake,nextActions:["Read the authorized record"]})).state,"continue");
+  f.item.version++;
   f.restart();
   await f.reconcile();
   assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,0);
@@ -133,7 +137,8 @@ test("A recovery starts one turn, recovers a lost receipt after restart, and doe
   await f.reconcile();
   assert.equal(f.deliveries.length,1);
   assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,1);
-  assert.equal((await f.call("advance_item",{...noWake,missing:"The same dependency still has no official read"})).state,"blocked_no_wake");
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,
+    missing:"The same dependency still has no official read"})).state,"blocked_no_wake");
   await f.reconcile();
   assert.equal(f.deliveries.length,1);
 });
@@ -155,6 +160,44 @@ test("A queued recovery neither interrupts the existing worker nor wakes a user-
   f.item.assignee.botId="other-bot";
   await f.reconcile();
   assert.equal(f.deliveries.length,0);
+});
+
+test("Only a recovery reservation for the current Item version can start a turn",async t => {
+  const f=fixture(t);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  f.item.version++;
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+
+  const fresh={...noWake,expectedVersion:f.item.version};
+  assert.equal((await f.call("advance_item",fresh)).state,"recovery_queued");
+  f.beforeRecovery=() => { f.item.version++; };
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+
+  f.beforeRecovery=undefined;
+  const current={...fresh,expectedVersion:f.item.version};
+  assert.equal((await f.call("advance_item",current)).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+});
+
+test("A continue decision retires an unsent recovery even when the Item version stays unchanged",async t => {
+  for (const nextActions of [["Read the authorized record"],[]]) {
+    const f=fixture(t);
+    assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+    f.beforeRecovery=async () => {
+      if (!nextActions.length) f.item.links=[{kind:"dispatch",ref:"active",state:"working"}];
+      assert.equal((await f.call("advance_item",{...noWake,nextActions})).state,"continue");
+      f.item.links=[];
+    };
+    await f.reconcile();
+    f.recoveryDue();
+    await f.reconcile();
+    assert.equal(f.deliveries.length,0);
+    assert.deepEqual(await f.call("item_progress",{itemNumber}),
+      {state:"in_progress",itemNumber,version:noWake.expectedVersion});
+  }
 });
 
 test("A new authoritative Item receipt permits recovery of the next stalled step",async t => {
