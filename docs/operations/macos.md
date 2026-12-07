@@ -93,7 +93,7 @@ FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지
 
 대기 전환 검증이 포함된 설치판에서 비서는 원래 Item 대화의 `item_progress`와 `advance_item`을 사용한다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건을 사용한다. 재개 사건이 없고 실행 가능한 일도 끝난 Item은 Planned에 두고 차단 사유를 Item 활동과 Agent-One 원장에 기록한다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출한다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정한다.
 
-Codex 비서의 명령 검사를 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 비서 작업 폴더의 절대 경로를 전달해 Node로 실행한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
+Codex 비서·검수·위키·조사 봇의 워커 실행 제한을 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 각 봇 작업 폴더의 절대 경로를 전달해 Node로 실행한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
 
 외부 회신도 등록된 원본 요청에 결속해 기존 대화에서 받을 수 있습니다. [등록된 NAS 요청의 회신](registered-item-replies.md)을 참고합니다.
 

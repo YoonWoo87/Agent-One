@@ -19,12 +19,12 @@ export function deniesDirectItemWait(command) {
   });
 }
 
-// The secretary workspace owns this hook. PM workspaces keep their worker tools.
+// Install in managed non-PM Codex workspaces. PMs can delegate from their own workspaces.
 export function secretaryPolicy(input) {
   if(input?.hook_event_name!=="PreToolUse")return null;
   const tool=String(input.tool_name ?? "");
   if(/(?:^|[._/])spawn_agent$/iu.test(tool))
-    return "정식 업무는 assign_role로 등록된 PM에게 배정하세요. 보조 워커는 PM이 필요할 때 실행합니다.";
+    return "정식 업무는 운영비서가 assign_role로 등록된 PM에게 배정합니다. 보조 워커는 담당 PM에게 요청하세요.";
   const command=input.tool_input?.command ?? input.tool_input?.cmd;
   if(typeof command!=="string")return null;
   if(deniesDirectItemWait(command))return "Agent-One handles Item waiting through advance_item after checking a registered wake event.";

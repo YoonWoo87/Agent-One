@@ -321,7 +321,7 @@ $results=foreach($role in $names.Keys){
     Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
     $waitPolicy=$null
     $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
-    if($role -eq 'secretary' -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
+    if($role -in @('secretary','ot','wiki','technical_research') -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
         $waitPolicy=(& $NodePath $hook --install $botHome | ConvertFrom-Json).state
         if($LASTEXITCODE -ne 0 -or $waitPolicy -ne 'installed'){throw 'Agent-One secretary waiting policy could not be installed'}
     }
@@ -386,6 +386,9 @@ if(!$results.unavailableSkills){
         if($mcpText -match '(?m)^\s*reassign_role:'){ $producerTools+='reassign_role' }
         if(Test-Path -LiteralPath (Join-Path $release 'packages/runtime/item-progress.mjs') -PathType Leaf){
             $producerTools+=@('advance_item','item_progress','resume_item_wait')
+            if($mcpText -match '(?m)^\s*bind_formal_item:'){
+                $producerTools+=@('bind_formal_item','complete_formal_item')
+            }
         }
         if($mcpText -match '(?m)^\s*read_project_progress:'){
             $producerTools+=@('read_project_progress','record_project_progress')
