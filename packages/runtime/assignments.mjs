@@ -5,13 +5,17 @@ import { isAbsolute } from "node:path";
 import { sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
+import { formatSessionName, readProjectBrief } from "./project-session.mjs";
 
-export function openAssignments({db, config, scope, call, producer, experiences, originFor, nativeSession}) {
+export function openAssignments({db, config, scope, call, producer, experiences, originFor, nativeSession, briefDirectory}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_native_run(scope TEXT, chat TEXT, run TEXT, PRIMARY KEY(scope,chat)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_assignment_chat_name (
+    scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,chat TEXT,name TEXT,
+    PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_assignment_wake (
     scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,receipt TEXT,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);
@@ -28,6 +32,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   const key = a => [scope,a.goalId,a.revision,a.assignmentId];
   const get = a => db.prepare("SELECT * FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key(a));
+  const sessionNameOf = row => JSON.parse(row.body).sessionName;
+  const legacyUnsent = row => !row.sending && !sessionNameOf(row);
   function baseline(a) {
     const row=db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
       .get(producer.ownerId,producer.projectId,a.goalId);
@@ -86,7 +92,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const prior=get({...a,assignmentId:a.supersedes});
     if (!prior || prior.assignment===a.assignmentId || (a.defect && prior.role!==a.role)) throw Error("Invalid predecessor");
     const stale=!currentAssignment(prior,baseline(a));
-    if (!a.defect && !stale && (!prior.reply || reviewReply(prior,prior.reply).state==="present"))
+    if (!a.defect && !stale && !legacyUnsent(prior) && (!prior.reply || reviewReply(prior,prior.reply).state==="present"))
       throw Error("Collect a blocked or incomplete handoff before reassigning");
     if (db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
         .get(scope,a.goalId,a.revision,a.supersedes)) throw Error("Assignment already replaced");
@@ -145,12 +151,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
     const snapshot=JSON.stringify({lock,experiences:memories.value});
     const origin=originFor(a.goalId,a.revision);
-    const title=await assignmentTitle(a,b,origin);
+    const registered=JSON.parse(goal);
+    const title=a.taskTitle===undefined ? "AO "+randomUUID().replaceAll("-","") : await assignmentTitle(a,b,origin);
+    const sessionName=a.taskTitle===undefined ? formatSessionName(a.role,producer.projectId,registered.objective,title) : title;
     const replyTo=origin && "orca_session_id:"+origin.chatId;
-    const stageRecord=a.role==="wiki" ? {goal:JSON.parse(goal),assignments:list(a.goalId,a.revision),
+    const stageRecord=a.role==="wiki" ? {goal:registered,assignments:list(a.goalId,a.revision),
       candidate:db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
         .get(producer.ownerId,producer.projectId,a.goalId,a.revision)?.hash ?? null} : undefined;
-    const body=JSON.stringify({goal:JSON.parse(goal),assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,
+    const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId),
+      goal:registered,assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,sessionName,
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
       profile:JSON.parse(snapshot),returnFormat:"Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. Pass the UTF-8 JSON through Orca reply --body-file so shell quoting cannot alter it. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source."});
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
@@ -272,11 +281,36 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     return {state:"replied",chat,reply,outputReview:review,taskSettled};
   }
+  async function botChats(row) {
+    const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
+    return list?.ok && Array.isArray(list.result?.chats) ? list.result.chats : [];
+  }
+
+  const matchingTitle = (chat, title) => chat.title===title || chat.title?.endsWith(": "+title);
+
   async function findChat(row) {
     if (row.chat) return row.chat;
-    const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
-    const matches=list?.ok && list.result.chats.filter(c=>c.title===row.title || c.title?.endsWith(": "+row.title));
-    if (matches?.length===1 && /^[a-z0-9-]{12,128}$/i.test(matches[0].id)) return matches[0].id;
+    const matches=(await botChats(row)).filter(chat=>matchingTitle(chat,row.title));
+    if (matches.length===1 && /^[a-z0-9-]{12,128}$/i.test(matches[0].id)) return matches[0].id;
+  }
+
+  async function nameChat(row) {
+    const sessionName=sessionNameOf(row);
+    if (!row.chat || !sessionName) return;
+    const params=[scope,row.goal,row.revision,row.assignment];
+    if (db.prepare("SELECT 1 FROM runtime_assignment_chat_name WHERE scope=? AND goal=? AND revision=? AND assignment=? AND chat=? AND name=?")
+      .get(...params,row.chat,sessionName)) return;
+    const lookup=async ()=>(await botChats(row)).find(chat=>chat.id===row.chat);
+    let chat=await lookup();
+    if (!chat) return;
+    if (!matchingTitle(chat,sessionName) && matchingTitle(chat,row.title)) {
+      try {
+        await call(["chat","rename","--environment","local","--session",row.chat,"--name",sessionName,"--json"]);
+      } catch { /* Verify the observed title even when the rename response was lost. */ }
+      chat=await lookup();
+    }
+    if (chat && matchingTitle(chat,sessionName)) db.prepare("INSERT INTO runtime_assignment_chat_name VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING")
+      .run(...params,row.chat,sessionName);
   }
 
   async function matchingMail(run, recipient, predicate) {
@@ -296,15 +330,17 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     } catch { return false; }
   }
 
+  async function outgoingHandoff(row, chat) {
+    const target="orca_session_id:"+chat;
+    const matches=await matchingMail(row.run,target,m=>m.run_id===row.run && m.type==="handoff" && m.from_handle===row.sender
+      && m.to_handle===target && m.subject===row.title && m.body===row.body && (!row.message || row.message===m.id));
+    if (matches.length===1 && /^msg_[a-z0-9]+$/i.test(matches[0].id)) return matches[0].id;
+  }
+
   async function mailboxReply(row, chat) {
     const worker="orca_session_id:"+chat, sender=row.sender, target="run:"+row.run;
-    let request=row.message;
-    if (!request) {
-      const outgoing=await matchingMail(row.run,worker,m=>m.run_id===row.run && m.type==="handoff" && m.from_handle===sender
-        && m.to_handle===worker && m.subject===row.title && m.body===row.body);
-      if (outgoing.length!==1 || !/^msg_[a-z0-9]+$/i.test(outgoing[0].id)) return;
-      request=outgoing[0].id;
-    }
+    const request=row.message ?? await outgoingHandoff(row,chat);
+    if (!request) return;
     // 비서 채팅 소유 Run의 정식 답변은 비서 세션이나 Run에 도착한다.
     const answers=await matchingMail(row.run,sender.startsWith("orca_session_id:") ? null : target,m=>{
       if (m.run_id!==row.run || m.type!=="status" || m.from_handle!==worker || ![target,sender].includes(m.to_handle)
@@ -324,6 +360,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (distinct.size>1) return {conflict:true};
     if (distinct.size===1) return {body:replies[0].body};
   }
+  async function rememberChat(a, chat, reply) {
+    const updated=db.prepare(`UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?)
+      WHERE scope=? AND goal=? AND revision=? AND assignment=? AND (chat IS NULL OR chat=?)`)
+      .run(chat,reply,...key(a),chat);
+    if (!updated.changes) return;
+    const stored=get(a);
+    await nameChat(stored).catch(()=>{});
+    return stored;
+  }
   async function collect(a) {
     baseline(a);
     let row=get(a);
@@ -334,7 +379,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       if (row.reply!==null) await response(row,row.chat,row.reply);
       return {state:"stale"};
     }
-    if (row.reply!==null) return response(row,row.chat,row.reply);
+    if (row.reply!==null) {
+      await nameChat(row).catch(()=>{});
+      return response(row,row.chat,row.reply);
+    }
+    if (legacyUnsent(row)) return {state:"blocked",reason:"This prepared assignment predates project briefs. Use reassign_role with this assignment as supersedes and a new assignment ID."};
     if (!row.sending) {
       try { if (!await deliver(a,row)) return {state:"unknown"}; } catch { /* Inspect chat after an uncertain send. */ }
       row=get(a);
@@ -347,12 +396,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         if (mail?.conflict) return {state:"conflict",reason:"Different outcomes for the same handoff. Review the original replies before proceeding."};
         if (mail) {
           if (!fresh()) return {state:"stale"};
-          db.prepare("UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?) WHERE scope=? AND goal=? AND revision=? AND assignment=?")
-            .run(chat,mail.body,...key(a));
-          const stored=get(a);
-          return response(stored,chat,stored.reply);
+          const stored=await rememberChat(a,chat,mail.body);
+          return stored ? response(stored,chat,stored.reply) : {state:"unknown"};
         }
-        const trace=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]);
+        const trace=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]).catch(()=>undefined);
         const entries=trace?.result?.entries ?? [];
         const first=entries.findIndex(e=>e.role==="user" && e.text?.includes(row.title) && e.text.includes(row.body));
         if (trace?.ok && first>=0 && !entries.slice(first+1).some(e=>e.role==="user")) {
@@ -362,22 +409,25 @@ export function openAssignments({db, config, scope, call, producer, experiences,
             reply = last?.text?.trim() && last.text.trim() !== "NO_REPLY" ? last.text : null;
           }
           if (!fresh()) return {state:"stale"};
-          db.prepare("UPDATE runtime_assignment SET chat=?,reply=coalesce(reply,?) WHERE scope=? AND goal=? AND revision=? AND assignment=?")
-            .run(chat,reply,...key(a));
-          const stored=get(a);
+          const stored=await rememberChat(a,chat,reply);
+          if (!stored) return {state:"unknown"};
           if (stored.reply!==null) return response(stored,chat,stored.reply);
           if (trace.result.state==="done") return {state:"blocked_no_wake",chat,
             reason:"The assigned chat ended without a verified role response."};
           return {state:"waiting",chat};
         }
+        if (sessionNameOf(row) && (row.chat || await outgoingHandoff(row,chat)) && fresh())
+          await rememberChat(a,chat,null);
       }
     } catch { /* Incomplete history is never proof of completion. */ }
     return {state:row.message?"sent":"unknown",message:row.message};
   }
   function list(goalId,revision) {
     return db.prepare(`SELECT a.assignment,a.role,a.native_task,a.message,a.chat,a.defect,a.supersedes,a.reply IS NOT NULL AS replied,
+      n.name AS chat_name,
       CASE WHEN w.receipt IS NOT NULL THEN 'verified' WHEN w.rowid IS NOT NULL THEN 'unknown' END AS wake
       FROM runtime_assignment a LEFT JOIN runtime_assignment_wake w USING(scope,goal,revision,assignment)
+      LEFT JOIN runtime_assignment_chat_name n USING(scope,goal,revision,assignment)
       WHERE a.scope=? AND a.goal=? AND a.revision=?`)
       .all(scope,goalId,revision);
   }

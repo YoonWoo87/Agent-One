@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import {receiveReview} from "../../packages/runtime/receive-github-review.mjs";
-import {deniesDirectItemWait} from "../../packages/runtime/orca-wait-command-hook.mjs";
+import {deniesDirectItemWait,secretaryPolicy} from "../../packages/runtime/orca-wait-command-hook.mjs";
 
 test("the Agent-One tool hook denies direct Orca waiting and preserves normal writes",()=>{
   for(const command of [
@@ -18,6 +18,19 @@ test("the Agent-One tool hook denies direct Orca waiting and preserves normal wr
     "orca bot item show 137", "orca bot item set 137 --status in-progress",
     'orca bot item set 137 --comment "waiting for a review"',
   ]) assert.equal(deniesDirectItemWait(command),false,command);
+});
+
+test("the secretary cannot launch workers for a formal review or mark the Item done directly",()=>{
+  const hook=(cmd)=>secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"exec_command",tool_input:{cmd}});
+  for(const project of ["V3","MyFolio","업무일지","가계부"]){
+    assert.match(hook('"${ORCA_CLI_COMMAND:-orca}" orchestration worker-start --item 69 --task-title '+project),/assign_role/);
+  }
+  assert.match(hook('node /opt/Agent-One/named-worker.mjs A B C -- --item 69'),/assign_role/);
+  assert.match(hook('orca bot item done 69'),/complete_formal_item/);
+  assert.match(hook('orca bot item set 69 --status=done'),/complete_formal_item/);
+  assert.equal(hook('orca orchestration worker-start --help'),null);
+  assert.equal(hook('orca bot item show 69'),null);
+  assert.match(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"collaboration.spawn_agent"}),/PM/);
 });
 
 test("the registered Mac review wakes the original Item chat just once",async()=>{

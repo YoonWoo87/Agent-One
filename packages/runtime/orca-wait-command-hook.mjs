@@ -19,6 +19,30 @@ export function deniesDirectItemWait(command) {
   });
 }
 
+// The secretary workspace owns this hook. PM workspaces keep their worker tools.
+export function secretaryPolicy(input) {
+  if(input?.hook_event_name!=="PreToolUse")return null;
+  const tool=String(input.tool_name ?? "");
+  if(/(?:^|[._/])spawn_agent$/iu.test(tool))
+    return "정식 업무는 assign_role로 등록된 PM에게 배정하세요. 보조 워커는 PM이 필요할 때 실행합니다.";
+  const command=input.tool_input?.command ?? input.tool_input?.cmd;
+  if(typeof command!=="string")return null;
+  if(deniesDirectItemWait(command))return "Agent-One handles Item waiting through advance_item after checking a registered wake event.";
+  // Recognize direct Orca, the published named-worker wrapper and the configured CLI spelling.
+  const normalized=command.replace(/\$\{ORCA_CLI_COMMAND:-orca\}|\$ORCA_CLI_COMMAND\b|\$env:ORCA_CLI_COMMAND\b/giu,"orca")
+    .replace(/["']/gu,"");
+  for(const segment of normalized.split(/[;&|\r\n]+/u)){
+    if(/(?:^|\s)--help(?:\s|$)/u.test(segment))continue;
+    if(/(?:^|[\s/\\])named-worker(?:\.mjs)?(?:\s|$)/iu.test(segment)
+      || /(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+orchestration\s+worker-start(?:\s|$)/iu.test(segment))
+      return "정식 업무는 등록된 PM에게 assign_role로 맡기고 원래 배정의 회신을 확인하세요.";
+    const item=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+bot\s+item\s+(done|set)\b(.*)/iu);
+    if(item && (item[1].toLowerCase()==="done" || /(?:^|\s)--status(?:=|\s+)done(?:\s|$)/iu.test(item[2])))
+      return "complete_formal_item으로 모든 프로젝트의 확인된 공식 보고를 대조한 뒤 Item을 완료하세요.";
+  }
+  return null;
+}
+
 function install(workspace) {
   if(!isAbsolute(workspace??"")||!lstatSync(workspace).isDirectory())throw Error("Use the real Agent-One secretary workspace path");
   const dir=join(workspace,".codex");
@@ -65,10 +89,11 @@ if (import.meta.main && process.argv[2]==="--install") {
 } else if (import.meta.main) {
   try {
     const input = JSON.parse(readFileSync(0,"utf8"));
-    if (input.hook_event_name === "PreToolUse" && deniesDirectItemWait(input.tool_input?.command)) {
+    const reason=secretaryPolicy(input);
+    if (reason) {
       process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",
         permissionDecision:"deny",
-        permissionDecisionReason:"Agent-One handles Item waiting through advance_item after checking a registered wake event."}}));
+        permissionDecisionReason:reason}}));
     }
   } catch {
     process.stderr.write("Agent-One could not read the tool policy input.\n");

@@ -387,6 +387,10 @@ if(!$results.unavailableSkills){
         if(Test-Path -LiteralPath (Join-Path $release 'packages/runtime/item-progress.mjs') -PathType Leaf){
             $producerTools+=@('advance_item','item_progress','resume_item_wait')
         }
+        if($mcpText -match '(?m)^\s*read_project_progress:'){
+            $producerTools+=@('read_project_progress','record_project_progress')
+            $evaluatorTools+='read_project_progress'
+        }
         $evaluatorTools+='verify_experience'
         if(!$config.Contains('roleProfiles')){
             $config.roleProfiles=@(foreach($result in $results){

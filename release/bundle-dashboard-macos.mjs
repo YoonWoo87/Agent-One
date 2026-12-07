@@ -14,6 +14,7 @@ const files = [
   "docs/optional/dashboard.md",
   "packages/library/filesystem-archive.mts",
   "packages/orca-adapter/cli.mts",
+  "packages/runtime/project-session.mjs",
   "packages/viewer/original-viewer.mts",
   "packages/viewer/workspace/app-icon-192.png",
   "packages/viewer/workspace/app-icon-512.png",

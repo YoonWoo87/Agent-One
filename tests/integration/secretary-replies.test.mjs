@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempDisposableSync,realpathSync,writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { sha256 } from "../../contracts/archive-v1.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
@@ -20,12 +21,18 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
   let requests=0;
   const origin="synthetic-secretary-chat";
   let reportText;
+  let stageWithoutSend=false;
   const deps={archive:createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:tmp.path},"owner"),
     environment:"macos-native",callOrca:async(args,body)=>{
       const arg=flag=>args[args.indexOf(flag)+1];
       switch(args[1]){
         case "task-create":return {ok:true,result:{task:{id:"task_fixture"+chats.length,run_id:"run_test"}}};
         case "chats":return {ok:true,result:{chats:arg("--bot")===binding("secretary").botId?[{id:origin,title:"여행"}]:chats}};
+        case "rename":{
+          const chat=chats.find(chat=>chat.id===arg("--session"));
+          chat.title=arg("--name");
+          return {ok:true,result:{sessionId:chat.id,title:chat.title}};
+        }
         case "send":{
           if(arg("--type")==="status"){
             mail.push({id:"msg_official",run_id:"run_test",from_handle:arg("--from"),to_handle:"orca_session_id:"+arg("--chat"),
@@ -57,6 +64,10 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
         default:return {ok:true,result:{tasks:[]}};
       }
     }};
+  deps.callOrca.prepare=async args=>{
+    if (stageWithoutSend && args[1]==="send") throw Error("Stage fixture without sending the handoff");
+    return args;
+  };
   const rt=openRuntime(cfg,tmp.path,deps),call=(name,args)=>rt.execute("producer",name,args);
   const goal={goalId:"flow",revision:1,objective:"Deliver exact bytes",requiredTestIds:["exact-bytes"]};
   const pm={goalId:"flow",revision:1,assignmentId:"pm",role:"software_pm",skill:"tdd",instructions:"Deliver report.txt",taskTitle:"인터뷰 진행률 수정"};
@@ -155,7 +166,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     await call("reassign_role",replacement);
     assert.notEqual(mail.at(-1).to_handle,oldRequest.to_handle);
     await completeHandoff(replacement,"Evidence for the replacement only");
-    const wiki={...pm,role:"wiki",skill:"obsidian-markdown",assignmentId:"wiki-source",instructions:"Look up the stored source"};
+    const wiki={...pm,taskTitle:undefined,role:"wiki",skill:"obsidian-markdown",assignmentId:"wiki-source",instructions:"Look up the stored source"};
     const lookup=await call("search",{libraryId:"library",text:"FLOW-8IPNUC"});
     assert.equal(lookup.complete,true);
     assert.equal(lookup.results.length,1);
@@ -163,6 +174,9 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     const stage=JSON.parse(mail.at(-1).body).stageRecord;
     assert.equal(stage.candidate,candidate.candidateSha256);
     assert.ok(stage.assignments.some(a=>a.assignment==="pm-inline" && a.supersedes==="pm" && a.replied));
+    assert.equal(new Set(chats.map(chat=>chat.title)).size,chats.length);
+    assert.match(chats[0].title,/^여행 · 인터뷰 진행률 수정 · software_pm · [a-f0-9]{12}$/);
+    assert.match(chats.at(-1).title,/^\[도서관\] project · Deliver exact bytes · [a-f0-9]{8}$/);
     await completeHandoff(wiki,lookup.results[0].url);
     const read=await rt.execute("evaluator","inspect",{...goal,file:file.path});
     assert.equal(read.base64,file.base64);
@@ -181,5 +195,25 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     assert.equal(confirmed.delivery,"verified");
     assert.match(confirmed.receiptRef,/^chat:synthetic-secretary-chat:/);
     assert.equal(mail.filter(m=>m.id==="msg_official").length,0);
+
+    const upgrade={...goal,goalId:"upgrade",objective:"Resume a prepared legacy assignment"};
+    const prepared={...pm,goalId:upgrade.goalId,assignmentId:"legacy-prepared"};
+    await call("register_chat_goal",{...upgrade,chatId:origin});
+    stageWithoutSend=true;
+    assert.equal((await call("assign_role",prepared)).state,"unknown");
+    stageWithoutSend=false;
+    const legacy=new DatabaseSync(join(tmp.path,"runtime.sqlite"));
+    try {
+      legacy.prepare(`UPDATE runtime_assignment SET body=json_remove(body,'$.projectBrief','$.sessionName')
+        WHERE assignment=? AND sending=0`).run(prepared.assignmentId);
+    } finally { legacy.close(); }
+    const originalCount=chats.length;
+    const blocked=await call("collect_role",prepared);
+    assert.equal(blocked.state,"blocked");
+    assert.match(blocked.reason,/reassign_role.*supersedes/);
+    assert.equal(chats.length,originalCount);
+    await call("reassign_role",{...prepared,assignmentId:"upgrade-ready",supersedes:prepared.assignmentId});
+    assert.equal(chats.length,originalCount+1);
+    assert.match(JSON.parse(mail.at(-1).body).projectBrief,/Resume a prepared legacy assignment/);
   } finally {rt.close();}
 });

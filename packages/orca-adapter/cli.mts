@@ -77,7 +77,7 @@ const knownOptions = new Set([
   "--environment", "--json", "--full", "--limit", "--run", "--from", "--terminal",
   "--task-title", "--spec-file", "--bot", "--to", "--task-id", "--chat", "--type",
   "--subject", "--body-file", "--id", "--status", "--result", "--objective",
-  "--after", "--expected-version", "--note-file", "--comment-file", "--wake-id",
+  "--after", "--expected-version", "--note-file", "--comment-file", "--wake-id", "--session", "--name",
 ]);
 
 function cliCommand(args: Arguments): string[] {
