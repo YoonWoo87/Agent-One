@@ -4,7 +4,9 @@ import { mkdtempDisposableSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
+import { receiveRegisteredItemReply } from "../../packages/runtime/registered-item-replies.mjs";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 
 const itemNumber = 127, wakeId = "synthetic-deploy-001", chatId = "synthetic-secretary-chat";
@@ -23,6 +25,15 @@ function fixture(t) {
   const automation = {id:wakeId,name:"Production deploy",enabled:true,once:{by:Date.now()+60_000},
     on:[{source:"github",event:"workflow_run.completed"}],bot:{botId,runsIn:"chat",chat:{sessionId:chatId}}};
   const state = {item,automation,runs:[],events:[],calls:[],writes:[]};
+  state.deliveries = [];
+  const replyTo = input => ok({receipt:{orcaSessionId:chatId,requestId:input.requestId}});
+  const sendItemRecovery = async input => {
+    assert.equal(input.target,"orca_session_id:"+chatId);
+    assert.equal(input.begin(),true);
+    state.deliveries.push(input);
+    if (state.loseDelivery) throw Error("response lost after delivery");
+    return replyTo(input);
+  };
   const callOrca = async (args, bytes) => {
     const arg = flag => args[args.indexOf(flag)+1];
     state.calls.push(args);
@@ -32,6 +43,9 @@ function fixture(t) {
         if (state.readError) throw Error("automation lookup failed");
         return ok({automation:structuredClone(automation)});
       case "automations runs": return ok({runs:structuredClone(state.runs),nextCursor:state.nextCursor});
+      case "agent send":
+        assert.equal(arg("--retry-request"),state.deliveries[0].requestId);
+        return replyTo(state.deliveries[0]);
       case "bot item set": {
         state.beforeWrite?.(item);
         if (Number(arg("--expected-version")) !== item.version) return {ok:false,error:{code:"item_changed"}};
@@ -51,11 +65,26 @@ function fixture(t) {
     roleProfiles:[{roleId:"secretary",ownerId:"owner",botId,provider:"codex",model:"fixture",effort:"fixture",
       displayName:"Secretary",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture"}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:root.path},"owner");
-  const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca};
+  const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca,sendItemRecovery};
   let runtime = openRuntime(config,root.path,deps);
   t.after(() => { runtime.close(); root.remove(); });
   return Object.assign(state,{
     call:(action,input) => runtime.execute("producer",action,input),
+    reconcile:() => runtime.reconcileWakes(),
+    recoveryDue:() => {
+      using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
+      db.exec("UPDATE runtime_item_recovery SET checked_at=0");
+    },
+    registerReply:async (requestId,probe=false) => {
+      using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
+      const candidate = "a".repeat(40);
+      return await receiveRegisteredItemReply({source:"travel-local-direct",project:"travel",requestId,candidate,
+        item:itemNumber,itemUid:item.uid,botId,chat:chatId,readerRoot:root.path},{
+        db,orca:callOrca,probe,
+        read:async()=>({kind:"travel-delivery",request_id:requestId,sha:candidate,state:"deployed",nonce:"d".repeat(32)}),
+        send:async input=>replyTo(input)
+      });
+    },
     restart:() => { runtime.close(); runtime=openRuntime(config,root.path,deps); },
     link:() => item.links.push({kind:"automation",ref:wakeId,active:true})
   });
@@ -71,6 +100,13 @@ test("WAIT-01/02/05: continue authorized work and record unproven inputs without
   f.item.links[0].state="completed";
   assert.equal(f.item.status,"in_progress");
   assert.deepEqual(f.writes,[]);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"recovery_queued");
+  assert.deepEqual(f.writes,[]);
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.match(f.deliveries[0].text,/원인 해결/);
   const result=await f.call("advance_item",noWake);
   assert.equal(result.state,"blocked_no_wake");
   assert.equal(result.missing,noWake.missing);
@@ -82,6 +118,58 @@ test("WAIT-01/02/05: continue authorized work and record unproven inputs without
   await f.call("advance_item",{...noWake,expectedVersion:f.item.version,nextActions:["Read the newly authorized record"]});
   assert.equal((await f.call("item_progress",{itemNumber})).state,"in_progress");
   assert.ok(f.calls.every(args => !args.some(arg => ["create","--ask","needs-you"].includes(arg))));
+});
+
+test("A recovery starts one turn, recovers a lost receipt after restart, and does not loop on the same blocker",async t => {
+  const f=fixture(t);
+  f.loseDelivery=true;
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,0);
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,1);
+  assert.equal((await f.call("advance_item",{...noWake,missing:"The same dependency still has no official read"})).state,"blocked_no_wake");
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+});
+
+test("A queued recovery neither interrupts the existing worker nor wakes a user-input or reassigned item",async t => {
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  f.item.links=[{kind:"dispatch",ref:"active",state:"working"}];
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+  f.item.status="needs_you";
+  f.recoveryDue();
+  await f.reconcile();
+  f.item.status="in_progress";
+  f.item.links=[];
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+  await f.call("advance_item",noWake);
+  f.item.assignee.botId="other-bot";
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+});
+
+test("A new authoritative Item receipt permits recovery of the next stalled step",async t => {
+  const f=fixture(t);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  const requestId="e".repeat(32);
+  assert.equal((await f.registerReply(requestId,true)).state,"accepted");
+  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal((await f.registerReply(requestId)).state,"accepted");
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).state,"recovery_queued");
+  await f.reconcile();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  assert.notEqual(f.deliveries[0].requestId,f.deliveries[1].requestId);
 });
 
 test("WAIT-03/04: an active same-item wake resumes only once for the correlated event",async t => {

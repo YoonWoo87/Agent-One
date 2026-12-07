@@ -55,7 +55,8 @@ export function openRuntime(config, directory, dependencies = {}) {
     .get(scope, goalId, revision);
   const experiences = new ExperienceLedger(path,ledger);
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor, nativeSession});
-  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary")});
+  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
+    sendRecovery:dependencies.sendItemRecovery});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -434,6 +435,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   }
   const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca);
   async function reconcileWakes() {
+    await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
     await assignments.reconcileWakes();
     // Observe already reserved chat reports on the existing viewer host, including after a restart.
     const waiting=db.prepare(`SELECT c.goal AS goalId,c.revision,c.hash AS candidateSha256,o.chat AS chatId
