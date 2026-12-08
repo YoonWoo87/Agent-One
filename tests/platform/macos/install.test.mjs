@@ -81,6 +81,10 @@ test("the exact Mac distribution stages with its bundled manager and includes th
   assert.equal(digest, built.manifestSha256);
   execFileSync(process.execPath, [manager, "stage", root, digest, join(distribution, "package")]);
   assert.equal(hash(readFileSync(join(root, "releases", digest, "manifest.json"))), digest);
+  const staged = join(root, "releases", digest);
+  execFileSync(process.execPath, ["--input-type=module", "-e",
+    'import {pathToFileURL} from "node:url"; await import(pathToFileURL(process.argv[1]));',
+    join(staged, "platform/macos/operate.mjs")]);
   const guide = join(distribution, "docs/operations/macos.md");
   assert.match(readFileSync(guide, "utf8"), /\]\(github-review-receipt\.md\)/u);
   assert.match(readFileSync(join(dirname(guide), "github-review-receipt.md"), "utf8"), /receive-github-review\.mjs/u);
