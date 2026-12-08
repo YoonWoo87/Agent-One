@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { macCoreBuilds, observedCoreBuild, workVersions } from "../../../platform/macos/work-versions.mjs";
 import { windowsCoreBuilds, windowsDashboardSelection } from "../../../platform/windows/dashboard-context.mjs";
+import { switchVersion } from "../../../platform/windows/dashboard-supervisor.mjs";
 
 const oldCore="6f36d2f6550f94810078b5788635ff15faa5da51";
 const newCore="ec151c9eeae101b83d32d257ac378e98ab16bf46";
@@ -19,23 +20,23 @@ test("versions prefer observed runtimes and identify an unknown core version by 
   const status = await workVersions(orca,()=>({running:oldCore,installed:newCore}),dashboard);
   assert.deepEqual(status.core,{
     running:{version:"1.1.5",build:"6f36d2f"},installed:{version:"1.1.7",build:"ec151c9"},
-    restartRequired:true,
+    buildsDiffer:true,
   });
   assert.equal(status.orca,"1.4.291");
-  assert.deepEqual(status.dashboard,{version:"0.1.6",build:"aaaaaaa",installed:null,restartRequired:null});
+  assert.deepEqual(status.dashboard,{version:"0.1.6",build:"aaaaaaa",installed:null,buildsDiffer:null});
   assert.deepEqual((await workVersions(orca,()=>({installed:newCore}),dashboard)).core,
-    {running:null,installed:{version:"1.1.7",build:"ec151c9"},restartRequired:null});
-  assert.equal((await workVersions(orca,()=>({running:newCore,installed:newCore}),dashboard)).core.restartRequired,false);
+    {running:null,installed:{version:"1.1.7",build:"ec151c9"},buildsDiffer:null});
+  assert.equal((await workVersions(orca,()=>({running:newCore,installed:newCore}),dashboard)).core.buildsDiffer,false);
   const unknown = await workVersions(
     async () => ({ok:true,result:{runtime:{reachable:true,appVersion:"1.2.3 /private/file"}}}),
     () => ({running:"b".repeat(40),installed:newCore}),{version:"/private/file",build:"$Format:%H$"});
   assert.deepEqual(unknown,{
     orca:null,
-    core:{running:{version:null,build:"bbbbbbb"},installed:{version:"1.1.7",build:"ec151c9"},restartRequired:true},
-    dashboard:{version:null,build:null,installed:null,restartRequired:null},
+    core:{running:{version:null,build:"bbbbbbb"},installed:{version:"1.1.7",build:"ec151c9"},buildsDiffer:true},
+    dashboard:{version:null,build:null,installed:null,buildsDiffer:null},
   });
   const unavailable = await workVersions(async () => { throw Error("offline"); },()=>({}),dashboard);
-  assert.deepEqual(unavailable.core,{running:null,installed:null,restartRequired:null});
+  assert.deepEqual(unavailable.core,{running:null,installed:null,buildsDiffer:null});
   assert.equal(unavailable.orca,null);
 });
 
@@ -74,19 +75,42 @@ test("Windows selected core is distinguished from the unverified running core an
   assert.deepEqual(windowsCoreBuilds(install),{installed:null});
 });
 
-test("Windows Dashboard compares the serving manifest against its confirmed supervisor selection",async()=>{
+test("Windows Dashboard reports only the observed builds throughout a supervisor switch or rollback",async()=>{
   const directory=mkdtempSync(join(tmpdir(),"agent-one-dashboard-selection-"));
-  const selection={version:"0.1.7",build:"b".repeat(40),directory:"dashboard-v0.1.7-fixture"};
-  const manifestDir=join(directory,"releases",selection.directory,"packages/viewer/workspace");
-  mkdirSync(manifestDir,{recursive:true});
-  writeFileSync(join(manifestDir,"version.json"),JSON.stringify({version:selection.version,build:selection.build}));
+  const previous={version:"0.1.6",build:"a".repeat(40),directory:"dashboard-v0.1.6-fixture"};
+  const next={version:"0.1.7",build:"b".repeat(40),directory:"dashboard-v0.1.7-fixture",tag:"dashboard-v0.1.7"};
+  for (const {version,build,directory:releaseDirectory} of [previous,next]) {
+    const manifestDir=join(directory,"releases",releaseDirectory,"packages/viewer/workspace");
+    mkdirSync(manifestDir,{recursive:true});
+    writeFileSync(join(manifestDir,"version.json"),JSON.stringify({version,build}));
+  }
   const selectionPath=join(directory,"active.json");
-  writeFileSync(selectionPath,JSON.stringify({active:selection}));
-  const serving={version:"0.1.6",build:"a".repeat(40)};
-  const read=()=>workVersions(async()=>null,()=>({}),serving,()=>windowsDashboardSelection(directory));
-  assert.deepEqual((await read()).dashboard,{
-    version:serving.version,build:"aaaaaaa",installed:{version:"0.1.7",build:"bbbbbbb"},restartRequired:true,
-  });
-  writeFileSync(selectionPath,JSON.stringify({active:{...selection,build:"c".repeat(40)}}));
-  assert.deepEqual((await read()).dashboard,{version:serving.version,build:"aaaaaaa",installed:null,restartRequired:null});
+  const store=state=>writeFileSync(selectionPath,JSON.stringify(state));
+  store({active:previous});
+  let serving=previous;
+  const read=async()=>(await workVersions(async()=>null,()=>({}),serving,()=>windowsDashboardSelection(directory))).dashboard;
+  const observed=({version,build})=>({version,build:build.slice(0,7)});
+  const before=await read();
+
+  const whileStarting=[];
+  const stop=async()=>{serving=null;};
+  const start=async release=>{
+    serving=release;
+    whileStarting.push(await read());
+  };
+  await switchVersion(previous,next,start,stop,store);
+  assert.deepEqual(whileStarting,[{...observed(next),installed:observed(previous),buildsDiffer:true}]);
+  assert.deepEqual(before,{...observed(previous),installed:observed(previous),buildsDiffer:false});
+  assert.deepEqual(await read(),{...observed(next),installed:observed(next),buildsDiffer:false});
+
+  store({active:previous});
+  serving=previous;
+  const rolledBack=await switchVersion(previous,next,async release=>{
+    if(release===next)throw Error("Viewer did not load");
+    await start(release);
+  },stop,store);
+  assert.equal(rolledBack.failed,next.tag);
+  assert.deepEqual(await read(),{...observed(previous),installed:observed(previous),buildsDiffer:false});
+  store({active:{...previous,build:"c".repeat(40)}});
+  assert.deepEqual(await read(),{...observed(previous),installed:null,buildsDiffer:null});
 });

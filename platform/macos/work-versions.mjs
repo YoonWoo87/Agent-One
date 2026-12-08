@@ -39,7 +39,7 @@ export function macCoreBuilds(databasePath) {
 
 const coreVersion = sha => shortBuild(sha) && { version:coreReleases.get(sha) ?? null, build:shortBuild(sha) };
 const dashboardVersion = manifest => ({ version:version(manifest?.version), build:shortBuild(manifest?.build) });
-const restartRequired = (running, installed) => shortBuild(running) && shortBuild(installed)
+const buildsDiffer = (running, installed) => shortBuild(running) && shortBuild(installed)
   ? running !== installed : null;
 
 export async function workVersions(call, coreBuilds, dashboard, selectedDashboard) {
@@ -52,8 +52,8 @@ export async function workVersions(call, coreBuilds, dashboard, selectedDashboar
   return {
     orca:runtime?.reachable === true ? version(runtime.appVersion) : null,
     core:{ running:coreVersion(core?.running), installed:coreVersion(core?.installed),
-      restartRequired:restartRequired(core?.running,core?.installed) },
+      buildsDiffer:buildsDiffer(core?.running,core?.installed) },
     dashboard:{ ...dashboardVersion(dashboard), installed:selected ? dashboardVersion(selected) : null,
-      restartRequired:restartRequired(dashboard?.build,selected?.build) },
+      buildsDiffer:buildsDiffer(dashboard?.build,selected?.build) },
   };
 }
