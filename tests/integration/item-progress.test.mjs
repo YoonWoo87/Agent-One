@@ -47,6 +47,7 @@ function fixture(t,legacyItemCompletions) {
     state.calls.push(args);
     switch (args.slice(0, args[0] === "bot" ? 3 : 2).join(" ")) {
       case "bot item show": {
+        if (state.beforeShow) await state.beforeShow();
         const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
         if (after && state.historyUnavailable) throw Error("Orca Item history temporarily unavailable");
         const events=after ? state.events.filter(event=>Number(event.id?.slice(1))>after) : state.events;
@@ -403,6 +404,37 @@ test("A confirmed same-version repair clears the blocker and unsent diagnostic r
   await f.reconcile();
   assert.equal(f.deliveries.length,1);
   assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,1);
+});
+
+test("An in-flight scan cannot queue recovery after the same Item's blocker is cleared",async t => {
+  for (const resolution of ["assigned repair","continue work"]) await t.test(resolution,async t=>{
+    t.mock.timers.enable({apis:["Date"],now:Date.now()});
+    const f=fixture(t),goalId="repair-parked-race",revision=1;
+    await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+    const advance=(extra={})=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,...extra});
+    assert.equal((await advance()).state,"recovery_queued");
+    await f.reconcile();
+    const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+    f.beforeRoleSend=()=>{f.item.version++;f.item.lastEventId="e"+f.item.version;};
+    assert.equal((await advance({remediation})).state,"repair_unconfirmed");
+    f.beforeRoleSend=undefined;
+    assert.equal((await advance()).state,"blocked_no_wake");
+    t.mock.timers.tick(31_000);
+    f.item.links=[{kind:"dispatch",ref:"related-work",state:"completed",settledAt:Date.now(),
+      report:{body:"Completed while recovery scans."}}];
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    f.beforeShow=async()=>{f.beforeShow=undefined;entered.resolve();await release.promise;};
+    const pending=f.reconcile();
+    const isRepair=resolution==="assigned repair";
+    await entered.promise;
+    try {
+      const result=await advance(isRepair ? {remediation} : {nextActions:["Check the recovered evidence"]});
+      assert.equal(result.state,isRepair ? "repair_assigned" : "continue");
+    } finally { release.resolve(); }
+    await pending;
+    assert.equal(f.deliveries.length,1);
+    assert.equal((await f.call("item_progress",{itemNumber})).state,isRepair ? "repair_assigned" : "in_progress");
+  });
 });
 
 test("A repair cannot hand off after the original Item changes during send preparation",async t => {

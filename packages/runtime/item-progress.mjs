@@ -427,9 +427,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const item=await recoveryItem(job);
         if (!item || item.version!==job.version || !activeRecoveryRoute(job,item) ||
             workInProgress(item).length || job.rearm_after===null || !(latestWorkResult(item)?.settledAt>job.rearm_after)) continue;
-        const origin=checkpoint(item);
-        if (!getRecovery.get(scope,job.item,origin)) queueRecovery.run(scope,job.item,origin,job.version,
-          job.item_number,job.bot,job.chat,job.details,randomUUID());
+        transaction(()=>{
+          const block=getBlock.get(scope,job.item);
+          if (block?.version!==job.version || block.details!==job.details || repairAssignments(item).length) return;
+          const origin=checkpoint(item);
+          if (!getRecovery.get(scope,job.item,origin)) queueRecovery.run(scope,job.item,origin,job.version,
+            job.item_number,job.bot,job.chat,job.details,randomUUID());
+        });
       } catch {
         // 확인되지 않은 상태에서는 원래 대화를 깨우지 않는다.
       }
@@ -715,16 +719,16 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function status({itemNumber}) {
     const {item} = await show(itemNumber);
+    if (isWorking(item.status)) {
+      const repairs=repairAssignments(item);
+      if (repairs.length) return {state:"repair_assigned",activeWorkers:repairs,...summary(item)};
+    }
     const block = getBlock.get(scope,item.uid);
     const recovery = getRecovery.get(scope,item.uid,checkpoint(item));
     if (recovery && !recovery.accepted && recovery.version===item.version)
       return {state:"recovery_queued",...summary(item)};
     if ((isWorking(item.status) || item.status === "planned") && block?.version === item.version)
       return {...JSON.parse(block.details),...summary(item)};
-    if (isWorking(item.status)) {
-      const repairs=repairAssignments(item);
-      if (repairs.length) return {state:"repair_assigned",activeWorkers:repairs,...summary(item)};
-    }
     return {state:item.status,...summary(item)};
   }
 
