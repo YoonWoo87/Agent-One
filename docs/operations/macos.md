@@ -2,6 +2,8 @@
 
 한 프로젝트에는 한 소유자, 전용 비서, 독립 OT 비서, 로컬 SQLite 디렉터리 및 소유자의 NAS 보관 경로를 지정한다. Orca가 기본 채팅·작업 실행·워커·메모리를 담당한다. Agent-One은 두 비서의 표준입출력 MCP 도구와 읽기 전용 HTTP 뷰어로 실행된다.
 
+별도 대시보드 v0.1.6 후보는 본체 원문 뷰어의 실행판을 확인할 수 있으면 왼쪽 위에 표시한다. 설치판만 확인하면 ‘설치판’을 붙인다. [버전 표시 안내](../optional/dashboard.md#화면-크기와-첨부)
+
 ## 배포 파일
 
 검토한 커밋에서 `node release/bundle-macos.mjs <commit> <orca-version> <new-tar.gz>`를 실행한다. 출력된 배포 파일 SHA-256과 패키지 매니페스트 SHA-256을 인계한다. 배포 Mac에서 두 SHA를 대조하고 새 개인 디렉터리에 압축을 푼다. 압축 안의 Agent-One 디렉터리에는 package, release/prepare-macos-operations.mjs, 플랫폼 관리 명령과 이 운영서가 들어 있다. 이 디렉터리에서 아래 준비 명령의 PACKAGE는 package의 절대 경로다. 포함된 패키지를 사용할 때는 create-macos-package 명령을 생략한다.

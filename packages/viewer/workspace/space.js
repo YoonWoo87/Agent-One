@@ -527,22 +527,23 @@ async function open(nextBot,nextChat,push){
 }
 el("newChat").onclick=()=>open(bot,"new",true);
 function renderVersions(versions){
-  if(!versions)return;
-  const row=el("versions");row.replaceChildren();
-  const groups=[
-    ["Orca",versions.orca],
-    ["Agent-One",versions.core?.version,versions.core?.build && "빌드 "+versions.core.build],
-    ["대시보드",versions.dashboard?.version,versions.dashboard?.build && "빌드 "+versions.dashboard.build],
-  ];
-  groups.forEach(([name,version,build],index)=>{
-    if(index)row.append(" · ");
-    const label=node("span",[name,version,build].filter(Boolean).join(" "));
-    row.append(label);
-  });
+  el("orcaVersion").textContent=versions?.orca ?? "미확인";
+  const core=versions?.core;
+  const source=core?.source==="running" ? "실행 뷰어" : core?.source==="installed" ? "설치판" : null;
+  el("coreVersion").textContent=[core?.version ?? "미확인",source,core?.build && "빌드 "+core.build]
+    .filter(Boolean).join(" · ");
+  const dashboard=versions?.dashboard;
+  el("dashboardVersion").textContent=[dashboard?.version ?? "미확인",dashboard?.build && "빌드 "+dashboard.build]
+    .filter(Boolean).join(" · ");
 }
 async function start(){
   try{
-    model=await api("index");renderVersions(model.versions);receipts();jobs();
+    try {model=await api("index");}
+    catch(error) {
+      renderVersions(await api("versions").catch(()=>null));
+      throw error;
+    }
+    renderVersions(model.versions);receipts();jobs();
     const params=new URLSearchParams(location.search);
     const target=params.get("bot") ?? model.secretary;
     if(!model.bots.some(b=>b.id===target))throw Error("봇을 목록에서 선택하세요.");
@@ -569,7 +570,7 @@ el("composer").onsubmit=async e=>{
     const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments,visit,...(chat==="new" && el("draftProject").value ? {projectRef:el("draftProject").value} : {})});
     if(!["sent","duplicate"].includes(result.state)){showActivity(false);feedback("전달 여부를 확인할 수 없습니다. 초안을 보관했어요.");return;}
     drafts.delete(key);draftFiles=[];el("message").value="";el("title").value="";awaitingReplyUntil=Date.now()+15000;feedback("");
-    model=await api("index");receipts();jobs();
+    model=await api("index");renderVersions(model.versions);receipts();jobs();
     if(chat==="new"){
       const refreshed=await api("chats",{bot});
       const match=refreshed.find(c=>c.id===result.chatId);

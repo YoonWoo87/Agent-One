@@ -30,6 +30,7 @@ const files = [
   "platform/macos/work-reader.mts",
   "platform/macos/work-space.mjs",
   "platform/macos/work-viewer.mjs",
+  "platform/macos/work-versions.mjs",
 ];
 
 const repo = resolve(import.meta.dirname, "..");

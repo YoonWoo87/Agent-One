@@ -1,10 +1,11 @@
 // Windows 운영 원장과 소유자 인증을 대시보드에 연결한다.
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { tailscaleViewerIdentity } from "../macos/work-reader.mts";
+import { observedCoreBuild } from "../macos/work-versions.mjs";
 
 const inspect = promisify(execFile);
 export function loopbackPeerPid(output, peerPort, dashboardPort) {
@@ -68,6 +69,19 @@ export function windowsServeGate(port, check=ownsServeConnection) {
   };
 }
 
+export function windowsViewerRelease(output, install, config) {
+  const path = value => win32.normalize(value).toLowerCase();
+  const releases = output.split(/\r?\n/u).flatMap(line => {
+    const [,entry,settings,mode] = (line.match(/"[^"]*"|[^\s"]+/gu) ?? [])
+      .map(arg => arg.replace(/^"|"$/gu,""));
+    if (mode !== "viewer" || !settings || path(settings) !== path(config)) return [];
+    const relative = win32.relative(path(install),path(entry));
+    const release = relative.match(/^releases\\([a-f0-9]{64})\\platform\\windows\\operate\.mjs$/u)?.[1];
+    return release ? [release] : [];
+  });
+  return releases.length === 1 ? releases[0] : null;
+}
+
 export function openWindowsDashboard(configPath, settingsPath) {
   const read = path => JSON.parse(readFileSync(path,"utf8").replace(/^\uFEFF/u,""));
   const config = read(configPath);
@@ -85,11 +99,21 @@ export function openWindowsDashboard(configPath, settingsPath) {
     binding:bindWindowsOwnerNas(config,config.nas),
     acceptsSocket:windowsServeGate(settings.port),
     authenticate:tailscaleViewerIdentity(config),
-    coreVersion() {
-      const {active}=read(join(settings.coreInstall,"installation.json"));
-      if (!/^[a-f0-9]{64}$/.test(active)) return undefined;
-      const {handoff}=read(join(settings.coreInstall,"releases",active,"windows-release.json"));
-      return {build:handoff.coreCommit?.slice(0,7)};
+    async coreBuilds() {
+      const powershell=join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe");
+      const output=await inspect(powershell,["-NoProfile","-NonInteractive","-Command",
+        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | ForEach-Object { $_.CommandLine }"],
+        {windowsHide:true,timeout:2500,maxBuffer:1024*1024}).catch(() => null);
+      const running=output && windowsViewerRelease(output.stdout,settings.coreInstall,configPath);
+      const build=selected => {
+        try { return observedCoreBuild(settings.coreInstall,selected,"win32"); } catch { return null; }
+      };
+      if (running) {
+        const runningBuild=build(running);
+        if (runningBuild) return {running:runningBuild};
+      }
+      try { return {installed:build(read(join(settings.coreInstall,"installation.json")).active)}; }
+      catch { return {}; }
     },
   };
 }

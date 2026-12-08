@@ -57,6 +57,8 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ## 선택 설치 대시보드
 
+대시보드 v0.1.6 후보는 본체 원문 뷰어의 실행판을 확인할 수 있으면 왼쪽 위에 표시합니다. 설치판만 확인하면 ‘설치판’을 붙입니다. [버전 표시 안내](../optional/dashboard.md#화면-크기와-첨부)
+
 대시보드는 현재 Windows 본체의 `Production/config.json`과 `runtime.sqlite`를 사용합니다. 운영 원장은 읽기 전용으로 열고, 웹 접수와 첨부는 개인 `%LOCALAPPDATA%\Agent-One\Dashboard` 폴더에 저장합니다. 접속할 때는 Tailscale에 소유자 계정으로 로그인한 뒤 사설 HTTPS 주소를 엽니다. 대시보드는 Serve가 전달한 소유자 신원과 연결을 연 Windows Tailscale 프로세스를 확인합니다. 대시보드에 별도 아이디와 비밀번호를 입력할 필요가 없습니다.
 
 1. 검증한 소스 커밋에서 `release/bundle-dashboard-windows.ps1 -Commit <SHA> -Output <새 ZIP 경로>`를 실행하고 ZIP 해시를 대조합니다. 개인 Dashboard 폴더의 `releases/dashboard-local-<짧은 SHA>`에 풉니다.

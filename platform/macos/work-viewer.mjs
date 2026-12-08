@@ -1,5 +1,4 @@
 // Serve the work dashboard from a read-only connection to the active runtime database.
-import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -7,12 +6,13 @@ import { openWorkIntake, submitWorkRequest, maxAttachmentBytes } from "./work-in
 import { homedir } from "node:os";
 import { openChatMetadata } from "./work-chat-metadata.mjs";
 import { createWorkspace, loadWorkspaceRoles } from "./work-space.mjs";
-import { compatibleOrca } from "../../packages/orca-adapter/cli.mts";
+import { compatibleOrca, localOrca } from "../../packages/orca-adapter/cli.mts";
 import { DatabaseSync } from "node:sqlite";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { createOriginalViewer, sourceUrl } from "../../packages/viewer/original-viewer.mts";
 import { createWorkDashboard, listViewerWork, tailscaleViewerIdentity } from "./work-reader.mts";
 import { bindMacOwnerNas } from "./bind-owner-nas.mts";
+import { macCoreBuilds, workVersions } from "./work-versions.mjs";
 
 const [configPath, databasePath, optionsPath] = process.argv.slice(2);
 const windows = process.platform === "win32"
@@ -66,21 +66,8 @@ const orcaData = windows?.orcaData ?? join(homedir(),"Library","Application Supp
 const metadata = intake && openChatMetadata(join(orcaData,"agent-session-domain.db"),
   [join(homedir(),".codex"),join(orcaData,"codex-runtime-home","home")]);
 const dashboardVersion=JSON.parse(readFileSync(new URL("../../packages/viewer/workspace/version.json",import.meta.url)));
-function withoutFailure(read) { try {return read();} catch {return undefined;} }
-const orcaVersion=config.orcaIntake && withoutFailure(()=>execFileSync(config.orcaIntake.orcaExecutable,["--version"],
-  {encoding:"utf8",timeout:3000,windowsHide:true}).trim());
-function versions(){
-  const install=join(dirname(dirname(databasePath)),"install");
-  const core=withoutFailure(()=>{
-    if (windows) return windows.coreVersion();
-    const selected=readFileSync(join(install,"selected"),"utf8").trim();
-    if(!/^[a-f0-9]{64}$/.test(selected))return undefined;
-    const manifest=JSON.parse(readFileSync(join(install,"releases",selected,"manifest.json"),"utf8"));
-    return {version:manifest.version,build:manifest.commit?.slice(0,7)};
-  });
-  return {orca:orcaVersion,core,dashboard:{version:dashboardVersion.version,
-    build:/^[a-f0-9]{40}$/.test(dashboardVersion.build)?dashboardVersion.build.slice(0,7):undefined}};
-}
+const coreBuilds=windows?.coreBuilds ?? macCoreBuilds(databasePath);
+const versions=intake && (()=>workVersions(localOrca(orcaConfig.orcaExecutable,3000),coreBuilds,dashboardVersion));
 const hasTable = intake ? db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?") : undefined;
 const originChats = hasTable?.get("runtime_origin") && db.prepare("SELECT goal,revision FROM runtime_origin WHERE scope=? AND bot=? AND chat=?");
 const assignmentChats = hasTable?.get("runtime_assignment") && db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND bot=? AND chat=? LIMIT 1");

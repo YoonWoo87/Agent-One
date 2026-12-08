@@ -17,7 +17,7 @@ $files=@(
     'packages/viewer/original-viewer.mts',
     'packages/viewer/workspace','platform/macos/bind-owner-nas.mts','platform/macos/work-chat-metadata.mjs',
     'platform/macos/work-intake.mjs','platform/macos/work-reader.mts','platform/macos/work-space.mjs',
-    'platform/macos/work-viewer.mjs','platform/windows/bind-owner-nas.mts','platform/windows/dashboard-context.mjs'
+    'platform/macos/work-viewer.mjs','platform/macos/work-versions.mjs','platform/windows/bind-owner-nas.mts','platform/windows/dashboard-context.mjs'
 )
 git -C $repo archive --format=zip "--output=$Output" $Commit -- @files
 if ($LASTEXITCODE -ne 0) { throw 'Could not archive the exact dashboard commit' }

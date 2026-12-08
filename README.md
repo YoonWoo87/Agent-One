@@ -60,4 +60,6 @@ v1.1.1에서는 목표 접수부터 전문 역할의 수정 작업, 재검사, �
 
 Agent-One Dashboard는 별도 선택 설치입니다. Mac 프리릴리스와 Windows의 소스 설치 방법을 제공합니다. 정식 대시보드는 같은 main 커밋에서 만든 Mac·Windows 패키지를 하나의 서명 릴리스로 게시합니다. Windows에서 자동 업데이트를 켜면 호환 정식 패키지를 적용합니다. [대시보드 v0.1.4](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4) · [설치 안내](docs/optional/dashboard.md)
 
+대시보드 v0.1.6 후보에서는 왼쪽 위에서 Orca·Agent-One·대시보드 버전을 각각 확인할 수 있습니다. [버전 표시 안내](docs/optional/dashboard.md#화면-크기와-첨부)
+
 개발 및 운영 담당자는 [현재 상태](STATUS.md), [구현 계획과 작업 목록](docs/plan/TASKS.md), [업데이트마다 문서를 확인하는 절차](AGENTS.md)를 참고하세요.

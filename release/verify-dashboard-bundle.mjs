@@ -10,6 +10,9 @@ assert.deepEqual(manifest,{ version, build:commit });
 
 const workspace = await import(pathToFileURL(join(root,"platform/macos/work-space.mjs")));
 assert.equal(typeof workspace.createWorkspace,"function");
+const versions = await import(pathToFileURL(join(root,"platform/macos/work-versions.mjs")));
+assert.deepEqual((await versions.workVersions(async () => null, () => ({}), manifest)).dashboard,
+  {version,build:commit.slice(0,7)});
 if (process.platform === "win32") {
   const context = await import(pathToFileURL(join(root,"platform/windows/dashboard-context.mjs")));
   assert.equal(typeof context.openWindowsDashboard,"function");
