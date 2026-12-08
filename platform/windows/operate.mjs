@@ -5,7 +5,7 @@ import { dirname, isAbsolute } from "node:path";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
-import { compatibleOrca, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
+import { compatibleOrca, probeOrcaReportRoute, resolveOrcaCaller } from "../../packages/orca-adapter/cli.mts";
 
 const viewerMount = "/agent-one-i02";
 const viewerModeHeader = "x-agent-one-viewer";
@@ -87,6 +87,7 @@ async function operate(configPath, mode, orcaExecutable, extra) {
   if (archive.kind !== "ok") throw new Error("Windows owner NAS binding unavailable");
   const runtime = openRuntime(config, dirname(configPath), {
     archive: archive.value, environment: "windows-native", publicOriginal,
+    ...(["producer","evaluator"].includes(mode) && await resolveOrcaCaller(compatibleOrca(orcaExecutable))),
   });
   try {
     if (["producer", "evaluator", "librarian"].includes(mode)) {

@@ -1,7 +1,18 @@
 // 설치판이 제공하는 명령 계약을 안전한 대체 호출로 연결하는지 확인한다.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { negotiateOrcaCommand, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
+import { negotiateOrcaCommand, probeOrcaReportRoute, resolveOrcaCaller } from "../../packages/orca-adapter/cli.mts";
+
+test("resolves a native caller only through its own current coordinator", async () => {
+  const call=async (args:readonly string[])=>{
+    assert.deepEqual(args,["orchestration","run-current","--environment","local","--full","--json"]);
+    return {ok:true,result:{run:{coordinator_handle:"orca_session_id:native-secretary"}}};
+  };
+  assert.equal((await resolveOrcaCaller(call,{})).nativeSession,"native-secretary");
+  const other=async()=>({ok:true,result:{run:{coordinator_handle:"term_reports"}}});
+  assert.equal((await resolveOrcaCaller(other,{})).terminalHandle,undefined);
+  assert.equal((await resolveOrcaCaller(async()=>({ok:false}),{})).nativeSession,undefined);
+});
 
 test("selects either documented argument form for the same Orca session", () => {
   const args = ["agent", "read", "orca_session_id:sample", "--limit", "100", "--environment", "local", "--json"];

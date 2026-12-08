@@ -6,7 +6,9 @@ function Test-SetupMcp([string]$Mode,[string[]]$Expected){
         '{"jsonrpc":"2.0","method":"notifications/initialized"}',
         '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
     )
-    $responses=$requests | & $pwsh -NoProfile -NonInteractive -File $Manager -Root $Root -NodePath $NodePath -OrcaPath $OrcaPath -Action Operate -Mode $Mode -ConfigPath $ConfigPath
+    $launcher=$mcpLaunchers[$Mode]
+    $prefixArgs=$launcher.args
+    $responses=$requests | & $launcher.file @prefixArgs -Root $Root -NodePath $NodePath -OrcaPath $OrcaPath -Action Operate -Mode $Mode -ConfigPath $ConfigPath
     if($LASTEXITCODE -ne 0){throw "Agent-One $Mode MCP did not start"}
     $replies=@($responses | ForEach-Object {$_ | ConvertFrom-Json})
     $init=@($replies | Where-Object id -EQ 1)

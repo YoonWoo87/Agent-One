@@ -128,6 +128,17 @@ export function result(value: unknown): Record<string, unknown> | undefined {
   if (isRecord(value) && value.ok === true && isRecord(value.result)) return value.result;
 }
 
+export async function resolveOrcaCaller(callOrca: CallOrca, env: NodeJS.ProcessEnv = process.env) {
+  const nativeSession = env.ORCA_AGENT_SESSION_ID?.trim();
+  const terminalHandle = env.ORCA_TERMINAL_HANDLE?.trim();
+  if (nativeSession || terminalHandle) return {callOrca, nativeSession, terminalHandle};
+  // Ask for this process's own coordinator. A supplied --from, chat list or goal ID cannot prove the caller.
+  const current = result(await callOrca(["orchestration","run-current","--environment","local","--full","--json"]).catch(()=>undefined));
+  const handle = isRecord(current?.run) ? current.run.coordinator_handle : undefined;
+  const match = typeof handle==="string" && /^orca_session_id:([a-z0-9-]{12,128})$/i.exec(handle);
+  return {callOrca, nativeSession:match ? match[1] : undefined, terminalHandle};
+}
+
 export async function lookupOrcaRequest(call: CallOrca, requestId: string): Promise<"completed" | "pending" | "unknown"> {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(requestId)) throw new TypeError("Invalid Orca request ID");
   try {

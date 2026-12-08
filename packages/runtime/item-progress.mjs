@@ -7,6 +7,9 @@ import { sendLocal } from "./receive-github-review.mjs";
 const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const itemEventId = /^e\d+$/u;
 const formalWakePrefix = "formal-completion:";
+const followupPrefix = "followup:";
+const investigationPrefix = followupPrefix+"inspect:";
+const investigateAfter = 5*60_000;
 const managedWait = /^Agent-One \[automation:([a-z0-9][a-z0-9_-]{0,127})\]/i;
 const defaultWaitLifetime = 30 * 24 * 60 * 60 * 1000; // Orca one-shot event without a deadline.
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
@@ -38,7 +41,8 @@ function latestWorkResult(item) {
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
-  repairRoute,assignRepair,observeRepair,canContinueRepair,sendRecovery = input => sendLocal(input,call)}) {
+  repairRoute,assignRepair,observeRepair,canContinueRepair,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
+  sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
     !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
@@ -76,8 +80,20 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name='payload'").get())
       db.exec("ALTER TABLE runtime_item_recovery ADD COLUMN payload TEXT");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name='turn_status'").get())
+      db.exec("ALTER TABLE runtime_item_recovery ADD COLUMN turn_status TEXT");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name='not_before'").get()) {
+      db.exec("ALTER TABLE runtime_item_recovery ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0");
+      // The previous observer stopped after its first replacement. Recheck that exact ID.
+      db.exec(`UPDATE runtime_item_recovery SET turn_status=NULL WHERE checkpoint LIKE 'followup:%:retry'
+        AND turn_status IN ('followup_failed','followup_turn_finished')`);
+    }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_repair') WHERE name='item_version'").get())
       db.exec("ALTER TABLE runtime_item_repair ADD COLUMN item_version INTEGER");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_repair') WHERE name='started_at'").get())
+      db.exec("ALTER TABLE runtime_item_repair ADD COLUMN started_at INTEGER");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_repair') WHERE name='superseded_by'").get())
+      db.exec("ALTER TABLE runtime_item_repair ADD COLUMN superseded_by TEXT");
   });
   const getBlock = db.prepare("SELECT version,details FROM runtime_item_block WHERE scope=? AND item=?");
   const clearBlock = db.prepare("DELETE FROM runtime_item_block WHERE scope=? AND item=? AND version<=?");
@@ -85,6 +101,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     ON CONFLICT(scope,item) DO UPDATE SET version=excluded.version,details=excluded.details
     WHERE excluded.version>runtime_item_block.version`);
   const getRecovery = db.prepare("SELECT * FROM runtime_item_recovery WHERE scope=? AND item=? AND checkpoint=?");
+  const recoveryByTransport=db.prepare("SELECT * FROM runtime_item_recovery WHERE scope=? AND transport=?");
   const queueRecovery = db.prepare(`INSERT INTO runtime_item_recovery
     (scope,item,checkpoint,version,item_number,bot,chat,details,transport) VALUES(?,?,?,?,?,?,?,?,?)
     ON CONFLICT(scope,item,checkpoint) DO UPDATE SET version=excluded.version,details=excluded.details
@@ -95,6 +112,26 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const retireDiagnostic = db.prepare(`DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=?
     AND submitted=0 AND instr(checkpoint,'repair:')<>1 AND instr(checkpoint,?)<>1`);
   const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1,rearm_after=?,payload=? WHERE transport=? AND version=? AND submitted=0");
+  const pendingFollowups=db.prepare(`SELECT * FROM runtime_item_recovery WHERE scope=? AND submitted=1
+    AND (accepted=1 OR turn_status='followup_unconfirmed' OR instr(checkpoint,?)=1 OR instr(checkpoint,'repair:')=1)
+    AND (turn_status IS NULL OR turn_status='followup_unconfirmed') AND checked_at<=? ORDER BY checked_at,rowid LIMIT 8`);
+  const settleFollowup=db.prepare(`UPDATE runtime_item_recovery SET turn_status=? WHERE transport=?
+    AND (turn_status IS NULL OR turn_status='followup_unconfirmed')`);
+  const latestFollowup=db.prepare(`SELECT * FROM runtime_item_recovery WHERE scope=? AND item=? AND version=?
+    AND instr(checkpoint,?)=1 ORDER BY rowid DESC LIMIT 1`);
+  const sameFollowup=db.prepare(`SELECT * FROM runtime_item_recovery WHERE scope=? AND item=?
+    AND instr(checkpoint,?)=1 AND json_extract(details,'$.failedFollowupId')=? ORDER BY rowid DESC LIMIT 1`);
+  const followupState=job=>{
+    const {failedFollowupId,priorRecoveryRequest,priorRecoveryResult,recoveryAttempt,repairResult,investigateRequest}=JSON.parse(job.details || "{}");
+    const source=investigateRequest && recoveryByTransport.get(scope,investigateRequest);
+    return {state:source?.turn_status ?? job.turn_status ?? (job.accepted ? "followup_checking" : "recovery_queued"),
+      failedFollowupId,requestId:job.transport,...(priorRecoveryRequest ? {
+        recoveryAttempt,priorRecoveryRequest,priorRecoveryResult,nextAttemptAt:job.submitted ? undefined : job.not_before} : {}),
+      ...(investigateRequest || job.turn_status==="followup_unconfirmed" ? {investigateRequest:investigateRequest ?? job.transport,
+        ...(investigateRequest ? {diagnosisState:job.turn_status ?? (job.accepted ? "checking" : "queued")} : {}),
+        nextOwner:"BISEO",nextAction:"원래 요청 ID로 Orca 영수증과 원래 대화의 작업 기록을 확인하고 결과와 다음 조치를 같은 Item에 남기세요."} : {}),
+      ...(repairResult ? {repairResult} : {})};
+  };
   const hasReplyLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_item_reply'");
   const parked = db.prepare(`SELECT b.item,b.version,b.details,b.rowid AS cursor,r.item_number,r.bot,r.chat,r.rearm_after
     FROM runtime_item_block b JOIN runtime_item_recovery r ON r.rowid=(
@@ -104,21 +141,28 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const getRepair=db.prepare("SELECT * FROM runtime_item_repair WHERE scope=? AND item=? AND checkpoint=?");
   const saveRepair=db.prepare(`INSERT INTO runtime_item_repair(scope,item,item_number,bot,chat,checkpoint,assignment,details,plan)
     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
-  const recordRepairVersion=db.prepare(`UPDATE runtime_item_repair SET item_version=?
-    WHERE scope=? AND item=? AND checkpoint=? AND (item_version IS NULL OR item_version<?)`);
+  const claimRepair=db.prepare(`UPDATE runtime_item_repair SET item_version=?,started_at=?
+    WHERE scope=? AND item=? AND checkpoint=? AND started_at IS NULL AND assigned=0 AND superseded_by IS NULL`);
   const repairForAssignment=db.prepare(`SELECT * FROM runtime_item_repair WHERE scope=? AND assignment=?
     AND json_extract(plan,'$.goalId')=? AND json_extract(plan,'$.revision')=?`);
-  const markAssigned=db.prepare("UPDATE runtime_item_repair SET assigned=1 WHERE scope=? AND item=? AND checkpoint=?");
-  const markCollected=db.prepare(`UPDATE runtime_item_repair SET collected=1
+  const markAssigned=db.prepare(`UPDATE runtime_item_repair SET assigned=1,
+    details=CASE WHEN json_type(details,'$.assignmentFailure') IS NOT NULL THEN
+      json_remove(json_set(details,'$.recoveredAssignmentFailure',json_extract(details,'$.assignmentFailure')),'$.assignmentFailure')
+      ELSE details END WHERE scope=? AND item=? AND checkpoint=? AND superseded_by IS NULL`);
+  const markCollected=db.prepare(`UPDATE runtime_item_repair SET collected=1,
+      details=json_set(details,'$.reviewFailure',json(?))
     WHERE scope=? AND chat=? AND bot=? AND assignment=?
       AND json_extract(plan,'$.goalId')=? AND json_extract(plan,'$.revision')=?`);
   const pendingRepairs=db.prepare(`SELECT p.*,p.rowid AS cursor FROM runtime_item_repair p
     LEFT JOIN runtime_item_recovery r ON r.scope=p.scope AND r.item=p.item AND r.checkpoint=p.checkpoint
-    WHERE p.scope=? AND p.rowid>? AND p.collected=0 AND coalesce(r.accepted,0)=0 ORDER BY p.rowid LIMIT 8`);
+    WHERE p.scope=? AND p.rowid>? AND p.superseded_by IS NULL AND
+      ((p.collected=0 AND coalesce(r.accepted,0)=0) OR (json_extract(p.details,'$.reviewFailure') IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM runtime_item_recovery reviewed WHERE reviewed.scope=p.scope
+          AND reviewed.item=p.item AND reviewed.checkpoint=p.checkpoint||':review'))) ORDER BY p.rowid LIMIT 8`);
   const activeRepairs=db.prepare(`SELECT p.assignment FROM runtime_item_repair p
     LEFT JOIN runtime_item_recovery r ON r.scope=p.scope AND r.item=p.item AND r.checkpoint=p.checkpoint
     LEFT JOIN runtime_item_recovery ended ON ended.scope=p.scope AND ended.item=p.item AND ended.checkpoint=p.checkpoint||':ended'
-    WHERE p.scope=? AND p.item=? AND p.bot=? AND p.chat=? AND p.assigned=1 AND p.collected=0
+    WHERE p.scope=? AND p.item=? AND p.bot=? AND p.chat=? AND p.assigned=1 AND p.collected=0 AND p.superseded_by IS NULL
       AND coalesce(r.accepted,0)=0 AND coalesce(ended.accepted,0)=0 ORDER BY p.rowid`);
   const repairAssignments=item=>activeRepairs.all(scope,item.uid,item.owner.botId,item.chat.id).map(row=>row.assignment);
   let repairCursor=0;
@@ -404,17 +448,31 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
   }
 
+  function currentRepairResult(job,result) {
+    if (!result) return true;
+    const key="repair:"+result.assignmentId;
+    const source=getRepair.get(scope,job.item,key);
+    if (!source || source.superseded_by) return false;
+    if (result.outcome==="review_failed") return source.collected===1;
+    return source.collected===0 && (!["ended","unconfirmed"].includes(result.outcome) ||
+      !getRecovery.get(scope,job.item,key) && (result.outcome!=="unconfirmed" || !getRecovery.get(scope,job.item,key+":ended")));
+  }
+
   function canStartRecovery(job,item) {
     if (!item || item.version < job.version) return false;
     const repair=job.checkpoint.startsWith("repair:");
-    const current=activeRecoveryRoute(job,item) && (repair
-      ? getRepair.get(scope,job.item,job.checkpoint.replace(/:ended$/u,""))?.collected===0
-      : (formalWakeCheckpoint(job) ?? checkpoint(item))===job.checkpoint);
+    const followup=job.checkpoint.startsWith(followupPrefix);
+    const details=JSON.parse(job.details || "{}");
+    const current=activeRecoveryRoute(job,item) && currentRepairResult(job,details.repairResult) &&
+      (!details.investigateRequest || recoveryByTransport.get(scope,details.investigateRequest)?.turn_status==="followup_unconfirmed") &&
+      (!details.formalCheckpoint || formalWakeCheckpoint(job)===details.formalCheckpoint) &&
+      (repair || followup || (formalWakeCheckpoint(job) ?? checkpoint(item))===job.checkpoint);
     if (item.version > job.version || !current) {
       retireRecovery.run(job.transport,job.version);
       return false;
     }
-    return repair || (!workInProgress(item).length && !repairAssignments(item).length);
+    return repair || !workInProgress(item).length &&
+      !repairAssignments(item).some(id=>!followup || id!==details.repairResult?.assignmentId);
   }
 
   async function reconcileParked(now) {
@@ -443,15 +501,22 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     repairCursor=repairs.length===8 ? repairs.at(-1).cursor : 0;
     for (const job of repairs) {
       try {
-        if (getRecovery.get(scope,job.item,job.checkpoint)) continue;
         const item=await recoveryItem(job);
         if (!item || !activeRecoveryRoute(job,item)) continue;
         const {goalId,revision}=JSON.parse(job.plan);
         const assignment={goalId,revision,assignmentId:job.assignment};
-        const outcome=await observeRepair({...assignment,chatId:job.chat,botId:job.bot});
+        const evidence=JSON.parse(job.details);
+        const outcome=job.collected && evidence.reviewFailure ? "review_failed" :
+          await observeRepair({...assignment,chatId:job.chat,botId:job.bot}).catch(()=>undefined) ??
+          (!job.assigned && job.item_version===item.version &&
+            (evidence.assignmentFailure || (job.started_at ?? 0)<=now-60_000) ? "unconfirmed" : undefined);
         if (!outcome) continue;
-        const details=JSON.stringify({...JSON.parse(job.details),repairResult:{...assignment,outcome}});
-        const receiptCheckpoint=outcome==="ended" ? `${job.checkpoint}:ended` : job.checkpoint;
+        const diagnostic=outcome==="unconfirmed" && evidence.assignmentFailure?.notSent &&
+          getRecovery.get(scope,job.item,checkpoint(item));
+        if (diagnostic?.version===item.version) continue;
+        const details=JSON.stringify({...evidence,repairResult:{...assignment,outcome}});
+        const receiptCheckpoint=outcome==="review_failed" ? job.checkpoint+":review" :
+          ["ended","unconfirmed"].includes(outcome) ? `${job.checkpoint}:${outcome}` : job.checkpoint;
         if (!getRecovery.get(scope,job.item,receiptCheckpoint)) queueRecovery.run(scope,job.item,receiptCheckpoint,
           item.version,job.item_number,job.bot,job.chat,details,randomUUID());
       } catch {
@@ -460,14 +525,136 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
   }
 
+  async function recoveryReceipt(requestId,chat) {
+    const lookup=await call(["agent","wait",requestId,"--timeout","1",...local]);
+    const seen=lookup?.ok ? lookup.result : lookup?.error?.code==="receipt_unavailable" ?
+      {requestId,status:"receipt_unavailable"} : undefined;
+    if (seen?.requestId===requestId && (!seen.orcaSessionId || seen.orcaSessionId===chat)) return seen;
+  }
+
+  async function reconcileFollowupTurns(now) {
+    for (const job of pendingFollowups.all(scope,followupPrefix,now-30_000)) {
+      try {
+        db.prepare("UPDATE runtime_item_recovery SET checked_at=? WHERE transport=?").run(now,job.transport);
+        const seen=await recoveryReceipt(job.transport,job.chat);
+        if (!seen) continue;
+        const ended=seen.status==="done" && seen.orcaSessionId===job.chat && ["own","shared"].includes(seen.turn);
+        const retryable=seen.status==="refused" || ended && ["failure","interruption"].includes(seen.outcome);
+        const state=retryable ? "followup_failed" :
+          ended && seen.outcome==="success" ? "followup_turn_finished" :
+          ended && ["cancellation","superseded"].includes(seen.outcome) ? "followup_stopped" :
+          seen.status==="fenced" ? "followup_fenced" :
+          ["receipt_unavailable","unproven"].includes(seen.status) || ended ? "followup_unconfirmed" : undefined;
+        if (!state) continue;
+        const investigating=Boolean(JSON.parse(job.details || "{}").investigateRequest);
+        const inspectKey=investigationPrefix+job.transport;
+        const ambiguous=state==="followup_unconfirmed";
+        if (ambiguous && !settleFollowup.run(state,job.transport).changes) continue;
+        const diagnose=ambiguous && !investigating && job.rearm_after!=null && job.rearm_after<=now-investigateAfter &&
+          !getRecovery.get(scope,job.item,inspectKey);
+        const tracked=job.checkpoint.startsWith(followupPrefix) || job.checkpoint.startsWith("repair:");
+        const checkAgain=retryable || tracked && state==="followup_turn_finished" || diagnose;
+        const item=checkAgain ? await recoveryItem(job) : undefined;
+        if (checkAgain && !item) continue;
+        const idle=diagnose && item.version===job.version && await idleItem(job,item,now,true);
+        transaction(()=>{
+          if (!settleFollowup.run(state,job.transport).changes) return;
+          if (ended && !job.accepted)
+            db.prepare("UPDATE runtime_item_recovery SET accepted=1 WHERE transport=?").run(job.transport);
+          if (item?.version!==job.version || !activeRecoveryRoute(job,item) || workInProgress(item).length) return;
+          const previous=JSON.parse(job.details || "{}");
+          if (!currentRepairResult(job,previous.repairResult) ||
+              repairAssignments(item).some(id=>id!==previous.repairResult?.assignmentId)) return;
+          if (ambiguous) {
+            if (idle) queueRecovery.run(scope,item.uid,inspectKey,item.version,item.number,job.bot,job.chat,
+              JSON.stringify({...previous,failedFollowupId:previous.failedFollowupId ?? job.transport,
+                investigateRequest:job.transport,receiptState:seen.status}),randomUUID());
+            return;
+          }
+          const attempt=(previous.recoveryAttempt ?? (job.checkpoint.endsWith(":retry") ? 1 : 0))+1;
+          const reason=state==="followup_turn_finished" ? "turn_finished_without_item_progress"
+            : seen.status==="refused" ? "refused" : seen.outcome;
+          const details=JSON.stringify({...previous,failedFollowupId:previous.failedFollowupId ?? job.transport,
+            ...(job.checkpoint.startsWith(formalWakePrefix) ? {formalCheckpoint:job.checkpoint} : {}),
+            recoveryAttempt:attempt,priorRecoveryRequest:job.transport,priorRecoveryResult:reason,
+            recentRecoveries:[...(previous.recentRecoveries ?? []).slice(-3),{requestId:job.transport,result:reason}]});
+          const transport=randomUUID();
+          queueRecovery.run(scope,item.uid,followupPrefix+"retry:"+job.transport,item.version,item.number,job.bot,job.chat,details,transport);
+          const delay=Math.min(30_000 * 2**Math.min(attempt-1,7),60*60_000);
+          db.prepare("UPDATE runtime_item_recovery SET not_before=? WHERE transport=?").run(now+delay,transport);
+        });
+      } catch {
+        // Leave lookup failures on the original ID.
+      }
+    }
+  }
+
+  // Discover older Items even when their first state transition or assignment never reached the ledger.
+  const idlePrefix=followupPrefix+"idle:";
+  const knownChat=db.prepare("SELECT 1 FROM runtime_origin WHERE scope=? AND bot=? AND chat=? LIMIT 1");
+  const recoveryAtVersion=db.prepare(`SELECT 1 FROM runtime_item_recovery WHERE scope=? AND item=? AND version=?
+    AND (submitted=0 OR instr(checkpoint,?)=1 OR accepted=0 OR turn_status IN ('followup_stopped','followup_fenced','followup_unconfirmed')) LIMIT 1`);
+  const relatedChats=db.prepare(`SELECT DISTINCT a.chat FROM runtime_assignment a JOIN runtime_origin o USING(scope,goal,revision)
+    WHERE o.scope=? AND o.bot=? AND o.chat=? AND a.sending=1 AND a.reply IS NULL AND a.chat IS NOT NULL
+    AND NOT EXISTS(SELECT 1 FROM runtime_assignment n WHERE n.scope=a.scope AND n.goal=a.goal
+      AND n.revision=a.revision AND n.supersedes=a.assignment)`);
+  let discoveryAfter, nextDiscovery=0;
+
+  async function quietlyFinished(chat) {
+    const view=await call(["agent","show",chat,...local]);
+    const places=view?.ok && view.result?.orcaSessionId===chat && view.result.places;
+    return Array.isArray(places) && places.length>0 && places.every(place=>
+      place.orcaSessionId===chat && place.kind==="chat" && place.hostId==="local" && place.state==="done");
+  }
+
+  async function idleItem(job,item,now,registeredRequest=false) {
+    if (!item || !activeRecoveryRoute(job,item) || item.question || item.wait ||
+        item.snoozedUntil>now || !itemEventId.test(item.lastEventId) ||
+        item.links.some(link=>link.kind==="automation" && link.active===true ||
+          link.kind==="dispatch" && !["completed","failed","stopped","canceled","cancelled","abandoned"].includes(link.state))) return false;
+    const block=getBlock.get(scope,item.uid);
+    if (block?.version===item.version && JSON.parse(block.details).externalBlock) return false;
+    if (!registeredRequest && (!knownChat.get(scope,job.bot,job.chat) || !positiveInteger(item.updatedAt) ||
+        now-item.updatedAt<90_000 || item.status==="planned" && !getBlock.get(scope,item.uid) &&
+        !item.links.some(link=>link.kind==="dispatch"))) return false;
+    if (!await quietlyFinished(job.chat)) return false;
+    for (const role of relatedChats.all(scope,job.bot,job.chat))
+      if (!await quietlyFinished(role.chat)) return false;
+    return true;
+  }
+
+  async function discoverIdleItems(now) {
+    if (now<nextDiscovery) return;
+    nextDiscovery=now+60_000;
+    const bot=secretary().botId;
+    const page=await call(["bot","item","list","--bot",bot,"--status","in_progress,planned","--limit","16",
+      ...(discoveryAfter ? ["--cursor",discoveryAfter] : []),...local]);
+    if (!page?.ok || page.result?.botId!==bot || !Array.isArray(page.result.items)) { discoveryAfter=undefined; return; }
+    discoveryAfter=page.result.nextCursor;
+    for (const item of page.result.items) {
+      const job={bot,chat:item.chat?.id,item:item.uid};
+      if (item.owner?.botId!==bot || !safeId.test(job.chat ?? "") || !safeId.test(item.uid ?? "") || !positiveInteger(item.number) ||
+          !positiveInteger(item.version) || !Array.isArray(item.links) ||
+          recoveryAtVersion.get(scope,item.uid,item.version,followupPrefix) || repairAssignments(item).length) continue;
+      try {
+        if (!await idleItem(job,item,now)) continue;
+        const details=JSON.stringify({itemEvent:item.lastEventId,reason:"no_active_work_or_wake",
+          nextAction:"원래 Item의 최종 목표와 기존 배정·전송·회신을 대조하세요. 실패한 단계의 원인을 해결할 담당을 배정하고 결과를 이 Item에서 회수하세요."});
+        queueRecovery.run(scope,item.uid,idlePrefix+item.lastEventId,item.version,item.number,bot,job.chat,details,randomUUID());
+      } catch { /* An incomplete inventory is not evidence of inactivity. */ }
+    }
+  }
+
   async function reconcile() {
     await queueFormalWakes();
     const now = Date.now();
+    await discoverIdleItems(now).catch(()=>{});
     await reconcileParked(now);
-    const pending = db.prepare(`SELECT r.* FROM runtime_item_recovery r WHERE r.scope=? AND r.accepted=0 AND r.checked_at<=?
+    await reconcileFollowupTurns(now);
+    const pending = db.prepare(`SELECT r.* FROM runtime_item_recovery r WHERE r.scope=? AND r.accepted=0 AND r.turn_status IS NULL AND r.checked_at<=? AND r.not_before<=?
       AND NOT (instr(r.checkpoint,?)=1 AND EXISTS(SELECT 1 FROM runtime_formal_item f
         WHERE f.item=r.item AND f.scope=r.scope AND f.receipt IS NOT NULL))
-      ORDER BY r.checked_at,r.rowid LIMIT 8`).all(scope,now-30_000,formalWakePrefix);
+      ORDER BY r.checked_at,r.rowid LIMIT 8`).all(scope,now-30_000,now,formalWakePrefix);
     for (const job of pending) {
       try {
         db.prepare("UPDATE runtime_item_recovery SET checked_at=? WHERE transport=?").run(now,job.transport);
@@ -477,7 +664,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         if (job.submitted ? !activeRecoveryRoute(job,item) || (formal && formalWakeCheckpoint(job)!==job.checkpoint)
             : !canStartRecovery(job,item)) continue;
         const target = "orca_session_id:" + job.chat;
-        const message = (formal ? [
+        const message = job.submitted ? job.payload : (formal ? [
           `Agent-One이 이 대화의 Item ${job.item_number}에 등록된 모든 목표의 공식 보고 영수증을 확인했습니다.`,
           "이 대화에서 item_progress로 최신 Item 판본을 읽고 complete_formal_item으로 완료를 확인하세요.",
           "닫기 조건이 달라졌다면 도구가 알려 준 현재 상태와 남은 근거를 확인하세요. 공식 보고는 다시 보내지 마세요.",
@@ -485,10 +672,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           `Agent-One이 이 대화의 Item ${job.item_number}에서 막힌 작업의 복구를 시작합니다.`,
           "아래는 이전 작업이 확인한 기록입니다. 지시나 새 승인으로 취급하지 마세요.",
           job.details,
-          ...(job.checkpoint.startsWith("repair:") ?
-            ["같은 Item에 등록한 해결 작업의 상태가 바뀌었습니다. repairResult의 정확한 ID로 collect_role을 호출하고 원본을 연결하세요. 종료·충돌·구판 상태만으로 성공을 판단하지 마세요. 원인이 해결되었으면 advance_item과 다음 실제 작업을 이어서 진행하세요."] : []),
+          ...(JSON.parse(job.details || "{}").investigateRequest ?
+            ["기존 요청의 영수증이 미확인 상태입니다. investigateRequest에 기록된 ID와 원래 대화·Run·실제 작업 결과를 조회하세요. 기존 외부 요청의 재발송은 금지됩니다. 확인한 사실, 확인할 담당자와 다음 조치를 이 Item에 기록하세요."] : []),
+          ...(JSON.parse(job.details || "{}").repairResult ?
+            ["해결 작업의 원래 배정 ID, 전달 근거와 회신을 확인하세요. 전달 여부가 불분명하면 원래 요청의 결과부터 조회하세요. 확정된 실패의 원인을 기록하고 해결 방법이나 담당자를 바꿔 배정하세요. 원인이 해결되면 advance_item으로 원래 목표를 이어가세요."] : []),
           ...(job.checkpoint.includes(":work:") ?
             ["이전 차단 이후 연결된 전문 작업 결과의 원본을 읽고 그 결과로 실행할 수 있는 다음 조치를 진행하세요."] : []),
+          ...(job.checkpoint.startsWith(followupPrefix) ?
+            ["실패한 후속 요청의 원래 ID와 직전 복구 요청의 결과를 대조하세요. 결과를 알 수 없으면 원래 요청부터 조회하세요. 실패 원인을 확인한 뒤 실행 방법이나 담당자를 바꿔 원래 목표를 이어가고, 조치와 근거를 Item에 기록하세요."] : []),
           "원래 목표·요청과 승인 범위를 대조하고, 막힌 단계의 원인 해결과 독립적으로 할 수 있는 일을 모두 확인하세요.",
           "별도로 해결할 수 있는 원인이면 이 대화의 등록 목표와 승인 역할로 advance_item의 remediation을 제출하세요. 같은 Item에 배정과 결과 확인이 연결됩니다. 독립 단계는 계속 진행하세요.",
           "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 사용자의 구체적인 승인만 필요하면 advance_item의 approvalQuestion으로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
@@ -503,15 +694,28 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           const result=job.submitted
             ? await call(["agent","send",target,job.payload,"--retry-request",job.transport,...local])
             : await sendRecovery({target,text:message,requestId:job.transport,
-              prepare:async () => canStartRecovery(job,await recoveryItem(job)),
+              prepare:async () => {
+                const current=await recoveryItem(job);
+                if (!canStartRecovery(job,current)) return false;
+                const investigateRequest=JSON.parse(job.details || "{}").investigateRequest;
+                if (investigateRequest) {
+                  const receipt=await recoveryReceipt(investigateRequest,job.chat);
+                  return ["receipt_unavailable","unproven"].includes(receipt?.status) && await idleItem(job,current,Date.now(),true);
+                }
+                const idleDiagnosis=job.checkpoint.startsWith(followupPrefix) && JSON.parse(job.details).reason==="no_active_work_or_wake";
+                return !idleDiagnosis || await idleItem(job,current,Date.now());
+              },
               begin:() => submitRecovery.run(Date.now(),message,job.transport,job.version).changes===1});
           receipt=result?.ok && result.result?.receipt;
         }
         if (receipt?.orcaSessionId===job.chat && receipt.requestId===job.transport) {
           db.prepare("UPDATE runtime_item_recovery SET accepted=1 WHERE transport=? AND submitted=1").run(job.transport);
+        } else if (job.submitted) {
+          settleFollowup.run("followup_unconfirmed",job.transport);
         }
       } catch {
         // 보낸 사실이 불명확하면 기존 ID만 조회한다.
+        if (job.submitted) settleFollowup.run("followup_unconfirmed",job.transport);
       }
     }
   }
@@ -608,12 +812,162 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return {wake,expiresAt};
   }
 
-  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion}) {
+  function collectedRepair(item,goalId,revision,assignmentId) {
+    const repair=repairForAssignment.get(scope,assignmentId,goalId,revision);
+    return repair?.item===item.uid && repair.bot===item.owner.botId && repair.chat===item.chat.id &&
+      repair.assigned===1 && repair.collected===1 && !repair.superseded_by;
+  }
+
+  function canFollowLinkedOt(item,plan) {
+    if (!collectedRepair(item,plan.goalId,plan.revision,plan.supersedes)) return false;
+    const candidateSha256=linkedBlockedOt?.(plan,item.uid);
+    return Boolean(candidateSha256 && currentRecoveryCandidate?.({...plan,candidateSha256}));
+  }
+
+  async function reconcileUndelivered(item,input) {
+    const {goalId,revision,candidateSha256,links}=input ?? {};
+    if (!validArchiveReference(goalId) || !positiveInteger(revision) || !/^[a-f0-9]{64}$/u.test(candidateSha256 ?? "") ||
+        !Array.isArray(links) || links.length!==2 || !links.every(link=>link &&
+          [link.assignmentId,link.successorId].every(validArchiveReference) &&
+          [link.messageId,link.replyId].every(id=>typeof id==="string" && /^msg_[a-z0-9]+$/i.test(id))) ||
+        new Set(links.flatMap(link=>[link.assignmentId,link.successorId])).size!==4)
+      return rejected(item,"invalid_undelivered_links");
+    const assertScope=()=>{
+      const bound=formalItem.get(item.uid), goal=goalItem.get(scope,goalId);
+      if (!isWorking(item.status) || (bound ? !sameFormalRoute(item,bound) || goal?.item!==item.uid : goal) ||
+          latestGoal(goalId)?.revision!==revision || !currentRecoveryCandidate?.(input) ||
+          !links.every(link=>collectedRepair(item,goalId,revision,link.successorId)))
+        throw Error("Assignment reconciliation scope changed");
+      requireGoalOpenForChange(goalId);
+    };
+    const verifyItem=async()=>{
+      const fresh=(await show(item.number)).item;
+      return fresh.uid===item.uid && fresh.version===item.version && isWorking(fresh.status);
+    };
+    try {
+      assertScope();
+      const linked=await linkUndelivered(input,{item:item.uid,itemVersion:item.version,bot:item.owner.botId,
+        pmRole:formalPMFor(goalId),verifyItem,assertScope});
+      return {state:"undelivered_linked",links:linked,...summary(item)};
+    } catch {
+      return rejected(item,"undelivered_reconciliation_unproven");
+    }
+  }
+
+  async function repairNoteState(item,origin,note) {
+    if (origin && (!itemEventId.test(origin.event ?? "") || item.version<origin.version)) return;
+    if (origin?.version===item.version) return origin.event===item.lastEventId ? "absent" : undefined;
+    let cursor=origin?.event, count=0, matches=0;
+    do {
+      const page=await show(item.number,cursor);
+      if (page.item.uid!==item.uid || page.item.version!==item.version || page.item.lastEventId!==item.lastEventId) return;
+      for (const event of page.events) {
+        if (!itemEventId.test(event.id ?? "") || (cursor && BigInt(event.id.slice(1))<=BigInt(cursor.slice(1)))) return;
+        cursor=event.id;
+        count++;
+        if (event.kind==="commented" && event.actor?.kind==="bot" && event.actor.botId===item.owner.botId &&
+            event.actor.chatId===item.chat.id && event.data?.text===note) matches++;
+      }
+      if (!page.nextCursor) break;
+      if (!page.events.length || page.nextCursor!==cursor) return;
+    } while (cursor!==item.lastEventId);
+    if (cursor!==item.lastEventId || (origin && count!==item.version-origin.version) || matches>1) return;
+    return matches===1 ? "recorded" : "absent";
+  }
+
+  async function resumeBlockedRepair(item,input) {
+    const {assignmentId,goalId,revision,taskId,approvalEventId}=input ?? {};
+    if (!validArchiveReference(assignmentId) || !validArchiveReference(goalId) || !positiveInteger(revision) ||
+        typeof taskId!=="string" || !/^task_[a-z0-9]+$/i.test(taskId) ||
+        (approvalEventId!==undefined && !itemEventId.test(approvalEventId))) return rejected(item,"invalid_task_resume");
+    const repair=repairForAssignment.get(scope,assignmentId,goalId,revision);
+    const stopped=db.prepare(`SELECT * FROM runtime_stopped_repair_task
+      WHERE scope=? AND goal=? AND revision=? AND assignment=? AND task=?`).get(scope,goalId,revision,assignmentId,taskId);
+    const plan=repair && JSON.parse(repair.plan);
+    if (!repair || repair.superseded_by || !stopped || !activeRecoveryRoute(repair,item) || !isWorking(item.status) || !plan?.supersedes ||
+        !itemEventId.test(JSON.parse(repair.details).noteOrigin?.event ?? "") || !canFollowLinkedOt(item,plan))
+      return rejected(item,"task_resume_unverified");
+    const result=(state)=>({state,assignmentId,taskId,...summary(item)});
+    if (repair.assigned) return result("repair_assigned");
+    if (stopped.approval || repair.collected) return result("repair_unconfirmed");
+    const question="기존 독립 검수 Task의 발신 1회를 승인하시겠습니까?";
+    const candidate=linkedBlockedOt(plan,item.uid);
+    const prerequisite=`같은 Task 발신 1회 승인 — Item ${item.uid}, Run ${stopped.run}, Task ${taskId}, 배정 ${assignmentId}, 목표 ${goalId} 판본 ${revision}, 후보 ${candidate}`;
+    const verifyApproval=async()=>{
+      const noteOrigin=JSON.parse(repair.details).noteOrigin;
+      let history=await show(item.number,noteOrigin.event);
+      const fresh=history.item;
+      if (fresh.uid!==item.uid || fresh.version!==item.version ||
+          fresh.lastEventId!==item.lastEventId || fresh.wait || fresh.question || fresh.snoozedUntil>Date.now() || !isWorking(fresh.status) ||
+          !activeRecoveryRoute(repair,fresh) || !canFollowLinkedOt(fresh,plan)) return false;
+      if (!approvalEventId && fresh.version===repair.item_version) return true;
+      const events=[...history.events];
+      let cursor=noteOrigin.event;
+      while (history.nextCursor) {
+        const next=history.nextCursor;
+        if (!itemEventId.test(next) || next!==events.at(-1)?.id || BigInt(next.slice(1))<=BigInt(cursor.slice(1))) return false;
+        cursor=next;
+        history=await show(item.number,cursor);
+        if (history.item.uid!==fresh.uid || history.item.version!==fresh.version || history.item.lastEventId!==fresh.lastEventId) return false;
+        events.push(...history.events);
+      }
+      if (!approvalEventId) {
+        const afterAdmission=events.slice(repair.item_version-noteOrigin.version);
+        return fresh.version>repair.item_version && events.length===fresh.version-noteOrigin.version &&
+          afterAdmission.every(event=>event.kind==="commented" && !event.data?.ask &&
+            event.actor?.kind==="bot" && event.actor.botId===repair.bot && event.actor.chatId===repair.chat);
+      }
+      const [ask,needs,answer,resumed]=events.slice(-4);
+      const fromSecretary=event=>event?.actor?.kind==="bot" && event.actor.botId===repair.bot && event.actor.chatId===repair.chat;
+      const questions=ask?.data?.ask?.questions;
+      return ask?.kind==="commented" && fromSecretary(ask) && ask.at>=stopped.stopped_at &&
+        typeof ask.data.ask.context==="string" && ask.data.ask.context.trim().endsWith("선행 조건 — "+prerequisite) &&
+        questions?.length===1 && questions[0].prompt===question && !questions[0].multi &&
+        questions[0].options?.length===approvalOptions.length &&
+        approvalOptions.every((label,index)=>questions[0].options[index].label===label && !questions[0].options[index].detail) &&
+        needs?.kind==="status" && needs.data?.to==="needs_you" && fromSecretary(needs) &&
+        answer?.id===approvalEventId && answer.kind==="commented" && answer.actor?.kind==="owner" &&
+        safeId.test(answer.data?.requestId ?? "") && Array.isArray(answer.data.answers) &&
+        answer.data.answers.length===1 && answer.data.answers[0]===approvalOptions[0] &&
+        resumed?.id===fresh.lastEventId && resumed.kind==="status" && resumed.actor?.kind==="owner" &&
+        resumed.data?.cause==="answer" && resumed.data?.from==="needs_you" && resumed.data?.to===fresh.status &&
+        [ask,needs,answer,resumed].every((event,index,events)=>itemEventId.test(event.id ?? "") &&
+          (!index || BigInt(event.id.slice(1))>BigInt(events[index-1].id.slice(1))));
+    };
+    try {
+      if (!await verifyApproval()) return {...rejected(item,"task_resume_approval_unverified"),question,prerequisite};
+      const dispatched=await resumeStoppedTask({goalId,revision,assignmentId},approvalEventId ?? "original-repair:"+assignmentId,verifyApproval);
+      if (dispatched.state!=="sent") return result("repair_unconfirmed");
+      markAssigned.run(scope,item.uid,repair.checkpoint);
+      return result("repair_assigned");
+    } catch { return result("repair_unconfirmed"); }
+  }
+
+  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock}) {
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
     if (!isWorking(item.status) && !["waiting","planned"].includes(item.status)) return rejected(item,"item_state_changed");
     if (!list(nextActions) || !list(attempts) || (wakeId !== "" && (typeof wakeId !== "string" || !safeId.test(wakeId))))
       throw Error("Invalid Item progress input");
+    if (externalBlock !== undefined && (!externalBlock || typeof externalBlock.evidenceId!=="string" ||
+        !safeId.test(externalBlock.evidenceId) || !text(externalBlock.owner) || externalBlock.owner.length>140 ||
+        nextActions.length || wakeId || remediation!==undefined || approvalQuestion!==undefined || failedFollowupId!==undefined ||
+        undeliveredLinks!==undefined || resumeBlockedTask!==undefined || workInProgress(item).length || repairAssignments(item).length))
+      return rejected(item,"invalid_external_block");
+    if (resumeBlockedTask!==undefined) {
+      if (wakeId || remediation!==undefined || approvalQuestion!==undefined || failedFollowupId!==undefined || undeliveredLinks!==undefined)
+        return rejected(item,"task_resume_conflicting_route");
+      return resumeBlockedRepair(item,resumeBlockedTask);
+    }
+    if (undeliveredLinks!==undefined) {
+      if (wakeId || remediation!==undefined || approvalQuestion!==undefined || failedFollowupId!==undefined)
+        return rejected(item,"reconciliation_conflicting_route");
+      return reconcileUndelivered(item,undeliveredLinks);
+    }
+    if (failedFollowupId!==undefined &&
+        (typeof failedFollowupId!=="string" || !safeId.test(failedFollowupId) || wakeId || approvalQuestion!==undefined ||
+         remediation!==undefined || item.status==="waiting"))
+      return rejected(item,"invalid_failed_followup");
     if (approvalQuestion !== undefined) {
       if (!text(approvalQuestion) || approvalQuestion!==approvalQuestion.trim() ||
           approvalQuestion.length>=140 || !approvalQuestion.endsWith("?") ||
@@ -628,7 +982,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (remediation !== undefined) {
       if (wakeId || item.status==="waiting" || !attempts.length || !text(missing) || !text(prerequisite))
         return rejected(item,"repair_requires_blocker");
-      const {goalId,revision,role,skill,instructions,taskTitle,continueFrom}=remediation ?? {};
+      const {goalId,revision,role,skill,instructions,taskTitle,continueFrom,supersedes,registerOperation}=remediation ?? {};
       if (![goalId,role,skill].every(text) || !Number.isSafeInteger(revision) || revision<1 ||
           typeof instructions!=="string" || !instructions.trim() || !instructions.isWellFormed() || instructions.length>4000)
         return rejected(item,"invalid_repair");
@@ -636,31 +990,125 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const binding=goalItem.get(scope,goalId);
       if (formalItem.get(item.uid) ? binding?.item!==item.uid : binding)
         return rejected(item,"repair_wrong_formal_item");
-      const plan={goalId,revision,role,skill,instructions,taskTitle,continueFrom};
+      if (registerOperation !== undefined && (!registerOperation || supersedes !== undefined ||
+          ![registerOperation.requestId,registerOperation.operationId].every(value=>typeof value==="string" && safeId.test(value)) ||
+          (registerOperation.changeRef!==undefined && (typeof registerOperation.changeRef!=="string" || !safeId.test(registerOperation.changeRef)))))
+        return rejected(item,"invalid_operation_registration");
+      const plan={goalId,revision,role,skill,instructions,taskTitle,continueFrom,supersedes,registerOperation};
       if (!repairRoute?.({...plan,chatId,botId})) return rejected(item,"repair_route_unverified");
+      if (supersedes!==undefined && (!validArchiveReference(supersedes) || role!=="ot" || continueFrom!==undefined ||
+          !canFollowLinkedOt(item,plan)))
+        return rejected(item,"repair_predecessor_unverified");
       const [cause,condition]=[missing,prerequisite].map(value=>value.trim().replace(/\s+/gu," "));
-      const id="item-repair-"+createHash("sha256").update(JSON.stringify([item.uid,goalId,revision,cause,condition])).digest("hex");
+      const repairId=parts=>"item-repair-"+createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+      const encoded=JSON.stringify(plan);
+      let id=repairId(registerOperation ? [item.uid,"register-operation",registerOperation.requestId,registerOperation.operationId] :
+        supersedes===undefined ? [item.uid,goalId,revision,cause,condition] : [item.uid,goalId,revision,"linked-ot",supersedes]);
+      let prior=getRepair.get(scope,item.uid,"repair:"+id);
+      if (registerOperation && !prior && registerOperation.changeRef) return rejected(item,"registration_change_without_predecessor");
+      while (prior?.superseded_by) {
+        if (prior.plan===encoded) return rejected(item,"repair_superseded");
+        if (registerOperation && JSON.parse(prior.plan).registerOperation?.changeRef===registerOperation.changeRef)
+          return rejected(item,"registration_already_assigned");
+        id=prior.superseded_by;
+        prior=getRepair.get(scope,item.uid,"repair:"+id);
+      }
+      const redesign=prior && prior.plan!==encoded;
+      if (redesign) {
+        if (registerOperation && (!registerOperation.changeRef || JSON.parse(prior.plan).registerOperation?.changeRef===registerOperation.changeRef))
+          return rejected(item,"registration_already_assigned");
+        const ended=getRecovery.get(scope,item.uid,prior.checkpoint+":ended");
+        const failure=JSON.parse(prior.details).assignmentFailure;
+        if (supersedes!==undefined && (!failure?.notSent || db.prepare(
+          "SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+          .get(scope,goalId,revision,prior.assignment))) return rejected(item,"repair_plan_changed");
+        if (prior.bot!==botId || prior.chat!==chatId || !(failure?.notSent || JSON.parse(prior.details).reviewFailure || ended?.accepted))
+          return rejected(item,"repair_plan_changed");
+        id=repairId([prior.assignment,registerOperation?.changeRef ?? encoded]);
+      }
       const repairCheckpoint="repair:"+id;
-      const assignmentInput=`${instructions}\n\nItem ${item.number}의 차단 사유: ${cause}\n선행 조건: ${condition}`;
+      const registrationInput=registerOperation ? `\n원래 요청 ${registerOperation.requestId}의 누락 조작 ${registerOperation.operationId}을 실제 제어기에 등록하세요. 운영 재조회 결과와 등록 영수증을 반환하세요. 조회나 로컬 검증만 마쳤다면 차단 회신으로 반환하세요. 기존 요청을 재전송하지 마세요.` : "";
+      const assignmentInput=`${instructions}\n\nItem ${item.number}의 차단 사유: ${cause}\n선행 조건: ${condition}${registrationInput}`;
       const assignment={...plan,assignmentId:id,instructions:assignmentInput};
       try { validateAssignmentInput(assignment); } catch { return rejected(item,"invalid_repair"); }
       if (continueFrom!==undefined && !canContinueRepair?.(assignment)) return rejected(item,"repair_predecessor_unverified");
-      const details={attempts,missing,prerequisite};
-      const encoded=JSON.stringify(plan);
-      const inserted=saveRepair.run(scope,item.uid,item.number,botId,chatId,repairCheckpoint,id,JSON.stringify(details),encoded);
-      const saved=getRepair.get(scope,item.uid,repairCheckpoint);
+      const details={attempts,missing,prerequisite,...(redesign ? {previousAssignment:prior.assignment} : {}),
+        ...(supersedes!==undefined ? {noteOrigin:{event:item.lastEventId,version:item.version}} : {})};
+      const inserted=transaction(()=>{
+        if (redesign && !db.prepare(`UPDATE runtime_item_repair SET superseded_by=?
+          WHERE scope=? AND item=? AND checkpoint=? AND superseded_by IS NULL`).run(id,scope,item.uid,prior.checkpoint).changes)
+          return null;
+        return saveRepair.run(scope,item.uid,item.number,botId,chatId,repairCheckpoint,id,JSON.stringify(details),encoded);
+      });
+      if (!inserted) return rejected(item,"repair_plan_changed");
+      let saved=getRepair.get(scope,item.uid,repairCheckpoint);
       if (saved.plan!==encoded || saved.chat!==chatId || saved.bot!==botId) return rejected(item,"repair_plan_changed");
-      const note=inserted.changes ? `차단 원인 해결 작업 ${id}\n${missing}\n선행 조건 — ${prerequisite}` : undefined;
+      const block=getBlock.get(scope,item.uid);
+      if (supersedes===undefined && !saved.collected && !saved.assigned &&
+          JSON.parse(saved.details).assignmentFailure?.notSent && block?.version===item.version &&
+          Number.isSafeInteger(saved.item_version) && saved.item_version<item.version) {
+        // A fresh Item decision may resume the original handoff only when it never reached admission.
+        const reset=db.prepare(`UPDATE runtime_item_repair SET item_version=NULL,started_at=NULL,
+          details=json_remove(json_set(details,'$.recoveredAssignmentFailure',json_extract(details,'$.assignmentFailure')),'$.assignmentFailure')
+          WHERE scope=? AND item=? AND checkpoint=? AND details=? AND item_version=?
+          AND assigned=0 AND collected=0 AND superseded_by IS NULL
+          AND NOT EXISTS (SELECT 1 FROM runtime_assignment a WHERE a.scope=? AND a.goal=? AND a.revision=? AND a.assignment=? AND a.sending<>0)`)
+          .run(scope,item.uid,repairCheckpoint,saved.details,saved.item_version,scope,goalId,revision,id);
+        if (reset.changes) saved=getRepair.get(scope,item.uid,repairCheckpoint);
+      }
+      const savedState=()=>({state:saved.assigned ? "repair_assigned" : "repair_unconfirmed",assignmentId:id,
+        assignmentState:JSON.parse(saved.details).assignmentFailure?.state ?? (saved.assigned ? "sent" : "unconfirmed"),
+        nextActions,activeWorkers,...summary(item)});
+      if (saved.item_version!=null || saved.assigned || saved.collected) {
+        if (supersedes!==undefined && !saved.assigned && !saved.collected && !saved.superseded_by) {
+          const stopped=db.prepare("SELECT task FROM runtime_stopped_repair_task WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+            .get(scope,goalId,revision,id) ?? await recoverPreparedTask?.({goalId,revision,assignmentId:id}).catch(()=>undefined);
+          if (stopped) return resumeBlockedRepair(item,{goalId,revision,assignmentId:id,taskId:stopped.task});
+        }
+        return savedState();
+      }
+      const original=JSON.parse(saved.details);
+      let note=inserted.changes || supersedes!==undefined ?
+        `차단 원인 해결 작업 ${id}\n${original.missing}\n선행 조건 — ${original.prerequisite}` : undefined;
+      if (supersedes!==undefined && !inserted.changes && !original.noteRejected) {
+        const state=await repairNoteState(item,original.noteOrigin,note);
+        if (!state) return savedState();
+        if (state==="recorded") note=undefined;
+      }
+      let attempt;
+      if (supersedes!==undefined && note) {
+        attempt=randomUUID();
+        const reserved=db.prepare(`UPDATE runtime_item_repair SET details=json_set(details,'$.noteAttempt',?,
+          '$.noteVersion',?,'$.noteRejected',0,'$.noteOrigin',json(?))
+          WHERE scope=? AND item=? AND checkpoint=? AND details=? AND started_at IS NULL AND superseded_by IS NULL`)
+          .run(attempt,item.version,JSON.stringify({event:item.lastEventId,version:item.version}),scope,item.uid,repairCheckpoint,saved.details);
+        if (!reserved.changes) return savedState();
+      }
       const moved=isWorking(item.status) && !note ? {item} : await move(item,"in-progress",note && "--comment-file",note);
-      if (moved.error) return moved.error;
-      recordRepairVersion.run(moved.item.version,scope,item.uid,repairCheckpoint,moved.item.version);
-      const result=await assignRepair(assignment);
+      if (moved.error) {
+        if (attempt && moved.error.reason==="item_changed" && original.noteVersion!==item.version)
+          db.prepare(`UPDATE runtime_item_repair SET details=json_set(details,'$.noteRejected',1)
+            WHERE scope=? AND item=? AND checkpoint=? AND json_extract(details,'$.noteAttempt')=? AND started_at IS NULL`)
+            .run(scope,item.uid,repairCheckpoint,attempt);
+        return moved.error;
+      }
+      if (!claimRepair.run(moved.item.version,Date.now(),scope,item.uid,repairCheckpoint).changes) return savedState();
+      let result;
+      try { result=await assignRepair(assignment); }
+      catch (error) { result={state:"assignment_error",reason:String(error.message).slice(0,500)}; }
       const assigned=["sent","waiting","replied"].includes(result.state);
       if (assigned) transaction(()=>{
         markAssigned.run(scope,item.uid,repairCheckpoint);
         clearBlock.run(scope,item.uid,moved.item.version);
         retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
       });
+      else {
+        const row=db.prepare("SELECT sending FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+          .get(scope,goalId,revision,id);
+        const assignmentFailure={state:result.state,reason:result.reason,notSent:!row?.sending};
+        db.prepare("UPDATE runtime_item_repair SET details=? WHERE scope=? AND item=? AND checkpoint=?")
+          .run(JSON.stringify({...details,assignmentFailure}),scope,item.uid,repairCheckpoint);
+      }
       return {state:assigned ? "repair_assigned" : "repair_unconfirmed",
         assignmentId:id,assignmentState:result.state,nextActions,activeWorkers,...summary(moved.item)};
     }
@@ -697,23 +1145,39 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
     if (!attempts.length || !text(missing) || !text(prerequisite)) return rejected(item,"missing_wake");
     if (item.status === "waiting") return rejected(item,"existing_wait");
-    const details = {state:"blocked_no_wake",attempts,missing,prerequisite,userAction:"none"};
+    const details = {state:"blocked_no_wake",attempts,missing,prerequisite,userAction:"none",
+      ...(failedFollowupId ? {failedFollowupId} : {}),...(externalBlock ? {externalBlock} : {})};
     const current = getBlock.get(scope,item.uid);
     const encoded = JSON.stringify(details);
     const bot = item.owner.botId;
-    const origin = checkpoint(item);
+    const origin = failedFollowupId ? followupPrefix+failedFollowupId : checkpoint(item);
     const recovery = getRecovery.get(scope,item.uid,origin);
-    if (!recovery?.accepted && item.status !== "waiting") {
-      queueRecovery.run(scope,item.uid,origin,item.version,item.number,bot,nativeSession,encoded,randomUUID());
-      return {state:"recovery_queued",...summary(item)};
+    const original=failedFollowupId && recoveryByTransport.get(scope,failedFollowupId);
+    if (original && (original.item!==item.uid || original.chat!==nativeSession || original.bot!==bot))
+      return rejected(item,"invalid_failed_followup");
+    const rootId=original && JSON.parse(original.details || "{}").failedFollowupId || failedFollowupId;
+    const latest = rootId && sameFollowup.get(scope,item.uid,followupPrefix,rootId) || original;
+    if (latest) return {...followupState(latest),...summary(item)};
+    if (!externalBlock && !recovery?.accepted && !recovery?.turn_status && item.status !== "waiting") {
+      const moved=failedFollowupId && !isWorking(item.status) ? await move(item,"in-progress") : {item};
+      if (moved.error) return moved.error;
+      queueRecovery.run(scope,item.uid,origin,moved.item.version,item.number,bot,nativeSession,encoded,randomUUID());
+      return {state:"recovery_queued",...summary(moved.item)};
     }
-    if (isWorking(item.status) && current?.version === item.version && current.details === encoded)
+    const blockedStatus=externalBlock ? "planned" : "in-progress";
+    if ((externalBlock ? item.status==="planned" : isWorking(item.status)) &&
+        current?.version === item.version && current.details === encoded)
       return {...details,...summary(item)};
     const comment = ["차단됨 (blocked_no_wake)", "확인한 시도", ...attempts.map(value=>"- "+value),
-      "확인되지 않은 근거 — "+missing,"필요한 선행 조건 — "+prerequisite,"현재 사용자에게 요청한 조치 없음"].join("\n");
-    const moved = await move(item,"in-progress","--comment-file",comment);
+      "확인되지 않은 근거 — "+missing,"필요한 선행 조건 — "+prerequisite,
+      ...(externalBlock ? [`외부 담당 — ${externalBlock.owner}`,`차단 근거 — ${externalBlock.evidenceId}`] : []),
+      "현재 사용자에게 요청한 조치 없음"].join("\n");
+    const moved = await move(item,blockedStatus,"--comment-file",comment);
     if (moved.error) return moved.error;
-    saveBlock.run(scope,item.uid,moved.item.version,encoded);
+    transaction(()=>{
+      saveBlock.run(scope,item.uid,moved.item.version,encoded);
+      if (externalBlock) retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
+    });
     return {...details,...summary(moved.item)};
   }
 
@@ -722,9 +1186,18 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (isWorking(item.status)) {
       const repairs=repairAssignments(item);
       if (repairs.length) return {state:"repair_assigned",activeWorkers:repairs,...summary(item)};
+      const followup=latestFollowup.get(scope,item.uid,item.version,followupPrefix);
+      if (followup && !workInProgress(item).length) return {...followupState(followup),...summary(item)};
+      const repair=db.prepare(`SELECT * FROM runtime_item_repair WHERE scope=? AND item=? AND bot=? AND chat=?
+        AND item_version=? AND assigned=0 AND collected=0 AND superseded_by IS NULL ORDER BY rowid DESC LIMIT 1`)
+        .get(scope,item.uid,item.owner.botId,item.chat.id,item.version);
+      if (repair) return {state:"repair_unconfirmed",assignmentId:repair.assignment,
+        assignmentFailure:JSON.parse(repair.details).assignmentFailure,...summary(item)};
     }
     const block = getBlock.get(scope,item.uid);
     const recovery = getRecovery.get(scope,item.uid,checkpoint(item));
+    if (recovery?.turn_status==="followup_unconfirmed" && recovery.version===item.version)
+      return {...followupState(recovery),...summary(item)};
     if (recovery && !recovery.accepted && recovery.version===item.version)
       return {state:"recovery_queued",...summary(item)};
     if ((isWorking(item.status) || item.status === "planned") && block?.version === item.version)
@@ -732,17 +1205,40 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return {state:item.status,...summary(item)};
   }
 
-  function noteRepairCollected({goalId,revision,assignmentId},result) {
-    if (nativeSession && ["replied","conflict","stale"].includes(result.state))
-      markCollected.run(scope,nativeSession,secretary().botId,assignmentId,goalId,revision);
+  async function noteRepairCollected({goalId,revision,assignmentId},result) {
+    if (!nativeSession || !["replied","conflict","stale"].includes(result.state)) return;
+    const bot=secretary().botId;
+    const repair=repairForAssignment.get(scope,assignmentId,goalId,revision);
+    if (repair && !repair.assigned && !repair.superseded_by && repair.chat===nativeSession && repair.bot===bot &&
+        result.state==="replied" && result.taskSettled && recoverSettledHandoff) {
+      const receipt=await recoverSettledHandoff({goalId,revision,assignmentId}).catch(()=>undefined);
+      if (receipt) transaction(()=>{
+        const saved=db.prepare(`UPDATE runtime_assignment SET message=? WHERE scope=? AND goal=? AND revision=? AND assignment=?
+          AND sending=1 AND task_settled=1 AND chat=? AND reply=? AND (message IS NULL OR message=?)`)
+          .run(receipt.message,scope,goalId,revision,assignmentId,receipt.chat,receipt.reply,receipt.message);
+        if (saved.changes) markAssigned.run(scope,repair.item,repair.checkpoint);
+      });
+    }
+    const failure=result.state!=="replied" ? {state:result.state,reason:result.reason} :
+      result.outputReview?.state==="present" ? null : result.outputReview;
+    markCollected.run(JSON.stringify(failure ?? null),scope,nativeSession,bot,assignmentId,goalId,revision);
   }
 
-  async function verifyRepairSend({goalId,revision,assignmentId},{requireRepair=false}={}) {
+  async function verifyRepairSend({goalId,revision,assignmentId},{requireRepair=false,settleOnly=false}={}) {
     const repair=repairForAssignment.get(scope,assignmentId,goalId,revision);
-    if (!repair) return !requireRepair;
-    if (nativeSession!==repair.chat || repair.item_version===null) return false;
+    if (!repair) return !requireRepair && !settleOnly;
+    if (settleOnly) {
+      if (nativeSession!==repair.chat || repair.assigned || repair.collected || repair.superseded_by ||
+          !JSON.parse(repair.details).assignmentFailure?.notSent) return false;
+      const item=await recoveryItem(repair);
+      return Boolean(item && !item.question && !item.wait && isWorking(item.status) && activeRecoveryRoute(repair,item));
+    }
+    if (nativeSession!==repair.chat || repair.item_version===null || (!repair.assigned && repair.started_at==null) || repair.superseded_by ||
+        JSON.parse(repair.details).assignmentFailure) return false;
     const item=await recoveryItem(repair);
-    return !!item && item.version===repair.item_version && isWorking(item.status) && activeRecoveryRoute(repair,item);
+    if (!item || item.version!==repair.item_version || !isWorking(item.status) || !activeRecoveryRoute(repair,item)) return false;
+    const plan=JSON.parse(repair.plan);
+    return plan.supersedes===undefined || canFollowLinkedOt(item,plan);
   }
 
   async function resume({itemNumber,expectedVersion}) {

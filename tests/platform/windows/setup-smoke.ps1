@@ -55,6 +55,8 @@ if (config.checkpointCapture) names.producer.push("checkpoint", "replay_checkpoi
 if (mode === "doctor") {
     console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable"}));
 } else {
+    const requests = readFileSync(0,"utf8").trim().split(/\r?\n/).map(line=>JSON.parse(line));
+    if (requests[0]?.method!=="initialize" || requests.at(-1)?.method!=="tools/list") throw Error("MCP input did not reach its role launcher");
     console.log(JSON.stringify({id:1,result:{serverInfo:{name:"agent-one"}}}));
     const tools = process.env.AGENT_ONE_FIXTURE_DENY_MCP ? [] : names[mode];
     console.log(JSON.stringify({id:2,result:{tools:tools.map(name => ({name}))}}));
@@ -169,6 +171,20 @@ exit 0
     if($waiting.status -ne 'waiting_for_private_config'){throw 'Missing private configuration was not reported'}
     $first=& $setup @options -OwnerSettings $ownerInputs -ReportWorkspace $scratch.FullName | ConvertFrom-Json
     $second=& $setup @options -VerifyViewer -EnableLibraryCheckpoints | ConvertFrom-Json
+    $registered=Join-Path $scratch.FullName 'bot_secretary.json'
+    $installedBinding=[IO.File]::ReadAllText($registered)
+    $stale=$installedBinding | ConvertFrom-Json
+    if($stale.detail -like '*\WindowsApps\*'){throw 'A version-specific WindowsApps shell was registered'}
+    $manager=Join-Path $repo 'platform/windows/manage.ps1'
+    $retired=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsApps\retired-fixture\pwsh.exe'
+    $stale.detail=$retired+' -NoProfile -NonInteractive -File '+$manager+' -Action Operate -Root '+$runtime+
+        ' -NodePath '+$NodePath+' -OrcaPath '+$orca+' -ConfigPath '+$config+' -Mode producer'
+    $staleBytes=$stale | ConvertTo-Json -Compress
+    Write-Text $registered $staleBytes
+    $refused=$false
+    try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*orca bot tools rm agent-one --bot bot_secretary*'}
+    if(!$refused -or [IO.File]::ReadAllText($registered) -cne $staleBytes){throw 'The stale role binding was changed or its recovery target was ambiguous'}
+    Write-Text $registered $installedBinding
     if($first.status -ne 'waiting_for_viewer_verification' -or $second.status -ne 'ready' -or $second.roles.Count -ne 8 -or
         @($second.roles.ownTool | Where-Object {$_}).Count -ne 3 -or
         $second.readiness.librarianMcp -ne 'verified' -or @($second.roles.skills).Count -ne 8){

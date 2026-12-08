@@ -29,6 +29,11 @@ $pwsh=(Get-Process -Id $PID).Path
 $Root=[IO.Path]::GetFullPath($Root)
 $ConfigPath=[IO.Path]::GetFullPath($ConfigPath)
 $Manager=[IO.Path]::GetFullPath($Manager)
+$windowsApps=(Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsApps')+'\'
+$windowsShell=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+$bootstrap=(Join-Path $PSScriptRoot 'start-mcp.ps1')
+$bootstrapLaunch=$pwsh.StartsWith($windowsApps,[StringComparison]::OrdinalIgnoreCase)
+$mcpLaunchers=@{}
 
 function Invoke-Manager([string[]]$Arguments){
     $result=& $pwsh -NoProfile -NonInteractive -File $Manager -Root $Root -NodePath $NodePath -OrcaPath $OrcaPath @Arguments
@@ -124,7 +129,7 @@ function Get-ToolBinding($Bot,[string]$Tool){
     $current=Invoke-Orca @('bot','tools','--bot',$Bot.id)
     @($current.own | Where-Object name -CEQ $Tool)
 }
-function Confirm-ToolBinding($Binding,[string]$Mode){
+function Confirm-ToolBinding($Binding,[string]$Mode,[string]$BotId){
     $suffix=' -Action Operate -Root '+$Root+
         ' -NodePath '+$NodePath+' -OrcaPath '+$OrcaPath+' -ConfigPath '+$ConfigPath+' -Mode '+$Mode
     if(@($Binding).Count -ne 1 -or $Binding.remote -or !$Binding.detail.EndsWith($suffix,[StringComparison]::OrdinalIgnoreCase)){
@@ -132,16 +137,31 @@ function Confirm-ToolBinding($Binding,[string]$Mode){
     }
     $prefix=$Binding.detail.Substring(0,$Binding.detail.Length-$suffix.Length)
     $parts=$prefix -split ' -NoProfile -NonInteractive -File ',2
-    if($parts.Count -ne 2 -or ![IO.Path]::IsPathFullyQualified($parts[0]) -or [IO.Path]::GetFileName($parts[0]) -ine 'pwsh.exe' -or
+    if($parts.Count -ne 2 -or ![IO.Path]::IsPathFullyQualified($parts[0]) -or
         ![IO.Path]::IsPathFullyQualified($parts[1])){
         throw 'The existing Agent-One tool does not use a local PowerShell executable'
     }
-    $null=Confirm-PlainPath $parts[0] $false
-    $null=Confirm-PlainPath $parts[1] $false
-    $boundHash=Hash-File $parts[1]
+    if($parts[0] -ieq $windowsShell){
+        $scripts=$parts[1] -split ' -Manager ',2
+        if($scripts.Count -ne 2 -or ![IO.Path]::IsPathFullyQualified($scripts[1])){throw 'Invalid Agent-One Windows launcher arguments'}
+        $null=Confirm-PlainPath $scripts[0] $false
+        if((Hash-File $scripts[0]) -cne (Hash-File $bootstrap)){throw 'The existing Orca tool uses a different Windows launcher'}
+        $managerPath=$scripts[1]
+        $prefixArgs=@('-NoProfile','-NonInteractive','-File',$scripts[0],'-Manager',$managerPath)
+    } elseif([IO.Path]::GetFileName($parts[0]) -ieq 'pwsh.exe'){
+        $managerPath=$parts[1]
+        $prefixArgs=@('-NoProfile','-NonInteractive','-File',$managerPath)
+    } else {throw 'The existing Agent-One MCP uses a different launcher'}
+    $null=Confirm-PlainPath $managerPath $false
+    $boundHash=Hash-File $managerPath
     $priorCompatible=$Mode -in @('producer','evaluator') -and
         $boundHash -ceq '7996e81297a7a3b274de30dd1262cf21b8c8129265651cf28066c1b9a1cfbf1b'
     if(!$priorCompatible -and $boundHash -cne (Hash-File $Manager)){throw 'The existing Orca tool uses a different Windows manager'}
+    if($parts[0].StartsWith($windowsApps,[StringComparison]::OrdinalIgnoreCase)){
+        throw "Version-specific Orca MCP launcher for $($Binding.name) on bot $BotId. Record this binding, remove only this owned tool with 'orca bot tools rm $($Binding.name) --bot $BotId --environment local --json', then rerun setup with the same inputs and reload the original chat's tools."
+    }
+    $null=Confirm-PlainPath $parts[0] $false
+    $mcpLaunchers[$Mode]=@{file=$parts[0];args=$prefixArgs}
 }
 
 if($Package -or $ManifestSha256){
@@ -269,14 +289,16 @@ foreach($role in $names.Keys){
     if(!$tool){continue}
     $mode=$toolBindings[$role].mode
     $binding=$own
-    if($binding){Confirm-ToolBinding $binding $mode}
+    if($binding){Confirm-ToolBinding $binding $mode $selected[$role].id}
     if(!$binding){
-        $commandArgs=@($pwsh,$Manager,$Root,$NodePath,$OrcaPath,$ConfigPath)
+        $shellPath=if($bootstrapLaunch){$windowsShell}else{$pwsh}
+        $commandArgs=@($shellPath,$bootstrap,$Manager,$Root,$NodePath,$OrcaPath,$ConfigPath)
         if($commandArgs -match '["\x00-\x1f]'){throw 'Unsupported character in a local tool command path'}
-        $command='"'+$pwsh+'" -NoProfile -NonInteractive -File "'+$Manager+'" -Action Operate -Root "'+$Root+
+        $managerArgs=if($bootstrapLaunch){'"'+$bootstrap+'" -Manager "'+$Manager+'"'}else{'"'+$Manager+'"'}
+        $command='"'+$shellPath+'" -NoProfile -NonInteractive -File '+$managerArgs+' -Action Operate -Root "'+$Root+
             '" -NodePath "'+$NodePath+'" -OrcaPath "'+$OrcaPath+'" -ConfigPath "'+$ConfigPath+'" -Mode '+$mode
         $null=Invoke-Orca @('bot','tools','add',$command,'--name',$tool,'--bot',$selected[$role].id)
-        Confirm-ToolBinding (Get-ToolBinding $selected[$role] $tool) $mode
+        Confirm-ToolBinding (Get-ToolBinding $selected[$role] $tool) $mode $selected[$role].id
     }
 }
 
