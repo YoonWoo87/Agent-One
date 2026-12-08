@@ -527,15 +527,15 @@ async function open(nextBot,nextChat,push){
 }
 el("newChat").onclick=()=>open(bot,"new",true);
 function renderVersions(versions){
-  el("orcaVersion").textContent=versions?.orca ?? "미확인";
+  const label=version=>version?.split("+")[0] ?? "미확인";
+  el("orcaVersion").textContent=label(versions?.orca);
   const core=versions?.core;
-  const label=value=>[value?.version ?? "미확인",value?.build && "빌드 "+value.build].filter(Boolean).join(" ");
   el("coreVersion").textContent=[
-    "실행 "+label(core?.running),"설치판 "+label(core?.installed),core?.buildsDiffer && "실행판과 설치판이 다름",
+    "실행 "+label(core?.running?.version),"설치판 "+label(core?.installed?.version),core?.buildsDiffer && "실행판과 설치판이 다름",
   ].filter(Boolean).join(" · ");
   const dashboard=versions?.dashboard;
   el("dashboardVersion").textContent=dashboard?.buildsDiffer
-    ? [label(dashboard),"선택 기록 "+label(dashboard.installed),"실행판과 선택 기록이 다름"].join(" · ") : label(dashboard);
+    ? [label(dashboard?.version),"선택 기록 "+label(dashboard.installed?.version),"실행판과 선택 기록이 다름"].join(" · ") : label(dashboard?.version);
 }
 let versionCheck=0;
 async function refreshVersions(){
