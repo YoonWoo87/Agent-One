@@ -62,6 +62,8 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}.threadhead{border-bo
 .versions div{display:flex;flex-wrap:wrap;gap:0 4px;min-width:0}
 .versions dt{font-weight:650}
 .versions dd{margin:0;font-weight:500;min-width:0;overflow-wrap:anywhere}
+.version-check{margin-top:2px;font-size:.72rem;line-height:1.35;letter-spacing:0;font-weight:500;color:var(--muted)}
+#refreshVersions[aria-disabled=true]{opacity:.65}
 nav{width:var(--left-width,var(--nav))}
 aside{width:var(--right-width,clamp(245px,22vw,345px))}
 .grip{flex:0 0 7px;cursor:col-resize;touch-action:none;outline-offset:-2px}
@@ -104,7 +106,8 @@ aside,.formfoot,.actions,dialog{overflow-wrap:anywhere}
 [data-active-layout=phone] .bar .actions{width:auto;justify-content:flex-end;margin-left:auto}
 [data-active-layout=phone] .brand,[data-active-layout=phone] .brand-text{display:contents}
 [data-active-layout=phone] .brand .mark{display:none}
-[data-active-layout=phone] .versions{order:1;flex-basis:100%;margin:0}
+[data-active-layout=phone] .version-info{order:1;flex-basis:100%;min-width:0}
+[data-active-layout=phone] .versions{margin:0}
 [data-active-layout=phone] :is(#navToggle,#panelToggle,.grip,#keyHint){display:none}
 [data-active-layout=phone] :is(#nav,#context){
   position:static;

@@ -57,7 +57,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ## 선택 설치 대시보드
 
-대시보드 v0.1.6 후보는 본체 원문 뷰어의 실행판을 확인할 수 있으면 왼쪽 위에 표시합니다. 설치판만 확인하면 ‘설치판’을 붙입니다. [버전 표시 안내](../optional/dashboard.md#화면-크기와-첨부)
+대시보드 v0.1.6 후보는 본체의 선택된 설치판을 왼쪽 위에 표시합니다. 기존 원문 뷰어의 실행판은 ‘미확인’으로 표시합니다. 대시보드 자체는 현재 실행판과 감독 프로세스가 확인한 설치판을 대조합니다. [버전 표시 안내](../optional/dashboard.md#화면-크기와-첨부)
 
 대시보드는 현재 Windows 본체의 `Production/config.json`과 `runtime.sqlite`를 사용합니다. 운영 원장은 읽기 전용으로 열고, 웹 접수와 첨부는 개인 `%LOCALAPPDATA%\Agent-One\Dashboard` 폴더에 저장합니다. 접속할 때는 Tailscale에 소유자 계정으로 로그인한 뒤 사설 HTTPS 주소를 엽니다. 대시보드는 Serve가 전달한 소유자 신원과 연결을 연 Windows Tailscale 프로세스를 확인합니다. 대시보드에 별도 아이디와 비밀번호를 입력할 필요가 없습니다.
 

@@ -1,12 +1,12 @@
 <!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Agent-One · 작업공간</title><link rel="manifest" href="/app.webmanifest"><link rel="icon" href="/app-icon-192.png"><link rel="apple-touch-icon" href="/app-icon-192.png"><meta name="theme-color" content="#13233c"><link rel="stylesheet" href="/space.css"><script type="module" src="/space.js"></script></head>
 <body><a class="skip" href="#message">메시지 입력으로</a>
 <header class="bar"><div class="brand"><span class="mark" aria-hidden="true">A</span><div class="brand-text"><span class="brand-name">Agent-One</span>
-<dl class="versions" aria-label="구성 요소 버전" aria-live="polite">
+<div class="version-info"><dl class="versions" aria-label="구성 요소 버전" aria-live="polite">
   <div><dt>Orca</dt><dd id="orcaVersion">미확인</dd></div>
-  <div><dt>Agent-One</dt><dd id="coreVersion">미확인</dd></div>
+  <div><dt>Agent-One</dt><dd id="coreVersion">실행 미확인 · 설치판 미확인</dd></div>
   <div><dt>대시보드</dt><dd id="dashboardVersion">미확인</dd></div>
-</dl></div></div>
-<div class="actions"><time id="clock" class="clock" aria-label="현재 시각"></time><button id="sendKey" class="send-key" role="switch" aria-checked="false" aria-label="Ctrl + Enter로 전송"><span id="sendKeyLabel">Enter</span><span class="switch-track" aria-hidden="true"></span></button><button id="navToggle" aria-controls="nav" aria-expanded="false">대화 목록</button><button id="panelToggle" aria-controls="context">업무 패널</button><button id="fontMenu" type="button" popovertarget="fontPopover" aria-label="전체 글자 크기">Aa</button><button id="settings">화면 설정</button></div></header>
+</dl><p id="versionCheck" class="version-check" role="status">최신 여부 미확인</p></div></div></div>
+<div class="actions"><time id="clock" class="clock" aria-label="현재 시각"></time><button id="refreshVersions" type="button">버전 확인</button><button id="sendKey" class="send-key" role="switch" aria-checked="false" aria-label="Ctrl + Enter로 전송"><span id="sendKeyLabel">Enter</span><span class="switch-track" aria-hidden="true"></span></button><button id="navToggle" aria-controls="nav" aria-expanded="false">대화 목록</button><button id="panelToggle" aria-controls="context">업무 패널</button><button id="fontMenu" type="button" popovertarget="fontPopover" aria-label="전체 글자 크기">Aa</button><button id="settings">화면 설정</button></div></header>
 <div class="shell"><nav id="nav" aria-label="봇과 대화"><div class="section-title"><h2>봇과 대화</h2></div>
 <label class="search">검색<input type="search" id="filter" placeholder="봇 이름 또는 현재 목록의 대화"></label>
 <h3>봇 <span class="count" id="botCount"></span></h3><div id="bots"></div>

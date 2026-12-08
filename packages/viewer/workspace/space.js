@@ -529,21 +529,39 @@ el("newChat").onclick=()=>open(bot,"new",true);
 function renderVersions(versions){
   el("orcaVersion").textContent=versions?.orca ?? "미확인";
   const core=versions?.core;
-  const source=core?.source==="running" ? "실행 뷰어" : core?.source==="installed" ? "설치판" : null;
-  el("coreVersion").textContent=[core?.version ?? "미확인",source,core?.build && "빌드 "+core.build]
-    .filter(Boolean).join(" · ");
+  const label=value=>[value?.version ?? "미확인",value?.build && "빌드 "+value.build].filter(Boolean).join(" ");
+  el("coreVersion").textContent=[
+    "실행 "+label(core?.running),"설치판 "+label(core?.installed),core?.restartRequired && "재시작 필요",
+  ].filter(Boolean).join(" · ");
   const dashboard=versions?.dashboard;
-  el("dashboardVersion").textContent=[dashboard?.version ?? "미확인",dashboard?.build && "빌드 "+dashboard.build]
-    .filter(Boolean).join(" · ");
+  el("dashboardVersion").textContent=dashboard?.restartRequired
+    ? [label(dashboard),"설치판 "+label(dashboard.installed),"재시작 필요"].join(" · ") : label(dashboard);
 }
+let versionCheck=0;
+async function refreshVersions(){
+  const button=el("refreshVersions");
+  if(button.getAttribute("aria-disabled")==="true")return;
+  ++versionCheck;
+  button.setAttribute("aria-disabled","true");
+  el("versionCheck").textContent="버전 확인 중";
+  try{
+    renderVersions(await api("versions"));
+    el("versionCheck").textContent="버전 확인 완료 · 최신 여부 미확인";
+  }catch{
+    el("versionCheck").textContent="버전 확인 실패 · 이전 표시 · 최신 여부 미확인";
+  }finally{button.removeAttribute("aria-disabled");}
+}
+el("refreshVersions").onclick=refreshVersions;
 async function start(){
+  const versionAtStart=versionCheck;
   try{
     try {model=await api("index");}
     catch(error) {
-      renderVersions(await api("versions").catch(()=>null));
+      if(versionAtStart===versionCheck)await refreshVersions();
       throw error;
     }
-    renderVersions(model.versions);receipts();jobs();
+    if(versionAtStart===versionCheck)renderVersions(model.versions);
+    receipts();jobs();
     const params=new URLSearchParams(location.search);
     const target=params.get("bot") ?? model.secretary;
     if(!model.bots.some(b=>b.id===target))throw Error("봇을 목록에서 선택하세요.");
@@ -570,7 +588,7 @@ el("composer").onsubmit=async e=>{
     const result=await api("send",{bot,chat},{id,title,message:el("message").value,attachments,visit,...(chat==="new" && el("draftProject").value ? {projectRef:el("draftProject").value} : {})});
     if(!["sent","duplicate"].includes(result.state)){showActivity(false);feedback("전달 여부를 확인할 수 없습니다. 초안을 보관했어요.");return;}
     drafts.delete(key);draftFiles=[];el("message").value="";el("title").value="";awaitingReplyUntil=Date.now()+15000;feedback("");
-    model=await api("index");renderVersions(model.versions);receipts();jobs();
+    model=await api("index");receipts();jobs();
     if(chat==="new"){
       const refreshed=await api("chats",{bot});
       const match=refreshed.find(c=>c.id===result.chatId);

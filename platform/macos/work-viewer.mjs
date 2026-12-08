@@ -67,7 +67,8 @@ const metadata = intake && openChatMetadata(join(orcaData,"agent-session-domain.
   [join(homedir(),".codex"),join(orcaData,"codex-runtime-home","home")]);
 const dashboardVersion=JSON.parse(readFileSync(new URL("../../packages/viewer/workspace/version.json",import.meta.url)));
 const coreBuilds=windows?.coreBuilds ?? macCoreBuilds(databasePath);
-const versions=intake && (()=>workVersions(localOrca(orcaConfig.orcaExecutable,3000),coreBuilds,dashboardVersion));
+const versions=intake && (()=>workVersions(localOrca(orcaConfig.orcaExecutable,3000),
+  coreBuilds,dashboardVersion,windows?.dashboardSelection));
 const hasTable = intake ? db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?") : undefined;
 const originChats = hasTable?.get("runtime_origin") && db.prepare("SELECT goal,revision FROM runtime_origin WHERE scope=? AND bot=? AND chat=?");
 const assignmentChats = hasTable?.get("runtime_assignment") && db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND bot=? AND chat=? LIMIT 1");
