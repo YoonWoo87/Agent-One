@@ -1,6 +1,6 @@
 # Agent-One 대시보드 · 선택 설치
 
-v0.1.4 프리릴리스 압축 파일은 Apple Silicon Mac, Node.js 26, Orca 1.4.287용입니다. Windows는 [운영서의 소스 설치 절차](../operations/windows.md#선택-설치-대시보드)를 따릅니다. 스마트폰과 DeX 화면은 브라우저의 화면 폭으로 시험했습니다.
+v0.1.6은 macOS arm64와 Windows x64용 패키지를 제공합니다. Mac은 Node.js 26과 Orca를 사용합니다. Windows는 [대시보드 운영서](../operations/windows.md#선택-설치-대시보드)를 따릅니다. 스마트폰과 DeX 화면은 브라우저의 화면 폭으로 시험했습니다.
 
 대시보드는 Agent-One 운영 원장과 Orca 대화에 연결합니다. 대시보드 패키지는 본체 설치 파일과 별개로 내려받습니다. 웹 대화와 전송 기록, 업무 상태, 공식 보고, NAS 원본, 모델·Effort와 Codex의 마지막 잔여량 기록을 표시합니다. 모델·시간·잔여량은 Orca 로컬 기록 형식에 의존하며 확인 가능한 기록이 없으면 비워 둡니다. 승인 카드는 Orca에서 처리합니다.
 
@@ -14,10 +14,10 @@ v0.1.4 프리릴리스 압축 파일은 Apple Silicon Mac, Node.js 26, Orca 1.4.
 
 ## Mac 다운로드와 준비
 
-1. 비공개 GitHub 저장소에 로그인하고 [대시보드 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.4)에서 macOS `tar.gz`와 `SHA256SUMS`를 받습니다. 같은 폴더에서 아래 명령으로 대조한 뒤 압축을 풉니다.
+1. 비공개 GitHub 저장소에 로그인하고 [대시보드 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.6)에서 macOS `tar.gz`, `SHA256SUMS`, `SHA256SUMS.sig`를 받습니다. 기존에 신뢰한 Agent-One 공개키로 체크섬 서명을 검증한 뒤 macOS 파일을 대조하고 압축을 풉니다.
    ```sh
-   shasum -a 256 -c SHA256SUMS
-   tar -xzf agent-one-dashboard-v0.1.4-macos-arm64.tar.gz
+   grep '  agent-one-dashboard-v0.1.6-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
+   tar -xzf agent-one-dashboard-v0.1.6-macos-arm64.tar.gz
    ```
 2. 같은 Mac에 Agent-One 운영 원장, Orca, 승인된 SMB 마운트, Tailscale을 준비합니다. 원장과 설정의 절대 경로는 심볼릭 링크를 제거한 경로를 사용합니다.
 3. 접근 권한이 0700인 별도 개인 폴더에 대시보드 설정 파일을 0600으로 만듭니다. 기존 Agent-One 설정의 `ownerId`, `projectId`, `libraryId`, `producerId`, `nas`를 그대로 사용합니다. 아래 필드는 대시보드 전용 값으로 입력합니다. 예시의 주소 및 ID는 합성 자료입니다.
