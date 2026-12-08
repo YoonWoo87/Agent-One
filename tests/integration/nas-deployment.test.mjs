@@ -71,3 +71,76 @@ test("a NAS reply preserves each project's success and failure semantics and rej
   assert.throws(()=>parseDeploymentReply({...sample,project:"v2"},{request_id:rid,sha:current,status:"succeeded"}),/candidate/);
   assert.throws(()=>parseDeploymentReply({...sample,project:"v3"},{request_id:"2".repeat(32),sha:candidate,state:"succeeded"}),/request/);
 });
+
+test("an unsettled recovery_required request blocks new submissions until settled on NAS",async t=>{
+  const dir = mkdtempDisposableSync(join(tmpdir(),"nas-guard-"));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => {db.close(); dir.remove();});
+  const cand1 = "1".repeat(40), cand2 = "2".repeat(40), base = "b".repeat(40);
+  const req1 = "a".repeat(32), req2 = "c".repeat(32);
+  const item = {uid:"item-129",number:129,version:10,status:"working",chat:{id:"chat-travel"},
+    owner:{botId:"biseo"},assignee:{botId:"biseo"}};
+  const route = {chat:"chat-travel",bot:"biseo",readerRoot:resolve("."),anchoredSubmit:true,
+    history:{[req1]:{itemUid:item.uid,candidate:cand1}},
+    approved:{[cand2]:{itemUid:item.uid,main:base,active:base,localReport:dir.path+"/checks.json",
+      bundle:dir.path+"/cand2.bundle",checkout:resolve("cand2")}}};
+  writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({travel:route}));
+  let req1State = "recovery_required";
+  let submitCount = 0;
+  const dep = openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:"chat-travel",makeId:()=>req2,
+    orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
+    command:async(_r,action,params)=>{
+      if(action==="baseline") return {main_sha:base,active_release:base};
+      if(action==="status" && params.requestId===req1)
+        return {kind:"travel-delivery",nonce:req1,request_id:req1,sha:cand1,state:req1State,reason:"TimeoutExpired"};
+      if(action==="submit"){submitCount+=1; return {kind:"travel-delivery",nonce:req2,request_id:req2,sha:cand2,state:"pending"};}
+      return {kind:"travel-delivery",nonce:params.requestId,request_id:params.requestId,sha:cand2,state:"deployed"};
+    }});
+  const st = await dep.status({project:"travel",itemNumber:129,requestId:req1});
+  assert.equal(st.state,"recovery_required");
+  assert.equal(st.reason,"TimeoutExpired");
+  const pre = await dep.preflight({project:"travel",itemNumber:129});
+  assert.equal(pre.guard?.state,"recovery_required_blocked");
+  assert.equal(pre.guard?.blockingRequestId,req1);
+  const blocked = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:cand2});
+  assert.equal(blocked.state,"recovery_required_blocked");
+  assert.equal(submitCount,0);
+  req1State = "failed";
+  const ok = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:cand2});
+  assert.equal(ok.state,"pending");
+  assert.equal(submitCount,1);
+});
+
+test("two failures with the same reason open the circuit breaker and block a third submission",async t=>{
+  const dir = mkdtempDisposableSync(join(tmpdir(),"nas-cb-"));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => {db.close(); dir.remove();});
+  const c1 = "1".repeat(40), c2 = "2".repeat(40), c3 = "3".repeat(40), base = "b".repeat(40);
+  const r1 = "a".repeat(32), r2 = "b".repeat(32), r3 = "c".repeat(32);
+  const item = {uid:"item-129",number:129,version:10,status:"working",chat:{id:"chat-travel"},
+    owner:{botId:"biseo"},assignee:{botId:"biseo"}};
+  const route = {chat:"chat-travel",bot:"biseo",readerRoot:resolve("."),anchoredSubmit:true,
+    history:{[r1]:{itemUid:item.uid,candidate:c1},[r2]:{itemUid:item.uid,candidate:c2}},
+    approved:{[c3]:{itemUid:item.uid,main:base,active:base,localReport:dir.path+"/checks.json",
+      bundle:dir.path+"/cand3.bundle",checkout:resolve("cand3")}}};
+  writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({travel:route}));
+  let submitCount = 0;
+  const dep = openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:"chat-travel",makeId:()=>r3,
+    orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
+    command:async(_r,action,params)=>{
+      if(action==="baseline") return {main_sha:base,active_release:base};
+      if(action==="status") {
+        const sha = params.requestId===r1 ? c1 : c2;
+        return {kind:"travel-delivery",nonce:params.requestId,request_id:params.requestId,sha,state:"failed",reason:"TimeoutExpired"};
+      }
+      submitCount += 1;
+      return {kind:"travel-delivery",nonce:r3,request_id:r3,sha:c3,state:"pending"};
+    }});
+  await dep.status({project:"travel",itemNumber:129,requestId:r1});
+  await dep.status({project:"travel",itemNumber:129,requestId:r2});
+  const blocked = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:c3});
+  assert.equal(blocked.state,"circuit_breaker_open");
+  assert.equal(blocked.repeatedReason,"TimeoutExpired");
+  assert.equal(blocked.failureCount,2);
+  assert.equal(submitCount,0);
+});

@@ -35,7 +35,11 @@ export function parseDeploymentReply(route, raw) {
   if (state === "absent") return {state,terminal:false};
   if (raw.sha !== route.candidate) throw Error("NAS reply does not match the registered candidate");
   if (typeof state !== "string" || !/^[a-z_]+$/u.test(state)) throw Error("Invalid NAS reply state");
-  return {state,terminal:adapter.terminal.includes(state),reference:route.project === "travel" ? raw.nonce : raw.request_id};
+  const reason = typeof raw.reason === "string" && raw.reason.trim() ? raw.reason.trim() :
+    typeof raw.error === "string" && raw.error.trim() ? raw.error.trim() :
+    typeof raw.result?.reason === "string" && raw.result.reason.trim() ? raw.result.reason.trim() : undefined;
+  return {state,terminal:adapter.terminal.includes(state),reference:route.project === "travel" ? raw.nonce : raw.request_id,
+    ...(reason ? {reason} : {})};
 }
 
 async function cliOutput(executable, argv, cwd, timeout) {
@@ -75,18 +79,25 @@ export async function runDeploymentCommand(route, action, input={}) {
     input.checkout,360000);
 }
 
-export function openNasDeployment({dir, db, scope, orca, nativeSession, command=runDeploymentCommand, makeId=()=>randomUUID().replaceAll("-","")}) {
+export function openNasDeployment({dir, db, scope, orca, nativeSession, command=runDeploymentCommand, makeId=()=>randomUUID().replaceAll("-",""), failureLimit=2}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_request (
     scope TEXT NOT NULL, project TEXT NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL,
     chat TEXT NOT NULL, bot TEXT NOT NULL, candidate TEXT NOT NULL, request_id TEXT NOT NULL, nas_request_id TEXT,
-    baseline TEXT NOT NULL, PRIMARY KEY(scope,project,item_uid,candidate), UNIQUE(scope,project,request_id)
+    baseline TEXT NOT NULL, last_state TEXT, last_reason TEXT, updated_at INTEGER,
+    PRIMARY KEY(scope,project,item_uid,candidate), UNIQUE(scope,project,request_id)
   ) STRICT`);
+  const existingCols = new Set(db.prepare("PRAGMA table_info(runtime_nas_request)").all().map(c => c.name));
+  if (!existingCols.has("last_state")) db.exec("ALTER TABLE runtime_nas_request ADD COLUMN last_state TEXT");
+  if (!existingCols.has("last_reason")) db.exec("ALTER TABLE runtime_nas_request ADD COLUMN last_reason TEXT");
+  if (!existingCols.has("updated_at")) db.exec("ALTER TABLE runtime_nas_request ADD COLUMN updated_at INTEGER");
   const insert = db.prepare(`INSERT INTO runtime_nas_request
     (scope,project,item,item_uid,chat,bot,candidate,request_id,baseline) VALUES(?,?,?,?,?,?,?,?,?)
     ON CONFLICT(scope,project,item_uid,candidate) DO NOTHING`);
   const byCandidate = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? AND candidate=?");
   const byId = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? AND (request_id=? OR nas_request_id=?)");
+  const byItem = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? ORDER BY COALESCE(updated_at, 0) ASC, rowid ASC");
   const bindId = db.prepare("UPDATE runtime_nas_request SET nas_request_id=? WHERE scope=? AND project=? AND request_id=? AND nas_request_id IS NULL");
+  const updateState = db.prepare("UPDATE runtime_nas_request SET last_state=?, last_reason=?, updated_at=? WHERE scope=? AND project=? AND request_id=?");
   const list = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=?");
 
   async function registration() {
@@ -125,24 +136,69 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     return row?.item === item.number && row.chat === item.chat.id && row.bot === item.owner.botId;
   }
 
+  function recordState(project, requestId, state, reason) {
+    updateState.run(state ?? null, reason ?? null, Date.now(), scope, project, requestId);
+  }
+
   async function inspect(route, row) {
     const requestId = row.nas_request_id ?? row.request_id;
     try {
       const raw = await command(route,"status",{requestId});
       const result = parseDeploymentReply({...route,requestId,candidate:row.candidate},raw);
+      recordState(route.project, row.request_id, result.state, result.reason);
       return {...result,requestId,originalClientRequestId:row.request_id,candidate:row.candidate};
     } catch {
       return {state:"submission_unconfirmed",requestId,originalClientRequestId:row.request_id,candidate:row.candidate};
     }
   }
 
+  async function evaluateGuards(route, item) {
+    const rows = byItem.all(scope, route.project, item.uid).filter(row => matches(row, item));
+    const adapter = adapterFor(route.project);
+    for (const row of rows) {
+      if (row.last_state === "recovery_required") {
+        const refreshed = await inspect(route, row);
+        if (refreshed.state === "recovery_required") {
+          return {
+            state: "recovery_required_blocked",
+            blockingRequestId: refreshed.requestId,
+            blockingCandidate: row.candidate,
+            ...(refreshed.reason ? {reason: refreshed.reason} : {})
+          };
+        }
+      }
+    }
+    const updatedRows = byItem.all(scope, route.project, item.uid).filter(row => matches(row, item));
+    const streaks = new Map();
+    for (const row of updatedRows) {
+      if (row.last_state === adapter?.success) {
+        streaks.clear();
+        continue;
+      }
+      if ((row.last_state === "failed" || row.last_state === "recovery_required") && row.last_reason) {
+        const listForReason = streaks.get(row.last_reason) ?? [];
+        listForReason.push(row.nas_request_id ?? row.request_id);
+        streaks.set(row.last_reason, listForReason);
+      }
+    }
+    for (const [repeatedReason, requestIds] of streaks.entries()) {
+      if (requestIds.length >= failureLimit) {
+        return {state: "circuit_breaker_open", repeatedReason, failureCount: requestIds.length, requestIds};
+      }
+    }
+    return undefined;
+  }
+
   async function preflight(input) {
     const {item,route,reason} = await binding(input);
     if (reason) return {state:reason,project:input.project,version:item.version};
     try {
+      const base = await baseline(route);
+      const guard = await evaluateGuards(route, item);
       return {state:"connected",project:route.project,version:item.version,
         submissionEnabled:route.anchoredSubmit === true && (route.project !== "v3" || route.fixedRequestId === true),
-        ...await baseline(route)};
+        ...base,
+        ...(guard ? {guard} : {})};
     }
     catch { return {state:"deployment_connection_unverified",project:route.project,version:item.version}; }
   }
@@ -158,6 +214,8 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       if (!matches(row,item)) throw Error("Existing request belongs to a different deployment binding");
       return inspect(route,row);
     }
+    const guard = await evaluateGuards(route, item);
+    if (guard) return guard;
     const proof = route.approved && Object.hasOwn(route.approved,input.candidate) && route.approved[input.candidate];
     if (route.anchoredSubmit !== true) return {state:"submission_not_enabled"};
     if (!proof || proof.itemUid !== item.uid || !isAbsolute(proof.localReport ?? "") || !isAbsolute(proof.checkout ?? "") ||
@@ -181,8 +239,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         bindId.run(official,scope,route.project,requestId);
         row = byCandidate.get(scope,route.project,item.uid,input.candidate);
       }
-      return { ...parseDeploymentReply({...route,requestId:row.nas_request_id ?? requestId,candidate:input.candidate},raw),
-        requestId:row.nas_request_id ?? requestId,originalClientRequestId:requestId,candidate:input.candidate };
+      const parsed = parseDeploymentReply({...route,requestId:row.nas_request_id ?? requestId,candidate:input.candidate},raw);
+      recordState(route.project, requestId, parsed.state, parsed.reason);
+      return { ...parsed, requestId:row.nas_request_id ?? requestId,originalClientRequestId:requestId,candidate:input.candidate };
     } catch {
       return inspect(route,row);
     }
@@ -196,7 +255,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (matches(row,item)) return inspect(route,row);
     const history = route.history && Object.hasOwn(route.history,input.requestId) && route.history[input.requestId];
     if (history?.itemUid !== item.uid || !shaPattern.test(history?.candidate ?? "")) return {state:"request_not_registered"};
-    return inspect(route,{request_id:input.requestId,candidate:history.candidate});
+    insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,history.candidate,input.requestId,"{}");
+    const synced = byId.get(scope,route.project,item.uid,input.requestId,input.requestId);
+    return inspect(route, synced ?? {request_id:input.requestId,candidate:history.candidate});
   }
 
   async function replyRoutes() {
