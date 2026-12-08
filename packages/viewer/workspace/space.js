@@ -531,12 +531,12 @@ function renderVersions(versions){
   const row=el("versions");row.replaceChildren();
   const groups=[
     ["Orca",versions.orca],
-    ["Agent-One",versions.core?.version,versions.core?.build && "빌드 "+versions.core.build],
-    ["대시보드",versions.dashboard?.version,versions.dashboard?.build && "빌드 "+versions.dashboard.build],
+    ["Agent-One",versions.core?.version],
+    ["대시보드",versions.dashboard?.version],
   ];
-  groups.forEach(([name,version,build],index)=>{
+  groups.forEach(([name,version],index)=>{
     if(index)row.append(" · ");
-    const label=node("span",[name,version,build].filter(Boolean).join(" "));
+    const label=node("span",name+" "+(version?.split("+")[0] || "버전 미확인"));
     row.append(label);
   });
 }
