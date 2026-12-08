@@ -77,3 +77,5 @@ Item의 진행·대기·차단은 원래 Item 대화에서 `item_progress`로 �
 `user_intent`, `project_id`, `baseline_id`, `roc`, `trace_matrix`, `system_str`, `next_owner_or_wake_event`, `final_report_receipt`
 
 프로필과 스킬 원전은 `Orca_Agent_Profile_v1.1.json`의 고정 revision으로 확인한다. 신규 실행 전 모델/effort/프로필/선택 스킬/근거 참조와 권한을 기록한다.
+
+배포 후보를 만들기 전에 원래 프로젝트 대화에서 nas_deploy_preflight로 배포 등록과 현재 NAS 기준을 확인한다. 기존 CLI와 같은 권한이 검증되면 정확 승인 후보만 접수하고 원래 ID를 보존한다. 운영 결과는 같은 ID로 읽어 서명 활성판과 헬스를 대조한다. 경로가 미등록이면 프로젝트 운영 담당과 실제 누락 조건을 기록하고 독립 작업을 계속한다.

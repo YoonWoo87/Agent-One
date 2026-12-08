@@ -6,42 +6,17 @@ import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { sendLocal } from "./receive-github-review.mjs";
+import { deploymentAdapters, parseDeploymentReply, runDeploymentCommand } from "./nas-deployment.mjs";
 
 const run = promisify(execFile);
 const local = ["--environment", "local", "--json"];
 const id = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const sha = /^[a-f0-9]{40}$/;
 const request = /^[a-f0-9]{32}$/;
-const terminal = new Set(["deployed", "prepared", "needs_rebase", "failed", "recovery_required"]);
-
-async function readTravel({ readerRoot, requestId }) {
-  // The operator supplies the reviewed Travel checkout. Only its existing read command is used.
-  const { stdout } = await run("python", ["-E", "-s", "-B", "-m", "operations.pc_delivery.local_direct_cli",
-    "status", "--request", requestId], { cwd: readerRoot, timeout: 45000, maxBuffer: 65536, windowsHide: true });
-  return JSON.parse(stdout);
-}
-
-// The adapter namespace fixes the project and the authoritative reply format.
-const adapters = {
-  "travel-local-direct": {
-    project: "travel",
-    read: readTravel,
-    parse(route, reply) {
-      if (reply?.kind !== "travel-delivery" || reply.request_id !== route.requestId || !request.test(reply.nonce ?? ""))
-        throw Error("Travel NAS reply does not match the registered request");
-      if (reply.state === "absent") return null;
-      if (reply.sha !== route.candidate) throw Error("Travel NAS reply does not match the registered candidate");
-      if (["pending", "running"].includes(reply.state)) return null;
-      if (!terminal.has(reply.state)) throw Error("Unrecognized Travel NAS reply state");
-      return { state: reply.state, reference: reply.nonce };
-    },
-  },
-};
-
 export async function receiveRegisteredItemReply(route, { db, orca, read, send, probe = false }) {
   const { source, project, requestId, candidate, item, itemUid, chat, botId, readerRoot } = route;
-  const adapter = Object.hasOwn(adapters, source) && adapters[source];
-  if (!adapter || project !== adapter.project || !request.test(requestId ?? "") || !sha.test(candidate ?? "") ||
+  const adapter = Object.hasOwn(deploymentAdapters, project) && deploymentAdapters[project];
+  if (!adapter || source !== adapter.source || !request.test(requestId ?? "") || !sha.test(candidate ?? "") ||
       !Number.isSafeInteger(item) || item < 1 || ![itemUid, chat, botId].every(value => typeof value === "string" && id.test(value)) ||
       typeof readerRoot !== "string" || !isAbsolute(readerRoot)) throw Error("Invalid registered item reply route");
 
@@ -70,8 +45,10 @@ export async function receiveRegisteredItemReply(route, { db, orca, read, send, 
   };
   if (!record?.submitted && !await verifyItem()) return report("item_inactive");
   if (!record) {
-    const receipt = adapter.parse(route, await (read ?? adapter.read)(route));
-    if (!receipt) return report("awaiting_reply");
+    const raw = await (read ?? (value => runDeploymentCommand(value,"status",{requestId:value.requestId})))(route);
+    const {state,terminal,reference} = parseDeploymentReply(route,raw);
+    const receipt = {state,reference};
+    if (!terminal) return report("awaiting_reply");
     if (!await verifyItem()) return report("item_inactive");
     const message = [
       probe ? "Agent-One 연결 시험입니다. 이 메시지는 지난 NAS 회신으로 전달만 확인합니다." :
@@ -105,16 +82,17 @@ export async function receiveRegisteredItemReply(route, { db, orca, read, send, 
   return report(record.accepted ? "accepted" : "delivery_unconfirmed");
 }
 
-export function watchRegisteredItemReplies(directory, db, orca) {
+export function watchRegisteredItemReplies(directory, db, orca, deploymentRoutes = async () => []) {
   let next = 0;
   return async () => {
     if (Date.now() < next) return;
     next = Date.now() + 120000;
     let routes;
     try { routes = JSON.parse(await readFile(join(directory, "registered-item-replies.json"), "utf8")); }
-    catch (error) { if (error.code === "ENOENT") return; throw error; }
+    catch (error) { if (error.code !== "ENOENT") throw error; routes=[]; }
     if (!Array.isArray(routes)) throw Error("Expected registered item reply routes");
-    for (const route of routes) {
+    const registered=await deploymentRoutes();
+    for (const route of [...registered,...routes]) {
       try {
         await receiveRegisteredItemReply(route, { db, orca, send: input => sendLocal(input, orca) });
       } catch {

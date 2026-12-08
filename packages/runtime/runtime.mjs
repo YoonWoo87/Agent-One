@@ -1,6 +1,7 @@
 // 양쪽 설치물이 같은 운영 원장과 보관·보고 흐름을 실행한다.
 import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
+import { openNasDeployment } from "./nas-deployment.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
@@ -66,6 +67,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const evaluator = { ownerId, projectId, principalId: evaluatorId, permissions: ["evaluate","read"] };
   const callOrca = dependencies.callOrca ?? compatibleOrca(config.orcaExecutable);
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
+  const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession});
   const briefDirectory = config.projectBriefDirectory ?? directory;
   const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
     .get(scope, goalId, revision);
@@ -424,6 +426,9 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (role==="producer") {
       if (action==="advance_item") return items.advance(input);
       if (action==="item_progress") return items.status(input);
+      if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
+      if (action==="nas_deploy_submit") return nasDeployment.submit(input);
+      if (action==="nas_deploy_status") return nasDeployment.status(input);
       if (action==="resume_item_wait") return items.resume(input);
       if (action==="bind_formal_item") return items.bindFormal(input);
       if (action==="complete_formal_item") return items.completeFormal(input);
@@ -622,7 +627,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     throw new Error("Action unavailable to this role");
   }
-  const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca);
+  const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca, nasDeployment.replyRoutes);
   async function reconcileWakes() {
     await assignments.reconcileWakes();
     // Observe already reserved chat reports on the existing viewer host, including after a restart.

@@ -45,3 +45,26 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 원래 대화에 기존 Orca Run이 있으면, Orca가 해당 총괄 대화의 Run으로 확인한 경우에만 같은 Item의 해결 배정에 사용합니다. 이 재사용은 해당 해결 배정 범위에 적용합니다.
 
 이전 배정을 이어갈 때는 같은 목표·역할의 실제 회신을 먼저 확인합니다. 참조가 거부되면 해당 값을 정정해 같은 원인에 대한 해결 배정을 다시 접수할 수 있습니다.
+
+## 프로젝트의 NAS 직접 배포 등록
+
+운영 `config.json` 옆의 관리자 관리 파일 `nas-deployment.json`에 연결을 등록합니다. 키는 현재 `v2`, `v3`, `travel`입니다. 다른 프로젝트의 실제 배포 경로는 소유자와 접수·상태 계약을 확인한 후 전용 어댑터를 추가합니다.
+
+각 프로젝트의 필드는 다음과 같습니다.
+
+| 필드 | 내용 |
+|---|---|
+| `chat`, `bot` | 실제 프로젝트 비서 대화와 Orca 봇 ID |
+| `readerRoot` | 관리자 관리의 신뢰 배포 CLI 체크아웃 절대 경로 |
+| `python` | 선택 항목. 해당 경로에서 승인된 Python 실행 파일의 절대 경로 |
+| `clientConfig` | V3의 선택 항목. 기존 보호 클라이언트 설정의 절대 경로 |
+| `anchoredSubmit` | 세 CLI의 기준 SHA 검사를 적용한 설치를 확인한 뒤 true로 전환 |
+| `fixedRequestId` | V3의 고정 요청 ID 지원을 확인한 뒤 true로 전환 |
+| `approved` | 정확 후보 SHA별 `itemUid`, `main`, `active`, `checkout`, `localReport` 및 여행의 `bundle` 경로 |
+| `history` | 기존 정확 NAS 요청 ID별 원래 `itemUid`, `candidate`. 조회에 사용 |
+
+읽기 전용 전환에서는 `approved`를 생략하고 `anchoredSubmit`을 false로 둡니다. 배포 코드는 `readerRoot`의 검토된 도구에서 불러오며 작업 폴더인 `checkout`에서 정확 후보 Git 객체를 준비합니다. 도구의 관리자 설정은 담당자가 관리하고, 비서나 후보 소스에는 수정 권한을 주지 않습니다.
+
+원래 대화에서 `nas_deploy_preflight`를 호출해 연결과 NAS 기준판을 확인합니다. 확인된 후보는 `nas_deploy_submit`으로 접수합니다. 접수 뒤에는 Agent-One이 원래 ID의 상태를 추적합니다. 연결이 끊겨도 이 도구는 기존 요청의 조회만 실행합니다. `submission_unconfirmed`가 반환되면 기존 보호 원장과 공식 복구 경로에서 원래 ID를 대조합니다. 요청이 없음을 확인하기 전에는 새 접수가 필요하다고 판단하지 않습니다.
+
+루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.
