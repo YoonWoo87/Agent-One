@@ -27,6 +27,7 @@ const setItem = (item,status,bodyFlag,wakeId,approvalQuestion) =>
     ...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),
     ...(approvalQuestion ? ["--ask",approvalQuestion,...approvalOptions.flatMap(label=>["--option",label])] : []),...local];
 const workInProgress = item => item.links.filter(link => link.kind==="dispatch" && link.state==="working");
+const hasActiveAutomation = item => item.links.some(link => link.kind==="automation" && link.active===true);
 
 function latestWorkResult(item) {
   let latest;
@@ -487,7 +488,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
             workInProgress(item).length || job.rearm_after===null || !(latestWorkResult(item)?.settledAt>job.rearm_after)) continue;
         transaction(()=>{
           const block=getBlock.get(scope,job.item);
-          if (block?.version!==job.version || block.details!==job.details || repairAssignments(item).length) return;
+          if (block?.version!==job.version || block.details!==job.details || JSON.parse(block.details).externalBlock ||
+              repairAssignments(item).length) return;
           const origin=checkpoint(item);
           if (!getRecovery.get(scope,job.item,origin)) queueRecovery.run(scope,job.item,origin,job.version,
             job.item_number,job.bot,job.chat,job.details,randomUUID());
@@ -609,9 +611,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function idleItem(job,item,now,registeredRequest=false) {
     if (!item || !activeRecoveryRoute(job,item) || item.question || item.wait ||
-        item.snoozedUntil>now || !itemEventId.test(item.lastEventId) ||
-        item.links.some(link=>link.kind==="automation" && link.active===true ||
-          link.kind==="dispatch" && !["completed","failed","stopped","canceled","cancelled","abandoned"].includes(link.state))) return false;
+        item.snoozedUntil>now || !itemEventId.test(item.lastEventId) || hasActiveAutomation(item) ||
+        item.links.some(link=>link.kind==="dispatch" && !["completed","failed","stopped","canceled","cancelled","abandoned"].includes(link.state))) return false;
     const block=getBlock.get(scope,item.uid);
     if (block?.version===item.version && JSON.parse(block.details).externalBlock) return false;
     if (!registeredRequest && (!knownChat.get(scope,job.bot,job.chat) || !positiveInteger(item.updatedAt) ||
@@ -952,7 +953,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (externalBlock !== undefined && (!externalBlock || typeof externalBlock.evidenceId!=="string" ||
         !safeId.test(externalBlock.evidenceId) || !text(externalBlock.owner) || externalBlock.owner.length>140 ||
         nextActions.length || wakeId || remediation!==undefined || approvalQuestion!==undefined || failedFollowupId!==undefined ||
-        undeliveredLinks!==undefined || resumeBlockedTask!==undefined || workInProgress(item).length || repairAssignments(item).length))
+        undeliveredLinks!==undefined || resumeBlockedTask!==undefined || hasActiveAutomation(item) ||
+        workInProgress(item).length || repairAssignments(item).length))
       return rejected(item,"invalid_external_block");
     if (resumeBlockedTask!==undefined) {
       if (wakeId || remediation!==undefined || approvalQuestion!==undefined || failedFollowupId!==undefined || undeliveredLinks!==undefined)

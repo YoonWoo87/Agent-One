@@ -1291,3 +1291,35 @@ test("A confirmed failed receipt investigation is reassigned while the original 
   assert.ok(f.deliveries[2].text.includes(f.deliveries[1].requestId));
   assert.match(f.deliveries[2].text,/재발송은 금지/);
 });
+
+test("external hold: an unrelated specialist completion does not reopen a confirmed external hold",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  const externalBlock={evidenceId:"refused-registration",owner:"Release owner"};
+  const result=await f.call("advance_item",{...noWake,externalBlock});
+  assert.equal(result.state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+  t.mock.timers.tick(31_000);
+  f.item.links=[{kind:"dispatch",ref:"another-check",latest:"report-2",state:"completed",settledAt:Date.now(),
+    report:{body:"A separate verification is finished; registration is still refused."}}];
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.deepEqual((await f.call("item_progress",{itemNumber})).externalBlock,externalBlock);
+});
+
+test("external hold: a legitimate linked active wake excludes external planned transition",async t=>{
+  const f=fixture(t);
+  f.link();
+  f.item.links[0].active=true;
+  const externalBlock={evidenceId:"refused-registration",owner:"Release owner"};
+  assert.equal((await f.call("advance_item",{...noWake,externalBlock})).reason,"invalid_external_block");
+  assert.equal(f.item.status,"in_progress");
+  assert.equal(f.writes.length,0);
+  f.item.links[0].active=false;
+  const parked=await f.call("advance_item",{...noWake,externalBlock});
+  assert.equal(parked.state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+});
