@@ -377,6 +377,34 @@ test("Only an Item-bound repair may reuse the authenticated BISEO chat's existin
   await assert.rejects(f.call("assign_role",{...remediation,assignmentId:"unbound-after-repair"}),/different Run/);
 });
 
+test("A confirmed same-version repair clears the blocker and unsent diagnostic recovery",async t => {
+  const f=fixture(t),goalId="repair-after-block",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const advance=(extra={})=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,...extra});
+  f.beforeRoleSend=()=>{throw Error("Temporary failure before sending");};
+  const failed=await advance({remediation});
+  assert.equal(failed.state,"repair_unconfirmed");
+  assert.equal(f.handoff(),undefined);
+  f.beforeRoleSend=undefined;
+  assert.equal((await advance()).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal((await advance()).state,"blocked_no_wake");
+  const version=f.item.version;
+  assert.equal((await f.registerReply("c".repeat(32))).state,"accepted");
+  assert.equal((await advance()).state,"recovery_queued");
+  const confirmed=await advance({remediation});
+  assert.equal(confirmed.state,"repair_assigned");
+  assert.equal(confirmed.assignmentId,failed.assignmentId);
+  assert.equal(f.item.version,version);
+  f.restart();
+  assert.deepEqual(await f.call("item_progress",{itemNumber}),
+    {state:"repair_assigned",activeWorkers:[confirmed.assignmentId],itemNumber,version});
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,1);
+});
+
 test("A repair cannot hand off after the original Item changes during send preparation",async t => {
   const f=fixture(t),goalId="repair-fence",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});

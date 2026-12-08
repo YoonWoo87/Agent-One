@@ -92,6 +92,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     AND excluded.bot=runtime_item_recovery.bot AND excluded.chat=runtime_item_recovery.chat`);
   const retireRecovery = db.prepare("DELETE FROM runtime_item_recovery WHERE transport=? AND version=? AND submitted=0");
   const retireContinued = db.prepare("DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=? AND submitted=0");
+  const retireDiagnostic = db.prepare(`DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=?
+    AND submitted=0 AND instr(checkpoint,'repair:')<>1 AND instr(checkpoint,?)<>1`);
   const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1,rearm_after=?,payload=? WHERE transport=? AND version=? AND submitted=0");
   const hasReplyLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_item_reply'");
   const parked = db.prepare(`SELECT b.item,b.version,b.details,b.rowid AS cursor,r.item_number,r.bot,r.chat,r.rearm_after
@@ -412,7 +414,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       retireRecovery.run(job.transport,job.version);
       return false;
     }
-    return repair || !workInProgress(item).length;
+    return repair || (!workInProgress(item).length && !repairAssignments(item).length);
   }
 
   async function reconcileParked(now) {
@@ -650,7 +652,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       recordRepairVersion.run(moved.item.version,scope,item.uid,repairCheckpoint,moved.item.version);
       const result=await assignRepair(assignment);
       const assigned=["sent","waiting","replied"].includes(result.state);
-      if (assigned) markAssigned.run(scope,item.uid,repairCheckpoint);
+      if (assigned) transaction(()=>{
+        markAssigned.run(scope,item.uid,repairCheckpoint);
+        clearBlock.run(scope,item.uid,moved.item.version);
+        retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
+      });
       return {state:assigned ? "repair_assigned" : "repair_unconfirmed",
         assignmentId:id,assignmentState:result.state,nextActions,activeWorkers,...summary(moved.item)};
     }
