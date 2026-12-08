@@ -2,7 +2,7 @@
 import {execFile} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
-import {isAbsolute, join} from "node:path";
+import {isAbsolute, join, parse} from "node:path";
 import {promisify} from "node:util";
 
 const run = promisify(execFile);
@@ -24,6 +24,12 @@ export const deploymentAdapters = Object.freeze({
 
 function adapterFor(project) {
   return Object.hasOwn(deploymentAdapters,project) ? deploymentAdapters[project] : undefined;
+}
+
+function hasAbsolutePython(route) {
+  const {python} = route;
+  return typeof python === "string" && isAbsolute(python) &&
+    (process.platform !== "win32" || parse(python).root.length > 1);
 }
 
 export function parseDeploymentReply(route, raw) {
@@ -54,6 +60,8 @@ async function cliOutput(executable, argv, cwd, timeout) {
 export async function runDeploymentCommand(route, action, input={}) {
   const adapter = adapterFor(route.project);
   if (!adapter || !isAbsolute(route.readerRoot)) throw Error("Invalid deployment adapter binding");
+  if ((action === "submit" || route.python !== undefined) && !hasAbsolutePython(route))
+    throw Error("A registered absolute Python executable is required");
   const {python="python",readerRoot,clientConfig} = route;
   const safe = ["-E","-s","-B"];
   const command = [...safe,"-m",adapter.module,...(route.project === "v3" && clientConfig ? ["--config",clientConfig] : [])];
@@ -107,7 +115,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     const config = await registration();
     const route = adapterFor(input.project) && Object.hasOwn(config,input.project) ? config[input.project] : undefined;
     if (!route || route.chat !== nativeSession || route.bot !== item.owner.botId || !isAbsolute(route.readerRoot ?? "") ||
-        (route.python !== undefined && !isAbsolute(route.python)) ||
+        (route.python !== undefined && !hasAbsolutePython(route)) ||
         (route.clientConfig !== undefined && (input.project !== "v3" || !isAbsolute(route.clientConfig))))
       return {item,reason:"deployment_not_registered"};
     return {item,route:{...route,project:input.project}};
@@ -141,7 +149,8 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (reason) return {state:reason,project:input.project,version:item.version};
     try {
       return {state:"connected",project:route.project,version:item.version,
-        submissionEnabled:route.anchoredSubmit === true && (route.project !== "v3" || route.fixedRequestId === true),
+        submissionEnabled:route.anchoredSubmit === true && hasAbsolutePython(route) &&
+          (route.project !== "v3" || route.fixedRequestId === true),
         ...await baseline(route)};
     }
     catch { return {state:"deployment_connection_unverified",project:route.project,version:item.version}; }
@@ -159,7 +168,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       return inspect(route,row);
     }
     const proof = route.approved && Object.hasOwn(route.approved,input.candidate) && route.approved[input.candidate];
-    if (route.anchoredSubmit !== true) return {state:"submission_not_enabled"};
+    if (route.anchoredSubmit !== true || !hasAbsolutePython(route)) return {state:"submission_not_enabled"};
     if (!proof || proof.itemUid !== item.uid || !isAbsolute(proof.localReport ?? "") || !isAbsolute(proof.checkout ?? "") ||
         (route.project === "travel" && !isAbsolute(proof.bundle ?? "")) ||
         (route.project === "v3" && route.fixedRequestId !== true)) return {state:"candidate_not_registered"};

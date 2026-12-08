@@ -70,7 +70,7 @@ export async function receiveRegisteredItemReply(route, { db, orca, read, send, 
   try {
     response = record.submitted
       ? await orca(["agent", "send", target, record.message, "--retry-request", record.transport_id, ...local])
-      : await send({ target, text: record.message, requestId: record.transport_id, begin: () => db.prepare(
+      : await send({ target, text: record.message, requestId: record.transport_id, prepare: verifyItem, begin: () => db.prepare(
         `UPDATE registered_item_reply SET submitted=1 WHERE ${where} AND submitted=0`
       ).run(...key).changes === 1 });
   } catch { return report("delivery_unconfirmed"); }
@@ -87,12 +87,22 @@ export function watchRegisteredItemReplies(directory, db, orca, deploymentRoutes
   return async () => {
     if (Date.now() < next) return;
     next = Date.now() + 120000;
-    let routes;
-    try { routes = JSON.parse(await readFile(join(directory, "registered-item-replies.json"), "utf8")); }
-    catch (error) { if (error.code !== "ENOENT") throw error; routes=[]; }
-    if (!Array.isArray(routes)) throw Error("Expected registered item reply routes");
-    const registered=await deploymentRoutes();
-    for (const route of [...registered,...routes]) {
+    const routes = [];
+    try {
+      const registered = await deploymentRoutes();
+      if (!Array.isArray(registered)) throw Error("Expected NAS deployment reply routes");
+      routes.push(...registered);
+    } catch {
+      console.error("NAS deployment reply routes could not be read");
+    }
+    try {
+      const previous = JSON.parse(await readFile(join(directory, "registered-item-replies.json"), "utf8"));
+      if (!Array.isArray(previous)) throw Error("Expected registered Item reply routes");
+      routes.push(...previous);
+    } catch (error) {
+      if (error.code !== "ENOENT") console.error("Registered Item reply routes could not be read");
+    }
+    for (const route of routes) {
       try {
         await receiveRegisteredItemReply(route, { db, orca, send: input => sendLocal(input, orca) });
       } catch {

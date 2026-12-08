@@ -56,7 +56,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 |---|---|
 | `chat`, `bot` | 실제 프로젝트 비서 대화와 Orca 봇 ID |
 | `readerRoot` | 관리자 관리의 신뢰 배포 CLI 체크아웃 절대 경로 |
-| `python` | 선택 항목. 해당 경로에서 승인된 Python 실행 파일의 절대 경로 |
+| `python` | 새 요청 접수에 필요한 관리자 승인 Python 실행 파일의 절대 경로. 기준판과 기존 요청 조회만 할 때는 생략 가능 |
 | `clientConfig` | V3의 선택 항목. 기존 보호 클라이언트 설정의 절대 경로 |
 | `anchoredSubmit` | 세 CLI의 기준 SHA 검사를 적용한 설치를 확인한 뒤 true로 전환 |
 | `fixedRequestId` | V3의 고정 요청 ID 지원을 확인한 뒤 true로 전환 |
@@ -66,5 +66,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 읽기 전용 전환에서는 `approved`를 생략하고 `anchoredSubmit`을 false로 둡니다. 배포 코드는 `readerRoot`의 검토된 도구에서 불러오며 작업 폴더인 `checkout`에서 정확 후보 Git 객체를 준비합니다. 도구의 관리자 설정은 담당자가 관리하고, 비서나 후보 소스에는 수정 권한을 주지 않습니다.
 
 원래 대화에서 `nas_deploy_preflight`를 호출해 연결과 NAS 기준판을 확인합니다. 확인된 후보는 `nas_deploy_submit`으로 접수합니다. 접수 뒤에는 Agent-One이 원래 ID의 상태를 추적합니다. 연결이 끊겨도 이 도구는 기존 요청의 조회만 실행합니다. `submission_unconfirmed`가 반환되면 기존 보호 원장과 공식 복구 경로에서 원래 ID를 대조합니다. 요청이 없음을 확인하기 전에는 새 접수가 필요하다고 판단하지 않습니다.
+
+새 접수에는 후보가 수정할 수 없는 위치의 Python 실행 파일을 등록하고 `nas_deploy_preflight`의 `submissionEnabled`가 true인지 확인합니다. Windows 로컬 경로에는 드라이브 문자도 포함합니다.
 
 루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.
