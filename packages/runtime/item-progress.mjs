@@ -80,6 +80,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       db.exec("ALTER TABLE runtime_item_repair ADD COLUMN item_version INTEGER");
   });
   const getBlock = db.prepare("SELECT version,details FROM runtime_item_block WHERE scope=? AND item=?");
+  const clearBlock = db.prepare("DELETE FROM runtime_item_block WHERE scope=? AND item=? AND version<=?");
   const saveBlock = db.prepare(`INSERT INTO runtime_item_block VALUES(?,?,?,?)
     ON CONFLICT(scope,item) DO UPDATE SET version=excluded.version,details=excluded.details
     WHERE excluded.version>runtime_item_block.version`);
@@ -91,6 +92,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     AND excluded.bot=runtime_item_recovery.bot AND excluded.chat=runtime_item_recovery.chat`);
   const retireRecovery = db.prepare("DELETE FROM runtime_item_recovery WHERE transport=? AND version=? AND submitted=0");
   const retireContinued = db.prepare("DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=? AND submitted=0");
+  const retireDiagnostic = db.prepare(`DELETE FROM runtime_item_recovery WHERE scope=? AND item=? AND version<=?
+    AND submitted=0 AND instr(checkpoint,'repair:')<>1 AND instr(checkpoint,?)<>1`);
   const submitRecovery = db.prepare("UPDATE runtime_item_recovery SET submitted=1,rearm_after=?,payload=? WHERE transport=? AND version=? AND submitted=0");
   const hasReplyLedger = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='registered_item_reply'");
   const parked = db.prepare(`SELECT b.item,b.version,b.details,b.rowid AS cursor,r.item_number,r.bot,r.chat,r.rearm_after
@@ -411,7 +414,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       retireRecovery.run(job.transport,job.version);
       return false;
     }
-    return repair || !workInProgress(item).length;
+    return repair || (!workInProgress(item).length && !repairAssignments(item).length);
   }
 
   async function reconcileParked(now) {
@@ -422,11 +425,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     for (const job of rows) {
       try {
         const item=await recoveryItem(job);
-        if (!item || item.status!=="planned" || item.version!==job.version || !activeRecoveryRoute(job,item) ||
+        if (!item || item.version!==job.version || !activeRecoveryRoute(job,item) ||
             workInProgress(item).length || job.rearm_after===null || !(latestWorkResult(item)?.settledAt>job.rearm_after)) continue;
-        const origin=checkpoint(item);
-        if (!getRecovery.get(scope,job.item,origin)) queueRecovery.run(scope,job.item,origin,job.version,
-          job.item_number,job.bot,job.chat,job.details,randomUUID());
+        transaction(()=>{
+          const block=getBlock.get(scope,job.item);
+          if (block?.version!==job.version || block.details!==job.details || repairAssignments(item).length) return;
+          const origin=checkpoint(item);
+          if (!getRecovery.get(scope,job.item,origin)) queueRecovery.run(scope,job.item,origin,job.version,
+            job.item_number,job.bot,job.chat,job.details,randomUUID());
+        });
       } catch {
         // 확인되지 않은 상태에서는 원래 대화를 깨우지 않는다.
       }
@@ -649,7 +656,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       recordRepairVersion.run(moved.item.version,scope,item.uid,repairCheckpoint,moved.item.version);
       const result=await assignRepair(assignment);
       const assigned=["sent","waiting","replied"].includes(result.state);
-      if (assigned) markAssigned.run(scope,item.uid,repairCheckpoint);
+      if (assigned) transaction(()=>{
+        markAssigned.run(scope,item.uid,repairCheckpoint);
+        clearBlock.run(scope,item.uid,moved.item.version);
+        retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
+      });
       return {state:assigned ? "repair_assigned" : "repair_unconfirmed",
         assignmentId:id,assignmentState:result.state,nextActions,activeWorkers,...summary(moved.item)};
     }
@@ -659,6 +670,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const moved = isWorking(item.status) ? {item} : await move(item,"in-progress");
       if (moved.error) return moved.error;
       retireContinued.run(scope,item.uid,item.version);
+      clearBlock.run(scope,item.uid,item.version);
       return {...progress,...summary(moved.item)};
     }
     if (approvalQuestion !== undefined) {
@@ -684,6 +696,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       return moved.error ?? {state:"waiting",...route,...summary(moved.item)};
     }
     if (!attempts.length || !text(missing) || !text(prerequisite)) return rejected(item,"missing_wake");
+    if (item.status === "waiting") return rejected(item,"existing_wait");
     const details = {state:"blocked_no_wake",attempts,missing,prerequisite,userAction:"none"};
     const current = getBlock.get(scope,item.uid);
     const encoded = JSON.stringify(details);
@@ -694,11 +707,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       queueRecovery.run(scope,item.uid,origin,item.version,item.number,bot,nativeSession,encoded,randomUUID());
       return {state:"recovery_queued",...summary(item)};
     }
-    if (item.status === "planned" && current?.version === item.version && current.details === encoded)
+    if (isWorking(item.status) && current?.version === item.version && current.details === encoded)
       return {...details,...summary(item)};
     const comment = ["차단됨 (blocked_no_wake)", "확인한 시도", ...attempts.map(value=>"- "+value),
       "확인되지 않은 근거 — "+missing,"필요한 선행 조건 — "+prerequisite,"현재 사용자에게 요청한 조치 없음"].join("\n");
-    const moved = await move(item,"planned","--comment-file",comment);
+    const moved = await move(item,"in-progress","--comment-file",comment);
     if (moved.error) return moved.error;
     saveBlock.run(scope,item.uid,moved.item.version,encoded);
     return {...details,...summary(moved.item)};
@@ -706,16 +719,16 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function status({itemNumber}) {
     const {item} = await show(itemNumber);
-    const block = getBlock.get(scope,item.uid);
-    const recovery = getRecovery.get(scope,item.uid,checkpoint(item));
-    if (recovery && !recovery.accepted && recovery.version===item.version)
-      return {state:"recovery_queued",...summary(item)};
-    if (item.status === "planned" && block?.version === item.version)
-      return {...JSON.parse(block.details),...summary(item)};
     if (isWorking(item.status)) {
       const repairs=repairAssignments(item);
       if (repairs.length) return {state:"repair_assigned",activeWorkers:repairs,...summary(item)};
     }
+    const block = getBlock.get(scope,item.uid);
+    const recovery = getRecovery.get(scope,item.uid,checkpoint(item));
+    if (recovery && !recovery.accepted && recovery.version===item.version)
+      return {state:"recovery_queued",...summary(item)};
+    if ((isWorking(item.status) || item.status === "planned") && block?.version === item.version)
+      return {...JSON.parse(block.details),...summary(item)};
     return {state:item.status,...summary(item)};
   }
 

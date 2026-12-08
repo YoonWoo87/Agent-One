@@ -47,6 +47,7 @@ function fixture(t,legacyItemCompletions) {
     state.calls.push(args);
     switch (args.slice(0, args[0] === "bot" ? 3 : 2).join(" ")) {
       case "bot item show": {
+        if (state.beforeShow) await state.beforeShow();
         const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
         if (after && state.historyUnavailable) throw Error("Orca Item history temporarily unavailable");
         const events=after ? state.events.filter(event=>Number(event.id?.slice(1))>after) : state.events;
@@ -377,6 +378,65 @@ test("Only an Item-bound repair may reuse the authenticated BISEO chat's existin
   await assert.rejects(f.call("assign_role",{...remediation,assignmentId:"unbound-after-repair"}),/different Run/);
 });
 
+test("A confirmed same-version repair clears the blocker and unsent diagnostic recovery",async t => {
+  const f=fixture(t),goalId="repair-after-block",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const advance=(extra={})=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,...extra});
+  f.beforeRoleSend=()=>{throw Error("Temporary failure before sending");};
+  const failed=await advance({remediation});
+  assert.equal(failed.state,"repair_unconfirmed");
+  assert.equal(f.handoff(),undefined);
+  f.beforeRoleSend=undefined;
+  assert.equal((await advance()).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal((await advance()).state,"blocked_no_wake");
+  const version=f.item.version;
+  assert.equal((await f.registerReply("c".repeat(32))).state,"accepted");
+  assert.equal((await advance()).state,"recovery_queued");
+  const confirmed=await advance({remediation});
+  assert.equal(confirmed.state,"repair_assigned");
+  assert.equal(confirmed.assignmentId,failed.assignmentId);
+  assert.equal(f.item.version,version);
+  f.restart();
+  assert.deepEqual(await f.call("item_progress",{itemNumber}),
+    {state:"repair_assigned",activeWorkers:[confirmed.assignmentId],itemNumber,version});
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,1);
+});
+
+test("An in-flight scan cannot queue recovery after the same Item's blocker is cleared",async t => {
+  for (const resolution of ["assigned repair","continue work"]) await t.test(resolution,async t=>{
+    t.mock.timers.enable({apis:["Date"],now:Date.now()});
+    const f=fixture(t),goalId="repair-parked-race",revision=1;
+    await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+    const advance=(extra={})=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,...extra});
+    assert.equal((await advance()).state,"recovery_queued");
+    await f.reconcile();
+    const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+    f.beforeRoleSend=()=>{f.item.version++;f.item.lastEventId="e"+f.item.version;};
+    assert.equal((await advance({remediation})).state,"repair_unconfirmed");
+    f.beforeRoleSend=undefined;
+    assert.equal((await advance()).state,"blocked_no_wake");
+    t.mock.timers.tick(31_000);
+    f.item.links=[{kind:"dispatch",ref:"related-work",state:"completed",settledAt:Date.now(),
+      report:{body:"Completed while recovery scans."}}];
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    f.beforeShow=async()=>{f.beforeShow=undefined;entered.resolve();await release.promise;};
+    const pending=f.reconcile();
+    const isRepair=resolution==="assigned repair";
+    await entered.promise;
+    try {
+      const result=await advance(isRepair ? {remediation} : {nextActions:["Check the recovered evidence"]});
+      assert.equal(result.state,isRepair ? "repair_assigned" : "continue");
+    } finally { release.resolve(); }
+    await pending;
+    assert.equal(f.deliveries.length,1);
+    assert.equal((await f.call("item_progress",{itemNumber})).state,isRepair ? "repair_assigned" : "in_progress");
+  });
+});
+
 test("A repair cannot hand off after the original Item changes during send preparation",async t => {
   const f=fixture(t),goalId="repair-fence",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
@@ -443,10 +503,12 @@ test("WAIT-01/02/05: continue authorized work and record unproven inputs without
   assert.equal(result.state,"blocked_no_wake");
   assert.equal(result.missing,noWake.missing);
   assert.equal(result.userAction,"none");
-  assert.equal(f.item.status,"planned");
+  assert.equal(f.item.status,"in_progress");
   assert.match(f.writes[0].body,/blocked_no_wake/);
   f.restart();
   assert.deepEqual(await f.call("item_progress",{itemNumber}),result);
+  assert.deepEqual(await f.call("advance_item",{...noWake,expectedVersion:f.item.version}),result);
+  assert.equal(f.writes.length,1);
   await f.call("advance_item",{...noWake,expectedVersion:f.item.version,nextActions:["Read the newly authorized record"]});
   assert.equal((await f.call("item_progress",{itemNumber})).state,"in_progress");
   assert.ok(f.calls.every(args => !args.some(arg => ["create","--ask","needs-you"].includes(arg))));
@@ -545,13 +607,13 @@ test("A new authoritative Item receipt permits recovery of the next stalled step
   assert.notEqual(f.deliveries[0].requestId,f.deliveries[1].requestId);
 });
 
-test("A new completed specialist report rearms an already Planned Item after restarting the viewer",async t => {
+test("A new completed specialist report rearms a blocked Item after restarting the viewer",async t => {
   t.mock.timers.enable({apis:["Date"],now:Date.now()});
   const f=fixture(t);
   assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
   await f.reconcile();
   assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
-  assert.equal(f.item.status,"planned");
+  assert.equal(f.item.status,"in_progress");
   t.mock.timers.tick(31_000);
   f.item.links=[{kind:"dispatch",ref:"original",latest:"result-2",state:"completed",settledAt:Date.now(),
     report:{body:"Recovered the original receipt and verified its hash."}}];
@@ -665,6 +727,7 @@ test("WAIT-03/04: an active same-item wake resumes only once for the correlated 
   f.link();
   assert.equal((await f.call("advance_item",{...noWake,wakeId})).state,"waiting");
   assert.match(f.writes[0].body,/Production deploy/);
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).reason,"existing_wait");
   const write=f.calls.find(args=>args[2]==="set");
   assert.equal(write[write.indexOf("--wake-id")+1],wakeId);
   const resume=() => f.call("resume_item_wait",{itemNumber,expectedVersion:f.item.version});
