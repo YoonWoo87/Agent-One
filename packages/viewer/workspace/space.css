@@ -102,6 +102,9 @@ aside,.formfoot,.actions,dialog{overflow-wrap:anywhere}
   gap:8px;
 }
 [data-active-layout=phone] .bar .actions{width:auto;justify-content:flex-end;margin-left:auto}
+[data-active-layout=phone] .brand,[data-active-layout=phone] .brand-text{display:contents}
+[data-active-layout=phone] .brand .mark{display:none}
+[data-active-layout=phone] .versions{order:1;flex-basis:100%;margin:0}
 [data-active-layout=phone] :is(#navToggle,#panelToggle,.grip,#keyHint){display:none}
 [data-active-layout=phone] :is(#nav,#context){
   position:static;
