@@ -30,7 +30,6 @@ const files = [
   "platform/macos/work-reader.mts",
   "platform/macos/work-space.mjs",
   "platform/macos/work-viewer.mjs",
-  "platform/macos/work-versions.mjs",
 ];
 
 const repo = resolve(import.meta.dirname, "..");
@@ -38,6 +37,8 @@ const git = args => execFileSync("git", args, {cwd:repo});
 if (git(["rev-parse","--verify",commit+"^{commit}"]).toString().trim() !== commit) {
   throw new Error("Use the full SHA of a dashboard commit");
 }
+const versionsModule = "platform/macos/work-versions.mjs";
+if (git(["ls-tree","-r","--name-only",commit,"--",versionsModule]).length) files.push(versionsModule);
 const tar = git(["archive","--format=tar",commit,"--",...files]);
 const output = resolve(destination);
 const fd = openSync(output,"wx",0o600);

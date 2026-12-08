@@ -34,8 +34,12 @@ export function observedCoreBuild(root, selected, platform) {
 
 export function macViewerStart(output, install, config) {
   const invocation = ` run ${install} ${config} viewer`;
-  const matching = output.split("\n").filter(line => line.endsWith(invocation) &&
-    line.includes("/platform/macos/manage.mjs"+invocation));
+  const managerPath = ` ${install}/releases/`;
+  const matching = output.split("\n").filter(line => {
+    if (!line.endsWith(invocation)) return false;
+    const manager = line.slice(0,-invocation.length).split(managerPath)[1];
+    return /^[a-f0-9]{64}\/platform\/macos\/manage\.mjs$/u.test(manager ?? "");
+  });
   if (matching.length !== 1) return null;
   const [,pid,started] = matching[0].match(/^\s*(\d+)\s+(.{24})\s/u) ?? [];
   const time = Date.parse(started);
