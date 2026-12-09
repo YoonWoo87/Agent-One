@@ -66,7 +66,7 @@ const orcaData = windows?.orcaData ?? join(homedir(),"Library","Application Supp
 const metadata = intake && openChatMetadata(join(orcaData,"agent-session-domain.db"),
   [join(homedir(),".codex"),join(orcaData,"codex-runtime-home","home")]);
 const dashboardVersion=JSON.parse(readFileSync(new URL("../../packages/viewer/workspace/version.json",import.meta.url)));
-const coreBuilds=windows?.coreBuilds ?? macCoreBuilds(databasePath);
+const coreBuilds=windows?.coreBuilds ?? macCoreBuilds(databasePath,config);
 const versions=intake && (()=>workVersions(localOrca(orcaConfig.orcaExecutable,3000),
   coreBuilds,dashboardVersion,windows?.dashboardSelection));
 const hasTable = intake ? db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?") : undefined;

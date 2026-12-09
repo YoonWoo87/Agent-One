@@ -19,8 +19,9 @@ $files=@(
     'platform/macos/work-intake.mjs','platform/macos/work-reader.mts','platform/macos/work-space.mjs',
     'platform/macos/work-viewer.mjs','platform/windows/bind-owner-nas.mts','platform/windows/dashboard-context.mjs'
 )
-$versionsModule='platform/macos/work-versions.mjs'
-if (git -C $repo ls-tree -r --name-only $Commit -- $versionsModule) { $files += $versionsModule }
+$versionFiles=@('platform/macos/work-core-version.mjs','platform/macos/work-versions.mjs','packages/runtime/viewer-proof.mjs',
+    'platform/windows/Start-Dashboard.ps1','platform/windows/dashboard-supervisor.mjs','platform/windows/Run-DashboardTask.vbs')
+$files+=@(git -C $repo ls-tree -r --name-only $Commit -- @versionFiles)
 if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the exact dashboard commit' }
 git -C $repo archive --format=zip "--output=$Output" $Commit -- @files
 if ($LASTEXITCODE -ne 0) { throw 'Could not archive the exact dashboard commit' }

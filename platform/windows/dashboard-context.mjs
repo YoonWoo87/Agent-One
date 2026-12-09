@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { tailscaleViewerIdentity } from "../macos/work-reader.mts";
-import { observedCoreBuild } from "../macos/work-versions.mjs";
+import { observeCoreBuilds } from "../macos/work-versions.mjs";
 
 const inspect = promisify(execFile);
 export function loopbackPeerPid(output, peerPort, dashboardPort) {
@@ -71,11 +71,6 @@ export function windowsServeGate(port, check=ownsServeConnection) {
 
 const read = path => JSON.parse(readFileSync(path,"utf8").replace(/^\uFEFF/u,""));
 
-export function windowsCoreBuilds(install) {
-  const {active}=read(join(install,"installation.json"));
-  return { installed:observedCoreBuild(install,active,"win32") };
-}
-
 export function windowsDashboardSelection(directory) {
   const {active}=read(join(directory,"active.json"));
   if (typeof active?.directory!=="string" || !/^dashboard-(?:v|local-)[a-z0-9.-]+$/u.test(active.directory))
@@ -100,7 +95,7 @@ export function openWindowsDashboard(configPath, settingsPath) {
     binding:bindWindowsOwnerNas(config,config.nas),
     acceptsSocket:windowsServeGate(settings.port),
     authenticate:tailscaleViewerIdentity(config),
-    coreBuilds:()=>windowsCoreBuilds(settings.coreInstall),
+    coreBuilds:()=>observeCoreBuilds(dirname(configPath),settings.coreInstall,"win32",settings.coreViewerPort),
     dashboardSelection:()=>windowsDashboardSelection(dirname(settingsPath)),
   };
 }

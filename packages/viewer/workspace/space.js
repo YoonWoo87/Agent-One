@@ -90,7 +90,7 @@ for(const tab of phoneTabs){
 function updateSendKey(){
   const ctrl=displayPrefs().sendKey==="ctrl";
   el("sendKey").setAttribute("aria-checked",String(ctrl));
-  el("sendKeyLabel").textContent=ctrl?"Ctrl + Enter":"Enter";
+  el("sendKeyLabel").textContent=ctrl?"Ctrl + Enter 전송":"Enter 전송";
   el("keyHint").textContent=ctrl?"Ctrl + Enter 전송":"Shift + Enter 줄바꿈";
   el("send").setAttribute("aria-keyshortcuts",ctrl?"Control+Enter":"Enter");
 }
@@ -362,14 +362,15 @@ function sessionDetails(data={}){
   el("effortLabel").textContent="Effort "+(data.effort ?? "미확인");
   const box=el("usage");box.replaceChildren();
   const active=(data.usage?.windows ?? []).filter(window=>window.reset>Date.now());
-  if(!active.length){box.textContent="잔여량 —";return;}
+  if(data.usage?.limited)box.append(node("span","기본 사용 제한"));
+  if(!active.length){if(!data.usage?.limited)box.textContent="잔여량 확인 불가";return;}
   for(const item of active){
     const period=item.minutes%1440===0?item.minutes/1440+"일":item.minutes%60===0?item.minutes/60+"시간":item.minutes+"분";
-    const percent=Math.floor(item.remaining);
+    const percent=Number(item.remaining.toFixed(1));
     const row=node("span",undefined,"quota");
     row.title="최근 측정 "+dateFormat.format(data.usage.observed)+" · 초기화 "+dateFormat.format(item.reset);
     const meter=node("progress");meter.max=100;meter.value=item.remaining;meter.setAttribute("aria-label",period+" 한도 잔여량");
-    row.append(node("span",period+" "+percent+"%"),meter);
+    row.append(node("span",period+" 잔여 "+percent+"%"),meter);
     box.append(row);
   }
 }
@@ -529,13 +530,14 @@ el("newChat").onclick=()=>open(bot,"new",true);
 function renderVersions(versions){
   el("orcaVersion").textContent=versions?.orca ?? "미확인";
   const core=versions?.core;
-  const label=value=>[value?.version ?? "미확인",value?.build && "빌드 "+value.build].filter(Boolean).join(" ");
+  const label=value=>[value?.version,value?.build && "빌드 "+value.build].filter(Boolean).join(" ") || "미확인";
   el("coreVersion").textContent=[
-    "실행 "+label(core?.running),"설치판 "+label(core?.installed),core?.buildsDiffer && "실행판과 설치판이 다름",
+    "실행 "+label(core?.running),
+    (!core?.running || core?.buildsDiffer) && "설치판 "+label(core?.installed),
   ].filter(Boolean).join(" · ");
   const dashboard=versions?.dashboard;
   el("dashboardVersion").textContent=dashboard?.buildsDiffer
-    ? [label(dashboard),"선택 기록 "+label(dashboard.installed),"실행판과 선택 기록이 다름"].join(" · ") : label(dashboard);
+    ? [label(dashboard),"선택 기록 "+label(dashboard.installed)].join(" · ") : label(dashboard);
 }
 let versionCheck=0;
 async function refreshVersions(){

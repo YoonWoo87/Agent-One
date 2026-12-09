@@ -4,12 +4,14 @@ import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { macCoreBuilds, observedCoreBuild, workVersions } from "../../../platform/macos/work-versions.mjs";
-import { windowsCoreBuilds, windowsDashboardSelection } from "../../../platform/windows/dashboard-context.mjs";
+import { macCoreBuilds, observeCoreBuilds, workVersions } from "../../../platform/macos/work-versions.mjs";
+import { windowsDashboardSelection } from "../../../platform/windows/dashboard-context.mjs";
 import { switchVersion } from "../../../platform/windows/dashboard-supervisor.mjs";
 
 const oldCore="6f36d2f6550f94810078b5788635ff15faa5da51";
 const newCore="ec151c9eeae101b83d32d257ac378e98ab16bf46";
+const oldIdentity={commit:oldCore,version:"1.1.5"};
+const newIdentity={commit:newCore,version:"1.1.7"};
 
 test("versions prefer observed runtimes and identify an unknown core version by verified build only",async()=>{
   const orca = async args => {
@@ -17,19 +19,19 @@ test("versions prefer observed runtimes and identify an unknown core version by 
     return {ok:true,result:{app:{version:"8.9.0"},runtime:{reachable:true,appVersion:"1.4.291"}}};
   };
   const dashboard={version:"0.1.6",build:"a".repeat(40)};
-  const status = await workVersions(orca,()=>({running:oldCore,installed:newCore}),dashboard);
+  const status = await workVersions(orca,()=>({running:oldIdentity,installed:newIdentity}),dashboard);
   assert.deepEqual(status.core,{
     running:{version:"1.1.5",build:"6f36d2f"},installed:{version:"1.1.7",build:"ec151c9"},
     buildsDiffer:true,
   });
   assert.equal(status.orca,"1.4.291");
   assert.deepEqual(status.dashboard,{version:"0.1.6",build:"aaaaaaa",installed:null,buildsDiffer:null});
-  assert.deepEqual((await workVersions(orca,()=>({installed:newCore}),dashboard)).core,
+  assert.deepEqual((await workVersions(orca,()=>({installed:newIdentity}),dashboard)).core,
     {running:null,installed:{version:"1.1.7",build:"ec151c9"},buildsDiffer:null});
-  assert.equal((await workVersions(orca,()=>({running:newCore,installed:newCore}),dashboard)).core.buildsDiffer,false);
+  assert.equal((await workVersions(orca,()=>({running:newIdentity,installed:newIdentity}),dashboard)).core.buildsDiffer,false);
   const unknown = await workVersions(
     async () => ({ok:true,result:{runtime:{reachable:true,appVersion:"1.2.3 /private/file"}}}),
-    () => ({running:"b".repeat(40),installed:newCore}),{version:"/private/file",build:"$Format:%H$"});
+    () => ({running:{commit:"b".repeat(40)},installed:newIdentity}),{version:"/private/file",build:"$Format:%H$"});
   assert.deepEqual(unknown,{
     orca:null,
     core:{running:{version:null,build:"bbbbbbb"},installed:{version:"1.1.7",build:"ec151c9"},buildsDiffer:true},
@@ -49,30 +51,30 @@ function manifest(root, name, body) {
   return { hash,target };
 }
 
-test("a changed Mac selection is reported as installed until a service supplies its loaded build",()=>{
+test("a changed Mac selection is reported as installed until a service supplies its loaded build",async()=>{
   const base=mkdtempSync(join(tmpdir(),"agent-one-version-"));
   const install=join(base,"install");
-  const old=manifest(install,"manifest.json",{commit:oldCore});
-  const updated=manifest(install,"manifest.json",{commit:newCore,sharedCommit:newCore});
+  const old=manifest(install,"manifest.json",{schema:1,platform:"darwin",arch:"arm64",commit:oldCore,sharedCommit:oldCore});
+  const updated=manifest(install,"manifest.json",{schema:1,platform:"darwin",arch:"arm64",commit:newCore,sharedCommit:newCore});
   const selected=join(install,"selected");
   writeFileSync(selected,old.hash);
   const db=join(base,"private","runtime.sqlite");
-  const read=macCoreBuilds(db);
-  assert.deepEqual(read(),{installed:oldCore});
+  const read=macCoreBuilds(db,{});
+  assert.deepEqual(await read(),{running:undefined,installed:oldIdentity});
   writeFileSync(selected+".new",updated.hash);
   renameSync(selected+".new",selected);
-  assert.deepEqual(read(),{installed:newCore});
-  assert.deepEqual(macCoreBuilds(db)(),{installed:newCore});
+  assert.deepEqual(await read(),{running:undefined,installed:newIdentity});
+  assert.deepEqual(await macCoreBuilds(db,{})(),{running:undefined,installed:newIdentity});
 });
 
-test("Windows selected core is distinguished from the unverified running core and checks manifest bytes",()=>{
+test("Windows selected core is distinguished from the unverified running core and checks manifest bytes",async()=>{
   const install=mkdtempSync(join(tmpdir(),"agent-one-win-version-"));
-  const {hash,target}=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:newCore}});
+  const {hash,target}=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:newCore,os:"windows",architecture:"x64"}});
   writeFileSync(join(install,"installation.json"),JSON.stringify({active:hash}));
-  assert.deepEqual(windowsCoreBuilds(install),{installed:newCore});
+  const read=()=>observeCoreBuilds(install,install,"win32");
+  assert.deepEqual(await read(),{running:undefined,installed:newIdentity});
   writeFileSync(target,"modified");
-  assert.equal(observedCoreBuild(install,hash,"win32"),null);
-  assert.deepEqual(windowsCoreBuilds(install),{installed:null});
+  assert.deepEqual(await read(),{running:undefined,installed:undefined});
 });
 
 test("Windows Dashboard reports only the observed builds throughout a supervisor switch or rollback",async()=>{

@@ -37,8 +37,8 @@ const git = args => execFileSync("git", args, {cwd:repo});
 if (git(["rev-parse","--verify",commit+"^{commit}"]).toString().trim() !== commit) {
   throw new Error("Use the full SHA of a dashboard commit");
 }
-const versionsModule = "platform/macos/work-versions.mjs";
-if (git(["ls-tree","-r","--name-only",commit,"--",versionsModule]).length) files.push(versionsModule);
+const versionFiles = ["platform/macos/work-core-version.mjs","platform/macos/work-versions.mjs","packages/runtime/viewer-proof.mjs"];
+files.push(...git(["ls-tree","-r","--name-only",commit,"--",...versionFiles]).toString("utf8").trim().split("\n").filter(Boolean));
 const tar = git(["archive","--format=tar",commit,"--",...files]);
 const output = resolve(destination);
 const fd = openSync(output,"wx",0o600);
