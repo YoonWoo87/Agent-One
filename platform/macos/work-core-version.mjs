@@ -24,9 +24,9 @@ function verifiedManifest(install, digest, file) {
   return parseJson(bytes.toString("utf8"));
 }
 
-function coreVersion(commit, sharedCommit = commit) {
+function coreVersion(commit, officialSource) {
   if (typeof commit !== "string" || !commitPattern.test(commit)) return undefined;
-  const version = commit === sharedCommit && releaseVersions.get(commit);
+  const version = officialSource && releaseVersions.get(commit);
   const build = commit.slice(0, 7);
   return version ? { version, build } : { build };
 }
@@ -36,7 +36,7 @@ export function macCoreVersion(install) {
     const selected = readFileSync(join(install, "selected"), "utf8").trim();
     const manifest = verifiedManifest(install, selected, "manifest.json");
     if (manifest?.schema === 1 && manifest.platform === "darwin")
-      return coreVersion(manifest.commit, manifest.sharedCommit);
+      return coreVersion(manifest.commit, manifest.arch === "arm64" && manifest.sharedCommit === manifest.commit);
   } catch { return undefined; }
 }
 
@@ -45,6 +45,6 @@ export function windowsCoreVersion(install) {
     const { active } = parseJson(readFileSync(join(install, "installation.json"), "utf8"));
     const manifest = verifiedManifest(install, active, "windows-release.json");
     if (manifest?.version === 1 && manifest.handoff?.os === "windows")
-      return coreVersion(manifest.handoff.coreCommit);
+      return coreVersion(manifest.handoff.coreCommit, manifest.handoff.architecture === "x64");
   } catch { return undefined; }
 }
