@@ -362,14 +362,15 @@ function sessionDetails(data={}){
   el("effortLabel").textContent="Effort "+(data.effort ?? "미확인");
   const box=el("usage");box.replaceChildren();
   const active=(data.usage?.windows ?? []).filter(window=>window.reset>Date.now());
-  if(!active.length){box.textContent="잔여량 —";return;}
+  if(data.usage?.limited)box.append(node("span","기본 사용 제한"));
+  if(!active.length){if(!data.usage?.limited)box.textContent="잔여량 확인 불가";return;}
   for(const item of active){
     const period=item.minutes%1440===0?item.minutes/1440+"일":item.minutes%60===0?item.minutes/60+"시간":item.minutes+"분";
-    const percent=Math.floor(item.remaining);
+    const percent=Number(item.remaining.toFixed(1));
     const row=node("span",undefined,"quota");
     row.title="최근 측정 "+dateFormat.format(data.usage.observed)+" · 초기화 "+dateFormat.format(item.reset);
     const meter=node("progress");meter.max=100;meter.value=item.remaining;meter.setAttribute("aria-label",period+" 한도 잔여량");
-    row.append(node("span",period+" "+percent+"%"),meter);
+    row.append(node("span",period+" 잔여 "+percent+"%"),meter);
     box.append(row);
   }
 }

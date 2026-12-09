@@ -1,11 +1,12 @@
 import { DatabaseSync } from "node:sqlite";
-import { glob, open, realpath } from "node:fs/promises";
-import { join, dirname, sep } from "node:path";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+import { delimiter, join } from "node:path";
 
-const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const label = value => typeof value === "string" && /^[\w./:-]{1,100}$/.test(value) ? value : null;
 
-export function openChatMetadata(databasePath, codexHomes) {
+export function openChatMetadata(databasePath, codexHomes, readQuota=readAccountQuota) {
   let db;
   try {
     db = new DatabaseSync(databasePath, {readOnly:true, timeout:200});
@@ -31,15 +32,12 @@ export function openChatMetadata(databasePath, codexHomes) {
           durationMs:turns.get(row.turn_item_id),
         }));
         let usage = null;
-        const thread = record.providerHandleChain?.at(-1)?.handle;
         const home = record.accountHome?.path;
-        if (record.provider==="codex" && uuid.test(thread?.threadId ?? "") && codexHomes.includes(home)) {
-          const key = JSON.stringify([home,thread.threadId]);
-          let entry = cached.get(key);
+        if (record.provider==="codex" && codexHomes.includes(home)) {
+          let entry = cached.get(home);
           if (!entry || Date.now()-entry.checkedAt>30_000) {
-            entry={checkedAt:Date.now(),value:readRateSnapshot(home,thread.threadId).catch(()=>null)};
-            if(cached.size>=64 && !cached.has(key))cached.delete(cached.keys().next().value);
-            cached.set(key,entry);
+            entry={checkedAt:Date.now(),value:readQuota(home).catch(()=>null)};
+            cached.set(home,entry);
           }
           usage = await entry.value;
         }
@@ -56,35 +54,72 @@ export function openChatMetadata(databasePath, codexHomes) {
   }
 }
 
-// Only inspect the selected provider thread's usage records. Never read auth files.
-async function readRateSnapshot(home, thread) {
-  const sessions=join(home,"sessions");
-  if (await realpath(sessions)!==sessions) return null;
-  for await (const name of glob(`*/*/*/rollout-*-${thread}.jsonl`,{cwd:sessions})) {
-    const path=join(sessions,name);
-    if (await realpath(path)!==path || !dirname(path).startsWith(sessions+sep)) continue;
-    const file=await open(path,"r");
-    try {
-      const {size}=await file.stat();
-      const offset=Math.max(0,size-1024*1024);
-      const buffer=Buffer.alloc(size-offset);
-      const {bytesRead}=await file.read(buffer,0,buffer.length,offset);
-      const lines=buffer.subarray(0,bytesRead).toString("utf8").split("\n");
-      for (const line of lines.reverse()) {
-        if (!line.includes('"rate_limits"')) continue;
-        let event;
-        try { event=JSON.parse(line); } catch { continue; }
-        const rates=event.payload?.rate_limits;
-        const observed=Date.parse(event.timestamp);
-        if (event.payload?.type!=="token_count" || rates?.limit_id!=="codex" || !Number.isFinite(observed)) continue;
-        const windows=[rates.primary,rates.secondary].filter(window=>Number.isFinite(window?.used_percent)
-          && Number.isFinite(window.resets_at) && window.resets_at*1000>Date.now()
-          && Number.isFinite(window.window_minutes) && window.window_minutes>0)
-          .map(window=>({remaining:Math.max(0,Math.min(100,100-window.used_percent)),
-            minutes:window.window_minutes,reset:window.resets_at*1000}));
-        if(windows.length)return {observed,windows};
-      }
-    } finally { await file.close(); }
+export function quotaSnapshot(result, observed=Date.now()) {
+  const rates=result?.rateLimitsByLimitId
+    ? result.rateLimitsByLimitId.codex : result?.rateLimits;
+  if (!rates || (rates.limitId != null && rates.limitId!=="codex")) return null;
+  const windows=[rates.primary,rates.secondary].filter(window=>
+    Number.isFinite(window?.usedPercent) && window.usedPercent>=0 && window.usedPercent<=100 &&
+    Number.isSafeInteger(window.windowDurationMins) && window.windowDurationMins>0 &&
+    Number.isSafeInteger(window.resetsAt) && window.resetsAt*1000>observed && window.resetsAt*1000<=8.64e15
+  ).map(window=>({minutes:window.windowDurationMins,remaining:100-window.usedPercent,reset:window.resetsAt*1000}));
+  const limited=result.ordinaryUsageAllowed===false;
+  return windows.length || limited ? {observed,windows,...(limited ? {limited:true} : {})} : null;
+}
+
+export async function readAccountQuota(home, launch=spawn) {
+  if (await realpath(home)!==home) return null;
+  const macCli="/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+  let executable=process.platform==="darwin" && existsSync(macCli) ? macCli : "codex";
+  const args=["app-server","--listen","stdio://"];
+  if(process.platform==="win32" && process.env.APPDATA){
+    const npmCli=join(process.env.APPDATA,"npm","node_modules","@openai","codex","bin","codex.js");
+    if(existsSync(npmCli)){executable=process.execPath;args.unshift(npmCli);}
   }
-  return null;
+  const env={...process.env,CODEX_HOME:home};
+  if (process.platform==="darwin")
+    env.PATH=["/opt/homebrew/bin","/usr/local/bin",env.PATH || "/usr/bin:/bin"].join(delimiter);
+  const child=launch(executable,args,{
+    cwd:home,env,stdio:["pipe","pipe","ignore"],windowsHide:true,
+  });
+  return new Promise(resolve=>{
+    let pending="",received=0,initialized=false,done=false;
+    const timer=setTimeout(()=>finish(null),4500);
+    function finish(result) {
+      if(done)return;
+      done=true;
+      clearTimeout(timer);
+      child.stdin.destroy();
+      child.kill("SIGKILL");
+      resolve(result);
+    }
+    function send(request) {
+      child.stdin.write(JSON.stringify(request)+"\n");
+    }
+    child.on("error",()=>finish(null));
+    child.on("close",()=>finish(null));
+    child.stdin.on("error",()=>finish(null));
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data",chunk=>{
+      received+=Buffer.byteLength(chunk);
+      if(received>1024*1024)return finish(null);
+      pending+=chunk;
+      const lines=pending.split("\n");
+      pending=lines.pop();
+      for(const line of lines){
+        if(done)return;
+        let message;
+        try{message=JSON.parse(line);}catch{return finish(null);}
+        if(message.id===1 && !initialized){
+          if(!message.result)return finish(null);
+          initialized=true;
+          send({method:"initialized"});
+          send({id:2,method:"account/rateLimits/read",params:{excludeResetCreditDetails:true}});
+        } else if(message.id===2 && initialized){
+          return finish(quotaSnapshot(message.result));
+        }
+      }
+    });
+    send({id:1,method:"initialize",params:{clientInfo:{name:"agent_one_dashboard",version:"1"},capabilities:null}});
+  });
 }
