@@ -21,7 +21,7 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}.threadhead{border-bo
 @keyframes reply-wave{0%,60%,100%{transform:translateY(0);opacity:.53}30%{transform:translateY(-4px);opacity:1}}
 @media(prefers-reduced-motion:reduce){.wave i{animation:none}}
 .visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media(max-width:740px){.send-key span{display:none}#keyHint{display:none}.bar{height:auto;min-height:60px;flex-wrap:wrap}.shell{height:auto;min-height:0;flex:1}body{height:100dvh;display:flex;flex-direction:column}.actions{flex-wrap:wrap;justify-content:flex-end}}
+@media(max-width:740px){#keyHint{display:none}.bar{height:auto;min-height:60px;flex-wrap:wrap}.shell{height:auto;min-height:0;flex:1}body{height:100dvh;display:flex;flex-direction:column}.actions{flex-wrap:wrap;justify-content:flex-end}}
 @media(max-width:435px){.bar{gap:3.2px;padding:4.8px 7.2px}.brand{font-size:.87rem}.brand .mark{display:none}.actions{gap:3.52px}.actions button,.send-key{font-size:.75rem}.actions button{padding-inline:5.76px}.send-key select{padding-inline:2.4px}}
 .avatar{width:34px;height:34px;border:0;border-radius:10px;background-image:url("/bot-avatars.png");background-size:400% 200%;background-repeat:no-repeat}
 .avatar-0{background-position:0 0}.avatar-1{background-position:33.333% 0}.avatar-2{background-position:66.667% 0}.avatar-3{background-position:100% 0}
@@ -77,7 +77,7 @@ aside{width:var(--right-width,clamp(245px,22vw,345px))}
 @media(max-width:1050px){#rightGrip{display:none}}
 @media(max-width:740px){#leftGrip{display:none}}
 
-/* The Aa scale lives on the root. rem text and inherited controls share it. */
+/* The font scale lives on the root. rem text and inherited controls share it. */
 .brand,.threadhead,.actions,.composer-meta,.row span{min-width:0}
 .versions{max-width:100%;overflow-wrap:anywhere}
 .versions span{white-space:normal}

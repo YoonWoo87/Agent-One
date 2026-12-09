@@ -90,7 +90,7 @@ for(const tab of phoneTabs){
 function updateSendKey(){
   const ctrl=displayPrefs().sendKey==="ctrl";
   el("sendKey").setAttribute("aria-checked",String(ctrl));
-  el("sendKeyLabel").textContent=ctrl?"Ctrl + Enter":"Enter";
+  el("sendKeyLabel").textContent=ctrl?"Ctrl + Enter 전송":"Enter 전송";
   el("keyHint").textContent=ctrl?"Ctrl + Enter 전송":"Shift + Enter 줄바꿈";
   el("send").setAttribute("aria-keyshortcuts",ctrl?"Control+Enter":"Enter");
 }
