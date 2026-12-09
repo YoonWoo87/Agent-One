@@ -112,6 +112,7 @@ function fontSize(){
   el("fontSlider").setAttribute("aria-valuetext",label);
   el("fontSize").textContent=label;
   document.documentElement.style.setProperty("--ui-scale",String(scale/100));
+  document.documentElement.toggleAttribute("data-large-text",scale>=156);
 }
 el("fontSlider").oninput=()=>{displayPrefs().uiFontStep=Number(el("fontSlider").value);savePrefs();fontSize();};
 const sides=[["left","nav","leftGrip",1],["right","context","rightGrip",-1]];

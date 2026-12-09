@@ -114,6 +114,16 @@ aside,.formfoot,.actions,dialog{overflow-wrap:anywhere}
 [data-active-layout=phone] .brand .mark{display:none}
 [data-active-layout=phone] .version-info{order:1;flex-basis:100%;min-width:0}
 [data-active-layout=phone] .versions{margin:0}
+@media(max-width:435px){
+  [data-active-layout=phone][data-large-text] .bar{
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:4px 8px;
+  }
+  [data-active-layout=phone][data-large-text] .bar .actions{display:contents}
+  [data-active-layout=phone][data-large-text] .clock{justify-self:end}
+  [data-active-layout=phone][data-large-text] .version-info{grid-column:1/-1}
+}
 [data-active-layout=phone] :is(#navToggle,#panelToggle,.grip,#keyHint){display:none}
 [data-active-layout=phone] :is(#nav,#context){
   position:static;
