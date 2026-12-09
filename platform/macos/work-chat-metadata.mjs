@@ -57,13 +57,14 @@ export function openChatMetadata(databasePath, codexHomes, readQuota=readAccount
 export function quotaSnapshot(result, observed=Date.now()) {
   const rates=result?.rateLimitsByLimitId
     ? result.rateLimitsByLimitId.codex : result?.rateLimits;
-  if (!rates || (rates.limitId != null && rates.limitId!=="codex")) return null;
+  const limited=result?.ordinaryUsageAllowed===false;
+  if (!rates || (rates.limitId != null && rates.limitId!=="codex"))
+    return limited ? {observed,windows:[],limited:true} : null;
   const windows=[rates.primary,rates.secondary].filter(window=>
     Number.isFinite(window?.usedPercent) && window.usedPercent>=0 && window.usedPercent<=100 &&
     Number.isSafeInteger(window.windowDurationMins) && window.windowDurationMins>0 &&
     Number.isSafeInteger(window.resetsAt) && window.resetsAt*1000>observed && window.resetsAt*1000<=8.64e15
   ).map(window=>({minutes:window.windowDurationMins,remaining:100-window.usedPercent,reset:window.resetsAt*1000}));
-  const limited=result.ordinaryUsageAllowed===false;
   return windows.length || limited ? {observed,windows,...(limited ? {limited:true} : {})} : null;
 }
 

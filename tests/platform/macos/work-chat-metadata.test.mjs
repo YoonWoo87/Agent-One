@@ -40,6 +40,8 @@ test("uses absolute reset times and only Codex account windows",async()=>{
     {observed,windows:[window],limited:true});
   for(const bad of [{usedPercent:101},{usedPercent:-11},{windowDurationMins:null},{resetsAt:observed/1000-1}])
     assert.equal(quotaSnapshot({rateLimits:{primary:{...weekly,...bad}}},observed),null);
+  assert.deepEqual(quotaSnapshot({rateLimitsByLimitId:{other:codex},rateLimits:codex,ordinaryUsageAllowed:false},observed),
+    {observed,windows:[],limited:true});
   assert.equal(quotaSnapshot({rateLimitsByLimitId:{other:codex},rateLimits:codex},observed),null);
   assert.equal(quotaSnapshot({rateLimits:{...codex,limitId:"other"}},observed),null);
 });
