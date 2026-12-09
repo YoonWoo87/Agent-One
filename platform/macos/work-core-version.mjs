@@ -1,0 +1,50 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// Full commits of published agent-one-v* tags with official Core packages.
+const releaseVersions = new Map([
+  ["770c27199359112917b46dfa3e61e31e55faebed", "1.1.0"],
+  ["6113bd25bd488a9c416c4b3f0c33046406d4b73c", "1.1.1"],
+  ["b4fba304c4182067e949160c6c8f512cc0347e95", "1.1.2"],
+  ["9fb0aefc18021f138d53dcad6bdb06c3b8056fb3", "1.1.3"],
+  ["5fa4b0394aa0089014bf666155e38e3c6ee22c2e", "1.1.4"],
+  ["6f36d2f6550f94810078b5788635ff15faa5da51", "1.1.5"],
+  ["5a2debda547b31b037881bb3ffd95b377f2749a8", "1.1.6"],
+  ["ec151c9eeae101b83d32d257ac378e98ab16bf46", "1.1.7"],
+]);
+const digestPattern = /^[a-f0-9]{64}$/u;
+const commitPattern = /^[a-f0-9]{40}$/u;
+const parseJson = text => JSON.parse(text.replace(/^\uFEFF/u, ""));
+
+function verifiedManifest(install, digest, file) {
+  if (typeof digest !== "string" || !digestPattern.test(digest)) return undefined;
+  const bytes = readFileSync(join(install, "releases", digest, file));
+  if (createHash("sha256").update(bytes).digest("hex") !== digest) return undefined;
+  return parseJson(bytes.toString("utf8"));
+}
+
+function coreVersion(commit, sharedCommit = commit) {
+  if (typeof commit !== "string" || !commitPattern.test(commit)) return undefined;
+  const version = commit === sharedCommit && releaseVersions.get(commit);
+  const build = commit.slice(0, 7);
+  return version ? { version, build } : { build };
+}
+
+export function macCoreVersion(install) {
+  try {
+    const selected = readFileSync(join(install, "selected"), "utf8").trim();
+    const manifest = verifiedManifest(install, selected, "manifest.json");
+    if (manifest?.schema === 1 && manifest.platform === "darwin")
+      return coreVersion(manifest.commit, manifest.sharedCommit);
+  } catch { return undefined; }
+}
+
+export function windowsCoreVersion(install) {
+  try {
+    const { active } = parseJson(readFileSync(join(install, "installation.json"), "utf8"));
+    const manifest = verifiedManifest(install, active, "windows-release.json");
+    if (manifest?.version === 1 && manifest.handoff?.os === "windows")
+      return coreVersion(manifest.handoff.coreCommit);
+  } catch { return undefined; }
+}

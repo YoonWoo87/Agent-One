@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { openWorkIntake, submitWorkRequest, maxAttachmentBytes } from "./work-intake.mjs";
 import { homedir } from "node:os";
 import { openChatMetadata } from "./work-chat-metadata.mjs";
+import { macCoreVersion } from "./work-core-version.mjs";
 import { createWorkspace, loadWorkspaceRoles } from "./work-space.mjs";
 import { compatibleOrca } from "../../packages/orca-adapter/cli.mts";
 import { DatabaseSync } from "node:sqlite";
@@ -71,13 +72,7 @@ const orcaVersion=config.orcaIntake && withoutFailure(()=>execFileSync(config.or
   {encoding:"utf8",timeout:3000,windowsHide:true}).trim());
 function versions(){
   const install=join(dirname(dirname(databasePath)),"install");
-  const core=withoutFailure(()=>{
-    if (windows) return windows.coreVersion();
-    const selected=readFileSync(join(install,"selected"),"utf8").trim();
-    if(!/^[a-f0-9]{64}$/.test(selected))return undefined;
-    const manifest=JSON.parse(readFileSync(join(install,"releases",selected,"manifest.json"),"utf8"));
-    return {version:manifest.version,build:manifest.commit?.slice(0,7)};
-  });
+  const core=windows ? windows.coreVersion() : macCoreVersion(install);
   return {orca:orcaVersion,core,dashboard:{version:dashboardVersion.version,
     build:/^[a-f0-9]{40}$/.test(dashboardVersion.build)?dashboardVersion.build.slice(0,7):undefined}};
 }

@@ -529,9 +529,11 @@ el("newChat").onclick=()=>open(bot,"new",true);
 function renderVersions(versions){
   if(!versions)return;
   const row=el("versions");row.replaceChildren();
+  const core=versions.core;
+  const coreLabel=core?.version ?? (core?.build ? "로컬 빌드 "+core.build : undefined);
   const groups=[
     ["Orca",versions.orca],
-    ["Agent-One",versions.core?.version],
+    ["Agent-One",coreLabel],
     ["대시보드",versions.dashboard?.version],
   ];
   groups.forEach(([name,version],index)=>{

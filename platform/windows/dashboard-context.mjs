@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { tailscaleViewerIdentity } from "../macos/work-reader.mts";
+import { windowsCoreVersion } from "../macos/work-core-version.mjs";
 
 const inspect = promisify(execFile);
 export function loopbackPeerPid(output, peerPort, dashboardPort) {
@@ -85,11 +86,6 @@ export function openWindowsDashboard(configPath, settingsPath) {
     binding:bindWindowsOwnerNas(config,config.nas),
     acceptsSocket:windowsServeGate(settings.port),
     authenticate:tailscaleViewerIdentity(config),
-    coreVersion() {
-      const {active}=read(join(settings.coreInstall,"installation.json"));
-      if (!/^[a-f0-9]{64}$/.test(active)) return undefined;
-      const {handoff}=read(join(settings.coreInstall,"releases",active,"windows-release.json"));
-      return {build:handoff.coreCommit?.slice(0,7)};
-    },
+    coreVersion:()=>windowsCoreVersion(settings.coreInstall),
   };
 }

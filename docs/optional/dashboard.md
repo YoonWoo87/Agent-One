@@ -1,12 +1,12 @@
 # Agent-One 대시보드 · 선택 설치
 
-v0.1.6은 macOS arm64와 Windows x64용 패키지를 제공합니다. Mac은 Node.js 26과 Orca를 사용합니다. Windows는 [대시보드 운영서](../operations/windows.md#선택-설치-대시보드)를 따릅니다. 스마트폰과 DeX 화면은 브라우저의 화면 폭으로 시험했습니다.
+v0.1.7은 macOS arm64와 Windows x64용 패키지를 제공합니다. Mac은 Node.js 26과 Orca를 사용합니다. Windows는 [대시보드 운영서](../operations/windows.md#선택-설치-대시보드)를 따릅니다. 스마트폰과 DeX 화면은 브라우저의 화면 폭으로 시험했습니다.
 
 대시보드는 Agent-One 운영 원장과 Orca 대화에 연결합니다. 대시보드 패키지는 본체 설치 파일과 별개로 내려받습니다. 웹 대화와 전송 기록, 업무 상태, 공식 보고, NAS 원본, 모델·Effort와 Codex의 마지막 잔여량 기록을 표시합니다. 모델·시간·잔여량은 Orca 로컬 기록 형식에 의존하며 확인 가능한 기록이 없으면 비워 둡니다. 승인 카드는 Orca에서 처리합니다.
 
 ## 화면 크기와 첨부
 
-오른쪽 위 `Aa`에서 화면 전체 글자 크기를 약 88%, 기본 100%, 125%, 약 156%, 200% 중에서 고릅니다. 넓은 화면에서는 양쪽 패널 경계를 끌거나, 경계에 포커스를 두고 방향 키로 너비를 조절합니다. 글자 크기와 패널 너비는 브라우저에 저장합니다. 상단에는 Orca, 선택된 Agent-One 설치판, 대시보드의 버전을 표시합니다. 버전을 확인할 수 없으면 ‘버전 미확인’으로 표시합니다.
+오른쪽 위 `Aa`에서 화면 전체 글자 크기를 약 88%, 기본 100%, 125%, 약 156%, 200% 중에서 고릅니다. 넓은 화면에서는 양쪽 패널 경계를 끌거나, 경계에 포커스를 두고 방향 키로 너비를 조절합니다. 글자 크기와 패널 너비는 브라우저에 저장합니다. 상단에는 Orca, 선택된 Agent-One 설치판, 대시보드의 버전을 표시합니다. 선택된 Agent-One 매니페스트에서 확인한 커밋이 대시보드에 포함된 공식 릴리스 태그와 일치하면 버전을 표시합니다. 그 외에 설치 커밋을 확인할 수 있으면 ‘로컬 빌드’와 커밋의 앞 일곱 자리를, 설치 기록을 확인할 수 없으면 ‘버전 미확인’을 표시합니다.
 
 화면 설정의 레이아웃에서 기존 화면 · DeX, 휴대폰, 자동 전환 중에서 선택합니다. 기존 화면이 기본이며 DeX에서 패널을 나란히 놓고 사용할 수 있습니다. 휴대폰 레이아웃은 한 번에 한 화면을 표시합니다. 하단 탐색으로 봇·대화 목록, 대화, 업무를 전환합니다. 자동 전환은 화면 폭에 맞춰 레이아웃과 해당 레이아웃의 저장된 설정을 적용합니다. 글자 크기, 색상, 테마와 메시지 간격은 기존 화면 · DeX와 휴대폰에 따로 저장합니다. 기본값 복원은 현재 레이아웃의 설정에 적용됩니다. 대화의 모델, Effort와 마지막 Codex 잔여량은 휴대폰 입력창에서도 확인할 수 있습니다.
 
@@ -14,10 +14,10 @@ v0.1.6은 macOS arm64와 Windows x64용 패키지를 제공합니다. Mac은 Nod
 
 ## Mac 다운로드와 준비
 
-1. 비공개 GitHub 저장소에 로그인하고 [대시보드 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.6)에서 macOS `tar.gz`, `SHA256SUMS`, `SHA256SUMS.sig`를 받습니다. 기존에 신뢰한 Agent-One 공개키로 체크섬 서명을 검증한 뒤 macOS 파일을 대조하고 압축을 풉니다.
+1. 비공개 GitHub 저장소에 로그인하고 [대시보드 릴리스](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.7)에서 macOS `tar.gz`, `SHA256SUMS`, `SHA256SUMS.sig`를 받습니다. 기존에 신뢰한 Agent-One 공개키로 체크섬 서명을 검증한 뒤 macOS 파일을 대조하고 압축을 풉니다.
    ```sh
-   grep '  agent-one-dashboard-v0.1.6-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
-   tar -xzf agent-one-dashboard-v0.1.6-macos-arm64.tar.gz
+   grep '  agent-one-dashboard-v0.1.7-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
+   tar -xzf agent-one-dashboard-v0.1.7-macos-arm64.tar.gz
    ```
 2. 같은 Mac에 Agent-One 운영 원장, Orca, 승인된 SMB 마운트, Tailscale을 준비합니다. 원장과 설정의 절대 경로는 심볼릭 링크를 제거한 경로를 사용합니다.
 3. 접근 권한이 0700인 별도 개인 폴더에 대시보드 설정 파일을 0600으로 만듭니다. 기존 Agent-One 설정의 `ownerId`, `projectId`, `libraryId`, `producerId`, `nas`를 그대로 사용합니다. 아래 필드는 대시보드 전용 값으로 입력합니다. 예시의 주소 및 ID는 합성 자료입니다.
@@ -62,6 +62,8 @@ Mac 대시보드 변경이 `main`에 병합되면 Windows 담당자가 같은 �
 - macOS에서는 `node release/bundle-dashboard-macos.mjs <commit SHA> <새 tar.gz 경로>`를 실행합니다.
 - Windows에서는 저장소 루트의 PowerShell에서 `./release/bundle-dashboard-windows.ps1 -Commit <commit SHA> -Output <새 ZIP의 절대 경로>`를 실행합니다.
 - 양쪽에서 압축을 푼 뒤 `node release/verify-dashboard-bundle.mjs <경로> <commit SHA> <버전>`으로 버전과 빌드를 확인합니다.
+
+새 Agent-One 본체 버전을 대시보드에서 표시하려면 공식 릴리스에 게시된 태그의 전체 커밋을 `platform/macos/work-core-version.mjs`의 목록에 추가한 뒤 대시보드를 다시 패키징합니다.
 
 두 설치 파일은 하나의 `dashboard-vX.Y.Z` 정식 릴리스로 게시합니다. 태그는 두 파일을 만든 동일한 `main` 커밋을 가리킵니다. 자산은 `agent-one-dashboard-vX.Y.Z-macos-arm64.tar.gz`, `agent-one-dashboard-vX.Y.Z-windows-x64.zip`, 두 파일의 해시가 담긴 `SHA256SUMS`, 기존 Agent-One 릴리스 키로 서명한 `SHA256SUMS.sig`입니다. SSH 서명 영역은 `agent-one-release`입니다. Windows 담당자의 게시 위임과 기존 서명 담당자의 초안 전달은 [Dashboard 서명 요청과 게시 절차](../operations/publication-intake.md#dashboard-서명-요청과-게시)를 따릅니다. 게시 후 각 담당자는 해당 OS에서 빌드와 인증된 데이터 조회를 확인합니다. Windows에서 자동 업데이트를 켠 사용자는 다음 검사 때 호환되는 새 정식판을 받습니다.
 
