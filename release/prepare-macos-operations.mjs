@@ -156,6 +156,7 @@ async function prepare() {
     run("select", root, digest, config.orcaExecutable);
   }
   try {
+    // Keep the old launchers and selection visible until every policy passes readback.
     if (applyBeforeActivation) applyBeforeActivation(activate);
     else activate();
   } catch (error) {

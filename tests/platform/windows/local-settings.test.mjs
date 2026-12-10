@@ -69,9 +69,20 @@ test("preflight refuses an edited role or unsupported SOUL encoding without modi
   const before = readFileSync(paths[0]);
   const prepared = setupOrcaSessionPolicy({ ...input, prepareOnly: true });
   writeFileSync(paths[1], "독립 사용자 수정");
-  assert.throws(() => prepared.apply(), /changed during setup/u);
+  let activated = false;
+  assert.throws(() => prepared.apply(() => { activated = true; }), /changed during setup/u);
+  assert.equal(activated, false);
   assert.deepEqual(readFileSync(paths[0]), before);
   assert.equal(readFileSync(paths[1], "utf8"), "독립 사용자 수정");
+
+  const userEdited = readFileSync(paths[1]);
+  const forActivation = setupOrcaSessionPolicy({ ...input, prepareOnly: true });
+  assert.throws(() => forActivation.apply(() => {
+    for (const path of paths) assert.match(readFileSync(path, "utf8"), /관리 블록/u);
+    throw new Error("Synthetic release selection error");
+  }), /Synthetic release selection error/u);
+  assert.deepEqual(readFileSync(paths[0]), before);
+  assert.deepEqual(readFileSync(paths[1]), userEdited);
 
   const unsupported = Buffer.from([0xff, 0xfe, 0x23, 0, 0x41, 0]);
   writeFileSync(paths[1], unsupported);
