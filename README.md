@@ -14,7 +14,7 @@ NAS는 네트워크로 연결하는 개인 파일 보관함입니다. Agent-One�
 
 전문 봇은 같은 업무의 후속 배정을 기존 대화에서 이어갑니다. Orca 관리 워커 대화 제목에는 프로젝트, 업무, 역할이 표시됩니다.
 
-이 기능이 포함된 설치판은 Windows 첫 설정과 macOS 설치 준비에서 연결한 Orca 봇에 같은 재사용 기준을 적용합니다. Codex에서는 출처와 원본이 확인된 Orca 보관 기록과 연결된 봇의 대기 중인 `Home`·`Look Around`를 `Orca 실행 기록`으로 정리합니다. 사용자가 선택한 프로젝트와 구역은 유지합니다. [Windows 운영서](docs/operations/windows.md#orca-첫-설정) · [macOS 운영서](docs/operations/macos.md#릴리스-준비)
+이 기능이 포함된 설치판은 Windows 첫 설정과 macOS 설치 준비에서 연결한 Orca 봇에 같은 재사용 기준을 적용합니다. Codex 최근 목록에서는 연결된 봇의 대기 중인 `Home`·`Look Around` 후보 수와 관리 여부를 확인할 수 없는 보관 기록 수를 미리 보여 줍니다. 설치는 기존 대화의 구역이나 읽음 상태를 바꾸지 않습니다. [Windows 운영서](docs/operations/windows.md#orca-첫-설정) · [macOS 운영서](docs/operations/macos.md#릴리스-준비)
 
 등록된 사건 없이 작업이 멈추면 뷰어가 원래 대화에서 복구 작업을 시작합니다. 비서는 막힌 원인을 해결할 수 있는지 확인하고 승인된 조치와 독립적으로 할 수 있는 일을 먼저 실행합니다. 새 등록 회신이나 해당 Item에 연결된 전문 작업 결과가 들어오면 다음에 막힌 단계도 같은 방식으로 처리합니다.
 

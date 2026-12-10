@@ -34,7 +34,7 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 변수에는 절대 경로와 검토한 판본을 사용한다. 준비 명령은 확인한 Orca 봇의 `SOUL.md`에 공통 세션 규칙을 한 번 추가한다. `sessionPolicy`에 확인한 역할과 보존한 개인 규칙을 기록한다. `waiting_for_local_bots`에는 연결이 필요한 역할이 표시되며, 본체 선택과 기본 런처 생성은 완료한다. 이때 봇 지침과 Codex 기록은 보류한다. 봇을 연결한 뒤 새 런처 디렉터리를 지정해 준비 명령을 다시 실행한다. 로그인 항목, MCP 등록과 네트워크 경로는 운영 활성화 단계에서 설정한다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
 
-설치 시 로컬 Codex 앱 서버에서 현재 계정의 Orca 보관 기록과 연결된 봇의 대기 중인 `Home`·`Look Around`를 확인한다. 프로젝트와 사용자 구역이 없는 대상만 `Orca 실행 기록`에 모으고, 확인된 보관 기록만 읽음 처리한다. 이 작업은 `codexRecents`에 결과를 남긴다. 호환되는 Codex가 나중에 준비되거나 새 기록을 정리하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행할 수 있다.
+`codexRecents`에서는 현재 Codex 계정의 연결된 Orca 봇에서 확인한 대기 중인 시스템 대화 후보 수와 관리 여부를 확인할 수 없는 보관 기록 수를 표시한다. 최근 목록의 구역과 읽음 상태는 변경하지 않는다. 호환되는 Codex를 나중에 설치하거나 미리보기를 다시 확인하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행할 수 있다.
 
 ## 운영 활성화
 
