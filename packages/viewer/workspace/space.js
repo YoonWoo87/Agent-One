@@ -112,6 +112,7 @@ function fontSize(){
   el("fontSlider").setAttribute("aria-valuetext",label);
   el("fontSize").textContent=label;
   document.documentElement.style.setProperty("--ui-scale",String(scale/100));
+  document.documentElement.toggleAttribute("data-large-text",scale>=156);
 }
 el("fontSlider").oninput=()=>{displayPrefs().uiFontStep=Number(el("fontSlider").value);savePrefs();fontSize();};
 const sides=[["left","nav","leftGrip",1],["right","context","rightGrip",-1]];
@@ -528,24 +529,42 @@ async function open(nextBot,nextChat,push){
 }
 el("newChat").onclick=()=>open(bot,"new",true);
 function renderVersions(versions){
-  if(!versions)return;
-  const row=el("versions");row.replaceChildren();
-  const core=versions.core;
-  const coreLabel=core?.version ?? (core?.build ? "로컬 빌드 "+core.build : undefined);
-  const groups=[
-    ["Orca",versions.orca],
-    ["Agent-One",coreLabel],
-    ["대시보드",versions.dashboard?.version],
-  ];
-  groups.forEach(([name,version],index)=>{
-    if(index)row.append(" · ");
-    const label=node("span",name+" "+(version?.split("+")[0] || "버전 미확인"));
-    row.append(label);
-  });
+  const label=version=>version?.split("+")[0] ?? "미확인";
+  const coreLabel=identity=>identity?.build && !identity.version ? "버전 미확인 (판본 확인)" : label(identity?.version);
+  el("orcaVersion").textContent=label(versions?.orca);
+  const core=versions?.core;
+  el("coreVersion").textContent=[
+    "실행 "+coreLabel(core?.running),"설치판 "+coreLabel(core?.installed),core?.buildsDiffer && "실행판과 설치판이 다름",
+  ].filter(Boolean).join(" · ");
+  const dashboard=versions?.dashboard;
+  el("dashboardVersion").textContent=dashboard?.buildsDiffer
+    ? [label(dashboard?.version),"선택 기록 "+label(dashboard.installed?.version),"실행판과 선택 기록이 다름"].join(" · ") : label(dashboard?.version);
 }
-async function start(){
+let versionCheck=0;
+async function refreshVersions(){
+  const button=el("refreshVersions");
+  if(button.getAttribute("aria-disabled")==="true")return;
+  ++versionCheck;
+  button.setAttribute("aria-disabled","true");
+  el("versionCheck").textContent="버전 확인 중";
   try{
-    model=await api("index");renderVersions(model.versions);receipts();jobs();
+    renderVersions(await api("versions"));
+    el("versionCheck").textContent="버전 확인 완료 · 최신 여부 미확인";
+  }catch{
+    el("versionCheck").textContent="버전 확인 실패 · 이전 표시 · 최신 여부 미확인";
+  }finally{button.removeAttribute("aria-disabled");}
+}
+el("refreshVersions").onclick=refreshVersions;
+async function start(){
+  const versionAtStart=versionCheck;
+  try{
+    try {model=await api("index");}
+    catch(error) {
+      if(versionAtStart===versionCheck)await refreshVersions();
+      throw error;
+    }
+    if(versionAtStart===versionCheck)renderVersions(model.versions);
+    receipts();jobs();
     const params=new URLSearchParams(location.search);
     const target=params.get("bot") ?? model.secretary;
     if(!model.bots.some(b=>b.id===target))throw Error("봇을 목록에서 선택하세요.");
