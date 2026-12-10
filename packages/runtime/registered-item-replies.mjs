@@ -2,25 +2,18 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { sendLocal } from "./receive-github-review.mjs";
 import { readTrialTurns, recordTrialTurn, replyBinding, trialEventSlot } from "./trial-turns.mjs";
-import { deploymentAdapters, parseDeploymentReply, readStoredTrialOriginals, readTrialOriginals, runDeploymentCommand, trialSource, TrialTransportUnavailable } from "./nas-deployment.mjs";
+import { parseDeploymentReply, readLegacyReplyRoutes, readStoredTrialOriginals, readTrialOriginals, runDeploymentCommand, trialSource, TrialTransportUnavailable, validateRegisteredReplyRoute } from "./nas-deployment.mjs";
 
 const run = promisify(execFile);
 const local = ["--environment", "local", "--json"];
-const id = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
-const sha = /^[a-f0-9]{40}$/;
-const request = /^[a-f0-9]{32}$/;
 export async function receiveRegisteredItemReply(route, options) {
   const {db,orca,read,send,probe=false}=options;
-  const { source, project, requestId, candidate, item, itemUid, chat, botId, readerRoot } = route;
-  const adapter = Object.hasOwn(deploymentAdapters, project) && deploymentAdapters[project];
-  if (!adapter || source !== adapter.source || !request.test(requestId ?? "") || !sha.test(candidate ?? "") ||
-      !Number.isSafeInteger(item) || item < 1 || ![itemUid, chat, botId].every(value => typeof value === "string" && id.test(value)) ||
-      typeof readerRoot !== "string" || !isAbsolute(readerRoot)) throw Error("Invalid registered item reply route");
+  validateRegisteredReplyRoute(route);
 
   return deliverRegisteredReply(route,{db,orca,send,probe,read:async()=>{
     const raw = await (read ?? (value => runDeploymentCommand(value,"status",{requestId:value.requestId})))(route);
@@ -171,9 +164,7 @@ export function watchRegisteredItemReplies(directory, db, orca, deploymentRoutes
       console.error("NAS deployment reply routes could not be read");
     }
     try {
-      const previous = JSON.parse(await readFile(join(directory, "registered-item-replies.json"), "utf8"));
-      if (!Array.isArray(previous)) throw Error("Expected registered Item reply routes");
-      routes.push(...previous);
+      routes.push(...await readLegacyReplyRoutes(directory));
     } catch (error) {
       if (error.code !== "ENOENT") console.error("Registered Item reply routes could not be read");
     }

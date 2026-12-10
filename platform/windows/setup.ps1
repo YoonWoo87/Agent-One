@@ -139,8 +139,10 @@ function Confirm-ToolBinding($Binding,[string]$Mode){
     $null=Confirm-PlainPath $parts[0] $false
     $null=Confirm-PlainPath $parts[1] $false
     $boundHash=Hash-File $parts[1]
-    $priorCompatible=$Mode -in @('producer','evaluator') -and
-        $boundHash -ceq '7996e81297a7a3b274de30dd1262cf21b8c8129265651cf28066c1b9a1cfbf1b'
+    # v1.1.7의 서명 ZIP에서 확인한 관리자는 기존 세 MCP 모드를 계속 실행할 수 있다.
+    $priorCompatible=$boundHash -ceq '3cf792042f92da8e7dd0b900fedc3592376ea76a6ee183a0c7814ee8432a0ef0' -or
+        ($Mode -in @('producer','evaluator') -and
+         $boundHash -ceq '7996e81297a7a3b274de30dd1262cf21b8c8129265651cf28066c1b9a1cfbf1b')
     if(!$priorCompatible -and $boundHash -cne (Hash-File $Manager)){throw 'The existing Orca tool uses a different Windows manager'}
 }
 

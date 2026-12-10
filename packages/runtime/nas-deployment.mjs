@@ -129,6 +129,26 @@ function absoluteExecutable(path) {
     (process.platform!=="win32" || parse(path).root.length>1);
 }
 
+export function validateRegisteredReplyRoute(route) {
+  const {source,project,requestId,candidate,item,itemUid,chat,botId,readerRoot}=route;
+  const adapter=adapterFor(project);
+  if (!adapter || source!==adapter.source || !matchesPattern(requestPattern,requestId) ||
+      !matchesPattern(shaPattern,candidate) || !Number.isSafeInteger(item) || item<1 ||
+      ![itemUid,chat,botId].every(value=>matchesPattern(routeId,value)) ||
+      typeof readerRoot!=="string" || !isAbsolute(readerRoot)) throw Error("Invalid registered item reply route");
+}
+
+export async function readLegacyReplyRoutes(directory) {
+  try {
+    const routes=JSON.parse(await readFile(join(directory,"registered-item-replies.json"),"utf8"));
+    if (!Array.isArray(routes)) throw Error("Expected registered Item reply routes");
+    return routes;
+  } catch (error) {
+    if (error.code==="ENOENT") return [];
+    throw error;
+  }
+}
+
 export function parseDeploymentReply(route, raw) {
   const adapter = adapterFor(route.project);
   if (!adapter || raw?.request_id !== route.requestId ||
@@ -202,7 +222,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     ON CONFLICT(scope,project,item_uid,candidate) DO NOTHING`);
   const byCandidate = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? AND candidate=?");
   const byId = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? AND (request_id=? OR nas_request_id=?)");
-  const byItem = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? ORDER BY COALESCE(updated_at, 0) ASC, rowid ASC");
+  const byItem = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? ORDER BY rowid ASC");
   const bindId = db.prepare("UPDATE runtime_nas_request SET nas_request_id=? WHERE scope=? AND project=? AND request_id=? AND nas_request_id IS NULL");
   const updateState = db.prepare("UPDATE runtime_nas_request SET last_state=?, last_reason=?, updated_at=? WHERE scope=? AND project=? AND request_id=? AND (last_state IS ? OR ?='recovery_required')");
   const list = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=?");
@@ -322,7 +342,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       const base = await baseline(route);
       const guard = await evaluateGuards(route, item);
       return {state:"connected",project:route.project,version:item.version,
-        submissionEnabled:!guard && route.anchoredSubmit === true && absoluteExecutable(route.python) &&
+        submissionEnabled:!guard && !item.question?.decisions?.length && route.anchoredSubmit === true && absoluteExecutable(route.python) &&
           (route.project !== "v3" || route.fixedRequestId === true),
         ...base,
         ...(guard ? {guard} : {})};
@@ -341,6 +361,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       if (!matches(row,item)) throw Error("Existing request belongs to a different deployment binding");
       return inspect(route,row);
     }
+    if (item.question?.decisions?.length) return {state:"decision_pending",version:item.version};
     const guard = await evaluateGuards(route, item);
     if (guard) {
       row=byCandidate.get(scope,route.project,item.uid,input.candidate);
@@ -357,6 +378,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     const latest = await binding(input);
     if (latest.reason || latest.item.uid !== item.uid || latest.item.version !== item.version || latest.item.status !== item.status ||
         JSON.stringify(latest.route) !== JSON.stringify(route)) return {state:"item_changed",version:latest.item.version};
+    if (latest.item.question?.decisions?.length) return {state:"decision_pending",version:latest.item.version};
     const requestId = makeId();
     // Recheck and reserve under a database write lock, including across runtime processes.
     let existing;
@@ -439,13 +461,19 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     });
   }
   async function observeWait(item) {
-    for (const route of await replyRoutes()) {
-      if (route.project!=="travel" || route.itemUid!==item.uid || route.item!==item.number ||
+    const groups=await Promise.allSettled([replyRoutes(),readLegacyReplyRoutes(dir)]);
+    const checked=new Set();
+    for (const route of groups.flatMap(group=>group.status==="fulfilled" ? group.value : [])) {
+      if (route?.itemUid!==item.uid || route.item!==item.number ||
           route.chat!==item.chat.id || route.botId!==item.owner.botId) continue;
       try {
+        validateRegisteredReplyRoute(route);
+        const key=`${route.source}:${route.requestId}`;
+        if (checked.has(key)) continue;
         const result=parseDeploymentReply(route,await command(route,"status",{requestId:route.requestId}));
+        checked.add(key);
         if (["pending","running"].includes(result.state))
-          return {note:`Agent-One [travel-local-direct:${route.requestId}] 원래 NAS 요청 회신`};
+          return {note:`Agent-One [${key}] 원래 NAS 요청 회신`};
       } catch { /* Pending status must be read from the original protected route. */ }
     }
     for (const route of await trialRoutes().catch(()=>[])) {

@@ -25,7 +25,7 @@ function fixture(t) {
       orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
       command:async (registered,action,parameters)=>{
         state.calls.push({registered,action,parameters});
-        if(action==="baseline") return {main:state.baseline,active:current};
+        if(action==="baseline"){ state.onBaseline?.(); return {main:state.baseline,active:current}; }
         if(action==="submit" && state.lost) throw Error("lost admission response");
         return {request_id:parameters.requestId,sha:candidate,status:action==="status"?"succeeded":"running"};
       }});
@@ -87,6 +87,45 @@ test("unregistered projects, stale items, unapproved candidates and changed base
   assert.equal((await f.open().submit(input)).state,"baseline_changed");
   assert.equal(f.calls.some(x=>x.action==="submit"),false);
   assert.equal((await f.open().replyRoutes()).length,0);
+});
+
+test("an open owner decision blocks a new NAS request before and after baseline preparation",async t=>{
+  const f=fixture(t);
+  const runtime=f.open();
+  f.item.question={decisions:[{id:"owner-decision"}]};
+  assert.equal((await runtime.preflight(input)).submissionEnabled,false);
+  assert.equal((await runtime.submit(input)).state,"decision_pending");
+  delete f.item.question;
+  f.state.onBaseline=()=>{f.item.question={decisions:[{id:"owner-decision"}]};};
+  assert.equal((await runtime.submit(input)).state,"decision_pending");
+  assert.equal(f.calls.filter(x=>x.action==="submit").length,0);
+  delete f.item.question;
+  delete f.state.onBaseline;
+  assert.equal((await runtime.submit(input)).requestId,rid);
+  f.item.question={decisions:[{id:"owner-decision"}]};
+  assert.equal((await runtime.submit(input)).state,"succeeded");
+  assert.equal(f.calls.filter(x=>x.action==="submit").length,1);
+});
+
+test("the pending-wake check uses a verified legacy route for another project",async t=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"nas-legacy-wait-"));
+  using db=new DatabaseSync(":memory:");
+  const item={uid:"item-id",number:5,chat:{id:"chat-id"},owner:{botId:"bot-id"}};
+  const route={source:"v3-local-direct",project:"v3",item:item.number,itemUid:item.uid,chat:item.chat.id,
+    botId:item.owner.botId,requestId:rid,candidate,readerRoot:resolve(".")};
+  let reads=0;
+  const deployment=openNasDeployment({dir:dir.path,db,scope:"test",command:async(_route,action,{requestId})=>{
+    assert.equal(action,"status");
+    reads++;
+    return {request_id:requestId,sha:candidate,state:"running"};
+  }});
+  const path=join(dir.path,"registered-item-replies.json");
+  writeFileSync(path,JSON.stringify([{...route,chat:"another-chat"},route]));
+  assert.match((await deployment.observeWait(item)).note,/v3-local-direct/u);
+  assert.equal(reads,1);
+  writeFileSync(path,JSON.stringify([{...route,source:"wrong-source"}]));
+  assert.equal(await deployment.observeWait(item),undefined);
+  assert.equal(reads,1);
 });
 
 test("a NAS reply preserves each project's success and failure semantics and rejects a different request or candidate",()=>{

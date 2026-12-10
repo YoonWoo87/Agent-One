@@ -8,7 +8,7 @@ const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const itemEventId = /^e\d+$/u;
 const formalWakePrefix = "formal-completion:";
 const managedWait = /^Agent-One \[automation:([a-z0-9][a-z0-9_-]{0,127})\]/i;
-const protectedWait = /^Agent-One \[travel-(?:local-direct|signed-admin):[a-f0-9]{32}\]/u;
+const protectedWait = /^Agent-One \[(?:(?:v2|v3|travel)-local-direct|travel-signed-admin):[a-f0-9]{32}\]/u;
 const defaultWaitLifetime = 30 * 24 * 60 * 60 * 1000; // Orca one-shot event without a deadline.
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const local = ["--environment","local","--json"];
