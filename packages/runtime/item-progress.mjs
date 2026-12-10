@@ -52,6 +52,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_external_intent (
+    scope TEXT NOT NULL,item TEXT NOT NULL,version INTEGER NOT NULL,request TEXT NOT NULL,PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_turn_page (
     scope TEXT NOT NULL,chat TEXT NOT NULL,cursor TEXT NOT NULL, PRIMARY KEY(scope,chat)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_recovery (
@@ -147,7 +149,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
   const recordRepairVersion=db.prepare(`UPDATE runtime_item_repair SET item_version=?
     WHERE scope=? AND item=? AND checkpoint=? AND (item_version IS NULL OR item_version<?)`);
-  const claimRepair=db.prepare(`UPDATE runtime_item_repair SET item_version=?,started_at=?,details=json_set(details,'$.noteOrigin',json(?))
+  const claimRepair=db.prepare(`UPDATE runtime_item_repair SET item_version=?,started_at=?,details=json_set(details,'$.claimPid',?,'$.noteOrigin',json(?))
     WHERE scope=? AND item=? AND checkpoint=? AND started_at IS NULL AND assigned=0 AND superseded_by IS NULL`);
   const repairForAssignment=db.prepare(`SELECT * FROM runtime_item_repair WHERE scope=? AND assignment=?
     AND json_extract(plan,'$.goalId')=? AND json_extract(plan,'$.revision')=?`);
@@ -806,6 +808,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const turn=await observeTurn(item.chat.id);
     if (turn==="working" && !ending) return {state:item.status,...summary(item)};
     if (turn==="unknown") return {state:"activity_unverified",...summary(item)};
+    const intent=db.prepare("SELECT version,request FROM runtime_item_external_intent WHERE scope=? AND item=?").get(scope,item.uid);
+    if (intent) {
+      if (intent.version===item.version) {
+        const result=await advance(JSON.parse(intent.request),ending);
+        if (result.state==="blocked_no_wake" || result.state==="external_block_pending" ||
+            ["activity_unverified","external_history_unavailable"].includes(result.reason)) return result;
+      }
+      db.prepare("DELETE FROM runtime_item_external_intent WHERE scope=? AND item=? AND version=?").run(scope,item.uid,intent.version);
+    }
     const dispatches=await observeDispatches(item);
     const {activeWorkers}=dispatches;
     let unknown=dispatches.unknown;
@@ -1030,7 +1041,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     } catch { return result("repair_unconfirmed"); }
   }
 
-  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock}) {
+  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock},ending=false) {
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
     if (!isWorking(item.status) && !["waiting","planned"].includes(item.status)) return rejected(item,"item_state_changed");
@@ -1055,7 +1066,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (externalBlock.evidenceId!==item.lastEventId) return rejected(item,"external_block_unverified");
       const previous="e"+(BigInt(externalBlock.evidenceId.slice(1))-1n);
       const history=await show(item.number,previous).catch(()=>null);
-      const event=history?.events?.[0];
+      if (!history) return rejected(item,"external_history_unavailable");
+      const event=history.events?.[0];
       const confirmation=JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,
         owner:externalBlock.owner,missing,prerequisite});
       if (!text(missing) || !text(prerequisite) || history?.item.uid!==item.uid || history.item.version!==item.version ||
@@ -1152,6 +1164,21 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (!inserted) return rejected(item,"repair_plan_changed");
       let saved=getRepair.get(scope,item.uid,repairCheckpoint);
       if (saved.plan!==encoded || saved.chat!==chatId || saved.bot!==botId) return rejected(item,"repair_plan_changed");
+      const claimPid=JSON.parse(saved.details).claimPid;
+      if (saved.started_at && Number.isSafeInteger(claimPid) && claimPid>0 && !saved.assigned && !saved.collected) {
+        try { process.kill(claimPid,0); }
+        catch (error) {
+          if (error.code==="ESRCH") {
+            // Native task creation always follows the durable assignment insert.
+            db.prepare(`UPDATE runtime_item_repair SET item_version=NULL,started_at=NULL
+              WHERE scope=? AND item=? AND checkpoint=? AND started_at=? AND details=? AND superseded_by IS NULL
+              AND assigned=0 AND collected=0 AND NOT EXISTS (
+                SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?)`)
+              .run(scope,item.uid,repairCheckpoint,saved.started_at,saved.details,scope,goalId,revision,id);
+            saved=getRepair.get(scope,item.uid,repairCheckpoint);
+          }
+        }
+      }
       const block=getBlock.get(scope,item.uid);
       if (supersedes===undefined && !saved.collected && !saved.assigned &&
           JSON.parse(saved.details).assignmentFailure?.notSent && block?.version===item.version &&
@@ -1177,7 +1204,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         return savedState();
       }
       const note=inserted.changes || supersedes!==undefined ? `차단 원인 해결 작업 ${id}\n${missing}\n선행 조건 — ${prerequisite}` : undefined;
-      if (!claimRepair.run(item.version,Date.now(),JSON.stringify({event:item.lastEventId,version:item.version}),scope,item.uid,repairCheckpoint).changes) return savedState();
+      if (!claimRepair.run(item.version,Date.now(),process.pid,JSON.stringify({event:item.lastEventId,version:item.version}),scope,item.uid,repairCheckpoint).changes) return savedState();
       let result;
       try { result=await assignRepair(assignment); }
       catch (error) { result={state:"assignment_error",reason:String(error.message).slice(0,500)}; }
@@ -1261,12 +1288,22 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       "확인되지 않은 근거 — "+missing,"필요한 선행 조건 — "+prerequisite,...(externalBlock ? [`외부 담당 — ${externalBlock.owner}`,`차단 근거 — ${externalBlock.evidenceId}`] : []),"현재 사용자에게 요청한 조치 없음"].join("\n");
     const turn=await observeTurn(item.chat.id);
     if (turn==="unknown") return rejected(item,"activity_unverified");
-    if (externalBlock && turn!=="idle") return rejected(item,"active_turn");
-    const moved = await move(item,turn==="working" && isWorking(item.status) ? "in-progress" : "planned","--comment-file",comment);
+    if (externalBlock && turn!=="idle" && !ending) {
+      if (!isWorking(item.status)) return rejected(item,"active_turn");
+      const request=JSON.stringify({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,externalBlock});
+      db.prepare("INSERT INTO runtime_item_external_intent VALUES(?,?,?,?) ON CONFLICT(scope,item) DO UPDATE SET version=excluded.version,request=excluded.request WHERE excluded.version>=version")
+        .run(scope,item.uid,item.version,request);
+      return {state:"external_block_pending",...summary(item)};
+    }
+    if (externalBlock && await observeProtectedWait?.(item)) return rejected(item,"external_block_unverified");
+    const moved = await move(item,!externalBlock && turn==="working" && isWorking(item.status) ? "in-progress" : "planned","--comment-file",comment);
     if (moved.error) return moved.error;
     transaction(()=>{
       saveBlock.run(scope,item.uid,moved.item.version,encoded);
-      if (externalBlock) retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
+      if (externalBlock) {
+        db.prepare("DELETE FROM runtime_item_external_intent WHERE scope=? AND item=? AND version=?").run(scope,item.uid,item.version);
+        retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
+      }
     });
     return {...details,...summary(moved.item)};
   }
@@ -1334,7 +1371,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (nativeSession!==repair.chat || repair.item_version===null || (!repair.assigned && repair.started_at==null) || repair.superseded_by ||
         JSON.parse(repair.details).assignmentFailure) return false;
     const item=await recoveryItem(repair);
-    if (!item || item.version!==repair.item_version || !activeRecoveryRoute(repair,item) || item.question?.decisions?.length) return false;
+    if (!item || item.version!==repair.item_version || !activeRecoveryRoute(repair,item) || item.question || item.wait || item.snoozedUntil>Date.now()) return false;
     const plan=JSON.parse(repair.plan);
     return plan.supersedes===undefined || canFollowLinkedOt(item,plan);
   }

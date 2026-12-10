@@ -55,6 +55,8 @@ if (config.checkpointCapture) names.producer.push("checkpoint", "replay_checkpoi
 if (mode === "doctor") {
     console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable"}));
 } else {
+    const requests = readFileSync(0,"utf8").trim().split(/\r?\n/).map(line=>JSON.parse(line));
+    if (requests[0]?.method!=="initialize" || requests.at(-1)?.method!=="tools/list") throw Error("MCP input did not reach its role launcher");
     console.log(JSON.stringify({id:1,result:{serverInfo:{name:"agent-one"}}}));
     const tools = process.env.AGENT_ONE_FIXTURE_DENY_MCP ? [] : names[mode];
     console.log(JSON.stringify({id:2,result:{tools:tools.map(name => ({name}))}}));
@@ -150,7 +152,7 @@ if($args[2] -eq 'add'){
     if(Test-Path $path){throw 'Duplicate tool registration'}
     @{name=$args[5];detail=$args[3].Replace('"','');remote=$false} | ConvertTo-Json -Compress | Set-Content $path
 }
-$own=if(Test-Path $path){Get-Content $path -Raw | ConvertFrom-Json}
+$own=if((Test-Path $path) -and !($selector -eq 'bot_wiki' -and $env:AGENT_ONE_FIXTURE_HIDE_WIKI_TOOL)){Get-Content $path -Raw | ConvertFrom-Json}
 @{ok=$true;result=@{own=@($own)}} | ConvertTo-Json -Depth 4 -Compress
 exit 0
 '@
@@ -213,11 +215,98 @@ exit 0
         }
         if([regex]::Matches($body,'## Agent-One 역할 스킬 실행 조건').Count -ne 1){throw "Duplicate role instructions for $role"}
     }
+    $registered=Join-Path $scratch.FullName 'bot_secretary.json'
+    $installedBinding=[IO.File]::ReadAllText($registered)
+    $stale=$installedBinding | ConvertFrom-Json
+    if($stale.detail -like '*\WindowsApps\*'){throw 'A version-specific WindowsApps shell was registered'}
+    $manager=Join-Path $repo 'platform/windows/manage.ps1'
+    $retired=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsApps\retired-fixture\pwsh.exe'
+    $stale.detail=$retired+' -NoProfile -NonInteractive -File '+$manager+' -Action Operate -Root '+$runtime+
+        ' -NodePath '+$NodePath+' -OrcaPath '+$orca+' -ConfigPath '+$config+' -Mode producer'
+    $staleBytes=$stale | ConvertTo-Json -Compress
+    Write-Text $registered $staleBytes
+    $refused=$false
+    try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*orca bot tools rm agent-one --bot bot_secretary*'}
+    if(!$refused -or [IO.File]::ReadAllText($registered) -cne $staleBytes){throw 'The stale role binding was changed or its recovery target was ambiguous'}
+    Write-Text $registered $installedBinding
     if($first.status -ne 'waiting_for_viewer_verification' -or $second.status -ne 'ready' -or $second.roles.Count -ne 8 -or
         @($second.roles.ownTool | Where-Object {$_}).Count -ne 3 -or
         $second.readiness.librarianMcp -ne 'verified' -or @($second.roles.skills).Count -ne 8){
         throw 'Role installation or repeat setup differs'
     }
+    $pack.Output=Join-Path $scratch.FullName 'upgrade-package'
+    $pack.CoreCommit='c'*40
+    $upgrade=& (Join-Path $repo 'platform/windows/package-release.ps1') @pack | ConvertFrom-Json
+    $selectionPath=Join-Path $runtime 'installation.json'
+    $originalSelection=(Get-FileHash $selectionPath).Hash
+    $originalConfig=[IO.File]::ReadAllText($config)
+    foreach($field in @('producerId','evaluatorId','librarianId','roleProfiles','foreignOwner','duplicateRole','unknownRole','report')){
+        $mismatch=$originalConfig | ConvertFrom-Json -AsHashtable
+        if($field -eq 'roleProfiles'){$mismatch.roleProfiles[0].botId='bot_other'}
+        elseif($field -eq 'foreignOwner'){$mismatch.roleProfiles[0].ownerId='other-owner'}
+        elseif($field -eq 'duplicateRole'){$mismatch.roleProfiles+=@($mismatch.roleProfiles[0])}
+        elseif($field -eq 'unknownRole'){$mismatch.roleProfiles[0].roleId=$mismatch.roleProfiles[0].roleId.ToUpperInvariant()}
+        elseif($field -eq 'report'){$mismatch.report.senderHandle='term_other'}
+        else {$mismatch[$field]='bot_other'}
+        Write-Text $config ($mismatch | ConvertTo-Json -Depth 10)
+        $configHash=(Get-FileHash $config).Hash
+        $refused=$false
+        try {$null=& $setup @options -Package $pack.Output -ManifestSha256 $upgrade.manifestSha256}
+        catch {$refused=$_.Exception.Message -like '*verified private configuration*' -or $_.Exception.Message -like '*does not own*'}
+        if(!$refused -or (Get-FileHash $selectionPath).Hash -cne $originalSelection -or
+            (Get-FileHash $config).Hash -cne $configHash -or
+            (Test-Path -LiteralPath (Join-Path $runtime ('releases/'+$upgrade.manifestSha256)))){
+            throw "Package setup changed state before validating existing $field"
+        }
+    }
+    Write-Text $config $originalConfig
+    $privateDir=Split-Path -Parent $config
+    $everyone=[Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+    foreach($name in @('config','runtime.sqlite','runtime.sqlite-wal','runtime.sqlite-shm','runtime.sqlite-journal','directory')){
+        $path=if($name -eq 'directory'){$privateDir}elseif($name -eq 'config'){$config}else{Join-Path $privateDir $name}
+        if(!(Test-Path -LiteralPath $path)){Write-Text $path 'fixture'}
+        $originalAcl=Get-Acl -LiteralPath $path
+        $untrustedAcl=Get-Acl -LiteralPath $path
+        $untrustedAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($everyone,'Read','Allow'))
+        Set-Acl -LiteralPath $path -AclObject $untrustedAcl
+        try {
+            $refused=$false
+            try {$null=& $setup @options -Package $pack.Output -ManifestSha256 $upgrade.manifestSha256}
+            catch {$refused=$_.Exception.Message -like '*ACLs must be private*'}
+            if(!$refused -or (Get-FileHash $selectionPath).Hash -cne $originalSelection -or
+                [IO.File]::ReadAllText($config) -cne $originalConfig -or
+                (Test-Path -LiteralPath (Join-Path $runtime ('releases/'+$upgrade.manifestSha256)))){
+                throw "Setup accepted untrusted access on $name before activation"
+            }
+        } finally {Set-Acl -LiteralPath $path -AclObject $originalAcl}
+    }
+    $pack.Output=Join-Path $scratch.FullName 'without-checkpoints'
+    $pack.Files=@($fileList | Where-Object {$_ -cne 'packages/library/checkpoints.mjs'})
+    $older=& (Join-Path $repo 'platform/windows/package-release.ps1') @pack | ConvertFrom-Json
+    $refused=$false
+    try {$null=& $setup @options -Package $pack.Output -ManifestSha256 $older.manifestSha256 -EnableLibraryCheckpoints}
+    catch {$refused=$_.Exception.Message -like '*checkpoint support first*'}
+    if(!$refused -or (Get-FileHash $selectionPath).Hash -cne $originalSelection -or
+        (Test-Path -LiteralPath (Join-Path $runtime ('releases/'+$older.manifestSha256)))){
+        throw 'An incompatible checkpoint choice changed the active installation'
+    }
+    foreach($mode in @('capture','librarian','registered-tool')){
+        $savedChoice=$originalConfig | ConvertFrom-Json -AsHashtable
+        $savedChoice.checkpointCapture=$mode -eq 'capture'
+        if($mode -ne 'librarian'){$savedChoice.Remove('librarianId')}
+        if($mode -ne 'registered-tool'){$env:AGENT_ONE_FIXTURE_HIDE_WIKI_TOOL='1'}
+        Write-Text $config ($savedChoice | ConvertTo-Json -Depth 10)
+        $configHash=(Get-FileHash $config).Hash
+        $refused=$false
+        try {$null=& $setup @options -Package $pack.Output -ManifestSha256 $older.manifestSha256}
+        catch {$refused=$_.Exception.Message -like '*checkpoint support first*'}
+        finally {Remove-Item Env:AGENT_ONE_FIXTURE_HIDE_WIKI_TOOL -ErrorAction SilentlyContinue}
+        if(!$refused -or (Get-FileHash $selectionPath).Hash -cne $originalSelection -or
+            (Get-FileHash $config).Hash -cne $configHash -or (Test-Path -LiteralPath (Join-Path $runtime ('releases/'+$older.manifestSha256)))){
+            throw "Omitting the switch discarded the existing $mode choice"
+        }
+    }
+    Write-Text $config $originalConfig
     $stable=Get-FileHash $secretarySoul
     $edited=Join-Path $bots 'audit_pm/SOUL.md'
     $customRole=[IO.File]::ReadAllText($edited).Replace('## Agent-One 역할 스킬 실행 조건','## 사용자가 수정한 스킬 조건')

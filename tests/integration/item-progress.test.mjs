@@ -717,6 +717,16 @@ test("A repair cannot hand off after the original Item changes during send prepa
   assert.equal(f.handoff(),undefined);
 });
 
+test("A question opened during native task preparation blocks creation and handoff",async t=>{
+  const f=fixture(t),goalId="repair-question",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  f.beforeTaskCreate=()=>{f.item.question={decisions:["pending"]};};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const result=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(result.state,"repair_unconfirmed");
+  assert.equal(f.handoff(),undefined);
+});
+
 test("An unsent repair wakes its original chat and only a redesigned plan can create another assignment",async t => {
   const f=fixture(t),goalId="redesign",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
@@ -1417,6 +1427,24 @@ test("external hold: a legitimate linked active wake excludes external planned t
   assert.equal(f.item.status,"planned");
 });
 
+test("Stop applies a verified owner hold after the requesting turn without another handoff",async t=>{
+  const f=fixture(t),externalBlock={evidenceId:"e8",owner:"Release owner"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
+  f.turn="working";
+  assert.equal((await f.call("advance_item",{...noWake,externalBlock})).state,"external_block_pending");
+  assert.equal(f.item.status,"in_progress");
+  f.restart();
+  let shows=0;
+  f.beforeShow=()=>{if (++shows===3) throw Error("Temporary history read failure");};
+  await f.finishTurn();
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual(f.writes,[]);
+  f.beforeShow=undefined;
+  await f.finishTurn();
+  assert.equal(f.item.status,"planned");
+  assert.deepEqual((await f.call("item_progress",{itemNumber})).externalBlock,externalBlock);
+});
+
 test("external holds reject unrelated evidence, active turns, open owner decisions and pending waits",async t=>{
   const f=fixture(t), externalBlock={evidenceId:"e8",owner:"Release owner"};
   const request={...noWake,externalBlock};
@@ -1428,7 +1456,8 @@ test("external holds reject unrelated evidence, active turns, open owner decisio
   event.actor.kind="owner";
   assert.equal((await f.call("advance_item",{...request,prerequisite:"another request"})).reason,"external_block_unverified");
   f.turn="working";
-  assert.equal((await f.call("advance_item",request)).reason,"active_turn");
+  assert.equal((await f.call("advance_item",request)).state,"external_block_pending");
+  assert.equal(f.item.status,"in_progress");
   f.turn="done";
   f.item.question={decisions:[{question:"Owner decision?"}]};
   assert.equal((await f.call("advance_item",request)).reason,"item_state_changed");

@@ -93,6 +93,6 @@ Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합�
 {"state":"external_block_confirmed","itemUid":"example-item","owner":"Release team","missing":"Export permission","prerequisite":"Registrar receipt"}
 ```
 
-이 댓글이 Item의 최신 이벤트(`lastEventId`)일 때만 새 차단을 적용한다. 이후 댓글이나 상태 변경이 생기면 소유자가 현재 근거를 새 댓글로 확인해야 한다. 이미 같은 근거로 처리한 예정 Item은 버전이 같으면 저장된 결과를 돌려준다. 비서는 `advance_item.externalBlock`에 그 댓글의 이벤트 ID와 담당자를 전달한다. Agent-One은 같은 Item과 현재 버전의 기록을 대조한다. 대화가 유휴 상태이고 활성 작업·예약·사용자 질문·공식 대기가 없을 때만 예정으로 표시한다. 같은 근거로 진단을 반복하지 않는다.
+이 댓글이 Item의 최신 이벤트(`lastEventId`)일 때만 새 차단을 적용한다. 이후 댓글이나 상태 변경이 생기면 소유자가 현재 근거를 새 댓글로 확인해야 한다. 이미 같은 근거로 처리한 예정 Item은 버전이 같으면 저장된 결과를 돌려준다. 비서는 `advance_item.externalBlock`에 그 댓글의 이벤트 ID와 담당자를 전달한다. Agent-One은 같은 Item과 현재 버전의 기록을 대조한다. 비서가 작업 중이면 현재 Item 버전과 확인 요청을 보존하고, 턴 종료 시 원래 근거를 다시 읽는다. 읽기가 일시적으로 실패하면 요청을 보존한다. 턴 종료 또는 유휴 상태에서 활성 작업·예약·사용자 질문·공식 대기가 없을 때만 예정으로 표시한다. 같은 근거로 진단을 반복하지 않는다.
 
 응답이 유실된 인계는 `failedFollowupId`로 원래 시도를 추적한다. 비서는 `undeliveredLinks`로 같은 후보에 속한 미전송 PM·OT 배정과 수집된 실제 회신을 대조할 수 있다. 독립 검수의 재개는 `resumeBlockedTask`에 원래 Task·Run·배정을 연결하고, 소유자 승인이 필요하면 해당 Item의 승인 이벤트를 검증한다. 원래 전송 결과가 불명확하면 새 Task나 외부 요청을 보내지 않는다.

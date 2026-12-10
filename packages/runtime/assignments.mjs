@@ -403,6 +403,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     await call.prepare?.(createTask);
     if (successor && (!await verifyLinkedHistory(a,candidateSha256) || !await beforeAssignmentSend(a,{requireRepair:true})))
       throw Error("The original assignment history changed before the independent retest");
+    if (!successor && beforeAssignmentSend && !await beforeAssignmentSend(a)) throw Error("Item changed before task creation");
     const fresh=db.prepare(`INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,bot,title,body,input,snapshot,run,sender,defect,supersedes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
         SELECT 1 FROM core_candidate c JOIN core_acceptance ac ON ac.candidate=c.sequence
         WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?)
@@ -567,7 +568,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       "--run",row.run,...senderArgs(row.sender),"--task-id",task,"--chat",chat ?? "new","--type","handoff",
       "--subject",row.title,"--body-file","-","--json"];
     await call.prepare?.(send);
-    if (recovery ? !await recovery.verifyApproval() : beforeAssignmentSend && !await beforeAssignmentSend(a)) return false;
+    if (recovery && !await recovery.verifyApproval()) return false;
     if (row.role==="ot" && row.supersedes && linkedOt.get(scope,row.goal,row.revision,candidateOf(row)) &&
         !await verifyLinkedHistory({...a,supersedes:row.supersedes},candidateOf(row))) {
       if (!recovery) await settleStoppedTask(a,row,stoppedTask.get(...key(a)));
@@ -610,20 +611,21 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         return false;
       }
     }
-    if (!currentAssignment(row,baseline(a))) return false;
+    if (!recovery && beforeAssignmentSend && !await beforeAssignmentSend(a)) return false;
     const repairGuard=beforeAssignmentSend && db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_repair') WHERE name='superseded_by'").get()
       ? `AND NOT EXISTS (SELECT 1 FROM runtime_item_repair r WHERE r.scope=a.scope AND r.assignment=a.assignment
           AND json_extract(r.plan,'$.goalId')=a.goal AND json_extract(r.plan,'$.revision')=a.revision
           AND (r.superseded_by IS NOT NULL ${recovery ? "" : "OR json_extract(r.details,'$.assignmentFailure') IS NOT NULL"}))` : "";
-    const claim=db.prepare(`UPDATE runtime_assignment AS a SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
+    const admission=db.prepare(`UPDATE runtime_assignment AS a SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
       AND NOT EXISTS (SELECT 1 FROM runtime_assignment n WHERE n.scope=a.scope AND n.goal=a.goal AND n.revision=a.revision AND n.supersedes=a.assignment)
       AND NOT EXISTS (SELECT 1 FROM runtime_undelivered_assignment_link l WHERE l.scope=a.scope AND l.goal=a.goal AND l.revision=a.revision AND l.assignment=a.assignment)
       AND ${recovery ? "" : "NOT "}EXISTS (SELECT 1 FROM runtime_stopped_repair_task t
         WHERE t.scope=a.scope AND t.goal=a.goal AND t.revision=a.revision AND t.assignment=a.assignment
         ${recovery ? "AND t.approval=? AND t.task=a.native_task AND t.run=a.run AND a.message IS NULL AND a.chat IS NULL AND a.reply IS NULL" : ""})
-      ${repairGuard}`)
-      .run(task,chat,...key(a),...(recovery ? [recovery.approval] : []));
-    if (claim.changes) {
+      ${repairGuard}`);
+    const sent=transaction(()=>currentAssignment(row,baseline(a)) &&
+      admission.run(task,chat,...key(a),...(recovery ? [recovery.approval] : [])).changes);
+    if (sent) {
       const receipt=await call(send,Buffer.from(row.body));
       if (receipt?.ok && /^msg_[a-z0-9]+$/i.test(receipt.result?.messageId)) {
         db.prepare("UPDATE runtime_assignment SET message=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
