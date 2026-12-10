@@ -3,6 +3,7 @@ import { mkdtempDisposableSync,realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { createFormalWorkflowFixture } from "./formal-workflow-fixture.mjs";
 
 const projects=[
@@ -17,7 +18,7 @@ test("each project requires its own verified formal PM and independent OT",async
   let otherProjectOtChat;
   for (const {project,goalId,objective,role} of projects) await t.test(project,async()=>{
     const fixture=createFormalWorkflowFixture(directory.path,project);
-    const secretaryChat=project==="업무일지" ? fixture.origin : undefined;
+    const secretaryChat=["업무일지","MyFolio"].includes(project) ? fixture.origin : undefined;
     let runtime=fixture.open(secretaryChat);
     const produce=(action,args)=>runtime.execute("producer",action,args);
     const baseline={goalId,revision:project==="업무일지"?2:1,objective,requiredTestIds:["actual-use"]};
@@ -96,8 +97,17 @@ test("each project requires its own verified formal PM and independent OT",async
         await assert.rejects(evaluateInChat(initialChat,"ot",firstDecision),/Candidate mismatch/);
         const newPm=fixture.job(baseline,"software_pm","pm-for-replacement");
         await produce("assign_role",newPm);
-        fixture.reply(newPm.assignmentId);
-        await produce("collect_role",newPm);
+        fixture.reply(newPm.assignmentId,{candidate_id:firstDecision.candidateSha256});
+        assert.equal((await produce("collect_role",newPm)).outputReview.state,"blocked");
+        assert.equal((await finish()).reason,"role-outputs");
+        const corrected={...newPm,assignmentId:"pm-corrected-reference",supersedes:newPm.assignmentId,separateChat:true};
+        await produce("reassign_role",corrected);
+        fixture.reply(corrected.assignmentId,{candidate_id:candidate.candidateSha256});
+        assert.equal((await produce("collect_role",corrected)).outputReview.state,"present");
+        const supplemental={...newPm,assignmentId:"zz-supplemental",separateChat:true};
+        await produce("assign_role",supplemental);
+        fixture.reply(supplemental.assignmentId,{candidate_id:candidate.candidateSha256});
+        assert.equal((await produce("collect_role",supplemental)).outputReview.state,"present");
         assert.equal((await finish()).reason,"independent-ot");
         currentOt=fixture.job(baseline,"ot","ot-for-replacement");
         await produce("assign_role",currentOt);
@@ -134,6 +144,41 @@ test("each project requires its own verified formal PM and independent OT",async
       const confirmed=await finish();
       assert.equal(confirmed.report.delivery,"verified");
       assert.deepEqual(confirmed.formalProof,accepted.formalProof);
+      if (project==="MyFolio") {
+        // Recreate the persisted reply from a release which settled this supplemental PM as completed.
+        using db=new DatabaseSync(join(directory.path,"runtime.sqlite"));
+        const supplemental=fixture.job(baseline,"software_pm","zz-supplemental");
+        const original=fixture.job(baseline,"software_pm","pm-for-replacement");
+        assert.notEqual(confirmed.formalProof.pm.assignmentId,supplemental.assignmentId);
+        assert.equal(db.prepare(`UPDATE runtime_assignment SET reply=json_set(reply,'$.requiredOutputs.candidate_id',?)
+          WHERE goal=? AND assignment=? AND task_settled=1`).run(firstDecision.candidateSha256,goalId,supplemental.assignmentId).changes,1);
+        const dispositions=()=>fixture.tasks.map(({id,status,result})=>({id,status,result}));
+        const tasks=dispositions();
+        const nativeTask=id=>db.prepare("SELECT native_task FROM runtime_assignment WHERE goal=? AND assignment=?").get(goalId,id).native_task;
+        assert.equal(tasks.find(t=>t.id===nativeTask(supplemental.assignmentId)).status,"completed");
+        assert.equal(tasks.find(t=>t.id===nativeTask(original.assignmentId)).status,"blocked");
+        db.prepare(`INSERT INTO runtime_item_repair(scope,item,item_number,bot,chat,checkpoint,assignment,details,plan,assigned,collected)
+          SELECT scope,?,?,bot,chat,?,?,?,?,1,1 FROM runtime_origin WHERE goal=? AND revision=?`)
+          .run(fixture.item.uid,fixture.item.number,"past-repair",supplemental.assignmentId,'{"reviewFailure":null}',
+            JSON.stringify({goalId,revision:baseline.revision}),goalId,baseline.revision);
+        db.exec(`CREATE TRIGGER reject_historical_repair_write BEFORE UPDATE ON runtime_item_repair
+          WHEN OLD.checkpoint='past-repair' BEGIN SELECT RAISE(ABORT,'Historical Item repair changed'); END`);
+        // The native update committed but its acknowledgement was lost before local settlement.
+        db.prepare("UPDATE runtime_assignment SET task_settled=0 WHERE goal=? AND assignment=?").run(goalId,supplemental.assignmentId);
+        fixture.interruptTaskList();
+        assert.equal((await produce("collect_role",supplemental)).state,"unknown");
+        const native=fixture.tasks.find(t=>t.id===nativeTask(supplemental.assignmentId));
+        native.status="active";
+        assert.equal((await produce("collect_role",supplemental)).state,"unknown");
+        assert.equal(native.status,"active");
+        native.status="completed";
+        const review=await produce("collect_role",supplemental);
+        assert.equal(review.outputReview.state,"present");
+        assert.equal(review.taskSettled,true);
+        assert.equal((await produce("collect_role",original)).state,"stale");
+        assert.deepEqual(dispositions(),tasks);
+        assert.deepEqual((await finish()).report,confirmed.report);
+      }
       otherProjectOtChat=currentChat;
     } finally {runtime.close();}
   });
@@ -256,4 +301,40 @@ test("one Item closes only after all four bound project leads and independent OT
     assert.equal(fixture.readyWakes.length,1);
     assert.equal(fixture.itemWrites.length,1);
   } finally {viewer.close();runtime.close();}
+});
+
+test("software PM distinguishes an earlier goal candidate from drafts and unrelated references",async()=>{
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-pm-references-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"PM references");
+  const runtime=fixture.open(fixture.origin);
+  const produce=(name,input)=>runtime.execute("producer",name,input);
+  const baseline={goalId:"pm-references",revision:1,objective:"Check the document",requiredTestIds:["document"]};
+  const other={...baseline,goalId:"another-goal"};
+  const files=text=>[{path:"document.txt",base64:Buffer.from(text).toString("base64")}];
+  async function pmReply(goal,id,reference) {
+    const assignment={...fixture.job(goal,"software_pm",id),separateChat:true};
+    await produce("assign_role",assignment);
+    fixture.reply(id,{candidate_id:reference});
+    return (await produce("collect_role",assignment)).outputReview.state;
+  }
+  try {
+    await produce("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[baseline,other].map(g=>({goalId:g.goalId,projectRef:"Documents",pmRole:"software_pm"}))});
+    for (const goal of [other,baseline]) await produce("register_chat_goal",{...goal,chatId:fixture.origin});
+    const foreign=await produce("submit",{...other,files:files("Other goal")});
+    const first=await produce("submit",{...baseline,files:files("Initial edition")});
+    const revision={...baseline,revision:2,objective:"Check the revised document"};
+    const {revisionProposal}=await produce("goal_status",{goalId:baseline.goalId,proposedRevision:revision});
+    await produce("register_chat_goal",{...revision,chatId:fixture.origin,
+      approvalEventId:fixture.ownerComment(revisionProposal.confirmation)});
+
+    // A new revision's draft has no archived candidate to contradict yet.
+    assert.equal(await pmReply(revision,"draft",first.candidate.candidateSha256),"present");
+    const second=await produce("submit",{...revision,files:files("Second edition")});
+    await produce("replace_candidate",{...revision,previousCandidateSha256:second.candidate.candidateSha256,
+      files:files("Current edition")});
+    assert.equal(await pmReply(revision,"stale-revision","sha256:"+first.candidate.candidateSha256.toUpperCase()),"blocked");
+    assert.equal(await pmReply(revision,"other-goal",foreign.candidate.candidateSha256),"present");
+    assert.equal(await pmReply(revision,"inline-reference",{document:"new-draft.md"}),"present");
+  } finally {runtime.close();}
 });
