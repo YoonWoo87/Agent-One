@@ -94,7 +94,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     }
     return { role, path, original, bytes: updated === text ? null : Buffer.from(updated) };
   });
-  function apply() {
+  function apply(activate) {
     const staged = [];
     function matches(path, bytes) {
       if (realpathSync(dirname(path)) !== dirname(path)) return false;
@@ -118,6 +118,12 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
         renameSync(entry.next, entry.path);
         entry.published = true;
         if (!matches(entry.path, entry.bytes)) throw new Error("Orca session policy readback failed");
+      }
+      if (activate) {
+        for (const change of changes) {
+          if (!matches(change.path, change.bytes ?? change.original)) throw new Error("Orca SOUL.md changed before activation");
+        }
+        activate();
       }
     } catch (failure) {
       const errors = [];
@@ -148,7 +154,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
   }
   if (!prepareOnly) apply();
   return { state: "verified", botHomes: [...homes.values()], roles: changes.filter(change => !change.customized).map(({ role }) => role),
-    preservedCustom: changes.filter(change => change.customized).map(({ role }) => role), ...(prepareOnly && { apply }) };
+    preservedCustom: changes.filter(change => change.customized).map(({ role }) => role), ...(prepareOnly && { apply, applyBeforeActivation: apply }) };
 }
 
 export async function applyLocalOrcaSessionPolicy({ botsRoot, config, inventory, rolesURL, policyURL, prepareOnly }) {

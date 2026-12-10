@@ -56,8 +56,6 @@ async function prepare() {
     return value;
   };
   const previous = selected();
-  const pointer = join(installRoot, "selected");
-  const previousPointer = previous && { bytes:readFileSync(pointer), mode:lstatSync(pointer).mode & 0o777 };
   if (upgrade && !previous) throw new Error("No existing release is selected");
   const quote=(value)=>"'"+value.replaceAll("'","'\"'\"'")+"'";
   const launcher = (args, forward = true) => '#!/bin/sh\nexec ' + args.map(quote).join(" ") + (forward ? ' "$@"\n' : "\n");
@@ -112,15 +110,16 @@ async function prepare() {
   const policyHelper = "packages/orca-adapter/setup-orca-session.mjs";
   const policyFile = "profiles/orca-session-policy.md";
   if (upgrade) readManaged("codex-recents", false, args => stagedLauncher(args[1], recentsHelper));
-  let sessionPolicy, codexExecutable, botHomes, apply, runCodexRecentsPreview;
+  let sessionPolicy, codexExecutable, botHomes, apply, applyBeforeActivation, runCodexRecentsPreview;
   let codexRecents = { state: "preview_unavailable" };
   if (manifest.files.some(({ path }) => path === policyHelper || path === policyFile || path === recentsHelper)) {
     if (![policyHelper, policyFile, recentsHelper, "profiles/roles.json"].every(name => manifest.files.some(({ path }) => path === name))) {
       throw new Error("Package is missing the Orca session policy files");
     }
     const { applyLocalOrcaSessionPolicy } = await import(pathToFileURL(join(staged, policyHelper)));
-    ({ botHomes, apply, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
+    ({ botHomes, apply, applyBeforeActivation, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
       rolesURL: join(staged, "profiles/roles.json"), policyURL: join(staged, policyFile), prepareOnly: true }));
+    if (apply && typeof applyBeforeActivation !== "function") throw new Error("The target policy helper cannot roll back a failed activation");
     ({ runCodexRecentsPreview } = await import(pathToFileURL(join(staged, recentsHelper))));
     codexExecutable = [
       "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
@@ -141,10 +140,9 @@ async function prepare() {
   <key>ProgramArguments</key><array><string>${escape(join(destination,"viewer"))}</string></array>
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>
   </dict></plist>\n`);
-  let activated = false;
   const changed = [];
   if (!upgrade) mkdirSync(destination, { mode: 0o700 });
-  try {
+  function activate() {
     for (const [name, text] of newFiles) {
       const path = join(destination, name);
       if (originals.has(name)) {
@@ -156,17 +154,12 @@ async function prepare() {
     if (!upgrade) execFileSync("/usr/bin/plutil", ["-lint", plist]);
     if (selected() !== previous) throw new Error("Release selection changed during preparation");
     run("select", root, digest, config.orcaExecutable);
-    activated = true;
-    if (apply) apply();
+  }
+  try {
+    if (applyBeforeActivation) applyBeforeActivation(activate);
+    else activate();
   } catch (error) {
     const rollbackErrors = [];
-    if (activated && previous !== digest) {
-      try {
-        if (selected() !== digest) throw new Error("Release selection changed during rollback");
-        if (previousPointer) replaceLauncher(pointer, previousPointer.bytes, previousPointer.mode);
-        else unlinkSync(pointer);
-      } catch (failure) { rollbackErrors.push(failure); }
-    }
     for (const name of changed.reverse()) {
       const path = join(destination, name);
       try {
