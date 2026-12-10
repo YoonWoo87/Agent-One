@@ -169,7 +169,7 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
   const producer = (name,args) => rt.execute("producer",name,args);
   const evaluator = (name,args) => rt.execute("evaluator",name,args);
   try {
-    const goal = {goalId:"release-check",revision:1,objective:"Verify the published release",requiredTestIds:["signature"]};
+    const goal = {goalId:"release-check",revision:1,objective:"Verify the published release",requiredTestIds:["signature","ot:signature"]};
     await assert.rejects(producer("register_chat_goal",{...goal,chatId:"wrong-native-chat"}),/current authenticated/);
     await producer("register_chat_goal",{...goal,chatId:chat});
     const initialBrief = await evaluator("read_project_progress",{});
@@ -215,6 +215,7 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     await producer("assign_role",otJob);
     await assert.rejects(evaluator("evidence",{...result,id:"independent",testId:"ot:signature"}),/assigned OT|OT assignment chat/);
     assert.equal(JSON.parse(otHandoff.body).otManifest.candidateSha256,candidate.candidateSha256);
+    assert.deepEqual(JSON.parse(otHandoff.body).otEvaluation.testIds,["ot:signature"]);
     assert.match(otHandoff.subject,/^Verify the published release · 검수$/);
     const decoy=openRuntime(config,scratch.path,{...dependencies,nativeSession:"native-ot-decoy-chat"});
     try { await assert.rejects(decoy.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:[]}),/current formal OT assignment chat/); }
