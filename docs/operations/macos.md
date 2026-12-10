@@ -40,6 +40,31 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 설치 시 현재 계정의 연결된 봇에 대해 대기 중인 `Home`·`Look Around`와 보관 기록 중 조건에 맞는 대화를 읽기 전용으로 조회한다. `codexRecents.state`가 `preview`이면 `idleSystemCandidates`에 유휴 시스템 대화 수, `unclassifiedArchives`에 관리 여부를 구분할 수 없는 보관 기록 수를 표시한다. 제목과 대화 ID는 출력하지 않는다. 구역 생성, 이동, 읽음 처리는 수행하지 않는다. 읽기 전용 기능이 없는 판본은 `preview_unavailable`을 표시한다. 사용자 구역과 읽음 상태는 그대로 유지된다. 새 후보를 조회하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행한다.
 
+## 전용 시험 비서의 원래 대화 등록
+
+Codex 봇의 일반 MCP 프로세스에 대화 신원이 전달되는지 먼저 확인한다. 시험 비서의 원래 대화에서 `register_chat_goal`을 호출하면 목표와 대화가 함께 등록된다. `register_goal`은 별도 경로의 목표만 등록한다.
+
+일반 MCP에서 원래 대화 인증 오류가 발생하는 Mac에서는 새 시험 비서의 역할 지침에 아래 내용을 한 번 지정할 수 있다. 설치 담당자가 자리표시자를 서명 확인한 설치에서 생성한 **해당 비서의 producer 런처 절대 경로**로 바꾼다.
+
+> 원래 대화에서 받은 목표는 `register_chat_goal`로 등록한다. 그 호출이 실패하면 `register_goal`로 대체하지 않는다. `orca bot chats --environment local --json`에서 `self=true`인 대화가 하나인지 확인하고 그 ID를 사용한다. 일반 MCP가 원래 대화 인증을 요구하면 현재 대화의 native 셸에서 아래 producer 런처로 같은 호출을 한 번 실행한다. 대화 신원은 Orca가 제공한 환경을 상속한다. 또 실패하면 원래 오류를 보고한다.
+
+```python
+import json
+import subprocess
+
+def call_in_current_chat(name, arguments):
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": name, "arguments": arguments}}
+    reply = subprocess.run(
+        ["/absolute/path/to/verified/launchers/producer"],
+        input=json.dumps(request) + "\n", text=True,
+        capture_output=True, check=True,
+    )
+    return json.loads(reply.stdout)["result"]
+```
+
+이 방법은 원래 대화의 셸에서 같은 서명판을 호출한다. 시험 비서는 `isError`를 확인하고 성공한 경우 `goal_status`로 목표와 기준을 다시 조회한다. 일반 MCP의 인증 지원 여부와 셸을 통한 등록 성공은 각각 기록한다.
+
 ## 기존 설치 업데이트
 
 기존에 신뢰한 Agent-One 공개키로 정식판의 릴리스에 동봉된 체크섬의 서명 파일(예: `SHA256SUMS-4814ed3.txt.sig`)를 검증한다. Mac 배포 파일과 패키지 매니페스트 해시를 각각 대조하고 새 폴더에 푼다. 그 배포 파일의 준비 스크립트와 기존 설치·개인 설정·런처 절대 경로를 사용한다. 같은 Mac에 연결된 프로젝트가 여러 개면 각 프로젝트의 기존 설정 경로로 실행한다.
