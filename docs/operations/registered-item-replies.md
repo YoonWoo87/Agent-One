@@ -97,6 +97,8 @@ Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합�
 
 응답이 유실된 인계는 `failedFollowupId`로 원래 시도를 추적한다. 비서는 `undeliveredLinks`로 같은 후보에 속한 미전송 PM·OT 배정과 수집된 실제 회신을 대조할 수 있다. 독립 검수의 재개는 `resumeBlockedTask`에 원래 Task·Run·배정을 연결하고, 소유자 승인이 필요하면 해당 Item의 승인 이벤트를 검증한다. 원래 전송 결과가 불명확하면 새 Task나 외부 요청을 보내지 않는다.
 
+같은 후보·실패 관찰·수정 지시의 재작업을 다시 요청하면 `assign_rework`가 기존 배정 ID와 기록된 상태를 돌려줍니다. 비서는 그 ID로 배정을 이어서 조회합니다. 새 관찰이나 다른 보완 접근으로 요청하면 새 배정이 가능합니다. 기존 대화가 닫혀 전달 전 차단된 배정은 원래 대화 상태가 확인된 경우에 새 대화를 지정하여 이어갑니다.
+
 ## 소유자가 목표의 완료 기준을 변경할 때
 
 같은 목표에서 목적이나 필수 시험을 바꿀 때 비서는 원래 Item 대화에서 `goal_status`에 `goalId`와 `proposedRevision`을 전달합니다. 제안에는 바로 다음 `revision`, 새 `objective`, 전체 `requiredTestIds`를 적습니다. 반환된 `revisionProposal.previous`와 `proposed`를 소유자에게 보여 주고, 어떤 시험을 추가하거나 제외하는지 설명합니다. 제안 조회만으로 기준선이 바뀌지는 않습니다.

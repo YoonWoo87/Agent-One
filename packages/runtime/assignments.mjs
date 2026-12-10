@@ -345,7 +345,54 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const prior=get({...a,assignmentId:a.continueFrom});
     return Boolean(prior?.reply && prior.role===a.role && prior.bot===binding(a.role).botId);
   }
-  async function assign(a) {
+  const previousReworks=db.prepare(`SELECT a.*,e.value AS evidence FROM runtime_assignment a
+    JOIN core_candidate c ON c.owner=? AND c.project=? AND c.goal=a.goal AND c.revision=a.revision
+      AND c.hash=json_extract(a.defect,'$.candidate')
+    JOIN core_evidence e ON e.candidate=c.sequence AND e.id=json_extract(a.defect,'$.evidenceId')
+    WHERE a.scope=? AND a.goal=? AND a.revision=? AND a.role=? AND a.bot=? AND c.hash=?
+    ORDER BY a.sending DESC,a.rowid`);
+  const normalizeInstructions=value=>value.normalize("NFC").replace(/\r\n/g,"\n").trim();
+  function previousRework(a, evidence, b, pin, unavailable) {
+    if (!evidence) return;
+    const rows=previousReworks.all(producer.ownerId,producer.projectId,scope,a.goalId,a.revision,a.role,b.botId,a.defect.candidate);
+    return rows.find(row=>{
+      if (row.assignment===unavailable?.assignment && row.native_task===unavailable.native_task &&
+          !row.sending && !stoppedTask.get(scope,row.goal,row.revision,row.assignment) &&
+          !linkedPrior.get(scope,row.goal,row.revision,row.assignment) &&
+          !supersededBy.get(scope,row.goal,row.revision,row.assignment)) return false;
+      const original=JSON.parse(row.evidence);
+      const [,instructions,skill]=JSON.parse(row.input);
+      const primary=JSON.parse(row.snapshot).lock.selected.find(({usage})=>usage==="primary");
+      return original.verdict==="FAIL" && original.testId===evidence.testId && original.sourceRef===evidence.sourceRef &&
+        original.expected===evidence.expected && original.observed===evidence.observed &&
+        skill===a.skill && primary?.sha256===pin.sha256 &&
+        normalizeInstructions(instructions)===normalizeInstructions(a.instructions);
+    });
+  }
+  async function unavailableReworkChat(a,row) {
+    if (a.separateChat!==true || a.supersedes!==row.assignment || row.sending || !row.native_task ||
+        row.role==="ot" || stoppedTask.get(...key({...a,assignmentId:row.assignment}))) return false;
+    const spec=JSON.parse(row.body);
+    if (spec.separateChat) return false;
+    const prior=continuationPredecessor({...a,assignmentId:row.assignment},row,spec);
+    if (!prior?.sending) return false;
+    const chat=await findChat(prior).catch(()=>undefined);
+    if (!chat) return false;
+    const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]).catch(()=>undefined);
+    if (!list?.ok || !Array.isArray(list.result?.chats)) return false;
+    const matches=list.result.chats.filter(candidate=>candidate.id===chat);
+    return matches.length===1 && matches[0].closed===true;
+  }
+  function duplicateRework(row) {
+    const duplicate={state:"duplicate",assignmentId:row.assignment};
+    if (row.reply!==null) return {...duplicate,outcome:{state:"replied",chat:row.chat,reply:row.reply,
+      outputReview:reviewReply(row,row.reply),taskSettled:Boolean(row.task_settled)}};
+    const stopped=stoppedTask.get(scope,row.goal,row.revision,row.assignment);
+    if (stopped) return {...duplicate,outcome:{state:stopped.settled ? "blocked" : "unknown",
+      reason:stopped.reason,taskId:stopped.task,taskSettled:Boolean(stopped.settled)}};
+    return {...duplicate,outcome:{state:row.message ? "sent" : "unknown",message:row.message}};
+  }
+  async function assign(a, evidence) {
     validateAssignmentInput(a);
     if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
     const b=binding(a.role), goal=baseline(a);
@@ -353,16 +400,45 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (a.taskTitle!==undefined || a.separateChat===true || a.continueFrom!==undefined)
       inputValues.push(a.taskTitle ?? null,a.separateChat===true,a.continueFrom ?? null);
     const input=JSON.stringify(inputValues);
+    if (evidence && nativeSession && originFor(a.goalId,a.revision)?.chatId!==nativeSession)
+      throw Error("Register this secretary chat before dispatch");
     const old=get(a);
     if (old) {
       if (old.input!==input) throw Error("Assignment ID reused");
+      if (evidence && !nativeSession) await verifyCoordinatorTerminal();
       return collect(a);
     }
-    if (a.supersedes) await predecessor(a);
-    if (!canContinue(a)) throw Error("Continue from a replied assignment for the same goal and role");
     const pin=b.skills?.[a.skill];
     if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
     const candidateSha256=anchor(a,goal);
+    if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
+    function requireCurrentInput() {
+      if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
+    }
+    const previous=previousRework(a,evidence,b,pin);
+    let unavailable;
+    const recheckRework=()=>transaction(()=>{
+      requireCurrentInput();
+      return previousRework(a,evidence,b,pin,unavailable);
+    });
+    if (previous) {
+      if (previous.assignment===a.assignmentId) return assign(a,evidence);
+      if (!nativeSession) await verifyCoordinatorTerminal();
+      if (await unavailableReworkChat(a,previous)) unavailable=previous;
+      const duplicate=recheckRework();
+      if (duplicate?.assignment===a.assignmentId) return assign(a,evidence);
+      if (duplicate) return duplicateRework(duplicate);
+    }
+    if (a.supersedes) {
+      try { await predecessor(a); }
+      catch (error) {
+        const duplicate=unavailable && recheckRework();
+        if (duplicate?.assignment===a.assignmentId) return assign(a,evidence);
+        if (duplicate) return duplicateRework(duplicate);
+        throw error;
+      }
+    }
+    if (!canContinue(a)) throw Error("Continue from a replied assignment for the same goal and role");
     const successor=a.role==="ot" && linkedOt.get(scope,a.goalId,a.revision,candidateSha256)?.successor;
     if (successor && (!a.supersedes || !await beforeAssignmentSend?.(a,{requireRepair:true})))
       throw Error("Use the authorized Item repair for the linked blocked OT");
@@ -397,8 +473,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
       ...(otManifest?.candidateSha256===candidateSha256 && {otManifest}),profile:JSON.parse(snapshot),returnFormat});
-    if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
-    if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
+    requireCurrentInput();
     const {runId,senderHandle}=await assignmentRoute(a);
     const createTask=["orchestration","task-create","--environment","local",...senderArgs(senderHandle),
       "--run",runId,"--task-title",title,"--spec-file","-","--full","--json"];
@@ -406,22 +481,32 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (successor && (!await verifyLinkedHistory(a,candidateSha256) || !await beforeAssignmentSend(a,{requireRepair:true})))
       throw Error("The original assignment history changed before the independent retest");
     if (!successor && beforeAssignmentSend && !await beforeAssignmentSend(a)) throw Error("Item changed before task creation");
-    const fresh=db.prepare(`INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,bot,title,body,input,snapshot,run,sender,defect,supersedes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
-        SELECT 1 FROM core_candidate c JOIN core_acceptance ac ON ac.candidate=c.sequence
-        WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?)
-        AND NOT EXISTS(SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?)
-        AND NOT EXISTS(SELECT 1 FROM runtime_undelivered_assignment_link WHERE scope=? AND goal=? AND revision=? AND assignment=?)
-        AND NOT EXISTS(SELECT 1 FROM runtime_undelivered_assignment_link
-          WHERE scope=? AND goal=? AND revision=? AND candidate=? AND role='ot' AND ?='ot' AND successor IS NOT ?)
-        AND (SELECT max(revision) FROM core_goal WHERE owner=? AND project=? AND goal=?)=?
-        ON CONFLICT DO NOTHING`)
-      .run(...key(a),a.role,b.botId,title,body,input,snapshot,runId,senderHandle,a.defect ? JSON.stringify(a.defect) : null,a.supersedes??null,producer.ownerId,producer.projectId,a.goalId,a.revision,
-        scope,a.goalId,a.revision,a.supersedes??null,...key({...a,assignmentId:a.supersedes??null}),
-        scope,a.goalId,a.revision,candidateSha256,a.role,successor || null,producer.ownerId,producer.projectId,a.goalId,a.revision);
-    if (!fresh.changes) {
-      if (get(a)) return assign(a);
-      throw Error("Goal is accepted or superseded");
-    }
+    const reserve=()=>{
+      if (get(a)) return {existing:true};
+      if (evidence) requireCurrentInput();
+      const duplicate=previousRework(a,evidence,b,pin,unavailable);
+      if (duplicate) return {duplicate};
+      const fresh=db.prepare(`INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,bot,title,body,input,snapshot,run,sender,defect,supersedes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
+          SELECT 1 FROM core_candidate c JOIN core_acceptance ac ON ac.candidate=c.sequence
+          WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?)
+          AND NOT EXISTS(SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?)
+          AND NOT EXISTS(SELECT 1 FROM runtime_undelivered_assignment_link WHERE scope=? AND goal=? AND revision=? AND assignment=?)
+          AND NOT EXISTS(SELECT 1 FROM runtime_undelivered_assignment_link
+            WHERE scope=? AND goal=? AND revision=? AND candidate=? AND role='ot' AND ?='ot' AND successor IS NOT ?)
+          AND (SELECT max(revision) FROM core_goal WHERE owner=? AND project=? AND goal=?)=?
+          ON CONFLICT DO NOTHING`)
+        .run(...key(a),a.role,b.botId,title,body,input,snapshot,runId,senderHandle,a.defect ? JSON.stringify(a.defect) : null,a.supersedes??null,producer.ownerId,producer.projectId,a.goalId,a.revision,
+          scope,a.goalId,a.revision,a.supersedes??null,...key({...a,assignmentId:a.supersedes??null}),
+          scope,a.goalId,a.revision,candidateSha256,a.role,successor || null,producer.ownerId,producer.projectId,a.goalId,a.revision);
+      if (!fresh.changes) {
+        if (get(a)) return {existing:true};
+        throw Error("Goal is accepted or superseded");
+      }
+      return {};
+    };
+    const reservation=evidence ? transaction(reserve) : reserve();
+    if (reservation.existing) return assign(a,evidence);
+    if (reservation.duplicate) return duplicateRework(reservation.duplicate);
     try {
       const created=await call(createTask,Buffer.from(body));
       const task=created?.result?.task;
@@ -442,15 +527,19 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       AND (prior.role!='audit_pm' OR json_extract(prior.body,'$.anchor')=json_extract(current.body,'$.anchor'))
     ORDER BY prior.rowid DESC LIMIT 1`);
 
+  function continuationPredecessor(a,row,spec) {
+    const previousAssignment=row.supersedes ?? spec.continueFrom;
+    const prior=previousAssignment ? get({...a,assignmentId:previousAssignment}) : earlierAssignment.get(...key(a));
+    if (prior && previousAssignment && (prior.role!==row.role || prior.bot!==row.bot || prior.run!==row.run ||
+        prior.sender!==row.sender || JSON.parse(prior.body).replyTo!==spec.replyTo ||
+        ((row.role==="audit_pm" || (row.supersedes && prior.reply===null)) && JSON.parse(prior.body).anchor!==spec.anchor))) return;
+    return prior;
+  }
   async function continuationChat(a,row) {
     const spec=JSON.parse(row.body);
     if (spec.separateChat || row.role==="ot") return {chat:null};
-    const previousAssignment=row.supersedes ?? spec.continueFrom;
-    const prior=previousAssignment ? get({...a,assignmentId:previousAssignment}) : earlierAssignment.get(...key(a));
+    const prior=continuationPredecessor(a,row,spec);
     if (!prior) return {chat:null};
-    if (previousAssignment && (prior.role!==row.role || prior.bot!==row.bot || prior.run!==row.run ||
-        prior.sender!==row.sender || JSON.parse(prior.body).replyTo!==spec.replyTo ||
-        ((row.role==="audit_pm" || (row.supersedes && prior.reply===null)) && JSON.parse(prior.body).anchor!==spec.anchor))) return {chat:null};
     if (!prior.sending) return row.supersedes && legacyUnsent(prior) ? {chat:null} : {state:"unknown"};
 
     const chat=await findChat(prior);
