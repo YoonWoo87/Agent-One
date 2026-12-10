@@ -17,7 +17,8 @@ test("each project requires its own verified formal PM and independent OT",async
   let otherProjectOtChat;
   for (const {project,goalId,objective,role} of projects) await t.test(project,async()=>{
     const fixture=createFormalWorkflowFixture(directory.path,project);
-    let runtime=fixture.open();
+    const secretaryChat=project==="업무일지" ? fixture.origin : undefined;
+    let runtime=fixture.open(secretaryChat);
     const produce=(action,args)=>runtime.execute("producer",action,args);
     const baseline={goalId,revision:project==="업무일지"?2:1,objective,requiredTestIds:["actual-use"]};
     const file={path:"evidence.txt",base64:Buffer.from(objective).toString("base64")};
@@ -26,15 +27,20 @@ test("each project requires its own verified formal PM and independent OT",async
       try {return await evaluator.execute("evaluator",action,args);} finally {evaluator.close();}
     }
     try {
+      let approval={};
       if (baseline.revision===2) {
         const previous={...baseline,revision:1};
-        await produce("register_goal",previous);
+        await produce("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+          goals:[{goalId,projectRef:project,pmRole:role}]});
+        await produce("register_chat_goal",{...previous,chatId:fixture.origin});
         const priorPm=fixture.job(previous,role,"pm-prior-revision");
         await produce("assign_role",priorPm);
         fixture.reply(priorPm.assignmentId);
         assert.equal((await produce("collect_role",priorPm)).outputReview.state,"present");
+        const {revisionProposal}=await produce("goal_status",{goalId,proposedRevision:baseline});
+        approval={approvalEventId:fixture.ownerComment(revisionProposal.confirmation)};
       }
-      await produce("register_chat_goal",{...baseline,chatId:fixture.origin});
+      await produce("register_chat_goal",{...baseline,chatId:fixture.origin,...approval});
       let {candidate}=await produce("submit",{...baseline,files:[file]});
       const finish=()=>produce("finish",{...candidate,unresolved:0});
       assert.equal((await finish()).reason,"formal-pm");
@@ -117,7 +123,7 @@ test("each project requires its own verified formal PM and independent OT",async
         assert.equal((await produce("collect_role",checked)).outputReview.state,"present");
       }
       runtime.close();
-      runtime=fixture.open();
+      runtime=fixture.open(secretaryChat);
       const accepted=await finish();
       assert.equal(accepted.decision.state,"accepted");
       assert.equal(accepted.formalProof.candidateSha256,candidate.candidateSha256);

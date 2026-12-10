@@ -8,7 +8,7 @@ import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { requiredTestResults } from "../core/assessment.mts";
-import { GoalLedger } from "../../packages/core/goal-ledger.mts";
+import { GoalLedger, goalBaselineValue } from "../../packages/core/goal-ledger.mts";
 import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
 import { queryArchives } from "../../packages/library/archive-query.mts";
 import { checkpointPrefix, openCheckpoints } from "../../packages/library/checkpoints.mjs";
@@ -149,7 +149,33 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (proof) return {verdict,proof};
     }
   }
-  function registerGoal({goalId,revision,objective,requiredTestIds}, originChat) {
+  function proposeRevision({goalId,revision,objective,requiredTestIds}) {
+    const prior=latestGoal(goalId);
+    if (!prior || revision!==prior.revision+1) throw Error("Propose the next revision of the current baseline");
+    if (row(goalId,prior.revision)?.revoked) throw Error("The original goal edition was revoked");
+    const route=items.revisionRoute(goalId,originFor(goalId,prior.revision));
+    const previous=JSON.parse(prior.value);
+    const proposed=JSON.parse(goalBaselineValue({ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true}));
+    const digest=sha256(Buffer.from(JSON.stringify(["goal-revision-v1",scope,route,previous,proposed])));
+    const confirmation=JSON.stringify({decision:"approve_goal_revision",digest});
+    return {route,previous,proposed,digest,confirmation};
+  }
+  const storedRevision=db.prepare("SELECT receipt FROM core_goal_revision_receipt WHERE owner=? AND project=? AND goal=? AND revision=?");
+  async function registerChatBaseline(goal,origin,eventId) {
+    if (eventId===undefined) return registerGoal(goal,origin);
+    const previous=latestGoal(goal.goalId);
+    if (previous?.revision===goal.revision) {
+      const saved=storedRevision.get(ownerId,projectId,goal.goalId,goal.revision);
+      const receipt=saved && JSON.parse(saved.receipt);
+      if (!receipt || receipt.eventId!==eventId || receipt.chatId!==origin.chatId || receipt.botId!==origin.botId)
+        throw Error("Approval receipt does not match the stored revision");
+      return registerGoal(goal,origin);
+    }
+    const proposal=proposeRevision(goal);
+    const version=await items.verifyRevisionEvent(proposal.route,eventId,proposal.confirmation);
+    return registerGoal(goal,origin,{proposal,eventId,version});
+  }
+  function registerGoal({goalId,revision,objective,requiredTestIds}, originChat, authorization) {
     transaction(()=>{
       items.requireBoundGoalOrigin(goalId,originChat);
       if (revision!==latestGoal(goalId)?.revision) items.requireGoalOpenForChange(goalId);
@@ -157,6 +183,22 @@ export function openRuntime(config, directory, dependencies = {}) {
         const prior=originFor(goalId,revision);
         if (prior && (prior.botId!==originChat.botId || prior.chatId!==originChat.chatId)) throw Error("Origin changed");
         if (!prior && row(goalId,revision)) throw Error("Bind origin before submitting results");
+      }
+      if (authorization) {
+        const {proposal,eventId,version}=authorization;
+        const current=latestGoal(goalId);
+        if (current?.revision===revision) {
+          const saved=storedRevision.get(ownerId,projectId,goalId,revision);
+          const receipt=saved && JSON.parse(saved.receipt);
+          if (receipt?.eventId!==eventId || receipt.digest!==proposal.digest)
+            throw Error("A different owner decision already committed the revision");
+        } else {
+          const fresh=proposeRevision({goalId,revision,objective,requiredTestIds});
+          if (fresh.digest!==proposal.digest) throw Error("The revision proposal changed");
+          const receipt={...fresh.route,eventId,itemVersion:version,digest:fresh.digest};
+          db.prepare("INSERT INTO core_goal_revision_receipt VALUES(?,?,?,?,?,?,?)")
+            .run(ownerId,projectId,goalId,revision,current.value,JSON.stringify(fresh.proposed),JSON.stringify(receipt));
+        }
       }
       ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
       if (originChat) db.prepare("INSERT INTO runtime_origin VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING")
@@ -520,7 +562,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (!nativeSession) await assignments.verifyCoordinatorTerminal();
       const result=await callOrca(["bot","chats","--environment","local","--bot",bot,"--json"]);
       if (!result?.ok || !result.result.chats.some(chat=>chat.id===chatId)) throw Error("Chat outside secretary binding");
-      return registerGoal({goalId,revision,objective,requiredTestIds},{botId:bot,chatId});
+      return registerChatBaseline({goalId,revision,objective,requiredTestIds},{botId:bot,chatId},input.approvalEventId);
     }
     if (action==="register_goal" && role==="producer") return registerGoal(input);
     if (action==="goal_status" && role==="producer") {
@@ -540,7 +582,9 @@ export function openRuntime(config, directory, dependencies = {}) {
       const goal=JSON.parse(latest.value);
       const requiredTests=candidate ? requiredTestResults(goal.requiredTestIds,
         history.filter(entry=>entry.candidate===candidate).map(entry=>entry.evidence)) : null;
-      return {goal, requiredTests, officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
+      const proposal=input.proposedRevision===undefined ? {} : {
+        revisionProposal:proposeRevision({...input.proposedRevision,goalId:input.goalId})};
+      return {goal, ...proposal, requiredTests, officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
     }
     if (action==="replace_candidate" && role==="producer") {
       if (!/^[a-f0-9]{64}$/.test(input.previousCandidateSha256)) throw new Error("Expected prior candidate hash");

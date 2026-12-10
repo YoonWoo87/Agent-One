@@ -165,6 +165,11 @@ export function createFormalWorkflowFixture(directory,projectId) {
     return receipt;
   }
   return {open,job,reply,handoff,origin,item,itemWrites,readyWakes,retriedWakes,tasks,mail,handoffAttempts,
+    ownerComment(text){
+      item.lastEventId="e"+ ++item.version;
+      itemEvents.push({id:item.lastEventId,kind:"commented",actor:{kind:"owner"},data:{text},at:Date.now()});
+      return item.lastEventId;
+    },
     onHistoryRead:callback=>{historyRead=callback;},
     interruptItemWrite:fault=>{nextItemWrite=fault;},
     loseNextHandoff:()=>{loseHandoff=true;},

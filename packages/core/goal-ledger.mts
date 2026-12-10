@@ -21,6 +21,19 @@ function isPrincipal(value: unknown): value is CoreActor["principalId"] {
   return typeof value === "string" && validArchiveReference(value);
 }
 
+export function goalBaselineValue(goal: GoalContract): string {
+  if (!Array.isArray(goal.requiredTestIds) || ![goal.goalId, goal.objective, ...goal.requiredTestIds].every(validArchiveReference)
+    || !Number.isSafeInteger(goal.revision) || goal.revision < 1
+    || !goal.requiredTestIds.length || new Set(goal.requiredTestIds).size !== goal.requiredTestIds.length
+    || typeof goal.archiveRequired !== "boolean") {
+    throw new TypeError("Invalid goal baseline");
+  }
+  return JSON.stringify({
+    ownerId: goal.ownerId, goalId: goal.goalId, revision: goal.revision, objective: goal.objective,
+    requiredTestIds: goal.requiredTestIds, archiveRequired: goal.archiveRequired,
+  });
+}
+
 export class CoreConflict extends Error {}
 export class CoreDenied extends Error {}
 
@@ -43,22 +56,17 @@ export class GoalLedger {
 
   recordGoal(actor: CoreActor, goal: GoalContract, expectedRevision: number): void {
     this.#authorize(actor, goal.ownerId, "manage");
-    if (![goal.goalId, goal.objective, ...goal.requiredTestIds].every(validArchiveReference)
-      || !Number.isSafeInteger(goal.revision) || goal.revision < 1
-      || !goal.requiredTestIds.length || new Set(goal.requiredTestIds).size !== goal.requiredTestIds.length
-      || typeof goal.archiveRequired !== "boolean") {
-      throw new TypeError("Invalid goal baseline");
-    }
-    const value = JSON.stringify({
-      ownerId: goal.ownerId, goalId: goal.goalId, revision: goal.revision, objective: goal.objective,
-      requiredTestIds: goal.requiredTestIds, archiveRequired: goal.archiveRequired,
-    });
+    const value = goalBaselineValue(goal);
     this.#write(() => {
       const prior = this.#goal(actor, goal.goalId);
       if (prior?.value === value) return;
       if ((prior?.revision ?? 0) !== expectedRevision || goal.revision !== expectedRevision + 1) {
         throw new CoreConflict("Goal revision changed");
       }
+      if (prior && !this.#db.prepare(`SELECT 1 FROM core_goal_revision_receipt
+        WHERE owner=? AND project=? AND goal=? AND revision=? AND previous_value=? AND approved_value=?`)
+        .get(actor.ownerId, actor.projectId, goal.goalId, goal.revision, prior.value, value))
+        throw new CoreConflict("A new baseline requires verified owner approval from the original Item");
       this.#db.prepare("INSERT INTO core_goal VALUES (?,?,?,?,?)")
         .run(actor.ownerId, actor.projectId, goal.goalId, goal.revision, value);
     });

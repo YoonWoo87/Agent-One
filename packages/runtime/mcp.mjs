@@ -49,12 +49,14 @@ const tools={
   propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],
   verify_experience:["evaluator","Verify a scoped lesson against accepted evidence.",object({role:string,id:string,evidenceId:string})],
   withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
-  register_chat_goal:["producer","Bind the registered goal to its originating secretary chat for final reporting.",object({...baseline,chatId:string})],
+  register_chat_goal:["producer","Register in the original secretary chat. For a new revision, provide approvalEventId for the owner's latest exact revisionProposal.confirmation comment on the original Item.",{
+    ...object({...baseline,chatId:string}),properties:{...baseline,chatId:string,approvalEventId:string}}],
   register_goal:["producer","Record the approved objective and acceptance tests before assigning work.",object(baseline)],
   read_project_progress:["both","Read the shared brief before starting or resuming work. For a formal Item goal, pass its goal ID to read the bound project's brief.",
     {type:"object",properties:{goalId:string},additionalProperties:false}],
   record_project_progress:["producer","Update the shared brief with the confirmed decisions, open questions, next action, and evidence for the latest revision of a registered goal.",object({goalId:string,revision:integer,summary:string,next:string,evidence:string})],
-  goal_status:["producer","Read the current baseline, candidate and requiredTests with evidence IDs. Use collect_role to check outstanding replies, reassign_role for blocked assignments or assign_rework for recorded failures. Use finish for the acceptance decision. Keep scope changes on the existing owner decision path.",object({goalId:string})],
+  goal_status:["producer","Read the current baseline, candidate and requiredTests with evidence IDs. Use collect_role to check outstanding replies, reassign_role for blocked assignments or assign_rework for recorded failures. Use finish for the acceptance decision. For a scope change, pass proposedRevision, present the prior and proposed criteria to the owner, and obtain the returned confirmation as an owner comment on this Item.",{
+    ...object({goalId:string}),properties:{goalId:string,proposedRevision:object({revision:integer,objective:string,requiredTestIds:strings})}}],
   replace_candidate:["producer","Submit a corrected build against the same baseline. Specify the superseded candidate hash.",object({...baseline,previousCandidateSha256:string,files})],
   submit:["producer","Archive original bytes for a goal revision. Retry with identical inputs. A receipt alone does not accept the goal.",
     object({...baseline,files})],

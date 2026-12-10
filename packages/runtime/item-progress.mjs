@@ -194,6 +194,33 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       throw Error("Register and submit this formal goal in its authenticated Item chat");
   }
 
+  function revisionRoute(goalId,origin) {
+    const binding=goalItem.get(scope,goalId);
+    const bound=binding && formalItem.get(binding.item);
+    if (!bound?.item_number || !origin || origin.botId!==bound.bot || origin.chatId!==bound.chat ||
+        bound.chat!==nativeSession || bound.bot!==secretary().botId)
+      throw Error("Revision approval needs the original bound Item and authenticated secretary chat");
+    requireGoalOpenForChange(goalId);
+    return {itemUid:binding.item,itemNumber:bound.item_number,botId:bound.bot,chatId:bound.chat};
+  }
+
+  async function verifyRevisionEvent(route,eventId,confirmation) {
+    if (typeof eventId!=="string" || !/^e[1-9]\d*$/u.test(eventId))
+      throw Error("Specify the latest owner confirmation event ID");
+    const after="e"+(BigInt(eventId.slice(1))-1n);
+    const {item,events,nextCursor}=await show(route.itemNumber,after);
+    const event=events[0];
+    if (item.uid!==route.itemUid || item.lastEventId!==eventId || nextCursor || events.length!==1 ||
+        event?.id!==eventId || event.kind!=="commented" || event.actor?.kind!=="owner" ||
+        event.data?.ask || event.data?.text!==confirmation ||
+        !(isWorking(item.status) || item.status==="planned") || item.wait || item.question || item.snoozedUntil>Date.now())
+      throw Error("Current owner confirmation for this baseline was not verified");
+    const {item:fresh}=await show(route.itemNumber);
+    if (fresh.uid!==item.uid || fresh.version!==item.version || fresh.lastEventId!==eventId)
+      throw Error("The owner decision changed during verification");
+    return item.version;
+  }
+
   function requireGoalOpenForChange(goalId) {
     const binding = goalItem.get(scope,goalId);
     if (binding && formalItem.get(binding.item)?.closing_version!=null)
@@ -1407,5 +1434,5 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
   return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,formalPMFor,formalProjectFor,
-    requireBoundGoalOrigin,requireGoalOpenForChange,noteRepairCollected,verifyRepairSend};
+    requireBoundGoalOrigin,requireGoalOpenForChange,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

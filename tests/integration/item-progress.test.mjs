@@ -1263,7 +1263,10 @@ test("Formal Item checks the latest unrevoked candidate, same-chat report, and r
   await f.establishGoal("revoked");
   f.revoke("revoked",1);
   const revised=await f.establishGoal("revised");
-  await f.call("register_chat_goal",{...revised,revision:2,chatId});
+  const next={...revised,revision:2};
+  const {revisionProposal}=await f.call("goal_status",{goalId:revised.goalId,proposedRevision:next});
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:revisionProposal.confirmation}});
+  await f.call("register_chat_goal",{...next,chatId,approvalEventId:"e8"});
   const result=await f.call("complete_formal_item",key);
   assert.deepEqual(result.missing,[
     {...target("missing-proof"),revision:1,reason:"formal_role_proof_missing"},
@@ -1490,4 +1493,76 @@ test("a newer owner release invalidates the earlier explicit external hold",asyn
   assert.equal((await f.call("advance_item",{...noWake,externalBlock})).reason,"external_block_unverified");
   assert.equal(f.item.status,"in_progress");
   assert.deepEqual(f.writes,[]);
+});
+
+test("A goal revision needs the latest exact owner approval in the original bound Item",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"approval-fixture",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save and reopen a draft",requiredTestIds:["save","reopen"]};
+  const files=[{path:"result.txt",base64:"b2s="}];
+  const proposal=async()=> (await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  const apply=(fields={})=>f.call("register_chat_goal",{...next,chatId,approvalEventId:"e8",...fields});
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const original=await f.call("submit",{...goal,files});
+  await f.call("evidence",{...original.candidate,id:"first-save",testId:"save",expected:"ok",observed:"ok",sourceRef:"result.txt",verdict:"PASS"});
+  const review=await proposal();
+  assert.equal(review.previous.objective,goal.objective);
+  assert.deepEqual(review.proposed.requiredTestIds,next.requiredTestIds);
+  assert.equal((await proposal()).digest,review.digest);
+  await assert.rejects(f.call("register_chat_goal",{...next,chatId}),/verified owner approval/);
+  await assert.rejects(f.call("register_goal",next));
+  await assert.rejects(f.call("submit",{...next,files}));
+  await assert.rejects(apply(),/not verified/);
+  const event={id:"e8",kind:"commented",actor:{kind:"bot"},data:{text:review.confirmation}};
+  f.events.push(event);
+  await assert.rejects(apply(),/not verified/);
+  event.actor.kind="owner";
+  await assert.rejects(apply({requiredTestIds:["save"]}),/not verified/);
+  await assert.rejects(apply({objective:"Different objective"}),/not verified/);
+  await assert.rejects(apply({chatId:"other-secretary-chat"}),/authenticated secretary chat/);
+  f.item.lastEventId="e9";
+  f.events.push({id:"e9",kind:"commented",actor:{kind:"owner"},data:{text:"Approval withdrawn"}});
+  await assert.rejects(apply(),/not verified/);
+  assert.equal((await f.call("goal_status",goal)).goal.revision,1);
+  const changedItem={...f.item,uid:"another-item",lastEventId:"e10"};
+  f.events.push({...event,id:"e10"});
+  f.items[0]=changedItem;
+  await assert.rejects(apply({approvalEventId:"e10"}),/not verified/);
+  f.items[0]=f.item;
+  f.item.version=10; f.item.lastEventId="e10";
+  let reads=0;
+  f.beforeShow=()=>{
+    if (++reads===2) {
+      f.item.version=11; f.item.lastEventId="e11";
+      f.events.push({id:"e11",kind:"commented",actor:{kind:"owner"},data:{text:"Withdraw approval"}});
+    }
+  };
+  await assert.rejects(apply({approvalEventId:"e10"}),/changed during verification/);
+  f.beforeShow=undefined;
+  f.item.version=12; f.item.lastEventId="e12";
+  f.events.push({...event,id:"e12"});
+  const [one,two]=await Promise.all([apply({approvalEventId:"e12"}),apply({approvalEventId:"e12"})]);
+  assert.deepEqual(one,two);
+  f.restart();
+  assert.deepEqual(await apply({approvalEventId:"e12"}),one);
+  await assert.rejects(apply({approvalEventId:"e8"}),/receipt/);
+  await assert.rejects(apply({approvalEventId:"e12",objective:"Changed afterward"}));
+  const newEdition=await f.call("submit",{...next,files});
+  const current=await f.call("goal_status",next);
+  assert.deepEqual(current.history,[]);
+  assert.deepEqual(current.requiredTests.map(test=>test.status),["missing","missing"]);
+  assert.equal(newEdition.candidate.revision,2);
+  f.revoke(goal.goalId,2);
+  await assert.rejects(f.call("goal_status",{goalId:goal.goalId,proposedRevision:{...next,revision:3}}),/revoked/);
+  assert.deepEqual(f.writes,[]);
+});
+
+test("An existing unbound goal cannot acquire an approval through another Item",async t=>{
+  const f=fixture(t), goal={goalId:"legacy",revision:1,objective:"Keep original",requiredTestIds:["saved"]};
+  await f.call("register_goal",goal);
+  const next={...goal,revision:2};
+  await assert.rejects(f.call("goal_status",{goalId:goal.goalId,proposedRevision:next}),/original bound Item/);
+  await assert.rejects(f.call("submit",{...next,files:[{path:"proof.txt",base64:"b2s="}]}),/verified owner approval/);
+  assert.equal((await f.call("goal_status",goal)).goal.revision,1);
 });
