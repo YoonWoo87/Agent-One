@@ -30,10 +30,10 @@ export function macCoreBuilds(databasePath, dashboardConfig) {
       const stat=lstatSync(path);
       if (stat.isFile() && realpathSync(path)===path && stat.uid===process.getuid() && !(stat.mode & 0o077)) {
         const config=JSON.parse(readFileSync(path,"utf8"));
-        const matching=["ownerId","projectId","libraryId","producerId"]
-          .every(key=>typeof config[key]==="string" && config[key]===dashboardConfig[key]);
-        if (matching)
-          port=config.viewer?.port;
+        const identityKeys=["ownerId","projectId","libraryId","producerId"];
+        const known=identityKeys.filter(key=>typeof config?.[key]==="string" && config[key].length>0);
+        if (known.some(key=>config[key]!==dashboardConfig[key])) return {};
+        if (known.length===identityKeys.length) port=config.viewer?.port;
         else if (explicit) return {};
       } else if (explicit) return {};
     } catch {

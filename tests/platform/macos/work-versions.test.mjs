@@ -69,6 +69,29 @@ test("a changed Mac selection is reported as installed until a service supplies 
   assert.deepEqual(await macCoreBuilds(db,{})(),{running:undefined,installed:newIdentity});
 });
 
+test("Mac default Core lookup hides a foreign project and preserves the legacy installation fallback", {skip:process.platform!=="darwin"}, async t=>{
+  const base=realpathSync(mkdtempSync(join(tmpdir(),"agent-one-default-version-")));
+  t.after(()=>rmSync(base,{force:true,recursive:true}));
+  const install=join(base,"install");
+  const {hash}=manifest(install,"manifest.json",{schema:1,platform:"darwin",arch:"arm64",commit:latestCore,sharedCommit:latestCore});
+  writeFileSync(join(install,"selected"),hash,{mode:0o600});
+  const directory=join(base,"private");
+  mkdirSync(directory,{mode:0o700});
+  const config=join(directory,"config.json");
+  const identity={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"producer"};
+  const read=macCoreBuilds(join(directory,"runtime.sqlite"),identity);
+  const selected={running:undefined,installed:{commit:latestCore,version:"1.1.9"}};
+  assert.deepEqual(await read(),selected);
+  writeFileSync(config,JSON.stringify({viewer:{port:12345}}),{mode:0o600});
+  assert.deepEqual(await read(),selected);
+  writeFileSync(config,JSON.stringify(identity));
+  assert.deepEqual(await read(),selected);
+  writeFileSync(config,JSON.stringify({...identity,projectId:"foreign"}));
+  assert.deepEqual(await read(),{});
+  writeFileSync(config,JSON.stringify({ownerId:"foreign"}));
+  assert.deepEqual(await read(),{});
+});
+
 test("Windows selected core is distinguished from the unverified running core and checks manifest bytes",async()=>{
   const install=mkdtempSync(join(tmpdir(),"agent-one-win-version-"));
   const {hash}=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:publishedCore,os:"windows",architecture:"x64"}});
