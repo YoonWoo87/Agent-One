@@ -164,8 +164,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
     const projectRef=projectRefFor(a.goalId);
-    const title=a.taskTitle!==undefined ? await assignmentTitle(a,origin,projectRef) : a.role==="ot"
-      ? "AO "+randomUUID().replaceAll("-","") : formatRoleSubject(a.role,a.instructions,b.displayName);
+    const title=a.taskTitle===undefined
+      ? formatRoleSubject(a.role,registered.objective,a.role==="ot" ? undefined : b.displayName)
+      : await assignmentTitle(a,origin,projectRef);
     const sessionName=a.taskTitle===undefined ? formatSessionName(a.role,projectRef??producer.projectId,registered.objective,randomUUID()) : title;
     const replyTo=origin && "orca_session_id:"+origin.chatId;
     const stageRecord=a.role==="wiki" ? {goal:registered,assignments:list(a.goalId,a.revision),
@@ -358,7 +359,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (row.chat) return row.chat;
     const chats=(await botChats(row)).filter(chat=>/^[a-z0-9-]{12,128}$/i.test(chat.id));
     const matches=chats.filter(chat=>matchingTitle(chat,row.title));
-    if (matches.length===1 && ((row.role==="ot" && /^AO [a-f0-9]{32}$/u.test(row.title)) ||
+    if (matches.length===1 && ((!JSON.parse(row.body).correlationId && /^AO [a-f0-9]{32}$/u.test(row.title)) ||
         await outgoingHandoff(row,matches[0].id) ||
         (row.message && await mailboxReply(row,matches[0].id)) || await readAssignmentTrace(row,matches[0].id)))
       return matches[0].id;

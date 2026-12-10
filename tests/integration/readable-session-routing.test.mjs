@@ -115,15 +115,15 @@ test("readable-subject · 과제 요약과 역할이 표시되며 제목이 같�
     const first=await producer("assign_role",job);
     await producer("register_goal",{...goal,goalId:"another-graph"});
     const second=await producer("assign_role",{...job,goalId:"another-graph",
-      instructions:"마이폴리오 자산 그래프 12345678-1234-1234-1234-1234567890ab"});
+      instructions:"Contact person@example.invalid or open https://private.example.invalid/item"});
     assert.deepEqual(dispatches.map(d=>d.subject),["마이폴리오 자산 그래프 · UI 검토","마이폴리오 자산 그래프 · UI 검토"]);
     assert.deepEqual(tasks.map(t=>t.task_title),dispatches.map(d=>d.subject));
     assert.equal(chats[0].title,"담당 비서: 마이폴리오 자산 그래프 · UI 검토");
     assert.equal(first.chat,chats[0].id);
     assert.equal(second.chat,chats[1].id);
     assert.equal(second.state,"replied");
-    await producer("register_goal",{...goal,goalId:"wide-graph"});
-    await producer("assign_role",{...job,goalId:"wide-graph",instructions:"그래프 📈 ".repeat(10).trim()});
+    await producer("register_goal",{...goal,goalId:"wide-graph",objective:"그래프 📈 ".repeat(10).trim()});
+    await producer("assign_role",{...job,goalId:"wide-graph"});
     const longSubject=dispatches.at(-1).subject;
     assert.match(longSubject,/^그래프 📈 .+ · UI 검토$/u);
     assert.ok(longSubject.isWellFormed() && longSubject.length<=38,

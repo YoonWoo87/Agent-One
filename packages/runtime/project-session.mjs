@@ -21,7 +21,7 @@ export function formatSessionName(roleId,projectId,topic,discriminator) {
 export function formatRoleSubject(roleId, topic, displayName) {
   const label=clip(displayName || roleLabels[roleId] || "상담",12);
   const summary=line(topic.split(/\r?\n/u,1)[0]).replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/giu,"").trim();
-  const title=summary.slice(0,38-label.length-3).toWellFormed().replace(/\uFFFD$/u,"").trimEnd();
+  const title=summary.slice(0,34-label.length-3).toWellFormed().replace(/\uFFFD$/u,"").trimEnd();
   return (title || "업무") + " · " + label;
 }
 
