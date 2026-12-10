@@ -1,4 +1,4 @@
-import type { Candidate, Evidence } from "../../contracts/draft.mts";
+import type { Candidate, Evidence, OtVerdict } from "../../contracts/draft.mts";
 import type { AcceptanceDecision, AcceptanceInput } from "../../contracts/integration-draft.mts";
 
 type Blocked = Extract<AcceptanceDecision, { state: "blocked" }>;
@@ -10,6 +10,15 @@ export function sameCandidate(left: Candidate, right: Candidate): boolean {
 
 export function isDocumentedPass(entry: Evidence): boolean {
   return entry.verdict === "PASS" && Boolean(entry.expected.trim() && entry.observed.trim());
+}
+
+export function isOtEvidence(entry: Evidence, ot: OtVerdict): boolean {
+  return sameCandidate(entry, ot) && entry.testId.startsWith("ot:") && entry.submittedBy === ot.evaluatorId;
+}
+
+export function hasDocumentedOtCitations(ot: OtVerdict, evidence: readonly Evidence[]): boolean {
+  return ot.evidenceIds.length > 0 && ot.evidenceIds.every(id =>
+    evidence.some(entry => entry.id === id && isOtEvidence(entry, ot) && isDocumentedPass(entry)));
 }
 
 export function requiredTestResults(testIds: readonly string[], current: readonly Evidence[], historical = false) {
@@ -41,9 +50,7 @@ export function assessmentBlock(
   if (!required.length || required.some(result => result.status !== "PASS"))
     return { ...candidate, state: "blocked", reason: "evidence" };
   if (!ot || !sameCandidate(ot, candidate) || ot.verdict !== "PASS" || ot.evaluatorId === producerId
-    || !ot.evidenceIds.length || !ot.evidenceIds.every((id) =>
-      current.some((entry) => entry.id === id && entry.testId.startsWith("ot:")
-        && entry.submittedBy === ot.evaluatorId && isDocumentedPass(entry)))) {
+    || !hasDocumentedOtCitations(ot, current)) {
     return { ...candidate, state: "blocked", reason: "independent-ot" };
   }
   if (goal.archiveRequired && !archiveVerified) {

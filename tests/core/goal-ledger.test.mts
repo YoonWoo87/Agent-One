@@ -271,3 +271,21 @@ test("a prior accepted report still replays after a legacy blank observation is 
     ledger.close();
   }
 });
+
+test("the same evaluator can correct a pending verdict that cites legacy blank OT evidence", async () => {
+  const db = new DatabaseSync(":memory:");
+  const ledger = new GoalLedger(db);
+  try {
+    populate(ledger);
+    db.prepare("UPDATE core_evidence SET value=? WHERE id=?")
+      .run(JSON.stringify({ ...otEvidence, observed: "" }), otEvidence.id);
+    ledger.recordEvidence(evaluator, { ...otEvidence, id: "ot:documented-rerun" });
+    const corrected = { ...ot, evidenceIds: ["ot:documented-rerun"] };
+    assert.equal((await ledger.evaluate(actor, candidate, await archiveProof())).state, "blocked");
+    ledger.recordOt(evaluator, corrected);
+    assert.equal((await ledger.evaluate(actor, candidate, await archiveProof())).state, "accepted");
+    assert.throws(() => ledger.recordOt(evaluator, ot), CoreConflict);
+  } finally {
+    ledger.close();
+  }
+});
