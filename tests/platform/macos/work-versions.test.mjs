@@ -53,6 +53,25 @@ function manifest(root, name, body) {
   return { hash,target };
 }
 
+test("selected Mac and Windows manifests distinguish Core 1.1.10, its predecessor and unknown builds",async t=>{
+  const current="b319d8d785e9547b3f7e1825558e75b710a71f26";
+  const unlisted="b319d8d"+"0".repeat(33);
+  for(const platform of ["darwin","win32"]){
+    const install=mkdtempSync(join(tmpdir(),"agent-one-published-core-"));
+    t.after(()=>rmSync(install,{force:true,recursive:true}));
+    for(const [commit,version] of [[current,"1.1.10"],[latestCore,"1.1.9"],[unlisted,null]]){
+      if(platform==="darwin"){
+        const {hash}=manifest(install,"manifest.json",{schema:1,platform,arch:"arm64",commit,sharedCommit:commit});
+        writeFileSync(join(install,"selected"),hash);
+      }else{
+        const {hash}=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:commit,os:"windows",architecture:"x64"}});
+        writeFileSync(join(install,"installation.json"),JSON.stringify({active:hash}));
+      }
+      assert.deepEqual((await observeCoreBuilds(install,install,platform)).installed,{commit,version});
+    }
+  }
+});
+
 test("a changed Mac selection is reported as installed until a service supplies its loaded build",async()=>{
   const base=mkdtempSync(join(tmpdir(),"agent-one-version-"));
   const install=join(base,"install");
