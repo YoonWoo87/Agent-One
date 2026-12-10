@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { mkdtempDisposableSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createFormalWorkflowFixture } from "./formal-workflow-fixture.mjs";
+
+test("rework on the same candidate and failure reuses the recorded assignment", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-repeat-rework-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic repeated rework");
+  const runtime=fixture.open(fixture.origin);
+  const concurrent=fixture.open(fixture.origin);
+  const otherChat=fixture.open("synthetic-unrelated-chat");
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-rework",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  const files=text=>[{path:"result.txt",base64:Buffer.from(text).toString("base64")}];
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"software_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const {candidate}=await execute("submit",{...goal,files:files("missing")});
+    const failure={...candidate,id:"first-failure",testId:"marker",sourceRef:"result.txt",
+      expected:"marker",observed:"missing",verdict:"FAIL"};
+    await execute("evidence",failure);
+
+    const pm=fixture.job(goal,"software_pm","initial-review");
+    await execute("assign_role",pm);
+    fixture.reply(pm.assignmentId,{},undefined,"blocked");
+    await execute("collect_role",pm);
+
+    const rework={...pm,assignmentId:"repair",supersedes:pm.assignmentId,candidateSha256:candidate.candidateSha256,
+      evidenceId:failure.id,instructions:"Reproduce and repair the missing marker",separateChat:true};
+    const repeated={...rework,assignmentId:"repeat-racing"};
+    let winner;
+    fixture.interruptBeforeNative("task-create",async()=>{
+      winner=await concurrent.execute("producer","assign_rework",rework);
+    });
+    const race=await execute("assign_rework",repeated);
+    assert.equal(winner.state,"sent");
+    assert.equal(race.state,"duplicate");
+    assert.equal(race.assignmentId,rework.assignmentId);
+    assert.equal(race.outcome.state,"sent");
+
+    fixture.reply(rework.assignmentId,{},undefined,"blocked");
+    const reply=await execute("collect_role",rework);
+    assert.equal(reply.outputReview.state,"blocked");
+    assert.deepEqual(await execute("assign_rework",rework),reply);
+    await assert.rejects(otherChat.execute("producer","assign_rework",rework),/secretary chat/);
+    const repeatedEvidenceId="copied-failure";
+    await execute("evidence",{...failure,id:repeatedEvidenceId});
+    const same={...rework,assignmentId:"repeat-after-reply",supersedes:rework.assignmentId,
+      evidenceId:repeatedEvidenceId,taskTitle:"A new title"};
+    await assert.rejects(otherChat.execute("producer","assign_rework",same),/secretary chat/);
+    const blocked=await execute("assign_rework",same);
+    assert.equal(blocked.state,"duplicate");
+    assert.equal(blocked.assignmentId,rework.assignmentId);
+    assert.deepEqual(blocked.outcome,reply);
+    assert.equal(fixture.tasks.length,2);
+    assert.equal(fixture.handoffAttempts.length,2);
+    assert.equal((await execute("goal_status",goal)).requiredTests[0].status,"FAIL");
+
+    const changedFailureId="changed-observation";
+    await execute("evidence",{...failure,id:changedFailureId,observed:"A different marker"});
+    const repairTwo={...same,assignmentId:"repair-two",evidenceId:changedFailureId};
+    assert.equal((await execute("assign_rework",repairTwo)).state,"sent");
+    fixture.reply(repairTwo.assignmentId,{},undefined,"blocked");
+    await execute("collect_role",repairTwo);
+    const repairThree={...repairTwo,assignmentId:"repair-three",supersedes:repairTwo.assignmentId,
+      instructions:"Replace the marker writer and test it before saving"};
+    assert.equal((await execute("assign_rework",repairThree)).state,"sent");
+    fixture.reply(repairThree.assignmentId,{},undefined,"blocked");
+    await execute("collect_role",repairThree);
+    const historical=await execute("assign_rework",{...same,assignmentId:"repeat-superseded",supersedes:repairThree.assignmentId});
+    assert.equal(historical.state,"duplicate");
+    assert.equal(historical.assignmentId,rework.assignmentId);
+    assert.deepEqual(historical.outcome,reply);
+
+    const replacement=await execute("replace_candidate",{...goal,previousCandidateSha256:candidate.candidateSha256,
+      files:files("new attempt")});
+    await execute("evidence",{...failure,...replacement.candidate});
+    await assert.rejects(execute("assign_rework",{...same,assignmentId:"repeat-stale"}),/stale/);
+    const replacementRepair={...rework,assignmentId:"replacement-repair",
+      supersedes:repairThree.assignmentId,candidateSha256:replacement.candidate.candidateSha256};
+    assert.equal((await execute("assign_rework",replacementRepair)).state,"sent");
+    fixture.reply(replacementRepair.assignmentId,{},undefined,"blocked");
+    await execute("collect_role",replacementRepair);
+    const routeOnly={...replacementRepair,assignmentId:"only-chat-option-differs",
+      supersedes:replacementRepair.assignmentId,separateChat:false};
+    assert.equal((await execute("assign_rework",routeOnly)).state,"duplicate");
+    assert.equal(fixture.tasks.length,5);
+    assert.equal(fixture.handoffAttempts.length,5);
+
+    fixture.handoff(replacementRepair.assignmentId).closed=true;
+    const closedRoute={...routeOnly,assignmentId:"closed-route",instructions:"Try the alternate marker reader"};
+    assert.equal((await execute("assign_rework",closedRoute)).state,"blocked");
+    assert.equal(fixture.handoffAttempts.length,5);
+    const separateRoute={...closedRoute,assignmentId:"explicit-separate-route",supersedes:closedRoute.assignmentId,separateChat:true};
+    assert.equal((await execute("assign_rework",separateRoute)).state,"sent");
+    const sameRoute=await execute("assign_rework",{...separateRoute,assignmentId:"repeat-separate-route",
+      supersedes:separateRoute.assignmentId});
+    assert.equal(sameRoute.state,"duplicate");
+    assert.equal(sameRoute.assignmentId,separateRoute.assignmentId);
+    assert.equal(fixture.tasks.length,7);
+    assert.equal(fixture.handoffAttempts.length,6);
+  } finally {
+    otherChat.close();
+    concurrent.close();
+    runtime.close();
+  }
+});

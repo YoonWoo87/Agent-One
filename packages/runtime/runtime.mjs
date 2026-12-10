@@ -534,7 +534,7 @@ export function openRuntime(config, directory, dependencies = {}) {
         .get(ownerId,projectId,goalId,revision,candidateSha256,evidenceId);
       const evidence=failed && JSON.parse(failed.value);
       if (evidence?.verdict!=="FAIL") throw Error("Rework requires a recorded failure");
-      return assignments.assign({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}});
+      return assignments.assign({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}},evidence);
     }
     if (["wait_role","collect_role"].includes(action) && role==="producer") {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
