@@ -634,6 +634,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     return true;
   }
+  const olderPmCandidate=db.prepare(`SELECT 1 FROM core_candidate pinned
+    JOIN core_candidate prior ON prior.owner=pinned.owner AND prior.project=pinned.project
+      AND prior.goal=pinned.goal AND prior.sequence<pinned.sequence
+    WHERE pinned.owner=? AND pinned.project=? AND pinned.goal=? AND pinned.revision=? AND pinned.hash=?
+      AND prior.hash=? AND NOT EXISTS (
+        SELECT 1 FROM runtime_formal_completion proof WHERE proof.scope=? AND proof.goal=pinned.goal
+          AND proof.revision=pinned.revision AND proof.candidate=pinned.hash
+          AND json_extract(proof.value,'$.pm.assignmentId')=?
+      ) LIMIT 1`);
   function reviewReply(row, reply) {
     const {lock}=JSON.parse(row.snapshot);
     let outputs={};
@@ -659,6 +668,14 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       return [name,typeof value==="string"?value:""];
     }));
     const review=checkRoleOutputs(lock,lock.candidate,documents);
+    if (review.state==="present" && row.role==="software_pm" && typeof fields.candidate_id==="string") {
+      // Only a digest identifying an actual earlier candidate contradicts the pinned assignment.
+      // Preserve the original task disposition when an already accepted handoff is collected again.
+      const claimed=/^(?:sha256:)?([a-f0-9]{64})$/iu.exec(fields.candidate_id.trim())?.[1].toLowerCase();
+      const pinned=lock.candidate.candidateSha256;
+      if (claimed && claimed!==pinned && olderPmCandidate.get(producer.ownerId,producer.projectId,row.goal,row.revision,pinned,claimed,scope,row.assignment))
+        return {state:"blocked",reason:"The PM reply identifies an earlier candidate. Review the candidate pinned to this assignment."};
+    }
     if (review.state==="present" && row.role==="ot" && JSON.parse(row.body).otManifest) {
       const verdict=stagedVerdict(row);
       if (!verdict || !matchesOtOutput(lock.candidate.candidateSha256,fields,verdict))
