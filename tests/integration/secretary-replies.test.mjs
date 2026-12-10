@@ -23,9 +23,10 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
   let reportText;
   let stageWithoutSend=false;
   const deps={archive:createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:tmp.path},"owner"),
-    environment:"macos-native",callOrca:async(args,body)=>{
+    environment:"macos-native",terminalHandle:"term_test",callOrca:async(args,body)=>{
       const arg=flag=>args[args.indexOf(flag)+1];
       switch(args[1]){
+        case "run-current":return {ok:true,result:{run:{id:"run_test",coordinator_handle:"term_test"}}};
         case "task-create":return {ok:true,result:{task:{id:"task_fixture"+chats.length,run_id:"run_test"}}};
         case "chats":return {ok:true,result:{chats:arg("--bot")===binding("secretary").botId?[{id:origin,title:"여행"}]:chats}};
         case "rename":{
@@ -136,6 +137,13 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     }
     const recovered=await completeHandoff({...pm,assignmentId:"pm-inline"},"synthetic PM evidence",{files:[file]});
     const nextStep={...pm,assignmentId:"pm-next",continueFrom:"pm-inline",instructions:"Verify the same work once more"};
+    chats[0].closed=true;
+    const beforeClosed=requests;
+    assert.equal((await call("assign_role",nextStep)).state,"blocked");
+    assert.equal((await call("collect_role",nextStep)).state,"blocked");
+    assert.equal(requests,beforeClosed);
+    assert.equal(chats.length,1);
+    chats[0].closed=false;
     await call("assign_role",nextStep);
     assert.equal(mail.at(-1).to_handle,request.to_handle);
     await completeHandoff(nextStep,"A separate reply for the next step");

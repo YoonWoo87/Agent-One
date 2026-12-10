@@ -69,6 +69,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
   const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession,
     trialStatus:dependencies.readProtectedTrial});
+  const terminalHandle = dependencies.callOrca ? dependencies.terminalHandle : process.env.ORCA_TERMINAL_HANDLE?.trim();
   const briefDirectory = config.projectBriefDirectory ?? directory;
   const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
     .get(scope, goalId, revision);
@@ -78,12 +79,23 @@ export function openRuntime(config, directory, dependencies = {}) {
     {...progress,projectRef:items.formalProjectFor(progress.goalId)});
   const experiences = new ExperienceLedger(path,ledger);
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
-    projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),nativeSession,briefDirectory});
+    projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
+    nativeSession,terminalHandle,briefDirectory,transaction});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,observeRepair:assignments.observeRepair,
     observeProtectedWait:nasDeployment.observeWait,
-    canContinueRepair:assignments.canContinue,
+    canContinueRepair:assignments.canContinue,linkUndelivered:assignments.linkUndelivered,linkedBlockedOt:assignments.linkedBlockedOt,
+    recoverSettledHandoff:assignments.recoverSettledHandoff,
+    resumeStoppedTask:assignments.resumeStoppedTask,
+    recoverPreparedTask:assignments.recoverPreparedTask,
+    currentRecoveryCandidate({goalId,revision,candidateSha256}) {
+      const current=edition(goalId,revision);
+      const candidate={goalId,revision,candidateSha256,ownerId};
+      return current?.request.manifest.candidateSha256===candidateSha256 &&
+        archiveReceiptMatches(current.request,archive.sink,current.receipt) &&
+        ledger.isCurrentArchiveCandidate(producer,candidate) && !ledger.readReport(producer,candidate);
+    },
     repairRoute({goalId,revision,role,skill,chatId,botId}) {
       const origin=originFor(goalId,revision);
       if (origin?.chatId!==chatId || origin.botId!==botId || ["secretary","technical_research"].includes(role)) return false;
@@ -483,7 +495,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     if (["wait_role","collect_role"].includes(action) && role==="producer") {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
-      items.noteRepairCollected(input,result);
+      await items.noteRepairCollected(input,result);
       return result;
     }
     if (["propose_experience","verify_experience","withdraw_experience"].includes(action)) {
@@ -504,6 +516,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       const bot=assignments.binding("secretary").botId;
       if (!/^[a-z0-9-]{12,128}$/i.test(chatId)) throw Error("Invalid origin chat");
       if (nativeSession && chatId !== nativeSession) throw Error("Use the current authenticated secretary chat");
+      if (!nativeSession) await assignments.verifyCoordinatorTerminal();
       const result=await callOrca(["bot","chats","--environment","local","--bot",bot,"--json"]);
       if (!result?.ok || !result.result.chats.some(chat=>chat.id===chatId)) throw Error("Chat outside secretary binding");
       return registerGoal({goalId,revision,objective,requiredTestIds},{botId:bot,chatId});

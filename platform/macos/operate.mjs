@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
-import { compatibleOrca, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
+import { compatibleOrca, probeOrcaReportRoute, resolveOrcaCaller } from "../../packages/orca-adapter/cli.mts";
 import { withMacSmbMount } from "./bind-owner-nas.mts";
 import { openRuntime } from "./runtime.mjs";
 import { createViewerProof, installedViewerRelease } from "../../packages/runtime/viewer-proof.mjs";
@@ -17,7 +17,8 @@ export async function operate(configPath,mode,extra=[]) {
   }
   process.umask(0o077);
   const config=JSON.parse(readFileSync(path,"utf8"));
-  const runtime=openRuntime(config,directory);
+  const caller=["producer","evaluator"].includes(mode) ? await resolveOrcaCaller(compatibleOrca(config.orcaExecutable)) : {};
+  const runtime=openRuntime(config,directory,caller);
   let stopWakes;
   try {
     if (["producer","evaluator","librarian"].includes(mode)) return await serveTools(runtime,mode);

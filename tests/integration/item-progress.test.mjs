@@ -22,6 +22,10 @@ const noWake = {itemNumber,expectedVersion:8,wakeId:"",nextActions:[],attempts,
   missing:"Settled cash at the reference time remains unproven",
   prerequisite:"An authorized record of the opening settled balance"};
 
+function ownerConfirmation(item,owner,request=noWake) {
+  return JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,owner,missing:request.missing,prerequisite:request.prerequisite});
+}
+
 function fixture(t,legacyItemCompletions) {
   const root = mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-item-"));
   const item = {uid:"synthetic-item",number:itemNumber,version:8,lastEventId:"e8",status:"in_progress",
@@ -56,7 +60,7 @@ function fixture(t,legacyItemCompletions) {
         return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3])),events}));
       }
       case "bot item list": if (state.page) return ok(state.page(args));
-        return ok({items:state.items.filter(entry=>entry.status==="in_progress").map(({number})=>({number}))});
+        return ok({botId,items:structuredClone(state.items.filter(entry=>entry.status==="in_progress"))});
       case "bot chats --environment": return ok({chats:arg("--bot")===botId ? [{id:chatId,title:"Demo"}] :
         handoff ? [{id:workerChat,title:handoff.subject}] : []});
       case "orchestration run-current": return ok({run:{id:nativeRun,objective:state.nativeObjective ?? "Agent-One project"}});
@@ -64,11 +68,12 @@ function fixture(t,legacyItemCompletions) {
       case "orchestration send":
         assert.equal(arg("--to"),"bot:"+workerBot);
         handoff={id:"msg_repair",subject:arg("--subject"),body:bytes.toString()};
+        if (state.loseRoleReceipt) throw Error("lost handoff receipt");
         return ok({messageId:handoff.id});
       case "orchestration inbox": return ok({messages:state.mail});
       case "orchestration task-update": return ok({task:{id:arg("--id"),status:arg("--status")}});
       case "agent read": return ok({state:"done",entries:state.trace ?? []});
-      case "agent show": return ok({orcaSessionId:chatId,places:[{kind:"chat",orcaSessionId:chatId,state:state.turn}]});
+      case "agent show": return ok({orcaSessionId:chatId,places:[{kind:"chat",orcaSessionId:chatId,hostId:"local",state:state.secretaryState ?? state.turn}]});
       case "orchestration worker-show": {
         const dispatchId=arg("--dispatch");
         if (state.workers.get(dispatchId)===null) return {ok:false,error:{code:"dispatch_not_found"}};
@@ -83,9 +88,10 @@ function fixture(t,legacyItemCompletions) {
         assert.equal(args[3],state.deliveries[0].text);
         return replyTo(state.deliveries[0]);
       case "agent wait": {
-        const original=state.deliveries[0];
-        assert.equal(args[2],original.requestId);
-        return ok({requestId:original.requestId,orcaSessionId:chatId,status:"done",turn:"own",outcome:"success"});
+        const original=state.deliveries.find(delivery=>delivery.requestId===args[2]);
+        assert.ok(original);
+        return ok({requestId:original.requestId,orcaSessionId:chatId,status:"done",turn:"own",outcome:"success",
+          ...state.recoveryOutcome?.(state.deliveries.indexOf(original))});
       }
       case "bot item set": {
         const item = state.items.find(entry=>entry.uid===args[3]);
@@ -120,6 +126,7 @@ function fixture(t,legacyItemCompletions) {
     }
   };
   callOrca.prepare=async args=>{
+    if (args[0]==="orchestration" && args[1]==="task-create") await state.beforeTaskCreate?.();
     if (args[0]==="orchestration" && args[1]==="send") await state.beforeRoleSend?.();
   };
   const skill=Buffer.from("Synthetic repair test skill"), skillPath=join(root.path,"skill.md");
@@ -192,11 +199,13 @@ function fixture(t,legacyItemCompletions) {
       } finally { ledger.close(); }
       return goal;
     },
-    restart:({legacyRecovery=false,legacyPayload=false}={}) => {
+    restart:({legacyRecovery=false,legacyPayload=false,legacyRetry=false}={}) => {
       runtime.close();
-      if (legacyRecovery || legacyPayload) {
+      if (legacyRecovery || legacyPayload || legacyRetry) {
         using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
-        for (const column of [legacyRecovery && "rearm_after",legacyPayload && "payload"].filter(Boolean)) {
+        if (legacyRetry) db.prepare(`UPDATE runtime_item_recovery SET checkpoint=checkpoint||':retry',
+          turn_status='followup_failed' WHERE transport=?`).run(legacyRetry);
+        for (const column of [legacyRecovery && "rearm_after",legacyPayload && "payload",legacyRetry && "not_before"].filter(Boolean)) {
           if (db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_recovery') WHERE name=?").get(column))
             db.exec("ALTER TABLE runtime_item_recovery DROP COLUMN "+column);
         }
@@ -414,6 +423,178 @@ test("An owner decision requires evidence and yields to active work",async t => 
   assert.equal(f.writes.length,0);
 });
 
+test("Failed recovery turns retain their lineage across restarts and retry with capped backoff",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  const request={...noWake,failedFollowupId:"external-attempt-1"};
+  assert.equal((await f.call("advance_item",request)).state,"recovery_queued");
+  assert.equal((await f.call("advance_item",request)).state,"recovery_queued");
+  f.recoveryOutcome=index=>({status:index===1 ? "refused" : "done",outcome:index===0 ? "success" : "failure"});
+  await f.reconcile();
+  for (const [n,delay] of [30,60,120,240,480,960,1920,3600,3600].entries()) {
+    t.mock.timers.tick(30_000);
+    await f.reconcile();
+    const pending=await f.call("advance_item",request);
+    assert.equal(pending.state,"recovery_queued");
+    f.restart();
+    t.mock.timers.tick(delay*1000-1);
+    await f.reconcile();
+    assert.equal(f.deliveries.length,n+2);
+    t.mock.timers.tick(1);
+    await Promise.all([f.reconcile(),f.reconcile()]);
+    assert.equal(f.deliveries.length,n+3);
+    assert.equal(pending.requestId,f.deliveries.at(-1).requestId);
+    assert.ok(f.deliveries.at(-1).text.includes(f.deliveries.at(-2).requestId));
+  }
+  assert.equal(new Set(f.deliveries.map(d=>d.requestId)).size,f.deliveries.length);
+  assert.match(f.deliveries[1].text,/external-attempt-1/);
+  assert.match(f.deliveries[2].text,/refused/);
+  const status=await f.call("item_progress",{itemNumber});
+  assert.equal(status.state,"followup_checking");
+  assert.equal(status.failedFollowupId,"external-attempt-1");
+  assert.equal(status.requestId,f.deliveries.at(-1).requestId);
+});
+
+test("A successful recovery with no Item progress remains tracked and uncertain admissions use only their original ID",async t => {
+  for (const [outcome,expected,deliveries] of [
+    [{status:"unproven",orcaSessionId:undefined},"followup_unconfirmed",1],
+    [{status:"done",outcome:"success"},"recovery_queued",2],
+    [{status:"done",outcome:"cancellation"},"followup_stopped",1]
+  ]) await t.test(expected,async t => {
+    t.mock.timers.enable({apis:["Date"],now:Date.now()});
+    const f=fixture(t);
+    const request={...noWake,failedFollowupId:"external-attempt-2"};
+    await f.call("advance_item",request);
+    f.recoveryOutcome=()=>outcome;
+    for(let n=0;n<4;n++) {
+      t.mock.timers.tick(30_000);
+      await f.reconcile();
+    }
+    assert.equal(f.deliveries.length,deliveries);
+    if (deliveries===2) assert.match(f.deliveries[1].text,/turn_finished_without_item_progress/);
+    assert.equal((await f.call("item_progress",{itemNumber})).state,expected);
+  });
+});
+
+test("A new Item action or active assignment suppresses a redundant follow-up recovery",async t => {
+  for (const change of [
+    f=>{f.item.version++;},
+    f=>{f.item.links.push({kind:"dispatch",state:"working",ref:"existing-followup"});}
+  ]) {
+    const f=fixture(t);
+    await f.call("advance_item",{...noWake,failedFollowupId:"external-attempt-3"});
+    await f.reconcile();
+    change(f);
+    f.recoveryDue();
+    await f.reconcile();
+    assert.equal(f.deliveries.length,1);
+  }
+});
+
+test("An unconfirmed recovery keeps observing the same ID until its terminal outcome is proven",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await f.call("advance_item",{...noWake,failedFollowupId:"uncertain-original"});
+  await f.reconcile();
+  f.recoveryOutcome=()=>({status:"unproven",orcaSessionId:undefined});
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"followup_unconfirmed");
+  f.restart();
+  f.recoveryOutcome=()=>({status:"done",outcome:"failure"});
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  const status=await f.call("item_progress",{itemNumber});
+  assert.equal(status.priorRecoveryRequest,f.deliveries[0].requestId);
+  assert.equal(status.priorRecoveryResult,"failure");
+  assert.equal(status.nextAttemptAt,Date.now()+30_000);
+  f.item.status="needs_you";
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+});
+
+test("A proven failure of the ordinary blocker recovery wakes only the original Item",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  await f.reconcile();
+  f.recoveryOutcome=()=>({status:"done",outcome:"interruption"});
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  assert.ok(f.deliveries[1].text.includes(f.deliveries[0].requestId));
+  assert.match(f.deliveries[1].text,/interruption/);
+  assert.equal(f.deliveries[1].target,"orca_session_id:"+chatId);
+});
+
+test("A missing receipt gets one read-only investigation after idle verification and never investigates its own diagnosis",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  const request={...noWake,failedFollowupId:"external-source"};
+  await f.call("advance_item",request);
+  await f.reconcile();
+  const original=f.deliveries[0].requestId;
+  f.recoveryOutcome=()=>({status:"receipt_unavailable",orcaSessionId:undefined});
+  f.secretaryState="done";
+  t.mock.timers.tick(299_999);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  f.secretaryState="running";
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  const waiting=await f.call("item_progress",{itemNumber});
+  assert.equal(waiting.investigateRequest,original);
+  assert.equal(waiting.nextOwner,"BISEO");
+  assert.equal(f.deliveries.length,1);
+  f.secretaryState="done";
+  f.restart();
+  t.mock.timers.tick(30_000);
+  await Promise.all([f.reconcile(),f.reconcile()]);
+  assert.equal(f.deliveries.length,2);
+  const diagnosis=f.deliveries[1];
+  assert.ok(diagnosis.text.includes(original));
+  assert.match(diagnosis.text,/외부 요청의 재발송은 금지/);
+  assert.equal((await f.call("advance_item",{...request,failedFollowupId:diagnosis.requestId})).requestId,diagnosis.requestId);
+  for (let n=0;n<3;n++) {
+    t.mock.timers.tick(3600_000);
+    f.restart();
+    await f.reconcile();
+  }
+  const status=await f.call("item_progress",{itemNumber});
+  assert.equal(status.state,"followup_unconfirmed");
+  assert.equal(status.investigateRequest,original);
+  assert.equal(status.requestId,diagnosis.requestId);
+  assert.equal(status.diagnosisState,"followup_unconfirmed");
+  assert.equal(f.deliveries.length,2);
+  assert.equal(f.calls.filter(args=>args[0]==="agent" && args[1]==="send").length,0);
+  assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,0);
+});
+
+test("A resolved original receipt or new owner question fences an investigation at admission",async t => {
+  for (const terminal of ["cancellation","fenced","needs_you"]) await t.test(terminal,async t=>{
+    t.mock.timers.enable({apis:["Date"],now:Date.now()});
+    const f=fixture(t);
+    await f.call("advance_item",{...noWake,failedFollowupId:"source"});
+    await f.reconcile();
+    f.recoveryOutcome=()=>({status:"unproven",orcaSessionId:undefined});
+    f.secretaryState="done";
+    f.beforeRecovery=()=>{
+      if (terminal==="needs_you") {f.item.question={eventId:"e9"}; f.item.status="needs_you"; f.item.version++;}
+      else f.recoveryOutcome=()=>terminal==="fenced" ? {status:"fenced"} : {status:"done",outcome:"cancellation"};
+    };
+    t.mock.timers.tick(300_000);
+    await f.reconcile();
+    t.mock.timers.tick(300_000);
+    await f.reconcile();
+    assert.equal(f.deliveries.length,1);
+  });
+});
+
 test("A repair for a formal Item cannot use a different goal from the same BISEO chat",async t => {
   const f=fixture(t);
   assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("formal-item-goal")]})).state,"bound");
@@ -487,7 +668,7 @@ test("A confirmed same-version repair clears the blocker and unsent diagnostic r
   assert.deepEqual(await f.call("item_progress",{itemNumber}),
     {state:"repair_assigned",activeWorkers:[confirmed.assignmentId],itemNumber,version});
   await f.reconcile();
-  assert.equal(f.deliveries.length,1);
+  assert.equal(f.deliveries.length,1,JSON.stringify(f.deliveries.map(x=>x.text.split("\n")[0])));
   assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,1);
 });
 
@@ -534,6 +715,130 @@ test("A repair cannot hand off after the original Item changes during send prepa
   f.restart();
   await f.call("collect_role",{goalId,revision,assignmentId:held.assignmentId});
   assert.equal(f.handoff(),undefined);
+});
+
+test("An unsent repair wakes its original chat and only a redesigned plan can create another assignment",async t => {
+  const f=fixture(t),goalId="redesign",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Check the first source"};
+  f.beforeTaskCreate=()=>{throw Error("source adapter unavailable");};
+  const first=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(first.state,"repair_unconfirmed");
+  assert.equal(first.assignmentState,"assignment_error");
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.match(f.deliveries[0].text,/source adapter unavailable/);
+  assert.ok(f.deliveries[0].text.includes(first.assignmentId));
+  f.beforeTaskCreate=undefined;
+  const request={...noWake,expectedVersion:f.item.version,remediation};
+  assert.equal((await f.call("advance_item",request)).assignmentId,first.assignmentId);
+  assert.equal(f.handoff(),undefined);
+  const changed={...remediation,instructions:"Recover from the verified secondary source"};
+  const revised=await f.call("advance_item",{...request,remediation:changed});
+  assert.equal(revised.state,"repair_assigned");
+  assert.notEqual(revised.assignmentId,first.assignmentId);
+  assert.equal((await f.call("advance_item",{...request,expectedVersion:f.item.version})).reason,"repair_superseded");
+  assert.equal(JSON.parse(f.handoff().body).assignment,revised.assignmentId);
+  f.restart();
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+});
+
+test("A lost specialist handoff receipt permits original-ID diagnosis and never a duplicate assignment",async t => {
+  const f=fixture(t),goalId="missing-receipt",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Check receipt"};
+  f.loseRoleReceipt=true;
+  const first=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(first.state,"repair_unconfirmed");
+  f.restart();
+  await f.reconcile();
+  assert.match(f.deliveries[0].text,/"notSent":false/);
+  assert.ok(f.deliveries[0].text.includes(first.assignmentId));
+  const request={...noWake,expectedVersion:f.item.version,remediation:{...remediation,instructions:"Retry"}};
+  assert.equal((await f.call("advance_item",request)).reason,"repair_plan_changed");
+  assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,1);
+});
+
+test("An unregistered operation has one repair across rewording and process restarts",async t => {
+  const f=fixture(t),goalId="registration-proof",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Register settlement",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Install and verify the operation",
+    registerOperation:{requestId:"request-129",operationId:"settlement"}};
+  const first=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(first.state,"repair_assigned");
+  f.restart();
+  const request={...noWake,expectedVersion:f.item.version,missing:"Same capability, different description",
+    remediation:{...remediation,instructions:"Ask about the operation once again"}};
+  assert.equal((await f.call("advance_item",request)).reason,"registration_already_assigned");
+  assert.equal(f.calls.filter(args=>args[0]==="orchestration" && args[1]==="send").length,1);
+  const handoff=f.handoff();
+  f.mail.push({id:"msg_registration_blocked",type:"status",run_id:nativeRun,from_handle:"orca_session_id:"+workerChat,
+    to_handle:"orca_session_id:"+chatId,thread_id:handoff.id,payload:{requestId:handoff.id,botAnswer:true},
+    body:JSON.stringify({disposition:"blocked",reason:"The release owner could not register the operation"})});
+  await f.call("collect_role",{goalId,revision,assignmentId:first.assignmentId});
+  const changed={...remediation,instructions:"Use the newly verified release owner",
+    registerOperation:{...remediation.registerOperation,changeRef:"new-owner-receipt"}};
+  const second=await f.call("advance_item",{...request,expectedVersion:f.item.version,remediation:changed});
+  assert.equal(second.state,"repair_assigned");
+  assert.notEqual(second.assignmentId,first.assignmentId);
+});
+
+test("A confirmed external blocker is visible without queuing another diagnostic",async t => {
+  const f=fixture(t);
+  f.turn="done";
+  const externalBlock={evidenceId:"e8",owner:"Release owner"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
+  const result=await f.call("advance_item",{...noWake,externalBlock});
+  assert.equal(result.state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+  assert.deepEqual((await f.call("item_progress",{itemNumber})).externalBlock,externalBlock);
+  const writes=f.writes.length;
+  assert.deepEqual(await f.call("advance_item",{...noWake,expectedVersion:f.item.version,externalBlock}),result);
+  assert.equal(f.writes.length,writes);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+});
+
+test("A collected blocked repair wakes BISEO with the exact reason and remains redesignable",async t => {
+  const f=fixture(t),goalId="blocked-report",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Read evidence"};
+  const first=await f.call("advance_item",{...noWake,remediation});
+  const handoff=f.handoff();
+  f.mail.push({id:"msg_blocked",type:"status",run_id:nativeRun,from_handle:"orca_session_id:"+workerChat,
+    to_handle:"orca_session_id:"+chatId,thread_id:handoff.id,payload:{requestId:handoff.id,botAnswer:true},
+    body:JSON.stringify({disposition:"blocked",reason:"Evidence source is offline"})});
+  const result=await f.call("collect_role",{goalId,revision,assignmentId:first.assignmentId});
+  assert.equal(result.outputReview.state,"blocked");
+  f.restart();
+  await f.reconcile();
+  assert.match(f.deliveries[0].text,/Evidence source is offline/);
+  const revised=await f.call("advance_item",{...noWake,expectedVersion:f.item.version,
+    remediation:{...remediation,instructions:"Recover a verified copy from the approved archive"}});
+  assert.equal(revised.state,"repair_assigned");
+  assert.notEqual(revised.assignmentId,first.assignmentId);
+});
+
+test("An older terminal retry rechecks its own ID once and follows the new delay",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t),request={...noWake,failedFollowupId:"original-failed-request"};
+  await f.call("advance_item",request);
+  await f.reconcile();
+  const first=f.deliveries[0].requestId;
+  f.restart({legacyRetry:first});
+  f.recoveryOutcome=()=>({status:"done",outcome:"failure"});
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.ok(f.calls.some(args=>args[0]==="agent" && args[1]==="wait" && args[2]===first));
+  t.mock.timers.tick(60_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  assert.ok(f.deliveries[1].text.includes(first));
+  assert.ok(f.deliveries[1].text.includes(request.failedFollowupId));
 });
 
 test("A submitted recovery from an older installation is observed by ID without sending again",async t => {
@@ -1022,4 +1327,138 @@ test("Formal Item reconciles the exact lost completion receipt and rejects outsi
     }
     assert.equal(f.writes.length,source==="outside"?0:1);
   });
+});
+
+test("The viewer discovers a stranded registered Item without any blocker row and claims it once",async t => {
+  const f=fixture(t);
+  await f.call("register_chat_goal",{goalId:"old-item",revision:1,objective:"Recover existing work",requiredTestIds:["proof"],chatId});
+  f.item.updatedAt=Date.now()-300_000;
+  f.secretaryState="done";
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.match(f.deliveries[0].text,/e8/);
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+});
+
+test("Discovery preserves owner decisions, unused plans, live turns and work that restarts before admission",async t => {
+  for (const change of [
+    f=>{f.item.status="needs_you";},
+    f=>{f.item.status="planned";},
+    f=>{f.item.wait={text:"External event"};},
+    f=>{f.item.links=[{kind:"dispatch",state:"working"}];},
+    f=>{f.secretaryState="working";},
+    f=>{f.beforeRecovery=()=>{f.secretaryState="working";};},
+  ]) {
+    const f=fixture(t);
+    await f.call("register_chat_goal",{goalId:"old-item",revision:1,objective:"Recover existing work",requiredTestIds:["proof"],chatId});
+    f.item.updatedAt=Date.now()-300_000;
+    f.secretaryState="done";
+    change(f);
+    await f.reconcile();
+    assert.equal(f.deliveries.length,0);
+  }
+});
+
+test("A confirmed failed receipt investigation is reassigned while the original uncertain operation stays untouched",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await f.call("advance_item",{...noWake,failedFollowupId:"protected-operation"});
+  f.secretaryState="done";
+  f.recoveryOutcome=index=>index===0 ? {status:"unproven"} : {status:"done",outcome:"failure"};
+  await f.reconcile();
+  t.mock.timers.tick(300_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,2);
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,3);
+  assert.ok(f.deliveries[2].text.includes(f.deliveries[0].requestId));
+  assert.ok(f.deliveries[2].text.includes(f.deliveries[1].requestId));
+  assert.match(f.deliveries[2].text,/재발송은 금지/);
+});
+
+test("external hold: an unrelated specialist completion does not reopen a confirmed external hold",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  f.turn="done";
+  const externalBlock={evidenceId:"e8",owner:"Release owner"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
+  const result=await f.call("advance_item",{...noWake,externalBlock});
+  assert.equal(result.state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+  t.mock.timers.tick(31_000);
+  f.item.links=[{kind:"dispatch",ref:"another-check",latest:"report-2",state:"completed",settledAt:Date.now(),
+    report:{body:"A separate verification is finished; registration is still refused."}}];
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+  assert.deepEqual((await f.call("item_progress",{itemNumber})).externalBlock,externalBlock);
+});
+
+test("external hold: a legitimate linked active wake excludes external planned transition",async t=>{
+  const f=fixture(t);
+  f.link();
+  f.item.links[0].active=true;
+  f.turn="done";
+  const externalBlock={evidenceId:"e8",owner:"Release owner"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
+  assert.equal((await f.call("advance_item",{...noWake,externalBlock})).reason,"invalid_external_block");
+  assert.equal(f.item.status,"in_progress");
+  assert.equal(f.writes.length,0);
+  f.item.links[0].active=false;
+  const parked=await f.call("advance_item",{...noWake,externalBlock});
+  assert.equal(parked.state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+});
+
+test("external holds reject unrelated evidence, active turns, open owner decisions and pending waits",async t=>{
+  const f=fixture(t), externalBlock={evidenceId:"e8",owner:"Release owner"};
+  const request={...noWake,externalBlock};
+  f.turn="done";
+  assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
+  const event={id:"e8",kind:"commented",actor:{kind:"bot"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}};
+  f.events.push(event);
+  assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
+  event.actor.kind="owner";
+  assert.equal((await f.call("advance_item",{...request,prerequisite:"another request"})).reason,"external_block_unverified");
+  f.turn="working";
+  assert.equal((await f.call("advance_item",request)).reason,"active_turn");
+  f.turn="done";
+  f.item.question={decisions:[{question:"Owner decision?"}]};
+  assert.equal((await f.call("advance_item",request)).reason,"item_state_changed");
+  f.item.question=null;
+  f.item.wait={text:"confirmed pending NAS"};
+  assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual(f.writes,[]);
+});
+
+
+test("neutral owner prose containing every field does not confirm an external block",async t=>{
+  const f=fixture(t), externalBlock={evidenceId:"e8",owner:"Release team"};
+  const request={...noWake,missing:"Export permission",prerequisite:"Registrar receipt",externalBlock};
+  f.turn="done";
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},
+    data:{text:"No block; all were provided: Release team / Export permission / Registrar receipt"}});
+  assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
+  f.events[0].data.text=ownerConfirmation({uid:"different-item"},externalBlock.owner,request);
+  assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual(f.writes,[]);
+});
+
+test("a newer owner release invalidates the earlier explicit external hold",async t=>{
+  const f=fixture(t), externalBlock={evidenceId:"e7",owner:"Release team"};
+  f.turn="done";
+  f.events.push({id:"e7",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}},
+    {id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:"All evidence received. Proceed."}});
+  assert.equal((await f.call("advance_item",{...noWake,externalBlock})).reason,"external_block_unverified");
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual(f.writes,[]);
 });

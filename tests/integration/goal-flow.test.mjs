@@ -27,8 +27,9 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
   let visible=false;
   let originEntries=[];
   const archive=createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
-  const deps={archive,environment:"macos-native",callOrca:async(args,bytes)=>{
+  const deps={archive,environment:"macos-native",terminalHandle:"term_test",callOrca:async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
+    if(args[1]==="run-current")return {ok:true,result:{run:{id:"run_test",coordinator_handle:"term_test"}}};
     if(args[1]==="task-create")return {ok:true,result:{task:{id:"task_fixture"+handoffs.length,run_id:"run_test"}}};
     if(args[1]==="send" && arg("--type")==="handoff"){
       const route=arg("--chat");
