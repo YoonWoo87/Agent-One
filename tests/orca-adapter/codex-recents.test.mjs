@@ -25,7 +25,9 @@ test("previews only local candidates and never writes sections or unread state",
     calls.push(method);
     assert.equal(method, "thread/list", "The preview must never send a write or section mutation");
     assert.equal(params.currentAccountOnly, true);
-    return { data: structuredClone(rows.filter(t => t.archived === params.archived)), nextCursor: null, readStates };
+    const page = rows.filter(thread => thread.archived === params.archived)
+      .map(({ archived, ...thread }) => thread);
+    return { data: structuredClone(page), nextCursor: null, readStates };
   }
   const input = { codexHome, botHomes: new Set([cwd]) };
   const preview = { state: "preview", idleSystemCandidates: 1, unclassifiedArchives: 1 };
