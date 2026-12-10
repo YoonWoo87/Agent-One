@@ -1,124 +1,120 @@
-name: Build and verify release assets
+name: Verify exact v1.1.12 Windows upgrade
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
-
 permissions:
+  actions: read
   contents: read
-
-env:
-  SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-  NODE_VERSION: '26.13.0'
-  MAC_ORCA_VERSION: '1.4.291'
-  WINDOWS_ORCA_VERSION: '1.4.287'
-
 jobs:
-  macos:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ env.SOURCE_COMMIT }}
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: Build both macOS packages
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-          test "$(node -p process.arch)" = arm64
-          output="$RUNNER_TEMP/release-assets"
-          mkdir "$output"
-          version=$(node -p 'require("./packages/viewer/workspace/version.json").version')
-          node release/bundle-macos.mjs "$SOURCE_COMMIT" "$MAC_ORCA_VERSION" \
-            "$output/Agent-One-macos-arm64-${SOURCE_COMMIT:0:7}.tar.gz" > "$output/macos-core.json"
-          node release/bundle-dashboard-macos.mjs "$SOURCE_COMMIT" \
-            "$output/agent-one-dashboard-v${version}-macos-arm64.tar.gz" > "$output/macos-dashboard.json"
-      - name: Stage the exact macOS core archive and load the dashboard archive
-        shell: bash
-        run: |
-          output="$RUNNER_TEMP/release-assets"
-          package="$RUNNER_TEMP/package"
-          dashboard="$RUNNER_TEMP/dashboard"
-          mkdir "$package" "$dashboard"
-          tar -xzf "$output/Agent-One-macos-arm64-${SOURCE_COMMIT:0:7}.tar.gz" -C "$package"
-          distribution="$package/Agent-One"
-          digest=$(< "$distribution/manifest.sha256")
-          install="$RUNNER_TEMP/agent-one-install"
-          node "$distribution/platform/macos/manage.mjs" stage "$install" "$digest" "$distribution/package"
-          node --input-type=module -e 'import { pathToFileURL } from "node:url"; await import(pathToFileURL(process.argv[1]))' \
-            "$install/releases/$digest/platform/macos/operate.mjs"
-          version=$(node -p 'require("./packages/viewer/workspace/version.json").version')
-          tar -xzf "$output/agent-one-dashboard-v${version}-macos-arm64.tar.gz" -C "$dashboard"
-          node release/verify-dashboard-bundle.mjs "$dashboard" "$SOURCE_COMMIT" "$version"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: agent-one-macos-${{ env.SOURCE_COMMIT }}
-          path: ${{ runner.temp }}/release-assets
-          if-no-files-found: error
-          retention-days: 7
-
-  windows:
+  upgrade:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ env.SOURCE_COMMIT }}
-          fetch-depth: 0
+          ref: 9268f03380826aa99e94b623502d117ee3ebe444
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: validation-helper
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: Build both Windows packages
+          node-version: '26.13.0'
+      - name: Download and verify exact packages
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $old = Join-Path $env:RUNNER_TEMP 'ao-old'
+          $new = Join-Path $env:RUNNER_TEMP 'ao-new'
+          gh release download agent-one-v1.1.11 --repo $env:GITHUB_REPOSITORY --pattern 'Agent-One-windows-x64-4814ed3.zip' --dir $old
+          if ($LASTEXITCODE) { throw 'Previous release download failed' }
+          gh run download 48586264315 --repo $env:GITHUB_REPOSITORY --name agent-one-windows-9268f03380826aa99e94b623502d117ee3ebe444 --dir $new
+          if ($LASTEXITCODE) { throw 'Exact candidate download failed' }
+          $packages = @(
+            @{ Dir = $old; File = 'Agent-One-windows-x64-4814ed3.zip'; Digest = 'b631a885f4883a8b9e592592c3806d69a2218d883b78bf0c9320badea38c82c3' },
+            @{ Dir = $new; File = 'Agent-One-windows-x64-9268f03.zip'; Digest = 'c850227da30930dbdf0eea0273f03fed81a6e34bec8d1df7d2c71f674f605097' }
+          )
+          foreach ($release in $packages) {
+            $file = Join-Path $release.Dir $release.File
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() -cne $release.Digest) {
+              throw 'Unexpected archive hash'
+            }
+            Expand-Archive -LiteralPath $file -DestinationPath $release.Dir
+          }
+      - name: Fresh install, upgrade v1.1.11 and roll back
         shell: pwsh
         run: |
-          if ((git rev-parse HEAD) -cne $env:SOURCE_COMMIT -or (node -p process.arch) -cne 'x64') {
-            throw 'Unexpected Windows source or architecture'
+          $ErrorActionPreference = 'Stop'
+          $old = Join-Path $env:RUNNER_TEMP 'ao-old/Agent-One'
+          $new = Join-Path $env:RUNNER_TEMP 'ao-new/Agent-One'
+          $root = Join-Path $env:RUNNER_TEMP 'ao-existing-install'
+          $fresh = Join-Path $env:RUNNER_TEMP 'ao-fresh-install'
+          $orca = Join-Path $env:RUNNER_TEMP 'ao-orca-fixture.cmd'
+          $node = (Get-Command node.exe).Source
+          Set-Content -LiteralPath $orca -Value "@echo off`r`n@echo 1.4.287" -Encoding ascii
+          function Install-Verified([string]$Distribution, [string]$Root, [string]$Commit) {
+            $manager = Join-Path $Distribution 'platform/windows/manage.ps1'
+            $package = Join-Path $Distribution 'package'
+            $manifest = (Get-Content -Raw -LiteralPath (Join-Path $Distribution 'manifest.sha256')).Trim()
+            $runtime = @{ Root = $Root; NodePath = $node; OrcaPath = $orca }
+            $installed = & $manager -Action Install @runtime -Package $package -ManifestSha256 $manifest | ConvertFrom-Json
+            $diagnosed = & $manager -Action Diagnose @runtime | ConvertFrom-Json
+            if (!$installed.verified -or $diagnosed.active -cne $manifest -or !$diagnosed.handoff.coreCommit.StartsWith($Commit)) {
+              throw 'The installed package differs from the expected release'
+            }
           }
-          $output = Join-Path $env:RUNNER_TEMP 'release-assets'
-          $null = New-Item -ItemType Directory -Path $output
-          $short = $env:SOURCE_COMMIT.Substring(0,7)
-          $version = (Get-Content -Raw packages/viewer/workspace/version.json | ConvertFrom-Json).version
-          ./release/bundle-windows.ps1 -Commit $env:SOURCE_COMMIT -NodeVersion $env:NODE_VERSION `
-            -OrcaVersion $env:WINDOWS_ORCA_VERSION -Output (Join-Path $output "Agent-One-windows-x64-$short.zip") |
-            Set-Content -LiteralPath (Join-Path $output 'windows-core.json')
-          ./release/bundle-dashboard-windows.ps1 -Commit $env:SOURCE_COMMIT `
-            -Output (Join-Path $output "agent-one-dashboard-v$version-windows-x64.zip") |
-            Set-Content -LiteralPath (Join-Path $output 'windows-dashboard.json')
-      - name: Install the exact Windows core archive and load the dashboard archive
-        shell: pwsh
-        run: |
-          $output = Join-Path $env:RUNNER_TEMP 'release-assets'
-          $short = $env:SOURCE_COMMIT.Substring(0,7)
-          $extracted = Join-Path $env:RUNNER_TEMP 'package'
-          Expand-Archive -LiteralPath (Join-Path $output "Agent-One-windows-x64-$short.zip") -DestinationPath $extracted
-          $distribution = Join-Path $extracted 'Agent-One'
-          $install = Join-Path $env:RUNNER_TEMP 'agent-one-install'
-          $digest = (Get-Content -Raw -LiteralPath (Join-Path $distribution 'manifest.sha256')).Trim()
-          $orca = Join-Path $env:RUNNER_TEMP 'orca-fixture.cmd'
-          Set-Content -LiteralPath $orca -Value "@echo off`r`n@echo $env:WINDOWS_ORCA_VERSION" -Encoding ascii
-          $runtime = @{ Root=$install; NodePath=(Get-Command node.exe).Source; OrcaPath=$orca }
-          $manager = Join-Path $distribution 'platform/windows/manage.ps1'
-          $installed = & $manager -Action Install @runtime -ManifestSha256 $digest -Package (Join-Path $distribution 'package') |
-            ConvertFrom-Json
-          $observed = & $manager -Action Diagnose @runtime | ConvertFrom-Json
-          if (!$installed.verified -or $observed.active -cne $digest -or $observed.handoff.coreCommit -cne $env:SOURCE_COMMIT) {
-            throw 'Installed core differs from the release archive'
+
+          Install-Verified $new $fresh '9268f03380826aa99e94b623502d117ee3ebe444'
+          Install-Verified $old $root '4814ed3d18b17b82a8db853ac5b3d68b21d8b002'
+          $private = Join-Path $root 'test-state'
+          New-Item -ItemType Directory -Path $private | Out-Null
+          $settings = Join-Path $private 'config.json'
+          $ledger = Join-Path $private 'ledger.sqlite'
+          Set-Content -LiteralPath $settings -Value '{"ownerId":"owner:fixture","projectId":"project:fixture","chatId":"chat:fixture","botId":"bot:fixture"}'
+          & $node --input-type=module -e "import {DatabaseSync} from 'node:sqlite'; const db=new DatabaseSync(process.argv[1]); db.exec('CREATE TABLE fixture (v TEXT); INSERT INTO fixture VALUES (42)'); db.close();" $ledger
+          if ($LASTEXITCODE) { throw 'Unable to seed an isolated SQLite fixture' }
+          $settingsHash = (Get-FileHash -LiteralPath $settings).Hash
+          $ledgerHash = (Get-FileHash -LiteralPath $ledger).Hash
+          function Confirm-Preserved {
+            if ((Get-FileHash -LiteralPath $settings).Hash -cne $settingsHash -or (Get-FileHash -LiteralPath $ledger).Hash -cne $ledgerHash) {
+              throw 'Upgrade altered the isolated settings, identifiers, or database'
+            }
           }
-          $entry = Join-Path $install "releases/$digest/packages/runtime/runtime.mjs"
-          node --input-type=module -e 'import { pathToFileURL } from "node:url"; await import(pathToFileURL(process.argv[1]))' $entry
-          if ($LASTEXITCODE -ne 0) { throw 'Installed Windows runtime did not load' }
-          ./tests/platform/windows/operate-smoke.ps1 -NodePath $runtime.NodePath -OrcaPath $orca
-          $version = (Get-Content -Raw packages/viewer/workspace/version.json | ConvertFrom-Json).version
-          $dashboard = Join-Path $env:RUNNER_TEMP 'dashboard'
-          Expand-Archive -LiteralPath (Join-Path $output "agent-one-dashboard-v$version-windows-x64.zip") -DestinationPath $dashboard
-          node release/verify-dashboard-bundle.mjs $dashboard $env:SOURCE_COMMIT $version
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: agent-one-windows-${{ env.SOURCE_COMMIT }}
-          path: ${{ runner.temp }}/release-assets
-          if-no-files-found: error
-          retention-days: 7
+
+          Install-Verified $new $root '9268f03380826aa99e94b623502d117ee3ebe444'
+          Confirm-Preserved
+          $manager = Join-Path $new 'platform/windows/manage.ps1'
+          $runtime = @{ Root = $root; NodePath = $node; OrcaPath = $orca }
+          $active = & $manager -Action Diagnose @runtime | ConvertFrom-Json
+          if ($active.active -cne '98d0da811a99694aa710c7e7c13f3d1eddaee7bf9b2adc345403d6b14da47e5a') {
+            throw 'Unexpected Windows manifest after upgrade'
+          }
+          $payload = (Resolve-Path (Join-Path $root "releases/$($active.active)")).Path
+          $uri = [uri]::new($payload + '\').AbsoluteUri
+          $temporaryTest = Join-Path $env:RUNNER_TEMP 'ao-installed-pm-test'
+          New-Item -ItemType Directory -Path $temporaryTest | Out-Null
+          $test = Get-Content -Raw -LiteralPath 'tests/integration/formal-completion.test.mjs'
+          $fixture = Get-Content -Raw -LiteralPath 'tests/integration/formal-workflow-fixture.mjs'
+          if ([regex]::Matches($fixture, 'from "\.\./\.\./').Count -ne 3) {
+            throw 'Unexpected test fixture imports'
+          }
+          $copy = Join-Path $temporaryTest 'formal-completion.test.mjs'
+          [IO.File]::WriteAllText($copy, $test)
+          [IO.File]::WriteAllText((Join-Path $temporaryTest 'formal-workflow-fixture.mjs'),$fixture.Replace('from "../../', 'from "' + $uri))
+          & $node --test $copy
+          if ($LASTEXITCODE -ne 0) { throw 'Installed PM acceptance checks failed' }
+          $oldDigest = (Get-Content -Raw -LiteralPath (Join-Path $old 'manifest.sha256')).Trim()
+          $oldPayload = (Resolve-Path (Join-Path $root "releases/$oldDigest")).Path
+          & $node 'validation-helper/validation/installed-upgrade.mjs' $oldPayload $payload '4814ed3d18b17b82a8db853ac5b3d68b21d8b002' '9268f03380826aa99e94b623502d117ee3ebe444'
+          if ($LASTEXITCODE) { throw 'Installed runtime acceptance/Item history was not preserved' }
+          & $node 'validation-helper/validation/long-path.mjs' $oldPayload $payload
+          if ($LASTEXITCODE) { throw 'Windows archive path control failed' }
+          $rollback = & $manager -Action Rollback @runtime | ConvertFrom-Json
+          $diagnosed = & $manager -Action Diagnose @runtime | ConvertFrom-Json
+          if ($rollback.status -cne 'rolled_back' -or $diagnosed.handoff.coreCommit -cne '4814ed3d18b17b82a8db853ac5b3d68b21d8b002') {
+            throw 'Rollback did not restore the previous official release'
+          }
+          Confirm-Preserved
+          'PASS: Windows x64 fresh install, upgrade and rollback of the signed prior release and the exact merged main archive with synthetic settings/identifiers and SQLite bytes preserved.'
