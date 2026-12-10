@@ -611,8 +611,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         return false;
       }
     }
-    if (!currentAssignment(row,baseline(a))) return false;
     if (!recovery && beforeAssignmentSend && !await beforeAssignmentSend(a)) return false;
+    if (!currentAssignment(row,baseline(a))) return false;
     const repairGuard=beforeAssignmentSend && db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_repair') WHERE name='superseded_by'").get()
       ? `AND NOT EXISTS (SELECT 1 FROM runtime_item_repair r WHERE r.scope=a.scope AND r.assignment=a.assignment
           AND json_extract(r.plan,'$.goalId')=a.goal AND json_extract(r.plan,'$.revision')=a.revision

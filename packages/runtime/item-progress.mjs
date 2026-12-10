@@ -52,6 +52,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_external_intent (
+    scope TEXT NOT NULL,item TEXT NOT NULL,version INTEGER NOT NULL,request TEXT NOT NULL,PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_turn_page (
     scope TEXT NOT NULL,chat TEXT NOT NULL,cursor TEXT NOT NULL, PRIMARY KEY(scope,chat)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_recovery (
@@ -806,6 +808,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const turn=await observeTurn(item.chat.id);
     if (turn==="working" && !ending) return {state:item.status,...summary(item)};
     if (turn==="unknown") return {state:"activity_unverified",...summary(item)};
+    const intent=db.prepare("SELECT version,request FROM runtime_item_external_intent WHERE scope=? AND item=?").get(scope,item.uid);
+    if (intent) {
+      if (intent.version===item.version) {
+        const result=await advance(JSON.parse(intent.request),ending);
+        if (result.state==="blocked_no_wake" || result.state==="external_block_pending") return result;
+      }
+      db.prepare("DELETE FROM runtime_item_external_intent WHERE scope=? AND item=? AND version=?").run(scope,item.uid,intent.version);
+    }
     const dispatches=await observeDispatches(item);
     const {activeWorkers}=dispatches;
     let unknown=dispatches.unknown;
@@ -1030,7 +1040,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     } catch { return result("repair_unconfirmed"); }
   }
 
-  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock}) {
+  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock},ending=false) {
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
     if (!isWorking(item.status) && !["waiting","planned"].includes(item.status)) return rejected(item,"item_state_changed");
@@ -1276,12 +1286,22 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       "확인되지 않은 근거 — "+missing,"필요한 선행 조건 — "+prerequisite,...(externalBlock ? [`외부 담당 — ${externalBlock.owner}`,`차단 근거 — ${externalBlock.evidenceId}`] : []),"현재 사용자에게 요청한 조치 없음"].join("\n");
     const turn=await observeTurn(item.chat.id);
     if (turn==="unknown") return rejected(item,"activity_unverified");
-    if (externalBlock && turn!=="idle") return rejected(item,"active_turn");
-    const moved = await move(item,turn==="working" && isWorking(item.status) ? "in-progress" : "planned","--comment-file",comment);
+    if (externalBlock && turn!=="idle" && !ending) {
+      if (!isWorking(item.status)) return rejected(item,"active_turn");
+      const request=JSON.stringify({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,externalBlock});
+      db.prepare("INSERT INTO runtime_item_external_intent VALUES(?,?,?,?) ON CONFLICT(scope,item) DO UPDATE SET version=excluded.version,request=excluded.request WHERE excluded.version>=version")
+        .run(scope,item.uid,item.version,request);
+      return {state:"external_block_pending",...summary(item)};
+    }
+    if (externalBlock && await observeProtectedWait?.(item)) return rejected(item,"external_block_unverified");
+    const moved = await move(item,!externalBlock && turn==="working" && isWorking(item.status) ? "in-progress" : "planned","--comment-file",comment);
     if (moved.error) return moved.error;
     transaction(()=>{
       saveBlock.run(scope,item.uid,moved.item.version,encoded);
-      if (externalBlock) retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
+      if (externalBlock) {
+        db.prepare("DELETE FROM runtime_item_external_intent WHERE scope=? AND item=? AND version=?").run(scope,item.uid,item.version);
+        retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
+      }
     });
     return {...details,...summary(moved.item)};
   }

@@ -1427,6 +1427,18 @@ test("external hold: a legitimate linked active wake excludes external planned t
   assert.equal(f.item.status,"planned");
 });
 
+test("Stop applies a verified owner hold after the requesting turn without another handoff",async t=>{
+  const f=fixture(t),externalBlock={evidenceId:"e8",owner:"Release owner"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
+  f.turn="working";
+  assert.equal((await f.call("advance_item",{...noWake,externalBlock})).state,"external_block_pending");
+  assert.equal(f.item.status,"in_progress");
+  f.restart();
+  await f.finishTurn();
+  assert.equal(f.item.status,"planned");
+  assert.deepEqual((await f.call("item_progress",{itemNumber})).externalBlock,externalBlock);
+});
+
 test("external holds reject unrelated evidence, active turns, open owner decisions and pending waits",async t=>{
   const f=fixture(t), externalBlock={evidenceId:"e8",owner:"Release owner"};
   const request={...noWake,externalBlock};
@@ -1438,7 +1450,8 @@ test("external holds reject unrelated evidence, active turns, open owner decisio
   event.actor.kind="owner";
   assert.equal((await f.call("advance_item",{...request,prerequisite:"another request"})).reason,"external_block_unverified");
   f.turn="working";
-  assert.equal((await f.call("advance_item",request)).reason,"active_turn");
+  assert.equal((await f.call("advance_item",request)).state,"external_block_pending");
+  assert.equal(f.item.status,"in_progress");
   f.turn="done";
   f.item.question={decisions:[{question:"Owner decision?"}]};
   assert.equal((await f.call("advance_item",request)).reason,"item_state_changed");

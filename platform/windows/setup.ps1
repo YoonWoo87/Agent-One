@@ -183,9 +183,16 @@ if(@($names.Values | Sort-Object -Unique).Count -ne $names.Count -or
 $selected=Get-SetupBots
 # Check existing owned launchers before installing a package or applying settings.
 $registeredModes=@{'agent-one'='producer';'agent-one-ot'='evaluator';'agent-one-library'='librarian'}
-foreach($bot in $selected.Values){
+$roleTools=@{secretary='agent-one';ot='agent-one-ot';wiki='agent-one-library'}
+foreach($role in $selected.Keys){
+    $bot=$selected[$role]
     $registry=Invoke-Orca @('bot','tools','--bot',$bot.id)
-    foreach($binding in $registry.own){
+    $owned=@($registry.own | Where-Object name -CIn $registeredModes.Keys)
+    $inherited=@($registry.inherited | Where-Object name -CIn $registeredModes.Keys)
+    if($inherited.Count -or $owned.Count -gt 1 -or @($owned | Where-Object name -CNE $roleTools[$role]).Count){
+        throw "An Agent-One MCP is exposed outside its dedicated Orca role $role"
+    }
+    foreach($binding in $owned){
         if($binding.name -cin $registeredModes.Keys){
             Confirm-ToolBinding $binding $registeredModes[$binding.name] $bot.id
         }
