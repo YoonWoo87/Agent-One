@@ -1046,12 +1046,22 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (externalBlock) {
       if (!itemEventId.test(externalBlock.evidenceId) || item.wait || item.snoozedUntil>Date.now() || await observeProtectedWait?.(item))
         return rejected(item,"external_block_unverified");
+      // A new hold requires the owner's statement to be the current native stream head.
+      // An unchanged, already parked Item can replay its recorded receipt without a write.
+      const recorded=getBlock.get(scope,item.uid);
+      const prior=recorded?.version===item.version && item.status==="planned" && JSON.parse(recorded.details);
+      const expected={state:"blocked_no_wake",attempts,missing,prerequisite,userAction:"none",externalBlock};
+      if (prior && JSON.stringify(prior)===JSON.stringify(expected)) return {...prior,...summary(item)};
+      if (externalBlock.evidenceId!==item.lastEventId) return rejected(item,"external_block_unverified");
       const previous="e"+(BigInt(externalBlock.evidenceId.slice(1))-1n);
       const history=await show(item.number,previous).catch(()=>null);
-      const event=history?.events?.find(row=>row.id===externalBlock.evidenceId);
-      if (history?.item.uid!==item.uid || history.item.version!==item.version || event?.kind!=="commented" ||
-          event.actor?.kind!=="owner" || typeof event.data?.text!=="string" ||
-          ![externalBlock.owner,missing,prerequisite].every(value=>text(value) && event.data.text.includes(value)))
+      const event=history?.events?.[0];
+      const confirmation=JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,
+        owner:externalBlock.owner,missing,prerequisite});
+      if (!text(missing) || !text(prerequisite) || history?.item.uid!==item.uid || history.item.version!==item.version ||
+          history.item.lastEventId!==externalBlock.evidenceId || history.nextCursor || history.events.length!==1 ||
+          event?.id!==externalBlock.evidenceId || event.kind!=="commented" || event.actor?.kind!=="owner" ||
+          event.data?.ask || event.data?.text!==confirmation)
         return rejected(item,"external_block_unverified");
     }
     if (resumeBlockedTask!==undefined) {

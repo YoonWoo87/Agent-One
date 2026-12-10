@@ -22,6 +22,10 @@ const noWake = {itemNumber,expectedVersion:8,wakeId:"",nextActions:[],attempts,
   missing:"Settled cash at the reference time remains unproven",
   prerequisite:"An authorized record of the opening settled balance"};
 
+function ownerConfirmation(item,owner,request=noWake) {
+  return JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,owner,missing:request.missing,prerequisite:request.prerequisite});
+}
+
 function fixture(t,legacyItemCompletions) {
   const root = mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-item-"));
   const item = {uid:"synthetic-item",number:itemNumber,version:8,lastEventId:"e8",status:"in_progress",
@@ -795,8 +799,8 @@ test("An unregistered operation has one repair across rewording and process rest
 test("A confirmed external blocker is visible without queuing another diagnostic",async t => {
   const f=fixture(t);
   f.turn="done";
-  const externalBlock={evidenceId:"e7",owner:"Release owner"};
-  f.events.push({id:"e7",kind:"commented",actor:{kind:"owner"},data:{text:[externalBlock.owner,noWake.missing,noWake.prerequisite].join("\n")}});
+  const externalBlock={evidenceId:"e8",owner:"Release owner"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
   const result=await f.call("advance_item",{...noWake,externalBlock});
   assert.equal(result.state,"blocked_no_wake");
   assert.equal(f.item.status,"planned");
@@ -1394,8 +1398,8 @@ test("external hold: an unrelated specialist completion does not reopen a confir
   await f.reconcile();
   assert.equal(f.deliveries.length,1);
   f.turn="done";
-  const externalBlock={evidenceId:"e7",owner:"Release owner"};
-  f.events.push({id:"e7",kind:"commented",actor:{kind:"owner"},data:{text:[externalBlock.owner,noWake.missing,noWake.prerequisite].join("\n")}});
+  const externalBlock={evidenceId:"e8",owner:"Release owner"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
   const result=await f.call("advance_item",{...noWake,externalBlock});
   assert.equal(result.state,"blocked_no_wake");
   assert.equal(f.item.status,"planned");
@@ -1412,8 +1416,8 @@ test("external hold: a legitimate linked active wake excludes external planned t
   f.link();
   f.item.links[0].active=true;
   f.turn="done";
-  const externalBlock={evidenceId:"e7",owner:"Release owner"};
-  f.events.push({id:"e7",kind:"commented",actor:{kind:"owner"},data:{text:[externalBlock.owner,noWake.missing,noWake.prerequisite].join("\n")}});
+  const externalBlock={evidenceId:"e8",owner:"Release owner"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
   assert.equal((await f.call("advance_item",{...noWake,externalBlock})).reason,"invalid_external_block");
   assert.equal(f.item.status,"in_progress");
   assert.equal(f.writes.length,0);
@@ -1424,11 +1428,11 @@ test("external hold: a legitimate linked active wake excludes external planned t
 });
 
 test("external holds reject unrelated evidence, active turns, open owner decisions and pending waits",async t=>{
-  const f=fixture(t), externalBlock={evidenceId:"e7",owner:"Release owner"};
+  const f=fixture(t), externalBlock={evidenceId:"e8",owner:"Release owner"};
   const request={...noWake,externalBlock};
   f.turn="done";
   assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
-  const event={id:"e7",kind:"commented",actor:{kind:"bot"},data:{text:[externalBlock.owner,noWake.missing,noWake.prerequisite].join("\n")}};
+  const event={id:"e8",kind:"commented",actor:{kind:"bot"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}};
   f.events.push(event);
   assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
   event.actor.kind="owner";
@@ -1441,6 +1445,30 @@ test("external holds reject unrelated evidence, active turns, open owner decisio
   f.item.question=null;
   f.item.wait={text:"confirmed pending NAS"};
   assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual(f.writes,[]);
+});
+
+
+test("neutral owner prose containing every field does not confirm an external block",async t=>{
+  const f=fixture(t), externalBlock={evidenceId:"e8",owner:"Release team"};
+  const request={...noWake,missing:"Export permission",prerequisite:"Registrar receipt",externalBlock};
+  f.turn="done";
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},
+    data:{text:"No block; all were provided: Release team / Export permission / Registrar receipt"}});
+  assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
+  f.events[0].data.text=ownerConfirmation({uid:"different-item"},externalBlock.owner,request);
+  assert.equal((await f.call("advance_item",request)).reason,"external_block_unverified");
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual(f.writes,[]);
+});
+
+test("a newer owner release invalidates the earlier explicit external hold",async t=>{
+  const f=fixture(t), externalBlock={evidenceId:"e7",owner:"Release team"};
+  f.turn="done";
+  f.events.push({id:"e7",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}},
+    {id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:"All evidence received. Proceed."}});
+  assert.equal((await f.call("advance_item",{...noWake,externalBlock})).reason,"external_block_unverified");
   assert.equal(f.item.status,"in_progress");
   assert.deepEqual(f.writes,[]);
 });
