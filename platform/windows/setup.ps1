@@ -63,8 +63,14 @@ function Confirm-PrivateBindings($Config,$Bindings){
     if($Config.librarianId -and $Config.librarianId -cne $Bindings.wiki.id){
         throw 'The selected library bot differs from the verified private configuration'
     }
+    if($null -ne $Config.roleProfiles -and $Config.roleProfiles -isnot [array]){
+        throw 'The role list differs from the verified private configuration'
+    }
+    $rolesSeen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach($profile in $Config.roleProfiles){
-        if(!$Bindings.ContainsKey($profile.roleId) -or $profile.botId -cne $Bindings[$profile.roleId].id){
+        if($profile.ownerId -isnot [string] -or $profile.ownerId -cne $Config.ownerId -or
+            $profile.roleId -isnot [string] -or $profile.roleId -cnotin $Bindings.Keys -or !$rolesSeen.Add($profile.roleId) -or
+            $profile.botId -isnot [string] -or !$profile.botId -or $profile.botId -cne $Bindings[$profile.roleId].id){
             throw 'The selected role bot differs from the verified private configuration'
         }
     }
@@ -196,6 +202,9 @@ if(@($names.Values | Sort-Object -Unique).Count -ne $names.Count -or
     throw 'Use one distinct local bot name per role'
 }
 $selected=Get-SetupBots
+if(@($selected.Values.id | Where-Object {$_} | Sort-Object -Unique).Count -ne $selected.Count){
+    throw 'Each role needs a different local bot'
+}
 # Check existing owned launchers before installing a package or applying settings.
 $registeredModes=@{'agent-one'='producer';'agent-one-ot'='evaluator';'agent-one-library'='librarian'}
 $roleTools=@{secretary='agent-one';ot='agent-one-ot';wiki='agent-one-library'}

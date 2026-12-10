@@ -240,9 +240,12 @@ exit 0
     $selectionPath=Join-Path $runtime 'installation.json'
     $originalSelection=(Get-FileHash $selectionPath).Hash
     $originalConfig=[IO.File]::ReadAllText($config)
-    foreach($field in @('producerId','evaluatorId','librarianId','roleProfiles','report')){
+    foreach($field in @('producerId','evaluatorId','librarianId','roleProfiles','foreignOwner','duplicateRole','unknownRole','report')){
         $mismatch=$originalConfig | ConvertFrom-Json -AsHashtable
         if($field -eq 'roleProfiles'){$mismatch.roleProfiles[0].botId='bot_other'}
+        elseif($field -eq 'foreignOwner'){$mismatch.roleProfiles[0].ownerId='other-owner'}
+        elseif($field -eq 'duplicateRole'){$mismatch.roleProfiles+=@($mismatch.roleProfiles[0])}
+        elseif($field -eq 'unknownRole'){$mismatch.roleProfiles[0].roleId=$mismatch.roleProfiles[0].roleId.ToUpperInvariant()}
         elseif($field -eq 'report'){$mismatch.report.senderHandle='term_other'}
         else {$mismatch[$field]='bot_other'}
         Write-Text $config ($mismatch | ConvertTo-Json -Depth 10)
