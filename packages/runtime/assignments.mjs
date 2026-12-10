@@ -5,7 +5,7 @@ import { isAbsolute } from "node:path";
 import { sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
-import { formatSessionName, readProjectBrief } from "./project-session.mjs";
+import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
@@ -164,8 +164,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
     const projectRef=projectRefFor(a.goalId);
-    const title=a.taskTitle===undefined ? "AO "+randomUUID().replaceAll("-","") : await assignmentTitle(a,origin,projectRef);
-    const sessionName=a.taskTitle===undefined ? formatSessionName(a.role,projectRef??producer.projectId,registered.objective,title) : title;
+    const title=a.taskTitle!==undefined ? await assignmentTitle(a,origin,projectRef) : a.role==="ot"
+      ? "AO "+randomUUID().replaceAll("-","") : formatRoleSubject(a.role,a.instructions,b.displayName);
+    const sessionName=a.taskTitle===undefined ? formatSessionName(a.role,projectRef??producer.projectId,registered.objective,randomUUID()) : title;
     const replyTo=origin && "orca_session_id:"+origin.chatId;
     const stageRecord=a.role==="wiki" ? {goal:registered,assignments:list(a.goalId,a.revision),
       candidate:db.prepare("SELECT hash FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1")
@@ -178,7 +179,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       ? "In this assigned OT chat, use inspect to read the exact originals, evidence to record independent ot: test observations, and ot to register the verdict with their evidence IDs. Answer the original Orca handoff with one JSON object containing disposition and requiredOutputs. In requiredOutputs set candidate_id to the exact candidate hash, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs. Use blocked or needs_owner with a reason when testing cannot proceed."
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
-      projectRef,goal:registered,assignment:a.assignmentId,instructions:a.instructions,defect:a.defect,replyTo,stageRecord,sessionName,
+      projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,defect:a.defect,replyTo,stageRecord,sessionName,
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
       ...(otManifest?.candidateSha256===candidateSha256 && {otManifest}),profile:JSON.parse(snapshot),returnFormat});
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
@@ -209,19 +210,47 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     } catch { /* Reconcile by immutable title and spec before any handoff. */ }
     return collect(a);
   }
+  const earlierAssignment=db.prepare(`SELECT prior.* FROM runtime_assignment prior
+    JOIN runtime_assignment current ON current.scope=prior.scope AND current.goal=prior.goal
+    WHERE current.scope=? AND current.goal=? AND current.revision=? AND current.assignment=?
+      AND prior.role=current.role AND prior.bot=current.bot AND prior.run=current.run AND prior.sender=current.sender
+      AND prior.rowid<current.rowid AND json_extract(prior.body,'$.separateChat') IS NOT 1
+      AND (prior.revision=current.revision OR prior.sending=1)
+      AND json_extract(prior.body,'$.replyTo') IS json_extract(current.body,'$.replyTo')
+      AND (prior.role!='audit_pm' OR json_extract(prior.body,'$.anchor')=json_extract(current.body,'$.anchor'))
+    ORDER BY prior.rowid DESC LIMIT 1`);
+
   async function continuationChat(a,row) {
     const spec=JSON.parse(row.body);
+    if (spec.separateChat || row.role==="ot") return {chat:null};
     const previousAssignment=row.supersedes ?? spec.continueFrom;
-    if (!previousAssignment || spec.separateChat || row.role==="ot") return null;
-    const prior=get({...a,assignmentId:previousAssignment});
-    if (!prior?.reply || !prior.chat || prior.role!==row.role || prior.bot!==row.bot
-      || prior.run!==row.run || prior.sender!==row.sender) return null;
-    const previous=JSON.parse(prior.body);
-    if (previous.replyTo!==spec.replyTo) return null;
-    if (row.role==="audit_pm" && previous.anchor!==spec.anchor) return null;
+    const prior=previousAssignment ? get({...a,assignmentId:previousAssignment}) : earlierAssignment.get(...key(a));
+    if (!prior) return {chat:null};
+    if (previousAssignment && (prior.role!==row.role || prior.bot!==row.bot || prior.run!==row.run ||
+        prior.sender!==row.sender || JSON.parse(prior.body).replyTo!==spec.replyTo ||
+        ((row.role==="audit_pm" || (row.supersedes && prior.reply===null)) && JSON.parse(prior.body).anchor!==spec.anchor))) return {chat:null};
+    if (!prior.sending) return row.supersedes && legacyUnsent(prior) ? {chat:null} : {state:"unknown"};
+
+    const chat=await findChat(prior);
+    if (!chat) return {state:"unknown"};
     const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
-    if (!list?.ok || !Array.isArray(list.result?.chats)) throw Error("Cannot verify the original role chat");
-    return list.result.chats.some(c=>c.id===prior.chat && !c.closed) ? prior.chat : null;
+    if (!list?.ok || !Array.isArray(list.result?.chats)) return {state:"unknown"};
+    const original=list.result.chats.find(candidate=>candidate.id===chat);
+    if (!original || original.closed) return {state:"blocked",reason:"Reopen the original role chat or explicitly request a separate chat."};
+    if (prior.reply!==null) {
+      if (!prior.task_settled) await response(prior,chat,prior.reply);
+      return {chat};
+    }
+    const mail=await mailboxReply(prior,chat);
+    if (mail?.conflict) return {state:"conflict",reason:"Different outcomes for the prior role handoff."};
+    const trace=mail ? undefined : await readAssignmentTrace(prior,chat);
+    const reply=mail?.body ?? (trace?.done ? trace.answer : null);
+    if (reply) {
+      const saved=await rememberChat({goalId:prior.goal,revision:prior.revision,assignmentId:prior.assignment},chat,reply);
+      if (!saved || !(await response(saved,chat,saved.reply)).taskSettled) return {state:"unknown"};
+      return {chat};
+    }
+    return trace?.done ? {state:"blocked",reason:"The original role chat ended without a verified reply."} : {state:"unknown"};
   }
   async function deliver(a,row) {
     let task=row.native_task;
@@ -233,7 +262,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       task=hits[0].id;
     }
     if (!currentAssignment(row,baseline(a))) return false;
-    const chat=await continuationChat(a,row);
+    const route=await continuationChat(a,row);
+    if (route.state) return route;
+    const {chat}=route;
     const send=["orchestration","send","--environment","local","--to","bot:"+row.bot,
       "--run",row.run,...senderArgs(row.sender),"--task-id",task,"--chat",chat ?? "new","--type","handoff",
       "--subject",row.title,"--body-file","-","--json"];
@@ -325,8 +356,21 @@ export function openAssignments({db, config, scope, call, producer, experiences,
 
   async function findChat(row) {
     if (row.chat) return row.chat;
-    const matches=(await botChats(row)).filter(chat=>matchingTitle(chat,row.title));
-    if (matches.length===1 && /^[a-z0-9-]{12,128}$/i.test(matches[0].id)) return matches[0].id;
+    const chats=(await botChats(row)).filter(chat=>/^[a-z0-9-]{12,128}$/i.test(chat.id));
+    const matches=chats.filter(chat=>matchingTitle(chat,row.title));
+    if (matches.length===1 && ((row.role==="ot" && /^AO [a-f0-9]{32}$/u.test(row.title)) ||
+        await outgoingHandoff(row,matches[0].id) ||
+        (row.message && await mailboxReply(row,matches[0].id)) || await readAssignmentTrace(row,matches[0].id)))
+      return matches[0].id;
+    if (chats.length) {
+      const destinations=new Set(chats.map(chat=>"orca_session_id:"+chat.id));
+      const handoffs=await matchingMail(row.run,null,m=>m.run_id===row.run && m.type==="handoff" && m.from_handle===row.sender
+        && destinations.has(m.to_handle) && m.subject===row.title && m.body===row.body && (!row.message || row.message===m.id));
+      if (handoffs.length===1) return handoffs[0].to_handle.slice("orca_session_id:".length);
+      const confirmed=[];
+      for (const chat of matches) if (await readAssignmentTrace(row,chat.id)) confirmed.push(chat.id);
+      if (confirmed.length===1) return confirmed[0];
+    }
   }
 
   async function nameChat(row) {
@@ -449,7 +493,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     if (legacyUnsent(row)) return {state:"blocked",reason:"This prepared assignment predates project briefs. Use reassign_role with this assignment as supersedes and a new assignment ID."};
     if (!row.sending) {
-      try { if (!await deliver(a,row)) return {state:"unknown"}; } catch { /* Inspect chat after an uncertain send. */ }
+      try {
+        const delivery=await deliver(a,row);
+        if (delivery!==true) return delivery || {state:"unknown"};
+      } catch { /* Inspect chat after an uncertain send. */ }
       row=get(a);
     }
     let chat=row.chat;
