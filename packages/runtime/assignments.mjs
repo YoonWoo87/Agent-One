@@ -22,7 +22,7 @@ export function validateAssignmentInput(a) {
 }
 
 export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, terminalHandle,
-  briefDirectory, beforeAssignmentSend, transaction}) {
+  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -283,7 +283,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const review=reviewReply(row,row.reply);
     let disposition;
     try { disposition=JSON.parse(row.reply)?.disposition; } catch { /* Incomplete replies are eligible for independent review. */ }
-    if (disposition==="needs_owner" || (review.state==="present" && stagedVerdict(row)?.verdict==="PASS")) return;
+    const verdict=stagedVerdict(row);
+    if (disposition==="needs_owner" ||
+        (review.state==="present" && verdict?.verdict==="PASS" && hasDocumentedOtEvidence(verdict))) return;
     // 이전 배정과 같은 후보·역할·발신자를 따라 최초 대조 영수증까지 확인한다.
     const visited=new Set();
     for (let prior=row; prior && !visited.has(prior.assignment); prior=get({...a,assignmentId:prior.supersedes})) {
@@ -318,7 +320,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       throw Error("Invalid predecessor");
     const stale=!currentAssignment(prior,baseline(a));
     const priorOt=prior.role==="ot" ? stagedVerdict(prior) : undefined;
-    const requiresResolution=priorOt && priorOt.verdict!=="PASS";
+    const requiresResolution=priorOt && (priorOt.verdict!=="PASS" || !hasDocumentedOtEvidence(priorOt));
     const misrouted=unclaimedReportRoute(prior);
     if (misrouted) {
       const priorRoute=await inspectReportRoute(prior);

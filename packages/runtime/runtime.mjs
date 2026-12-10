@@ -7,7 +7,7 @@ import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
-import { requiredTestResults } from "../core/assessment.mts";
+import { hasDocumentedOtCitations, requiredTestResults } from "../core/assessment.mts";
 import { GoalLedger, goalBaselineValue } from "../../packages/core/goal-ledger.mts";
 import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
 import { queryArchives } from "../../packages/library/archive-query.mts";
@@ -81,7 +81,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const experiences = new ExperienceLedger(path,ledger);
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
-    nativeSession,terminalHandle,briefDirectory,transaction});
+    nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,observeRepair:assignments.observeRepair,
@@ -138,6 +138,13 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (row(candidate.goalId,candidate.revision)?.revoked || !assignments.hasOtAssignment(candidate,assignment))
       throw Error("OT assignment is stale");
   }
+  const evidenceByCandidate=db.prepare(`SELECT e.value FROM core_evidence e JOIN core_candidate c ON e.candidate=c.sequence
+    WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=?`);
+  function hasDocumentedOtEvidence(verdict) {
+    const evidence=evidenceByCandidate.all(ownerId,projectId,verdict.goalId,verdict.revision,verdict.candidateSha256)
+      .map(({value})=>JSON.parse(value));
+    return hasDocumentedOtCitations(verdict,evidence);
+  }
   function registeredOt(candidate) {
     const verdicts=db.prepare(`SELECT assignment,value FROM runtime_ot_verdict WHERE scope=? AND goal=? AND revision=? AND candidate=?
       ORDER BY assignment`).all(...candidateKey(candidate))
@@ -145,6 +152,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       .map(({assignment,value})=>({assignment,verdict:JSON.parse(value)}));
     if (verdicts.some(({verdict})=>verdict.verdict!=="PASS")) return;
     for (const {assignment,verdict} of verdicts) {
+      if (!hasDocumentedOtEvidence(verdict)) continue;
       const proof=assignments.otProof(candidate,assignment,verdict);
       if (proof) return {verdict,proof};
     }

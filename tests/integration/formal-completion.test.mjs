@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempDisposableSync,realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createFormalWorkflowFixture } from "./formal-workflow-fixture.mjs";
 
@@ -256,4 +257,50 @@ test("one Item closes only after all four bound project leads and independent OT
     assert.equal(fixture.readyWakes.length,1);
     assert.equal(fixture.itemWrites.length,1);
   } finally {viewer.close();runtime.close();}
+});
+
+test("a previously collected OT with a blank observation can be reassigned before acceptance",async()=>{
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-legacy-ot-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"Review reports");
+  const runtime=fixture.open(fixture.origin);
+  const produce=(action,input)=>runtime.execute("producer",action,input);
+  const baseline={goalId:"review-report",revision:1,objective:"Read the synthetic report",requiredTestIds:["original"]};
+  try {
+    await produce("register_chat_goal",{...baseline,chatId:fixture.origin});
+    const {candidate}=await produce("submit",{...baseline,
+      files:[{path:"report.txt",base64:Buffer.from("synthetic report").toString("base64")}]});
+    const pm=fixture.job(baseline,"software_pm","pm");
+    await produce("assign_role",pm);
+    fixture.reply(pm.assignmentId);
+    assert.equal((await produce("collect_role",pm)).outputReview.state,"present");
+    const observation={...candidate,sourceRef:"report.txt",expected:"synthetic report",observed:"synthetic report",verdict:"PASS"};
+    await produce("evidence",{...observation,id:"pm-original",testId:"original"});
+    async function completeOt(assignment,id) {
+      const evaluator=fixture.open(fixture.handoff(assignment.assignmentId).id);
+      try {
+        await evaluator.execute("evaluator","evidence",{...observation,id,testId:"ot:original"});
+        await evaluator.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:[id]});
+      } finally {
+        evaluator.close();
+      }
+      fixture.reply(assignment.assignmentId,{candidate_id:candidate.candidateSha256,verdict:"PASS",evidence_refs:[id]});
+      assert.equal((await produce("collect_role",assignment)).outputReview.state,"present");
+    }
+    const older=fixture.job(baseline,"ot","old-ot");
+    await produce("assign_role",older);
+    await completeOt(older,"legacy-observation");
+    using db = new DatabaseSync(join(directory.path,"runtime.sqlite"));
+    db.prepare("UPDATE core_evidence SET value=json_set(value,'$.observed','') WHERE id=?").run("legacy-observation");
+    const finish=()=>produce("finish",{...candidate,unresolved:0});
+    assert.equal((await finish()).reason,"independent-ot");
+    const current={...older,assignmentId:"new-ot",supersedes:older.assignmentId};
+    await produce("reassign_role",current);
+    await completeOt(current,"documented-ot");
+    const accepted=await finish();
+    assert.equal(accepted.decision.state,"accepted");
+    assert.equal(accepted.formalProof.ot.assignmentId,current.assignmentId);
+    assert.equal(db.prepare("SELECT count(*) AS total FROM runtime_ot_verdict").get().total,2);
+  } finally {
+    runtime.close();
+  }
 });
