@@ -5,7 +5,7 @@ import {mkdtempDisposableSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
-import {openNasDeployment,parseDeploymentReply} from "../../packages/runtime/nas-deployment.mjs";
+import {openNasDeployment,parseDeploymentReply,runDeploymentCommand} from "../../packages/runtime/nas-deployment.mjs";
 
 const candidate = "a".repeat(40), current = "b".repeat(40), rid = "1".repeat(32);
 const input = {itemNumber:126,expectedVersion:7,project:"v2",candidate};
@@ -15,7 +15,7 @@ function fixture(t) {
   t.after(() => {db.close(); dir.remove();});
   const item = {uid:"item-126",number:126,version:7,status:"in_progress",chat:{id:"chat-v2"},
     owner:{botId:"biseo"},assignee:{botId:"biseo"}};
-  const route = {chat:"chat-v2",bot:"biseo",readerRoot:resolve("."),anchoredSubmit:true,approved:{[candidate]:{
+  const route = {chat:"chat-v2",bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true,approved:{[candidate]:{
     itemUid:item.uid,main:current,active:current,localReport:dir.path+"/checks.json",checkout:resolve("candidate")}}};
   const write = (config={v2:route}) => writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify(config));
   write();
@@ -35,7 +35,9 @@ function fixture(t) {
 
 test("a fixed preapproved candidate is submitted once, recovered after restart, and watched in its original chat",async t=>{
   const f=fixture(t);
-  assert.equal((await f.open().preflight(input)).state,"connected");
+  const preflight=await f.open().preflight(input);
+  assert.equal(preflight.state,"connected");
+  assert.equal(preflight.submissionEnabled,true);
   f.state.lost=true;
   const results=await Promise.all([f.open().submit(input),f.open().submit(input)]);
   assert.ok(results.every(row=>row.requestId===rid));
@@ -46,8 +48,33 @@ test("a fixed preapproved candidate is submitted once, recovered after restart, 
   const stored=(await f.open().replyRoutes())[0];
   assert.equal(stored.chat,"chat-v2");
   assert.equal(stored.source,"v2-local-direct");
+  f.write({v2:{...f.route,python:undefined}});
+  assert.equal((await f.open().submit(input)).requestId,rid);
+  assert.equal(f.calls.filter(x=>x.action==="submit").length,1);
   assert.deepEqual(await f.open().status({...input,requestId:rid}),
     {state:"succeeded",terminal:true,reference:rid,requestId:rid,originalClientRequestId:rid,candidate});
+});
+
+test("missing Python keeps legacy reads available but does not admit new deployment requests",async t=>{
+  const f=fixture(t);
+  f.write({v2:{...f.route,python:undefined}});
+  const runtime=f.open();
+  const preflight=await runtime.preflight(input);
+  assert.equal(preflight.state,"connected");
+  assert.equal(preflight.submissionEnabled,false);
+  assert.equal((await runtime.submit(input)).state,"submission_not_enabled");
+  assert.deepEqual(await runtime.replyRoutes(),[]);
+  f.write({v2:{...f.route,python:undefined,history:{[rid]:{itemUid:f.item.uid,candidate}}}});
+  assert.equal((await runtime.status({...input,requestId:rid})).state,"succeeded");
+  assert.equal((await runtime.submit(input)).requestId,rid);
+  assert.deepEqual(f.calls.map(call=>call.action),["baseline","status","status"]);
+
+  f.write({v2:{...f.route,python:"python"}});
+  assert.equal((await runtime.preflight(input)).state,"deployment_not_registered");
+  assert.equal((await runtime.submit(input)).state,"deployment_not_registered");
+  assert.deepEqual(await runtime.replyRoutes(),[]);
+  await assert.rejects(runDeploymentCommand({project:"v2",readerRoot:resolve(".")},"submit",
+    {requestId:rid,candidate}),/absolute Python executable/);
 });
 
 test("unregistered projects, stale items, unapproved candidates and changed baselines never submit",async t=>{
@@ -80,7 +107,7 @@ test("an unsettled recovery_required request blocks new submissions until settle
   const req1 = "a".repeat(32), req2 = "c".repeat(32);
   const item = {uid:"item-129",number:129,version:10,status:"working",chat:{id:"chat-travel"},
     owner:{botId:"biseo"},assignee:{botId:"biseo"}};
-  const route = {chat:"chat-travel",bot:"biseo",readerRoot:resolve("."),anchoredSubmit:true,
+  const route = {chat:"chat-travel",bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true,
     history:{[req1]:{itemUid:item.uid,candidate:cand1}},
     approved:{[cand2]:{itemUid:item.uid,main:base,active:base,localReport:dir.path+"/checks.json",
       bundle:dir.path+"/cand2.bundle",checkout:resolve("cand2")}}};
@@ -119,7 +146,7 @@ test("two failures with the same reason open the circuit breaker and block a thi
   const r1 = "a".repeat(32), r2 = "b".repeat(32), r3 = "c".repeat(32);
   const item = {uid:"item-129",number:129,version:10,status:"working",chat:{id:"chat-travel"},
     owner:{botId:"biseo"},assignee:{botId:"biseo"}};
-  const route = {chat:"chat-travel",bot:"biseo",readerRoot:resolve("."),anchoredSubmit:true,
+  const route = {chat:"chat-travel",bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true,
     history:{[r1]:{itemUid:item.uid,candidate:c1},[r2]:{itemUid:item.uid,candidate:c2}},
     approved:{[c3]:{itemUid:item.uid,main:base,active:base,localReport:dir.path+"/checks.json",
       bundle:dir.path+"/cand3.bundle",checkout:resolve("cand3")}}};
