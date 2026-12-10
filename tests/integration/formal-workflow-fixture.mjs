@@ -26,7 +26,7 @@ export function createFormalWorkflowFixture(directory,projectId) {
   let nextItemWrite, nextTaskUpdate, nextHandoff, beforeNative;
   const readyWakes=[], retriedWakes=[];
   const assistantReports=[];
-  let historyRead;
+  let historyRead, workerChats;
   let loseHandoff=false;
   let historySequence=0;
   let continueSecretary;
@@ -34,7 +34,12 @@ export function createFormalWorkflowFixture(directory,projectId) {
   const callOrca=async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
     switch (args[1]) {
-      case "chats":return {ok:true,result:{chats:arg("--bot")===botId("secretary")?[{id:origin}]:handoffs.filter(h=>h.bot===arg("--bot"))}};
+      case "chats":{
+        const bot=arg("--bot");
+        if (bot===botId("secretary")) return {ok:true,result:{chats:[{id:origin}]}};
+        const chats=handoffs.filter(h=>h.bot===bot);
+        return {ok:true,result:workerChats ? await workerChats(chats) : {chats}};
+      }
       case "item":{
         if (args[2]==="show" && Number(args[3])===item.number) {
           const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
@@ -171,6 +176,7 @@ export function createFormalWorkflowFixture(directory,projectId) {
       return item.lastEventId;
     },
     onHistoryRead:callback=>{historyRead=callback;},
+    onWorkerChats:callback=>{workerChats=callback;},
     interruptItemWrite:fault=>{nextItemWrite=fault;},
     loseNextHandoff:()=>{loseHandoff=true;},
     interruptTaskUpdate:fault=>{nextTaskUpdate=fault;},

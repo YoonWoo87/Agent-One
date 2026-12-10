@@ -95,12 +95,38 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
     assert.equal((await execute("assign_rework",closedRoute)).state,"blocked");
     assert.equal(fixture.handoffAttempts.length,5);
     const separateRoute={...closedRoute,assignmentId:"explicit-separate-route",supersedes:closedRoute.assignmentId,separateChat:true};
+    fixture.handoff(replacementRepair.assignmentId).closed=false;
+    fixture.onWorkerChats(()=>({chats:[],hasMore:true}));
+    assert.equal((await execute("assign_rework",separateRoute)).state,"duplicate");
+    assert.equal(fixture.tasks.length,6);
+    assert.equal(fixture.handoffAttempts.length,5);
+    fixture.onWorkerChats(undefined);
+    fixture.handoff(replacementRepair.assignmentId).closed=true;
     assert.equal((await execute("assign_rework",separateRoute)).state,"sent");
     const sameRoute=await execute("assign_rework",{...separateRoute,assignmentId:"repeat-separate-route",
       supersedes:separateRoute.assignmentId});
     assert.equal(sameRoute.state,"duplicate");
     assert.equal(sameRoute.assignmentId,separateRoute.assignmentId);
     assert.equal(fixture.tasks.length,7);
+    assert.equal(fixture.handoffAttempts.length,6);
+
+    fixture.reply(separateRoute.assignmentId,{},undefined,"blocked");
+    await execute("collect_role",separateRoute);
+    fixture.handoff(separateRoute.assignmentId).closed=true;
+    const candidateRace={...separateRoute,assignmentId:"candidate-race",supersedes:separateRoute.assignmentId,
+      instructions:"Read the marker directly",separateChat:false};
+    assert.equal((await execute("assign_rework",candidateRace)).state,"blocked");
+    fixture.handoff(separateRoute.assignmentId).closed=false;
+    fixture.onWorkerChats(async chats=>{
+      fixture.onWorkerChats(undefined);
+      const next=await execute("replace_candidate",{...goal,previousCandidateSha256:replacement.candidate.candidateSha256,
+        files:files("replacement during route read")});
+      assert.equal(next.state,"archived");
+      return {chats};
+    });
+    await assert.rejects(execute("assign_rework",{...candidateRace,assignmentId:"stale-route",
+      supersedes:candidateRace.assignmentId,separateChat:true}),/stale|changed/);
+    assert.equal(fixture.tasks.length,8);
     assert.equal(fixture.handoffAttempts.length,6);
   } finally {
     otherChat.close();

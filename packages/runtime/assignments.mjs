@@ -355,7 +355,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const rows=previousReworks.all(producer.ownerId,producer.projectId,scope,a.goalId,a.revision,a.role,b.botId,a.defect.candidate);
     return rows.find(row=>{
       if (row.assignment===unavailable?.assignment && row.native_task===unavailable.native_task &&
-          !row.sending && !stoppedTask.get(scope,row.goal,row.revision,row.assignment)) return false;
+          !row.sending && !stoppedTask.get(scope,row.goal,row.revision,row.assignment) &&
+          !linkedPrior.get(scope,row.goal,row.revision,row.assignment) &&
+          !supersededBy.get(scope,row.goal,row.revision,row.assignment)) return false;
       const original=JSON.parse(row.evidence);
       const [,instructions,skill]=JSON.parse(row.input);
       const primary=JSON.parse(row.snapshot).lock.selected.find(({usage})=>usage==="primary");
@@ -375,8 +377,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const chat=await findChat(prior).catch(()=>undefined);
     if (!chat) return false;
     const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]).catch(()=>undefined);
-    return list?.ok && Array.isArray(list.result?.chats) &&
-      !list.result.chats.some(candidate=>candidate.id===chat && !candidate.closed);
+    if (!list?.ok || !Array.isArray(list.result?.chats)) return false;
+    const matches=list.result.chats.filter(candidate=>candidate.id===chat);
+    return matches.length===1 && matches[0].closed===true;
   }
   function duplicateRework(row) {
     const duplicate={state:"duplicate",assignmentId:row.assignment};
@@ -407,15 +410,32 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
     const candidateSha256=anchor(a,goal);
     if (a.defect && a.defect.candidate!==candidateSha256) throw Error("Defect assignment is stale");
+    function requireCurrentInput() {
+      if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
+    }
     const previous=previousRework(a,evidence,b,pin);
     let unavailable;
+    const recheckRework=()=>transaction(()=>{
+      requireCurrentInput();
+      return previousRework(a,evidence,b,pin,unavailable);
+    });
     if (previous) {
       if (previous.assignment===a.assignmentId) return assign(a,evidence);
       if (!nativeSession) await verifyCoordinatorTerminal();
-      if (!await unavailableReworkChat(a,previous)) return duplicateRework(get({...a,assignmentId:previous.assignment}));
-      unavailable=previous;
+      if (await unavailableReworkChat(a,previous)) unavailable=previous;
+      const duplicate=recheckRework();
+      if (duplicate?.assignment===a.assignmentId) return assign(a,evidence);
+      if (duplicate) return duplicateRework(duplicate);
     }
-    if (a.supersedes) await predecessor(a);
+    if (a.supersedes) {
+      try { await predecessor(a); }
+      catch (error) {
+        const duplicate=unavailable && recheckRework();
+        if (duplicate?.assignment===a.assignmentId) return assign(a,evidence);
+        if (duplicate) return duplicateRework(duplicate);
+        throw error;
+      }
+    }
     if (!canContinue(a)) throw Error("Continue from a replied assignment for the same goal and role");
     const successor=a.role==="ot" && linkedOt.get(scope,a.goalId,a.revision,candidateSha256)?.successor;
     if (successor && (!a.supersedes || !await beforeAssignmentSend?.(a,{requireRepair:true})))
@@ -451,7 +471,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
       ...(otManifest?.candidateSha256===candidateSha256 && {otManifest}),profile:JSON.parse(snapshot),returnFormat});
-    if (baseline(a)!==goal || anchor(a,goal)!==candidateSha256) throw Error("Assignment input changed");
+    requireCurrentInput();
     const {runId,senderHandle}=await assignmentRoute(a);
     const createTask=["orchestration","task-create","--environment","local",...senderArgs(senderHandle),
       "--run",runId,"--task-title",title,"--spec-file","-","--full","--json"];
@@ -461,7 +481,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (!successor && beforeAssignmentSend && !await beforeAssignmentSend(a)) throw Error("Item changed before task creation");
     const reserve=()=>{
       if (get(a)) return {existing:true};
-      if (evidence && (baseline(a)!==goal || anchor(a,goal)!==candidateSha256)) throw Error("Assignment input changed");
+      if (evidence) requireCurrentInput();
       const duplicate=previousRework(a,evidence,b,pin,unavailable);
       if (duplicate) return {duplicate};
       const fresh=db.prepare(`INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,bot,title,body,input,snapshot,run,sender,defect,supersedes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
