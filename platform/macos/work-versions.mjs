@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { runningViewerRelease } from "../../packages/runtime/viewer-proof.mjs";
 import { coreIdentity, installedCoreIdentity } from "./work-core-version.mjs";
 
@@ -15,18 +15,31 @@ export async function observeCoreBuilds(directory, install, platform, port) {
 
 export function macCoreBuilds(databasePath, dashboardConfig) {
   const directory=dirname(databasePath);
-  const install=join(dirname(directory),"install");
+  const install=dashboardConfig.coreInstall ?? join(dirname(directory),"install");
+  const path=dashboardConfig.coreConfig ?? join(directory,"config.json");
+  const explicit=dashboardConfig.coreInstall !== undefined || dashboardConfig.coreConfig !== undefined;
   return () => {
     let port;
     try {
-      const path=join(directory,"config.json");
+      if (dashboardConfig.coreInstall !== undefined) {
+        if (!isAbsolute(install)) return {};
+        const root=lstatSync(install);
+        if (!root.isDirectory() || realpathSync(install)!==install || root.uid!==process.getuid() || (root.mode & 0o077)) return {};
+      }
+      if (!isAbsolute(path) || dirname(path)!==directory) return {};
       const stat=lstatSync(path);
       if (stat.isFile() && realpathSync(path)===path && stat.uid===process.getuid() && !(stat.mode & 0o077)) {
         const config=JSON.parse(readFileSync(path,"utf8"));
-        if (["ownerId","projectId","libraryId","producerId"].every(key=>config[key]===dashboardConfig[key]))
+        const matching=["ownerId","projectId","libraryId","producerId"]
+          .every(key=>typeof config[key]==="string" && config[key]===dashboardConfig[key]);
+        if (matching)
           port=config.viewer?.port;
-      }
-    } catch { /* A legacy or missing viewer configuration leaves the running build unknown. */ }
+        else if (explicit) return {};
+      } else if (explicit) return {};
+    } catch {
+      if (explicit) return {};
+      // A legacy or missing default configuration leaves the running build unknown.
+    }
     return observeCoreBuilds(directory,install,"darwin",port);
   };
 }

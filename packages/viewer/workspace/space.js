@@ -530,10 +530,11 @@ async function open(nextBot,nextChat,push){
 el("newChat").onclick=()=>open(bot,"new",true);
 function renderVersions(versions){
   const label=version=>version?.split("+")[0] ?? "미확인";
+  const coreLabel=identity=>identity?.build && !identity.version ? "버전 미확인 (판본 확인)" : label(identity?.version);
   el("orcaVersion").textContent=label(versions?.orca);
   const core=versions?.core;
   el("coreVersion").textContent=[
-    "실행 "+label(core?.running?.version),"설치판 "+label(core?.installed?.version),core?.buildsDiffer && "실행판과 설치판이 다름",
+    "실행 "+coreLabel(core?.running),"설치판 "+coreLabel(core?.installed),core?.buildsDiffer && "실행판과 설치판이 다름",
   ].filter(Boolean).join(" · ");
   const dashboard=versions?.dashboard;
   el("dashboardVersion").textContent=dashboard?.buildsDiffer

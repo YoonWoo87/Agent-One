@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -10,6 +10,7 @@ import { switchVersion } from "../../../platform/windows/dashboard-supervisor.mj
 
 const oldCore="6f36d2f6550f94810078b5788635ff15faa5da51";
 const newCore="ec151c9eeae101b83d32d257ac378e98ab16bf46";
+const publishedCore="147de964bece1ee5159640eede045835dfcae79f";
 const oldIdentity={commit:oldCore,version:"1.1.5"};
 const newIdentity={commit:newCore,version:"1.1.7"};
 
@@ -69,12 +70,29 @@ test("a changed Mac selection is reported as installed until a service supplies 
 
 test("Windows selected core is distinguished from the unverified running core and checks manifest bytes",async()=>{
   const install=mkdtempSync(join(tmpdir(),"agent-one-win-version-"));
-  const {hash,target}=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:newCore,os:"windows",architecture:"x64"}});
+  const {hash,target}=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:publishedCore,os:"windows",architecture:"x64"}});
   writeFileSync(join(install,"installation.json"),JSON.stringify({active:hash}));
   const read=()=>observeCoreBuilds(install,install,"win32");
-  assert.deepEqual(await read(),{running:undefined,installed:newIdentity});
+  assert.deepEqual(await read(),{running:undefined,installed:{commit:publishedCore,version:"1.1.8"}});
   writeFileSync(target,"modified");
   assert.deepEqual(await read(),{running:undefined,installed:undefined});
+});
+
+test("Mac Core paths accept a private matching installation with a custom settings name", {skip:process.platform!=="darwin"}, async t=>{
+  const base=realpathSync(mkdtempSync(join(tmpdir(),"agent-one-version-")));
+  t.after(()=>rmSync(base,{force:true,recursive:true}));
+  const coreInstall=join(base,"custom-install");
+  mkdirSync(coreInstall,{mode:0o700});
+  const {hash}=manifest(coreInstall,"manifest.json",{schema:1,platform:"darwin",arch:"arm64",commit:publishedCore,sharedCommit:publishedCore});
+  writeFileSync(join(coreInstall,"selected"),hash,{mode:0o600});
+  const coreConfig=join(base,"custom-runtime.json");
+  const identity={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"producer"};
+  writeFileSync(coreConfig,JSON.stringify(identity),{mode:0o600});
+  const database=join(base,"runtime.sqlite");
+  assert.deepEqual(await macCoreBuilds(database,{...identity,coreInstall,coreConfig})(),
+    {running:undefined,installed:{commit:publishedCore,version:"1.1.8"}});
+  assert.deepEqual(await macCoreBuilds(database,{...identity,projectId:"different",coreInstall,coreConfig})(),{});
+  assert.deepEqual(await macCoreBuilds(database,{...identity,coreInstall,coreConfig:join(coreInstall,"custom-runtime.json")})(),{});
 });
 
 test("Windows Dashboard reports only the observed builds throughout a supervisor switch or rollback",async()=>{
