@@ -1,8 +1,10 @@
 // 합성 검토 회신의 정확한 귀속과 동일 사건 재전달 차단을 검증한다.
 import assert from "node:assert/strict";
-import {mkdtempDisposableSync} from "node:fs";
+import {mkdirSync,mkdtempDisposableSync,readFileSync,writeFileSync} from "node:fs";
+import {execFileSync} from "node:child_process";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname,join} from "node:path";
+import {fileURLToPath} from "node:url";
 import test from "node:test";
 import {receiveReview} from "../../packages/runtime/receive-github-review.mjs";
 import {deniesDirectItemWait,secretaryPolicy} from "../../packages/runtime/orca-wait-command-hook.mjs";
@@ -34,6 +36,32 @@ test("the secretary cannot launch workers for a formal review or mark the Item d
   assert.equal(hook('orca orchestration worker-start --help'),null);
   assert.equal(hook('orca bot item show 69'),null);
   assert.match(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"collaboration.spawn_agent"}),/PM/);
+});
+
+test("Windows secretary setup preserves existing hooks and invokes the registered runtime on Stop",()=>{
+  using workspace=mkdtempDisposableSync(join(tmpdir(),"agent-one-stop-"));
+  const source=fileURLToPath(new URL("../../packages/runtime/orca-wait-command-hook.mjs",import.meta.url));
+  const runtime=join(workspace.path,"releases","candidate","platform","windows","operate.mjs");
+  const installation=join(workspace.path,"installation.json");
+  const observed=join(workspace.path,"observed.json");
+  mkdirSync(dirname(runtime),{recursive:true});
+  writeFileSync(installation,JSON.stringify({active:"candidate"}));
+  writeFileSync(runtime,'import {writeFileSync} from "node:fs"; writeFileSync(process.argv[2],JSON.stringify(process.argv.slice(3)));');
+  execFileSync(process.execPath,[source,"--install",workspace.path,runtime,observed,process.execPath]);
+  execFileSync(process.execPath,[source,"--install",workspace.path,runtime,observed,process.execPath]);
+  const hooks=JSON.parse(readFileSync(join(workspace.path,".codex","hooks.json"),"utf8")).hooks;
+  assert.equal(hooks.PreToolUse.length,1);
+  assert.equal(hooks.Stop.length,1);
+  assert.ok(hooks.Stop[0].hooks[0].command.includes("--turn-end"));
+  const policy=join(workspace.path,".codex","agent-one-item-policy.mjs");
+  execFileSync(process.execPath,[policy,"--turn-end",runtime,observed,process.execPath],
+    {input:'{"hook_event_name":"Stop"}',env:{...process.env,ORCA_AGENT_SESSION_ID:"synthetic-secretary"}});
+  assert.deepEqual(JSON.parse(readFileSync(observed,"utf8")),["item-turn-end",process.execPath]);
+  writeFileSync(installation,JSON.stringify({active:"previous"}));
+  writeFileSync(observed,"stale candidate did not run");
+  execFileSync(process.execPath,[policy,"--turn-end",runtime,observed,process.execPath],
+    {input:'{"hook_event_name":"Stop"}',env:{...process.env,ORCA_AGENT_SESSION_ID:"synthetic-secretary"}});
+  assert.equal(readFileSync(observed,"utf8"),"stale candidate did not run");
 });
 
 test("the registered Mac review wakes the original Item chat just once",async()=>{

@@ -1,6 +1,6 @@
 // 기존 프로젝트별 NAS 직접 배포 명령과 원본 요청 검증을 제공한다.
 import {execFile} from "node:child_process";
-import {randomUUID} from "node:crypto";
+import {createHash,createPublicKey,randomUUID,verify} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {isAbsolute, join} from "node:path";
 import {promisify} from "node:util";
@@ -8,7 +8,87 @@ import {promisify} from "node:util";
 const run = promisify(execFile);
 const requestPattern = /^[a-f0-9]{32}$/u;
 const shaPattern = /^[a-f0-9]{40}$/u;
+const sha256Pattern = /^[a-f0-9]{64}$/u;
+const routeId = /^[a-z0-9][a-z0-9_-]{0,127}$/iu;
 const local = ["--environment","local","--json"];
+export const trialSource="travel-signed-admin";
+const trialOperation="travel-item129-test-controller";
+const trialDomain="agent-one-travel-protected-reply.v1\0";
+const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
+const exactKeys=(value,keys)=>value && Object.keys(value).length===keys.length &&
+  keys.every(key=>Object.hasOwn(value,key));
+const sortedJson=value=>JSON.stringify(Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b ? -1 : a>b ? 1 : 0)));
+
+function trialBinding(route) {
+  return {operation:trialOperation,project:"travel",request_id:route.requestId,review_parent:route.reviewParent,
+    controller:route.controller,phase:route.phase,item_number:route.item,item_uid:route.itemUid,bot_id:route.botId,
+    chat:route.chat,candidate:route.candidate,image_digest:route.imageDigest,input_sha256:route.inputSha256};
+}
+
+export function validateTrialRoute(route) {
+  if (route?.source!==trialSource || route.project!=="travel" ||
+      !requestPattern.test(route.requestId ?? "") || !requestPattern.test(route.reviewParent ?? "") ||
+      route.requestId===route.reviewParent || !shaPattern.test(route.candidate ?? "") ||
+      !/^sha256:[a-f0-9]{64}$/u.test(route.imageDigest ?? "") || !sha256Pattern.test(route.inputSha256 ?? "") ||
+      !["install","prepare-web","execute"].includes(route.phase) || !Number.isSafeInteger(route.item) || route.item<1 ||
+      ![route.controller,route.issuer,route.itemUid,route.botId,route.chat].every(value=>typeof value==="string" && routeId.test(value)) ||
+      !isAbsolute(route.reader ?? "") || !sha256Pattern.test(route.readerSha256 ?? "") ||
+      !sha256Pattern.test(route.publicKeySha256 ?? "") || typeof route.publicKey!=="string" ||
+      !route.publicKey.startsWith("-----BEGIN PUBLIC KEY-----"))
+    throw Error("Invalid protected trial registration");
+  const key=createPublicKey(route.publicKey);
+  if (key.asymmetricKeyType!=="ed25519" || digest(key.export({type:"spki",format:"der"}))!==route.publicKeySha256)
+    throw Error("Protected trial issuer key does not match its registration");
+  return key;
+}
+
+function decodeBase64(value,maxBytes) {
+  if (typeof value!=="string" || !value.length || value.length>4*Math.ceil(maxBytes/3)) throw Error("Invalid protected reply bytes");
+  const bytes=Buffer.from(value,"base64");
+  if (bytes.length>maxBytes || bytes.toString("base64")!==value) throw Error("Invalid protected reply bytes");
+  return bytes;
+}
+
+export function parseTrialReplies(route,raw) {
+  const key=validateTrialRoute(route);
+  if (!exactKeys(raw,["receipts"]) || !Array.isArray(raw.receipts) || raw.receipts.length>4)
+    throw Error("Invalid protected trial status");
+  const binding=trialBinding(route), ids=new Set();
+  const bindingKeys=Object.keys(binding);
+  const claimKeys=[...bindingKeys,"receipt_id","state","original_sha256","previous_sha256"];
+  const next={
+    start:["registered","rejected"],registered:["running","succeeded","rejected","failed","recovery_required"],
+    running:["succeeded","failed","recovery_required"],failed:["recovered"],recovery_required:["recovered"],
+  };
+  let previous="start", previousSha=null;
+  return raw.receipts.map(packet=>{
+    if (!exactKeys(packet,["envelope","original"]) || !exactKeys(packet.envelope,["key_id","claims","signature"]))
+      throw Error("Invalid protected trial receipt");
+    const {key_id,claims,signature}=packet.envelope;
+    if (key_id!==route.issuer || !exactKeys(claims,claimKeys) || bindingKeys.some(key=>claims[key]!==binding[key]) ||
+        !requestPattern.test(claims.receipt_id ?? "") || [route.requestId,route.reviewParent].includes(claims.receipt_id) ||
+        ids.has(claims.receipt_id) || !Object.hasOwn(next,previous) || !next[previous].includes(claims.state) ||
+        claims.previous_sha256!==previousSha)
+      throw Error("Protected trial receipt does not match the registered request or its previous receipt");
+    const original=decodeBase64(packet.original,128*1024);
+    if (digest(original)!==claims.original_sha256) throw Error("Protected trial original hash mismatch");
+    // The claim set is flat and uses ASCII identifiers. The signer commits to these exact canonical bytes.
+    const message=Buffer.from(trialDomain+'{"claims":'+sortedJson(claims)+',"key_id":'+JSON.stringify(key_id)+'}');
+    const sig=decodeBase64(signature,64);
+    if (sig.length!==64 || !verify(null,message,key,sig)) throw Error("Protected trial signature rejected");
+    previous=claims.state;
+    previousSha=digest(message);
+    ids.add(claims.receipt_id);
+    return {state:previous,reference:claims.receipt_id,sha256:previousSha,packet,
+      terminal:!["registered","running"].includes(previous)};
+  });
+}
+
+export async function runTrialStatus(route) {
+  validateTrialRoute(route);
+  if (digest(await readFile(route.reader))!==route.readerSha256) throw Error("Protected trial reader hash mismatch");
+  return cliOutput(route.reader,["status","--request",route.requestId],undefined,45000,1024*1024);
+}
 const trustedCli = "import runpy,sys; module, root = sys.argv[1:3]; sys.path.insert(0,root); sys.argv = [module,*sys.argv[3:]]; runpy.run_module(module,run_name='__main__',alter_sys=True)";
 const travelBaseline = 'import json; from operations.pc_delivery.local_direct_cli import rpc; print(json.dumps(rpc("baseline")))';
 const v3Baseline = 'import json,sys; from pathlib import Path; from scripts.nas.direct_delivery import remote; print(json.dumps(remote(json.loads(Path(sys.argv[1]).read_bytes()),"baseline",{})))';
@@ -42,8 +122,8 @@ export function parseDeploymentReply(route, raw) {
     ...(reason ? {reason} : {})};
 }
 
-async function cliOutput(executable, argv, cwd, timeout) {
-  const options = {cwd,timeout,maxBuffer:262144,windowsHide:true};
+async function cliOutput(executable, argv, cwd, timeout, maxBuffer=262144) {
+  const options = {cwd,timeout,maxBuffer,windowsHide:true};
   let stdout;
   try { ({stdout} = await run(executable,argv,options)); }
   catch (error) {
@@ -79,7 +159,8 @@ export async function runDeploymentCommand(route, action, input={}) {
     input.checkout,360000);
 }
 
-export function openNasDeployment({dir, db, scope, orca, nativeSession, command=runDeploymentCommand, makeId=()=>randomUUID().replaceAll("-",""), failureLimit=2}) {
+export function openNasDeployment({dir, db, scope, orca, nativeSession, command=runDeploymentCommand,
+  trialStatus=runTrialStatus, makeId=()=>randomUUID().replaceAll("-",""), failureLimit=2}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_request (
     scope TEXT NOT NULL, project TEXT NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL,
     chat TEXT NOT NULL, bot TEXT NOT NULL, candidate TEXT NOT NULL, request_id TEXT NOT NULL, nas_request_id TEXT,
@@ -249,8 +330,21 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
 
   async function status(input) {
     const {item,route,reason} = await binding(input);
-    if (reason) return {state:reason};
     if (!requestPattern.test(input.requestId ?? "")) throw Error("Invalid NAS request ID");
+    if (input.project==="travel") {
+      const trial=(await trialRoutes().catch(()=>[])).find(entry=>entry.requestId===input.requestId &&
+        entry.item===item.number && entry.itemUid===item.uid && entry.chat===item.chat.id && entry.botId===item.owner.botId);
+      if (trial) {
+        try {
+          const proof=readTrialOriginals(db,trial,await trialStatus(trial)).at(-1);
+          if (proof) return {state:proof.state,terminal:proof.terminal,reference:proof.reference,
+            sha256:proof.sha256,source:trial.source,requestId:trial.requestId,phase:trial.phase,candidate:trial.candidate,
+            imageDigest:trial.imageDigest};
+        } catch { /* Exact admission or outcome remains unconfirmed. */ }
+        return {state:"submission_unconfirmed",source:trial.source,requestId:trial.requestId};
+      }
+    }
+    if (reason) return {state:reason};
     const row = byId.get(scope,route.project,item.uid,input.requestId,input.requestId);
     if (matches(row,item)) return inspect(route,row);
     const history = route.history && Object.hasOwn(route.history,input.requestId) && route.history[input.requestId];
@@ -280,6 +374,51 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
           return {note:`Agent-One [travel-local-direct:${route.requestId}] 원래 NAS 요청 회신`};
       } catch { /* Pending status must be read from the original protected route. */ }
     }
+    for (const route of await trialRoutes().catch(()=>[])) {
+      if (route.itemUid!==item.uid || route.item!==item.number || route.chat!==item.chat.id || route.botId!==item.owner.botId) continue;
+      try {
+        const last=readTrialOriginals(db,route,await trialStatus(route)).at(-1);
+        if (last && !last.terminal)
+          return {note:`Agent-One [${trialSource}:${route.requestId}] 원래 보호 시험 요청 회신`};
+      } catch { /* Without a verified provider and original, the Item cannot wait for this request. */ }
+    }
   }
-  return {preflight,submit,status,replyRoutes,observeWait};
+  async function trialRoutes() {
+    const config=await registration();
+    if (!Object.hasOwn(config,"travelTrial")) return [];
+    if (!Array.isArray(config.travelTrial)) throw Error("Invalid private Travel trial registrations");
+    const ids=new Set();
+    return config.travelTrial.map(input=>{
+      const route={...input,source:trialSource,project:"travel"};
+      validateTrialRoute(route);
+      if (ids.has(route.requestId)) throw Error("Duplicate protected trial registration");
+      ids.add(route.requestId);
+      return route;
+    });
+  }
+  return {preflight,submit,status,replyRoutes,observeWait,trialRoutes,trialStatus};
+}
+
+export function readTrialOriginals(db,route,raw) {
+  const replies=parseTrialReplies(route,raw);
+  db.exec(`CREATE TABLE IF NOT EXISTS registered_trial_original (
+    request_id TEXT NOT NULL, position INTEGER NOT NULL, fingerprint TEXT NOT NULL, packet TEXT NOT NULL,
+    PRIMARY KEY(request_id,position), UNIQUE(fingerprint)
+  ) STRICT`);
+  const select=db.prepare("SELECT fingerprint FROM registered_trial_original WHERE request_id=? ORDER BY position");
+  const insert=db.prepare("INSERT INTO registered_trial_original VALUES(?,?,?,?)");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const saved=select.all(route.requestId);
+    if (saved.length>replies.length || saved.some((row,index)=>row.fingerprint!==replies[index].sha256))
+      throw Error("Protected trial receipt history changed");
+    for (const [index,result] of replies.entries()) {
+      if (index>=saved.length) insert.run(route.requestId,index,result.sha256,JSON.stringify(result.packet));
+    }
+    db.exec("COMMIT");
+    return replies;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }

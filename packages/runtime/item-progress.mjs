@@ -8,6 +8,7 @@ const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const itemEventId = /^e\d+$/u;
 const formalWakePrefix = "formal-completion:";
 const managedWait = /^Agent-One \[automation:([a-z0-9][a-z0-9_-]{0,127})\]/i;
+const protectedWait = /^Agent-One \[travel-(?:local-direct|signed-admin):[a-f0-9]{32}\]/u;
 const defaultWaitLifetime = 30 * 24 * 60 * 60 * 1000; // Orca one-shot event without a deadline.
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const local = ["--environment","local","--json"];
@@ -577,7 +578,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (!safeId.test(id ?? "")) { unknown=true; continue; }
       const reply=await call(["orchestration","worker-show","--dispatch",id,...local]).catch(()=>undefined);
       const worker=reply?.ok && reply.result;
-      if (reply?.error?.code==="not_found") continue;
+      if (reply?.error?.code==="dispatch_not_found") continue;
       if (worker?.dispatchId!==id) { unknown=true; continue; }
       if (["succeeded","failed","stopped","abandoned","settled"].includes(worker.state) ||
           worker.liveness==="exited" || worker.terminalState==="released") continue;
@@ -588,7 +589,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   }
 
   async function reconcileItem(item,{ending=false}={}) {
-    if (!isWorking(item.status) || item.question?.decisions?.length) return {state:item.status,...summary(item)};
+    const waiting=item.status==="waiting" && protectedWait.test(item.wait?.text ?? "");
+    if (!(isWorking(item.status) || waiting) || item.question?.decisions?.length) return {state:item.status,...summary(item)};
     const turn=await observeTurn(item.chat.id);
     if (turn==="working" && !ending) return {state:item.status,...summary(item)};
     if (turn==="unknown") return {state:"activity_unverified",...summary(item)};
@@ -607,6 +609,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (latest.uid!==item.uid || latest.version!==item.version || latest.question?.decisions?.length)
       return rejected(latest,"item_changed");
     if (pending) {
+      if (waiting && item.wait.text===pending.note) return {state:"waiting",...summary(item)};
       const moved=await move(item,"waiting","--note-file",pending.note);
       return moved.error ?? {state:"waiting",...summary(moved.item)};
     }
@@ -632,12 +635,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function reconcileTurn() {
     if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
-    const reply=await call(["bot","item","list","--here","--status","in-progress","--limit","100",...local]);
+    const reply=await call(["bot","item","list","--here","--status","in-progress,waiting","--limit","100",...local]);
     if (!reply?.ok || !Array.isArray(reply.result?.items)) throw Error("Orca Item list unavailable");
     const results=[];
     for (const {number} of reply.result.items) {
       const view=await show(number).catch(()=>undefined);
-      if (view && isWorking(view.item.status)) results.push(await reconcileItem(view.item,{ending:true}));
+      if (view) results.push(await reconcileItem(view.item,{ending:true}));
     }
     return results;
   }
@@ -809,7 +812,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function status({itemNumber}) {
     const {item} = await show(itemNumber);
-    if (isWorking(item.status)) {
+    if (isWorking(item.status) || item.status==="waiting") {
       const current=await reconcileItem(item);
       if (!isWorking(current.state) || current.activeWorkers?.length) return current;
     }

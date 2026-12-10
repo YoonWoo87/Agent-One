@@ -67,7 +67,8 @@ export function openRuntime(config, directory, dependencies = {}) {
   const evaluator = { ownerId, projectId, principalId: evaluatorId, permissions: ["evaluate","read"] };
   const callOrca = dependencies.callOrca ?? compatibleOrca(config.orcaExecutable);
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
-  const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession});
+  const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession,
+    trialStatus:dependencies.readProtectedTrial});
   const briefDirectory = config.projectBriefDirectory ?? directory;
   const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
     .get(scope, goalId, revision);
@@ -628,7 +629,8 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     throw new Error("Action unavailable to this role");
   }
-  const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca, nasDeployment.replyRoutes);
+  const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca, nasDeployment.replyRoutes,
+    {routes:nasDeployment.trialRoutes,read:nasDeployment.trialStatus});
   async function reconcileWakes() {
     await assignments.reconcileWakes();
     // Observe already reserved chat reports on the existing viewer host, including after a restart.

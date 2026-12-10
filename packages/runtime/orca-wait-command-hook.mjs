@@ -1,6 +1,6 @@
 // Agent-One 비서가 셸에서 직접 Orca 대기 상태를 쓰는 호출을 차단한다.
 import {lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
-import {isAbsolute,join} from "node:path";
+import {basename,dirname,isAbsolute,join} from "node:path";
 import {randomUUID} from "node:crypto";
 import {fileURLToPath} from "node:url";
 import {spawnSync} from "node:child_process";
@@ -114,9 +114,13 @@ if (import.meta.main && process.argv[2]==="--install") {
     const input = JSON.parse(readFileSync(0,"utf8"));
     if (process.argv[2]==="--turn-end" && input.hook_event_name==="Stop" && process.env.ORCA_AGENT_SESSION_ID) {
       const [runtime,config,orca]=process.argv.slice(3);
-      const result=spawnSync(process.execPath,[runtime,config,"item-turn-end",orca],
-        {windowsHide:true,timeout:55000,stdio:["ignore","ignore","inherit"]});
-      if(result.status!==0) process.exitCode=1;
+      const release=dirname(dirname(dirname(runtime)));
+      const info=JSON.parse(readFileSync(join(release,"..","..","installation.json"),"utf8").replace(/^\uFEFF/u,""));
+      if (info.active===basename(release)) {
+        const result=spawnSync(process.execPath,[runtime,config,"item-turn-end",orca],
+          {windowsHide:true,timeout:55000,stdio:["ignore","ignore","inherit"]});
+        if(result.status!==0) process.exitCode=1;
+      }
     }
     const reason=secretaryPolicy(input);
     if (reason) {

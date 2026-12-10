@@ -68,3 +68,15 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 원래 대화에서 `nas_deploy_preflight`를 호출해 연결과 NAS 기준판을 확인합니다. 확인된 후보는 `nas_deploy_submit`으로 접수합니다. 접수 뒤에는 Agent-One이 원래 ID의 상태를 추적합니다. 연결이 끊겨도 이 도구는 기존 요청의 조회만 실행합니다. `submission_unconfirmed`가 반환되면 기존 보호 원장과 공식 복구 경로에서 원래 ID를 대조합니다. 요청이 없음을 확인하기 전에는 새 접수가 필요하다고 판단하지 않습니다.
 
 루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.
+## Travel의 시험 전용 보호 회신
+
+적격 Travel 운영자는 실제 보호 원장에 시험 요청이 접수된 뒤 Agent-One 운영 설정 `nas-deployment.json`의 `travelTrial` 배열에 그 회신 경로를 등록합니다. 기존 `travel` 배포 경로는 같은 설정의 기존 키를 사용합니다. 각 시험 경로는 다음 값을 고정합니다.
+
+- `requestId`는 실제 보호 ID, `reviewParent`는 별도의 자료 심사 부모 ID입니다.
+- `item`, `itemUid`, `chat`, `botId`는 원래 Orca Item과 비서 대화를 고정합니다.
+- `controller`, `issuer`, `phase`, `candidate`, `imageDigest`, `inputSha256`는 권위 발급자와 단계의 정확 입력을 고정합니다. 조작은 `travel-item129-test-controller`입니다.
+- `reader`는 기존 보호 원장에 인증해 읽는 실행 파일의 절대 경로입니다. `readerSha256`로 파일을, `publicKey`와 `publicKeySha256`로 발급자의 Ed25519 SPKI를 대조합니다. 개인 서명 키는 발급자에게 있습니다.
+
+Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합니다. 응답은 `receipts` 배열이며 각 항목은 `original`의 Base64 바이트와 `envelope`의 `key_id`, `claims`, `signature`를 담습니다. 발급자는 `agent-one-travel-protected-reply.v1` 뒤 NUL과 정렬한 ASCII JSON `{"claims":...,"key_id":...}`를 서명합니다. claims는 위 등록값의 snake_case 필드와 `project`, `operation`, `receipt_id`, `state`, `original_sha256`, `previous_sha256`를 담습니다. 첫 항목의 `previous_sha256`는 null이고 이후에는 직전 서명 메시지의 SHA-256입니다. Item 번호 키는 `item_number`이며 `chat`은 원래 대화 ID입니다.
+
+서명이 확인된 `registered` 또는 `running` 상태에서만 대기합니다. 최종 성공, 거절, 실패, 회수 필요와 이후 독립 회수를 원래 바이트와 함께 보존합니다. 같은 원래 요청과 단계 결과에는 하나의 Orca 전송 ID를 재사용합니다. 회신 접수와 독립 턴 완료는 `agent wait`의 원래 ID로 구분합니다. 원래 비서 대화에서는 `nas_deploy_status`에 프로젝트 `travel`과 정확 요청 ID를 전달합니다. 권한 있는 제공자와 실제 요청이 준비되면 같은 Item에서 독립 수용을 검증합니다.

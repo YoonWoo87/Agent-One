@@ -70,6 +70,7 @@ function fixture(t,legacyItemCompletions) {
       case "agent show": return ok({orcaSessionId:chatId,places:[{kind:"chat",orcaSessionId:chatId,state:state.turn}]});
       case "orchestration worker-show": {
         const dispatchId=arg("--dispatch");
+        if (state.workers.get(dispatchId)===null) return {ok:false,error:{code:"dispatch_not_found"}};
         return ok({dispatchId, state:"ready", liveness:"live", terminalState:"active",...state.workers.get(dispatchId)});
       }
       case "automations show":
@@ -211,6 +212,8 @@ test("A finished idle Item parks after restart even when its working link is sta
   f.turn="done";
   f.item.links=[{kind:"dispatch",ref:"old",latest:"last-dispatch",state:"working"}];
   f.workers.set("last-dispatch",{state:"succeeded",liveness:"exited",terminalState:"released"});
+  f.item.links.push({kind:"dispatch",ref:"forgotten-dispatch",state:"working"});
+  f.workers.set("forgotten-dispatch",null);
   f.restart();
   const status=await f.call("item_progress",{itemNumber});
   assert.equal(status.state,"blocked_no_wake");
