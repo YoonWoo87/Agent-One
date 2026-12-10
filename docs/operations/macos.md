@@ -36,6 +36,16 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 설치 시 로컬 Codex 앱 서버에서 현재 계정의 Orca 보관 기록과 연결된 봇의 대기 중인 `Home`·`Look Around`를 확인한다. 프로젝트와 사용자 구역이 없는 대상만 `Orca 실행 기록`에 모으고, 확인된 보관 기록만 읽음 처리한다. 이 작업은 `codexRecents`에 결과를 남긴다. 호환되는 Codex가 나중에 준비되거나 새 기록을 정리하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행할 수 있다.
 
+## 기존 설치 업데이트
+
+기존에 신뢰한 Agent-One 공개키로 정식판의 `SHA256SUMS.sig`를 검증한다. Mac 배포 파일과 패키지 매니페스트 해시를 각각 대조하고 새 폴더에 푼다. 그 배포 파일의 준비 스크립트와 기존 설치·개인 설정·런처 절대 경로를 사용한다. 같은 Mac에 연결된 프로젝트가 여러 개면 각 프로젝트의 기존 설정 경로로 실행한다.
+
+```sh
+node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS" --upgrade
+```
+
+설치판은 신규 설치와 같은 세션 정책을 현재 연결된 봇과 로컬 Codex에 적용한다. 이미 등록한 MCP와 뷰어 런처 주소, 개인 설정과 SQLite를 그대로 쓴다. 적용이 끝나면 `selected`, `sessionPolicy`, `codexRecents`를 확인한다. 기존 프로세스는 진행 중인 작업을 마친 뒤 서비스별로 다시 연결한다. `"$LAUNCHERS/doctor"`와 동일 대화 ID 재사용, Codex 최근 목록의 실제 구역을 확인한다. 서명된 이전 판본으로 되돌릴 때는 검증한 그 판본의 패키지를 현재 준비 스크립트에서 같은 `--upgrade` 명령으로 선택한다.
+
 ## 운영 활성화
 
 매니페스트의 Orca 버전은 패키지를 준비한 버전입니다. 버전이 바뀌면 현재 로컬 CLI의 지원 옵션에서 같은 세션과 Run을 가리키는 호출 형식을 선택합니다. `doctor`로 런타임 도달과 보고 수신함을 확인합니다. 필요한 명령 계약을 확인할 수 없는 Orca 작업은 보류합니다.

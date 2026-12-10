@@ -57,6 +57,16 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 & $Manager -Action Diagnose @Runtime
 ```
 
+## 기존 설치 업데이트
+
+기존에 신뢰한 Agent-One 공개키로 정식판 체크섬 서명을 검증한 뒤 기존 설치 경로에 배포한다. 기존 설치의 개인 설정과 SQLite를 사용한다. 다음 비서 MCP 연결에서 현재 판본의 Orca 세션 정책과 Codex 최근 목록 정리가 적용된다. 직접 적용하고 결과를 확인할 때는 기존 개인 설정으로 아래 진단을 실행한다.
+
+```powershell
+& $Manager -Action Operate @Runtime -Mode doctor -ConfigPath $Config
+```
+
+`localSettings.sessionPolicy`와 `localSettings.codexRecents`에서 적용 결과를 확인한다. 재사용 지침 중 사용자가 직접 수정한 구역은 보존된다. Codex가 준비된 뒤 진단을 다시 실행할 수 있다. 서명판 적용과 기존 대화 ID 재사용은 각 설치에서 확인한다.
+
 ## 선택 설치 대시보드
 
 대시보드는 현재 Windows 본체의 `Production/config.json`과 `runtime.sqlite`를 사용합니다. 운영 원장은 읽기 전용으로 열고, 웹 접수와 첨부는 개인 `%LOCALAPPDATA%\Agent-One\Dashboard` 폴더에 저장합니다. 접속할 때는 Tailscale에 소유자 계정으로 로그인한 뒤 사설 HTTPS 주소를 엽니다. 대시보드는 Serve가 전달한 소유자 신원과 연결을 연 Windows Tailscale 프로세스를 확인합니다. 대시보드에 별도 아이디와 비밀번호를 입력할 필요가 없습니다.

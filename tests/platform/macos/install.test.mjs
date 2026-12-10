@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { setupOrcaSessionPolicy } from "../../../platform/macos/setup-orca-session.mjs";
+import { setupOrcaSessionPolicy } from "../../../packages/orca-adapter/setup-orca-session.mjs";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const manage = new URL("../../../platform/macos/manage.mjs", import.meta.url);
@@ -31,6 +31,15 @@ test("installs the common Orca rule in each connected Mac role exactly once", ()
   assert.equal(setupOrcaSessionPolicy(options).roles.length, 8);
   assert.ok(readFileSync(first, "utf8").startsWith("# 개인 지침\n"));
   for (const { roleId } of roleProfiles) assert.equal(readFileSync(join(scratch.path, roleId, "SOUL.md"), "utf8").split(policy).length, 2);
+  const edited = join(scratch.path, "ot", "SOUL.md");
+  writeFileSync(edited, readFileSync(edited, "utf8").replace(policy, policy + "\n\n개인 수정"));
+  const before = readFileSync(edited, "utf8");
+  const nextPolicy = policy + "\n\n새 릴리스 공통 지침";
+  const result = setupOrcaSessionPolicy({ ...options, policy: nextPolicy });
+  assert.deepEqual(result.preservedCustom, ["ot"]);
+  assert.equal(readFileSync(edited, "utf8"), before);
+  assert.match(readFileSync(first, "utf8"), /^# 개인 지침\n/);
+  assert.ok(readFileSync(first, "utf8").includes(nextPolicy));
 });
 
 test("Mac private install selects verified bytes and returns to a staged previous release", { skip: process.platform !== "darwin" }, () => {
@@ -111,8 +120,77 @@ test("the exact Mac distribution stages with its bundled manager and includes th
   const guide = join(distribution, "docs/operations/macos.md");
   assert.match(readFileSync(guide, "utf8"), /\]\(github-review-receipt\.md\)/u);
   assert.match(readFileSync(join(dirname(guide), "github-review-receipt.md"), "utf8"), /receive-github-review\.mjs/u);
+  verifyMacUpgrade(realpathSync(scratch.path), distribution, digest);
   verifyMacStop(realpathSync(scratch.path),root,manager,digest);
 });
+
+function verifyMacUpgrade(directory, distribution, current) {
+  const prepare = join(distribution, "release", "prepare-macos-operations.mjs");
+  const home = join(directory, "home");
+  const newHome = join(directory, "clean-home");
+  const root = join(directory, "upgrade-root");
+  const launchers = join(directory, "user's existing launchers");
+  const config = join(directory, "upgrade-config.json");
+  const orca = join(directory, "upgrade-orca");
+  const oldPackage = join(directory, "old-package");
+  const approved = { ownerId: "owner", producerId: "bot_secretary", evaluatorId: "bot_ot", orcaExecutable: orca };
+  writeFileSync(config, JSON.stringify(approved), { mode: 0o600 });
+  writeFileSync(orca, `#!/bin/sh
+case "$*" in
+  --version) echo 1.4.291 ;;
+  "bot list --environment local --json") echo '{"ok":true,"result":{"bots":[{"id":"bot_secretary"},{"id":"bot_ot"}]}}' ;;
+  *) exit 1 ;;
+esac`, { mode: 0o700 });
+  for (const userHome of [home, newHome]) {
+    for (const role of ["secretary", "ot"]) {
+      const bot = join(userHome, ".orca", "bots", role);
+      mkdirSync(bot, { recursive: true });
+      writeFileSync(join(bot, "bot.json"), JSON.stringify({ id: "bot_" + role }));
+      if (userHome === home) writeFileSync(join(bot, "SOUL.md"), "# 개인 지침\n");
+    }
+  }
+  const packaged = join(distribution, "package");
+  const manifest = JSON.parse(readFileSync(join(packaged, "manifest.json"), "utf8"));
+  manifest.files = manifest.files.filter(({ path }) => !/\/(?:setup-orca-session\.mjs|codex-recents\.mjs|orca-session-policy\.md)$/u.test(path));
+  for (const { path } of manifest.files) {
+    mkdirSync(dirname(join(oldPackage, path)), { recursive: true });
+    writeFileSync(join(oldPackage, path), readFileSync(join(packaged, path)));
+  }
+  const previousBytes = JSON.stringify({ ...manifest, commit: "1".repeat(40) });
+  const previous = hash(previousBytes);
+  writeFileSync(join(oldPackage, "manifest.json"), previousBytes);
+  const run = (source, digest, target, targetLaunchers, ...args) => spawnSync(process.execPath,
+    [prepare, source, digest, target, config, targetLaunchers, ...args],
+    { env: { ...process.env, HOME: target === root ? home : newHome }, encoding: "utf8" });
+  const fresh = run(oldPackage, previous, root, launchers);
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(JSON.parse(fresh.stdout).selected, previous);
+  const viewerPlist = join(launchers, JSON.parse(fresh.stdout).viewerLaunchAgent);
+  const plistBefore = readFileSync(viewerPlist, "utf8");
+  const producer = join(launchers, "producer");
+  const launcherBefore = readFileSync(producer, "utf8");
+  writeFileSync(producer, "#!/bin/sh\nexit 0\n");
+  assert.notEqual(run(packaged, current, root, launchers, "--upgrade").status, 0);
+  assert.equal(readFileSync(join(root, "selected"), "utf8").trim(), previous);
+  writeFileSync(producer, launcherBefore);
+  const upgrade = run(packaged, current, root, launchers, "--upgrade");
+  assert.equal(upgrade.status, 0, upgrade.stderr);
+  assert.equal(JSON.parse(upgrade.stdout).previous, previous);
+  assert.equal(JSON.parse(upgrade.stdout).sessionPolicy.state, "verified");
+  assert.equal(readFileSync(join(root, "selected"), "utf8").trim(), current);
+  assert.ok(readFileSync(producer, "utf8").includes(current));
+  assert.equal(readFileSync(viewerPlist, "utf8"), plistBefore);
+  assert.deepEqual(JSON.parse(readFileSync(config, "utf8")), approved);
+  const soul = join(home, ".orca", "bots", "secretary", "SOUL.md");
+  const after = readFileSync(soul, "utf8");
+  assert.match(after, /^# 개인 지침\n/);
+  assert.match(after, /기존 프로젝트 대화와 워커 재사용/u);
+  const installed = run(packaged, current, join(directory, "clean-root"), join(directory, "clean-launchers"));
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.deepEqual(JSON.parse(installed.stdout).sessionPolicy, JSON.parse(upgrade.stdout).sessionPolicy);
+  assert.match(readFileSync(join(newHome, ".orca", "bots", "secretary", "SOUL.md"), "utf8"), /기존 프로젝트 대화와 워커 재사용/u);
+  assert.equal(readFileSync(soul, "utf8"), after);
+}
 
 function verifyMacStop(directory,root,manager,digest) {
   const config=join(directory,"config.json");

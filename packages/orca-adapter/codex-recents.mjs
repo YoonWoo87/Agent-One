@@ -1,11 +1,10 @@
-// 현재 사용자 Codex의 확인된 Orca 기록을 공식 로컬 앱 서버로 정리한다.
+// 현재 사용자 Codex의 Orca 기록 후보를 공식 로컬 앱 서버에서 읽는다.
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 
-const sectionName = "Orca 실행 기록";
 const identity = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const systemChat = /^(?:Home|Look Around)$/iu;
 const idle = new Set(["notLoaded", "idle"]);
@@ -17,83 +16,32 @@ function inside(root, path) {
     && statSync(path).isFile();
 }
 
-export async function arrangeCodexRecents(call, { botHomes, codexHome }) {
-  async function* pages(method, params) {
+// 현재 사용자에게 확인되지 않은 Orca 최근 기록 후보를 읽기 전용으로 표시한다.
+export async function previewCodexRecents(call, { botHomes, codexHome }) {
+  const candidates = new Map();
+  const listParams = { currentAccountOnly: true, useStateDbOnly: true, sortKey: "created_at" };
+  for (const archived of [true, false]) {
     let cursor;
     const seen = new Set();
     do {
-      const page = await call(method, { ...params, limit: 100, cursor });
+      const page = await call("thread/list", { ...listParams, archived, limit: 100, cursor });
       if (!Array.isArray(page?.data) || !(page.nextCursor === null || typeof page.nextCursor === "string")) {
         throw new Error("Unsupported Codex history response");
       }
-      yield page;
+      for (const thread of page.data) {
+        if (!identity.test(thread.id) || thread.originator !== "orca_desktop" || thread.projectId !== null ||
+          thread.attachedToThreadId !== null || thread.ephemeral !== false || thread.section !== null ||
+          !idle.has(thread.status?.type) || !botHomes.has(thread.cwd) || !inside(codexHome, thread.path)) continue;
+        if (archived || systemChat.test(thread.name ?? "")) {
+          candidates.set(thread.id, { threadId: thread.id, reason: archived ? "orca_archive" : "orca_home" });
+        }
+      }
       cursor = page.nextCursor;
       if (cursor && seen.has(cursor)) throw new Error("Codex returned a repeated history cursor");
       seen.add(cursor);
     } while (cursor);
   }
-
-  const sections = [];
-  for await (const page of pages("threadSection/list", {})) sections.push(...page.data.filter(s => s.name === sectionName));
-  if (sections.length > 1 || (sections.length === 1 && !identity.test(sections[0].id))) {
-    return { state: "ambiguous_section" };
-  }
-  let section = sections[0];
-  const listParams = { currentAccountOnly: true, useStateDbOnly: true, sortKey: "created_at" };
-  const matching = (thread, archived) => identity.test(thread.id) && thread.originator === "orca_desktop"
-    && thread.projectId === null && thread.attachedToThreadId === null && thread.ephemeral === false
-    && idle.has(thread.status?.type) && (thread.section === null || (section && thread.section?.id === section.id))
-    && inside(codexHome, thread.path)
-    && (archived || (systemChat.test(thread.name ?? "") && botHomes.has(thread.cwd)));
-  const candidates = new Map();
-  for (const archived of [true, false]) {
-    for await (const page of pages("thread/list", { ...listParams, archived })) {
-      for (const thread of page.data) {
-        if (matching(thread, archived)) candidates.set(thread.id, archived);
-      }
-    }
-  }
-  const result = { state: "verified", moved: 0, markedRead: 0, skipped: 0, unconfirmed: 0, readStateUnavailable: 0 };
-  if (candidates.size === 0) return result;
-  const lookup = (id, archived) => call("thread/list", { ...listParams, archived, includedThreadIds: [id], limit: 1 });
-  for (const [id, archived] of candidates) {
-    try {
-      const before = await lookup(id, archived);
-      const current = before.data.find(t => t.id === id);
-      if (!current || !matching(current, archived)) { result.skipped++; continue; }
-      if (current.section === null) {
-        if (!section) {
-          const created = (await call("threadSection/create", { name: sectionName })).section;
-          if (created?.name !== sectionName || !identity.test(created.id)) throw new Error("Codex section creation is unconfirmed");
-          section = created;
-        }
-        await call("thread/section/move", { threadId: id, sectionId: section.id });
-      }
-      const after = await lookup(id, archived);
-      if (!after.data.some(t => t.id === id && t.originator === "orca_desktop" && t.section?.id === section.id)) {
-        result.unconfirmed++;
-        continue;
-      }
-      if (current.section === null) result.moved++;
-      if (!archived) continue;
-      const receipt = after.readStates?.[id];
-      if (!receipt) { result.readStateUnavailable++; continue; }
-      if (receipt.firstUnread === null) continue;
-      if (!receipt.firstUnread || typeof receipt.revision !== "string" || !receipt.revision) {
-        result.readStateUnavailable++;
-        continue;
-      }
-      const read = await call("thread/readState/update", { threadId: id, operation: { type: "read" }, expectedRevision: receipt.revision });
-      if (read?.readState?.firstUnread !== null) { result.unconfirmed++; continue; }
-      result.markedRead++;
-    } catch {
-      result.unconfirmed++;
-      // 처리 결과를 알 수 없으면 같은 실행에서 새 구역이나 쓰기를 재시도하지 않는다.
-      break;
-    }
-  }
-  if (result.unconfirmed || result.readStateUnavailable) result.state = "partial";
-  return result;
+  return { state: "preview", unconfirmed: candidates.size, candidates: [...candidates.values()].slice(0, 50) };
 }
 
 export async function setupCodexRecents({ executable = "codex", botHomes, codexHome = join(homedir(), ".codex") }) {
@@ -133,7 +81,7 @@ export async function setupCodexRecents({ executable = "codex", botHomes, codexH
       return { state: "different_codex_home" };
     }
     write({ method: "initialized" });
-    return await arrangeCodexRecents(call, { botHomes, codexHome: realpathSync(codexHome) });
+    return await previewCodexRecents(call, { botHomes, codexHome: realpathSync(codexHome) });
   } catch {
     return { state: "codex_unavailable" };
   } finally {

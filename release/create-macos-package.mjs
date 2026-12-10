@@ -35,7 +35,7 @@ if (paths.includes("platform/macos/runtime.mjs")) {
   if (runtimeSource.includes("./project-session.mjs")) sharedModules.push("packages/runtime/project-session.mjs");
   if (runtimeSource.includes("./nas-deployment.mjs")) sharedModules.push("packages/runtime/nas-deployment.mjs");
 }
-const sessionModules = ["profiles/orca-session-policy.md", "platform/macos/setup-orca-session.mjs", "packages/orca-adapter/codex-recents.mjs"];
+const sessionModules = ["profiles/orca-session-policy.md", "packages/orca-adapter/setup-orca-session.mjs", "packages/orca-adapter/codex-recents.mjs"];
 const optionalModules = [...sessionModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs",
   "packages/runtime/orca-wait-command-hook.mjs", "packages/runtime/receive-github-review.mjs", "packages/runtime/registered-item-replies.mjs",
   "packages/runtime/trial-turns.mjs"];

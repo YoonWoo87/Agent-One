@@ -1,11 +1,12 @@
 // 검증된 Windows 환경을 공통 운영 MCP와 사설 원문 뷰어에 연결한다.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute } from "node:path";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
 import { compatibleOrca, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
+import { updateLocalSettings } from "../../packages/orca-adapter/windows-local-settings.mjs";
 
 const viewerMount = "/agent-one-i02";
 const viewerModeHeader = "x-agent-one-viewer";
@@ -83,6 +84,9 @@ async function operate(configPath, mode, orcaExecutable, extra) {
     throw new Error("Run the verified Windows manager with a private configuration");
   }
   const config = { ...JSON.parse(readFileSync(configPath, "utf8").replace(/^\uFEFF/u, "")), orcaExecutable };
+  const policy = new URL("../../profiles/orca-session-policy.md", import.meta.url);
+  const updateSettings = () => updateLocalSettings({ configPath, config, policy,
+    roles: new URL("../../profiles/roles.json", import.meta.url), installPath: import.meta.dirname });
   const archive = bindWindowsOwnerNas({ ownerId: config.ownerId, libraryId: config.libraryId }, config.nas);
   if (archive.kind !== "ok") throw new Error("Windows owner NAS binding unavailable");
   const runtime = openRuntime(config, dirname(configPath), {
@@ -90,6 +94,9 @@ async function operate(configPath, mode, orcaExecutable, extra) {
   });
   try {
     if (["producer", "evaluator", "librarian"].includes(mode)) {
+      if (mode === "producer" && existsSync(policy)) void updateSettings().catch(() => {
+        process.stderr.write("Agent-One local settings update is pending; check the doctor report.\n");
+      });
       await serveTools(runtime, mode);
     } else if (mode === "item-turn-end") {
       await runtime.reconcileItemTurn();
@@ -99,7 +106,8 @@ async function operate(configPath, mode, orcaExecutable, extra) {
       viewerIdentity(config);
       if ((await archive.value.probe()).state !== "ready") throw new Error("Windows owner SMB connection could not be verified");
       await probeOrcaReportRoute(compatibleOrca(orcaExecutable), config.report.runId);
-      console.log(JSON.stringify({ orca: "reachable", smb: "matched", reportInbox: "readable", database: "open", viewerConfig: "valid" }));
+      const localSettings = existsSync(policy) ? await updateSettings().catch(() => ({ state: "unconfirmed" })) : undefined;
+      console.log(JSON.stringify({ orca: "reachable", smb: "matched", reportInbox: "readable", database: "open", viewerConfig: "valid", localSettings }));
     } else if (mode === "revoke") {
       const [goal, revision] = extra;
       console.log(JSON.stringify({ revoked: runtime.revoke(goal, Number(revision)) }));
