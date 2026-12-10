@@ -1,19 +1,25 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { pathToFileURL } from "node:url";
 
-const [packagePath, digest, installPath, configPath, outputPath] = process.argv.slice(2);
-if (process.platform !== "darwin" || !outputPath || !/^[0-9a-f]{64}$/.test(digest))
-  throw new Error("Usage: node prepare-macos-operations.mjs <package> <trusted-digest> <install-root> <private-config> <new-launcher-directory>");
+const [packagePath, digest, installPath, configPath, outputPath, option, ...extra] = process.argv.slice(2);
+const upgrade = option === "--upgrade";
+if (process.platform !== "darwin" || !outputPath || !/^[0-9a-f]{64}$/.test(digest) || (option && !upgrade) || extra.length)
+  throw new Error("Usage: node prepare-macos-operations.mjs <package> <trusted-digest> <install-root> <private-config> <launcher-directory> [--upgrade]");
 const destination = resolve(outputPath);
-if (existsSync(destination)) throw new Error("Launcher directory already exists");
-const configFile = resolve(configPath);
-for (const path of [configFile, dirname(configFile)]) {
+if (existsSync(destination) !== upgrade) throw new Error(upgrade ? "Existing launcher directory is required" : "Launcher directory already exists");
+function privatePath(path, directory = false) {
   const stat = lstatSync(path);
-  if (realpathSync(path) !== path || stat.uid !== process.getuid() || (stat.mode & 0o077))
-    throw new Error("Configuration and its directory must be private");
+  if (!(directory ? stat.isDirectory() : stat.isFile()) || realpathSync(path) !== path || stat.uid !== process.getuid() || (stat.mode & 0o077))
+    throw new Error("Use a private, user-owned plain path: " + path);
 }
+const configFile = resolve(configPath);
+privatePath(configFile);
+privatePath(dirname(configFile), true);
+if (upgrade) privatePath(destination, true);
 const config = JSON.parse(readFileSync(configFile, "utf8"));
 const root = resolve(installPath);
 const source = realpathSync(packagePath);
@@ -24,30 +30,153 @@ for (const file of ["platform/macos/operate.mjs","platform/macos/runtime.mjs","p
   if (!manifest.files.some(entry=>entry.path===file)) throw new Error("Package is missing the operational runtime");
 }
 const trustedManager=resolve(import.meta.dirname,"../platform/macos/manage.mjs");
-const run=(...args)=>execFileSync(process.execPath,[trustedManager,...args],{stdio:"inherit"});
+const run=(...args)=>execFileSync(process.execPath,[trustedManager,...args],{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
 run("stage",root,digest,source);
-run("select",root,digest,config.orcaExecutable);
-const manager=join(realpathSync(root),"releases",digest,"platform/macos/manage.mjs");
-const quote=(value)=>"'"+value.replaceAll("'","'\"'\"'")+"'";
-mkdirSync(destination,{mode:0o700});
-const modes = ["producer","evaluator","viewer","revoke","doctor"];
-if (config.librarianId && manifest.files.some(entry=>entry.path==="packages/library/checkpoints.mjs")) modes.push("librarian");
-for (const mode of modes) {
-  const args=[process.execPath,manager,"run",realpathSync(root),configFile,mode].map(quote).join(" ");
-  writeFileSync(join(destination,mode), '#!/bin/sh\nexec '+args+' "$@"\n',{mode:0o700,flag:"wx"});
+run("check",root,digest,config.orcaExecutable);
+const installRoot = realpathSync(root);
+const staged = join(installRoot, "releases", digest);
+const lock = join(installRoot, ".prepare-launchers");
+mkdirSync(lock, { mode: 0o700 });
+try {
+  await prepare();
+} finally {
+  rmdirSync(lock);
 }
-const workerPath=join(realpathSync(root),"releases",digest,"packages/orca-adapter/named-worker.mjs");
-if (manifest.files.some(entry=>entry.path==="packages/orca-adapter/named-worker.mjs")) {
-  const workerArgs=["/usr/bin/env","AGENT_ONE_ORCA_EXECUTABLE="+config.orcaExecutable,process.execPath,workerPath].map(quote).join(" ");
-  writeFileSync(join(destination,"named-worker"), '#!/bin/sh\nexec '+workerArgs+' "$@"\n',{mode:0o700,flag:"wx"});
+
+async function prepare() {
+  const selected = () => {
+    const pointer = join(installRoot, "selected");
+    try { privatePath(pointer); }
+    catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+    const value = readFileSync(pointer, "utf8").trim();
+    if (!/^[a-f0-9]{64}$/u.test(value)) throw new Error("Invalid installed release selection");
+    return value;
+  };
+  const previous = selected();
+  if (upgrade && !previous) throw new Error("No existing release is selected");
+  const quote=(value)=>"'"+value.replaceAll("'","'\"'\"'")+"'";
+  const launcher = (args, forward = true) => '#!/bin/sh\nexec ' + args.map(quote).join(" ") + (forward ? ' "$@"\n' : "\n");
+  const modes = ["producer","evaluator","viewer","revoke","doctor"];
+  const has = (path) => manifest.files.some(entry => entry.path === path);
+  if (config.librarianId && has("packages/library/checkpoints.mjs")) modes.push("librarian");
+  const newFiles = new Map();
+  const originals = new Map();
+  const manager = "platform/macos/manage.mjs";
+  const worker = "packages/orca-adapter/named-worker.mjs";
+  const recentsHelper = "packages/orca-adapter/codex-recents.mjs";
+  const unavailableLauncher = launcher([process.execPath, "-e", 'console.log(JSON.stringify({state:"preview_unavailable"}))'], false);
+  function stagedLauncher(path, file) {
+    if (typeof path !== "string") return false;
+    const release = relative(join(installRoot, "releases"), path).split(sep)[0];
+    return /^[a-f0-9]{64}$/u.test(release) && path === join(installRoot, "releases", release, file);
+  }
+  function readManaged(name, required, matches) {
+    const path = join(destination, name);
+    // lstat also rejects dangling links at managed paths.
+    try { privatePath(path); }
+    catch (error) {
+      if (!required && error.code === "ENOENT") return;
+      throw error;
+    }
+    const text = readFileSync(path, "utf8");
+    if (name === "codex-recents" && text === unavailableLauncher) {
+      originals.set(name, text);
+      return;
+    }
+    const argumentsLine = text.match(/^#!\/bin\/sh\nexec (.*)\n$/u)?.[1];
+    const tokens = argumentsLine?.match(/'(?:[^']|'"'"')*'/gu);
+    const args = tokens?.map(token => token.slice(1, -1).replaceAll("'\"'\"'", "'"));
+    if (!args || (text !== launcher(args) && text !== launcher(args, false)) || !matches(args))
+      throw new Error("Unexpected existing launcher: " + name);
+    originals.set(name, text);
+  }
+  for (const mode of modes) {
+    if (upgrade) readManaged(mode, mode !== "librarian", args => args.length === 6 &&
+      stagedLauncher(args[1], manager) && args[2] === "run" && args[3] === installRoot && args[4] === configFile && args[5] === mode);
+    newFiles.set(mode, launcher([process.execPath, join(staged, manager), "run", installRoot, configFile, mode]));
+  }
+  if (has(worker)) {
+    if (upgrade) readManaged("named-worker", false, args => args.length === 4 && args[0] === "/usr/bin/env" &&
+      args[1].startsWith("AGENT_ONE_ORCA_EXECUTABLE=") && stagedLauncher(args[3], worker));
+    newFiles.set("named-worker", launcher(["/usr/bin/env", "AGENT_ONE_ORCA_EXECUTABLE="+config.orcaExecutable, process.execPath, join(staged, worker)]));
+  }
+  const policyHelper = "packages/orca-adapter/setup-orca-session.mjs";
+  const policyFile = "profiles/orca-session-policy.md";
+  if (upgrade) readManaged("codex-recents", false, args => stagedLauncher(args[1], recentsHelper));
+  let sessionPolicy, codexExecutable, botHomes, apply, runCodexRecentsPreview;
+  let codexRecents = { state: "preview_unavailable" };
+  if (manifest.files.some(({ path }) => path === policyHelper || path === policyFile || path === recentsHelper)) {
+    if (![policyHelper, policyFile, recentsHelper, "profiles/roles.json"].every(name => manifest.files.some(({ path }) => path === name))) {
+      throw new Error("Package is missing the Orca session policy files");
+    }
+    const { applyLocalOrcaSessionPolicy } = await import(pathToFileURL(join(staged, policyHelper)));
+    ({ botHomes, apply, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
+      rolesURL: join(staged, "profiles/roles.json"), policyURL: join(staged, policyFile), prepareOnly: true }));
+    ({ runCodexRecentsPreview } = await import(pathToFileURL(join(staged, recentsHelper))));
+    codexExecutable = [
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+      "/Applications/Codex.app/Contents/Resources/codex",
+    ].find(path => existsSync(path)) ?? "codex";
+  }
+  if (typeof runCodexRecentsPreview === "function" && botHomes) {
+    newFiles.set("codex-recents", launcher([process.execPath, join(staged, recentsHelper), "--preview", codexExecutable, ...botHomes], false));
+  } else if (originals.has("codex-recents")) {
+    newFiles.set("codex-recents", unavailableLauncher);
+  }
+  const label="org.agent-one.viewer."+createHash("sha256").update(configFile).digest("hex").slice(0,16);
+  const escape=(value)=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+  const plist=join(destination,label+".plist");
+  if (!upgrade) newFiles.set(basename(plist), `<?xml version="1.0" encoding="UTF-8"?>
+  <plist version="1.0"><dict><key>Label</key><string>${label}</string>
+  <key>ProgramArguments</key><array><string>${escape(join(destination,"viewer"))}</string></array>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>
+  </dict></plist>\n`);
+  const changed = [];
+  if (!upgrade) mkdirSync(destination, { mode: 0o700 });
+  try {
+    for (const [name, text] of newFiles) {
+      const path = join(destination, name);
+      if (originals.has(name)) {
+        if (readFileSync(path, "utf8") !== originals.get(name)) throw new Error("Launcher changed during preparation: " + name);
+        replaceLauncher(path, text);
+      } else writeFileSync(path, text, { mode: name === basename(plist) ? 0o600 : 0o700, flag: "wx" });
+      changed.push(name);
+    }
+    if (!upgrade) execFileSync("/usr/bin/plutil", ["-lint", plist]);
+    if (selected() !== previous) throw new Error("Release selection changed during preparation");
+    run("select", root, digest, config.orcaExecutable);
+  } catch (error) {
+    for (const name of changed.reverse()) {
+      const path = join(destination, name);
+      if (originals.has(name)) replaceLauncher(path, originals.get(name));
+      else unlinkSync(path);
+    }
+    if (!upgrade) rmdirSync(destination);
+    throw error;
+  }
+  if (apply) {
+    try {
+      apply();
+    } catch {
+      sessionPolicy = { state: "unconfirmed" };
+    }
+    try {
+      if (typeof runCodexRecentsPreview === "function" && sessionPolicy.state === "verified")
+        codexRecents = await runCodexRecentsPreview({ executable: codexExecutable, botHomes: new Set(botHomes) });
+    } catch {
+      codexRecents = { state: "unconfirmed" };
+    }
+  } else if (sessionPolicy) codexRecents = { state: sessionPolicy.state };
+  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents}));
 }
-const label="org.agent-one.viewer."+createHash("sha256").update(configFile).digest("hex").slice(0,16);
-const escape=(value)=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
-const plist=join(destination,label+".plist");
-writeFileSync(plist,`<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>Label</key><string>${label}</string>
-<key>ProgramArguments</key><array><string>${escape(join(destination,"viewer"))}</string></array>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>
-</dict></plist>\n`,{flag:"wx",mode:0o600});
-execFileSync("/usr/bin/plutil",["-lint",plist]);
-console.log(JSON.stringify({selected:digest,launchers:destination,viewerLaunchAgent:basename(plist)}));
+
+function replaceLauncher(path, text) {
+  const temporary = join(dirname(path), ".launcher-" + randomUUID());
+  writeFileSync(temporary, text, { mode: 0o700, flag: "wx" });
+  try { renameSync(temporary, path); }
+  finally { if (existsSync(temporary)) unlinkSync(temporary); }
+}

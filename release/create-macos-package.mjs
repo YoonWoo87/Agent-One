@@ -35,13 +35,17 @@ if (paths.includes("platform/macos/runtime.mjs")) {
   if (runtimeSource.includes("./project-session.mjs")) sharedModules.push("packages/runtime/project-session.mjs");
   if (runtimeSource.includes("./nas-deployment.mjs")) sharedModules.push("packages/runtime/nas-deployment.mjs");
 }
-const optionalModules = ["packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs",
+const sessionModules = ["profiles/orca-session-policy.md", "packages/orca-adapter/setup-orca-session.mjs", "packages/orca-adapter/codex-recents.mjs"];
+const optionalModules = [...sessionModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs",
   "packages/runtime/orca-wait-command-hook.mjs", "packages/runtime/receive-github-review.mjs", "packages/runtime/registered-item-replies.mjs",
   "packages/runtime/trial-turns.mjs"];
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
   ...sharedModules, ...optionalModules, "profiles/roles"]).toString("utf8").split("\n")
   .filter((path) => sharedModules.includes(path) || optionalModules.includes(path)
     || /^profiles\/roles\/[a-z_]+\/SOUL\.template\.md$/.test(path));
+if (sessionModules.some(path => sharedPaths.includes(path)) && !sessionModules.every(path => sharedPaths.includes(path))) {
+  throw new Error("Incomplete Orca session policy package");
+}
 if (sharedCommit !== commit || sharedPaths.length) {
   if (!sharedModules.every((path) => sharedPaths.includes(path))) throw new Error("Incomplete shared package");
   const roles = JSON.parse(git(["show", sharedCommit + ":profiles/roles.json"]).toString("utf8"));

@@ -12,6 +12,8 @@ pwsh -NoProfile -File release/bundle-windows.ps1 -Commit $Commit -NodeVersion $N
 
 ## Orca 첫 설정
 
+`setup.ps1`은 설치된 공통 재사용 지침을 8개 역할의 `SOUL.md`에 포함하고 `roles[].sessionPolicy`에 검증 결과를 기록합니다. 기존 개인 지침은 유지하고 설치 관리 구간만 갱신합니다. 사용자가 수정한 구간에는 `preserved_custom`을 표시합니다. 역할 지침에 수동 검토가 필요하면 전체 상태는 `waiting_for_role_instructions_review`입니다. Codex 실행 파일은 `-CodexPath`로 지정할 수 있습니다. `codexRecents`에는 현재 계정의 연결된 봇에 대해 대기 중인 `Home`·`Look Around`와 보관 기록 중 조건에 맞는 대화가 미확인 후보로 표시됩니다. `idleSystemCandidates`는 유휴 시스템 대화 수이고 `unclassifiedArchives`는 관리 여부를 구분할 수 없는 보관 기록 수입니다. 제목과 ID는 출력하지 않습니다. 구역 생성, 이동, 읽음 처리는 수행하지 않습니다. 읽기 전용 기능이 없는 판본은 `preview_unavailable`을 표시합니다. 호환되는 Codex가 준비된 뒤 같은 설정을 다시 실행할 수 있습니다.
+
 다운로드한 ZIP에서 `platform/windows/setup.ps1`을 실행하면 검증판 설치부터 기존 봇 확인, 누락된 봇의 생성 카드 요청, 역할 지침과 고정 스킬 배치, 전용 MCP 등록과 설정시험까지 이어집니다. 기존 BISEO가 있으면 그 봇의 Home으로 한 번만 생성 요청을 보냅니다. 다른 기존 봇에게 맡기려면 `-ProvisioningBot`에 그 봇의 이름을 지정합니다. 기존 봇이 전혀 없으면 Orca에서 `Agent-One BISEO`를 한 번 만든 뒤 설치 설정을 실행합니다. 누락된 봇은 Orca 카드에서 소유자가 승인합니다. 같은 표시명의 로컬 봇을 다시 만들지 않습니다. 표시 이름이 다른 경우 `-BotNames @{secretary='내 비서'}`처럼 명시할 수 있습니다.
 
 ```powershell
@@ -54,6 +56,16 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 & $Manager -Action Install @Runtime -Package $Package -ManifestSha256 $ManifestSha256
 & $Manager -Action Diagnose @Runtime
 ```
+
+## 기존 설치 업데이트
+
+기존에 신뢰한 Agent-One 공개키로 정식판 체크섬 서명을 검증한 뒤 기존 설치 경로에 배포한다. 기존 설치의 개인 설정과 SQLite를 사용한다. 다음 비서 MCP 연결에서 현재 판본의 Orca 세션 정책을 갱신하고 Codex 최근 목록을 미리보기로 조회한다. 직접 적용하고 결과를 확인할 때는 기존 개인 설정으로 아래 진단을 실행한다.
+
+```powershell
+& $Manager -Action Operate @Runtime -Mode doctor -ConfigPath $Config
+```
+
+`localSettings.sessionPolicy`와 `localSettings.codexRecents`에서 적용 결과를 확인한다. 재사용 지침 중 사용자가 직접 수정한 구역은 보존된다. Codex가 준비된 뒤 진단을 다시 실행할 수 있다. 서명판 적용과 기존 대화 ID 재사용은 각 설치에서 확인한다.
 
 ## 선택 설치 대시보드
 

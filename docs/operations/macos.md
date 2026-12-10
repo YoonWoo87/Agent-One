@@ -23,7 +23,7 @@ Mac 계정만 접근 가능한 새 디렉터리(0700)에 config.json(0600)을 �
 }
 ```
 
-report에는 전용 Orca 보고용 Run ID와 그 코디네이터의 핸들을 넣는다. NAS 설정은 실제 SMB 마운트에 기록된 호스트·공유·계정과 일치해야 한다. viewer.login은 실제 개인 Tailscale 로그인이다. 강한 임의 비밀번호는 사용자에게만 전달하고 설정에는 해당 UTF-8 비밀번호의 SHA-256만 입력한다. NAS 계정의 암호는 운영체제 마운트가 관리한다.
+report에는 전용 Orca 보고용 Run ID와 그 코디네이터의 핸들을 넣는다. 대화 재사용 설정은 `roleProfiles`에 연결한 로컬 봇에 적용한다. 이 배열을 사용하지 않으면 `producerId`, `evaluatorId`와 선택한 `librarianId`에 `orca bot list`가 반환한 로컬 봇 ID를 지정한다. NAS 설정은 실제 SMB 마운트에 기록된 호스트·공유·계정과 일치해야 한다. viewer.login은 실제 개인 Tailscale 로그인이다. 강한 임의 비밀번호는 사용자에게만 전달하고 설정에는 해당 UTF-8 비밀번호의 SHA-256만 입력한다. NAS 계정의 암호는 운영체제 마운트가 관리한다.
 
 ## 릴리스 준비
 
@@ -32,7 +32,19 @@ node release/create-macos-package.mjs "$PACKAGE" "$VERIFIED_COMMIT" "$(orca --ve
 node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS"
 ```
 
-변수에는 절대 경로와 검토한 판본을 사용한다. 선택된 설치물 안에서 모듈을 읽는다. 준비 명령은 로그인 항목, 봇 설정, 네트워크 경로를 활성화하지 않는다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
+변수에는 절대 경로와 검토한 판본을 사용한다. 준비 명령은 확인한 Orca 봇의 `SOUL.md`에 공통 세션 규칙을 한 번 추가한다. `sessionPolicy`에 확인한 역할과 보존한 개인 규칙을 기록한다. `waiting_for_local_bots`에는 연결이 필요한 역할이 표시되며, 본체 선택과 기본 런처 생성은 완료한다. 이때 봇 지침과 Codex 기록은 보류한다. 봇을 연결한 뒤 기존 런처 디렉터리에 `--upgrade`로 다시 실행한다. 로그인 항목, MCP 등록과 네트워크 경로는 운영 활성화 단계에서 설정한다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
+
+설치 시 현재 계정의 연결된 봇에 대해 대기 중인 `Home`·`Look Around`와 보관 기록 중 조건에 맞는 대화를 읽기 전용으로 조회한다. `codexRecents.state`가 `preview`이면 `idleSystemCandidates`에 유휴 시스템 대화 수, `unclassifiedArchives`에 관리 여부를 구분할 수 없는 보관 기록 수를 표시한다. 제목과 대화 ID는 출력하지 않는다. 구역 생성, 이동, 읽음 처리는 수행하지 않는다. 읽기 전용 기능이 없는 판본은 `preview_unavailable`을 표시한다. 사용자 구역과 읽음 상태는 그대로 유지된다. 새 후보를 조회하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행한다.
+
+## 기존 설치 업데이트
+
+기존에 신뢰한 Agent-One 공개키로 정식판의 `SHA256SUMS.sig`를 검증한다. Mac 배포 파일과 패키지 매니페스트 해시를 각각 대조하고 새 폴더에 푼다. 그 배포 파일의 준비 스크립트와 기존 설치·개인 설정·런처 절대 경로를 사용한다. 같은 Mac에 연결된 프로젝트가 여러 개면 각 프로젝트의 기존 설정 경로로 실행한다.
+
+```sh
+node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS" --upgrade
+```
+
+설치판은 신규 설치와 같은 세션 정책을 현재 연결된 봇과 로컬 Codex에 적용한다. 이미 등록한 MCP와 뷰어 런처 주소, 개인 설정과 SQLite를 그대로 쓴다. 적용이 끝나면 `selected`, `sessionPolicy`, `codexRecents`를 확인한다. 기존 프로세스는 진행 중인 작업을 마친 뒤 서비스별로 다시 연결한다. `"$LAUNCHERS/doctor"`와 동일 대화 ID 재사용, Codex 미확인 후보와 구역·읽음 상태 보존을 확인한다. 서명된 이전 판본으로 되돌릴 때는 검증한 그 판본의 패키지를 현재 준비 스크립트에서 같은 `--upgrade` 명령으로 선택한다.
 
 ## 운영 활성화
 

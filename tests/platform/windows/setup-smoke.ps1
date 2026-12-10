@@ -73,11 +73,26 @@ if (mode === "doctor") {
         $botList+=@{id='bot_'+$role;name=$names[$role];agent='codex';paused=$false}
         Write-Text (Join-Path $source ('profiles/roles/'+$role+'/SOUL.template.md')) '# 합성 지침'
         Write-Text (Join-Path $bots ($role+'/bot.json')) ($botList[-1] | ConvertTo-Json)
-        Write-Text (Join-Path $bots ($role+'/SOUL.md')) '# 이전 지침'
+        if($role -ne 'ot'){Write-Text (Join-Path $bots ($role+'/SOUL.md')) '# 이전 지침'}
     }
     $listFile=Join-Path $scratch.FullName 'bot-list.json'
     Write-Text $listFile (ConvertTo-Json -InputObject $botList[0..6] -Depth 4)
     Write-Text (Join-Path $source 'profiles/roles.json') ($roles | ConvertTo-Json -Depth 6)
+    $policy=[IO.File]::ReadAllText((Join-Path $repo 'profiles/orca-session-policy.md')).TrimEnd()
+    Write-Text (Join-Path $source 'profiles/orca-session-policy.md') $policy
+    $heading=($policy -split '\r?\n',2)[0]
+    $customSoul=Join-Path $bots 'technical_research/SOUL.md'
+    $customHeader=[string][char]0xFEFF+"# 로컬 지침`n$heading`n사용자 지정 규칙"
+    Write-Text $customSoul $customHeader
+    Write-Text (Join-Path $source 'packages/orca-adapter/codex-recents.mjs') @'
+// This fixture checks the installed executable and never starts the app-server.
+import assert from "node:assert/strict";
+export function runCodexRecentsPreview({executable,botHomes}) {
+    assert.equal(executable, process.execPath);
+    assert.equal(botHomes.size, 8);
+    return {state:"preview",unclassifiedArchives:2,idleSystemCandidates:3};
+}
+'@
     Write-Text $orca @'
 # 운영과 격리된 로컬 봇·도구 응답을 보관한다.
 $ErrorActionPreference='Stop'
@@ -150,7 +165,7 @@ exit 0
     $pack=@{Source=$source;Output=$package;Entrypoint=$entry;Files=$fileList;CoreCommit=('b'*40);
         ContractRef='fixture:setup';NodeVersion=((& $NodePath --version).TrimStart('v'));OrcaVersion='1.0.0'}
     $candidate=& (Join-Path $repo 'platform/windows/package-release.ps1') @pack | ConvertFrom-Json
-    $options=@{Root=$runtime;ConfigPath=$config;OrcaBots=$bots;OrcaPath=$orca;NodePath=$NodePath;SkillStage=$stage}
+    $options=@{Root=$runtime;ConfigPath=$config;OrcaBots=$bots;OrcaPath=$orca;NodePath=$NodePath;CodexPath=$NodePath;SkillStage=$stage}
     Write-Text $listFile '[]'
     $waiting=& $setup @options -Package $package -ManifestSha256 $candidate.manifestSha256 | ConvertFrom-Json
     if($waiting.status -ne 'waiting_for_seed_bot' -or $waiting.roles.Count -ne 8){throw 'Missing anchor bot was not reported'}
@@ -168,11 +183,50 @@ exit 0
     $waiting=& $setup @options | ConvertFrom-Json
     if($waiting.status -ne 'waiting_for_private_config'){throw 'Missing private configuration was not reported'}
     $first=& $setup @options -OwnerSettings $ownerInputs -ReportWorkspace $scratch.FullName | ConvertFrom-Json
+    $secretarySoul=Join-Path $bots 'secretary/SOUL.md'
+    [IO.File]::AppendAllText($secretarySoul,"`r`n사용자가 추가한 메모")
+    # A pre-marker installation can also have user notes after the generated role.
+    $legacySoul=Join-Path $bots 'wiki/SOUL.md'
+    $legacyText=[IO.File]::ReadAllText($legacySoul) -replace '(?m)^<!-- (?:end )?Agent-One role wiki [^\n]*-->\r?\n',''
+    Write-Text $legacySoul ($legacyText+"`r`n기존 설치 메모")
     $second=& $setup @options -VerifyViewer -EnableLibraryCheckpoints | ConvertFrom-Json
+    $third=& $setup @options -VerifyViewer | ConvertFrom-Json
+    if($second.codexRecents.state -ne 'preview' -or $second.codexRecents.unclassifiedArchives -ne 2 -or $second.codexRecents.idleSystemCandidates -ne 3 -or $third.status -ne 'ready'){throw 'Repeat setup did not complete'}
+    foreach($role in $names.Keys){
+        $soul=Join-Path $bots ($role+'/SOUL.md')
+        $body=[IO.File]::ReadAllText($soul).Replace("`r`n","`n")
+        if($role -eq 'technical_research'){
+            $bytes=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($soul))
+            if(!$bytes.StartsWith($customHeader,[StringComparison]::Ordinal) -or $bytes.Contains("`r") -or
+                ($body.Split($heading,[StringSplitOptions]::None).Length -ne 2) -or
+                ($third.roles | Where-Object role -CEQ $role).sessionPolicy -cne 'preserved_custom'){throw 'Customized LF policy was changed'}
+        } else {
+            if([regex]::Matches($body,[regex]::Escape($policy.Replace("`r`n","`n"))).Count -ne 1 -or
+                ($third.roles | Where-Object role -CEQ $role).sessionPolicy -cne 'verified'){throw "Orca default policy differs for $role"}
+            if($role -ne 'ot' -and !$body.StartsWith('# 이전 지침')){throw "User SOUL prefix lost for $role"}
+        }
+        if($role -eq 'wiki' -and (!$body.Contains('기존 설치 메모') -or !$body.Contains('<!-- Agent-One role wiki '))){
+            throw 'Legacy role instructions were not adopted with the external note'
+        }
+        if($role -eq 'secretary' -and (!$body.Contains('사용자가 추가한 메모') -or !$body.Contains('checkpoint로 보관'))){
+            throw 'The owner note or updated checkpoint setting was lost'
+        }
+        if([regex]::Matches($body,'## Agent-One 역할 스킬 실행 조건').Count -ne 1){throw "Duplicate role instructions for $role"}
+    }
     if($first.status -ne 'waiting_for_viewer_verification' -or $second.status -ne 'ready' -or $second.roles.Count -ne 8 -or
         @($second.roles.ownTool | Where-Object {$_}).Count -ne 3 -or
         $second.readiness.librarianMcp -ne 'verified' -or @($second.roles.skills).Count -ne 8){
         throw 'Role installation or repeat setup differs'
+    }
+    $stable=Get-FileHash $secretarySoul
+    $edited=Join-Path $bots 'audit_pm/SOUL.md'
+    $customRole=[IO.File]::ReadAllText($edited).Replace('## Agent-One 역할 스킬 실행 조건','## 사용자가 수정한 스킬 조건')
+    Write-Text $edited $customRole
+    $review=& $setup @options -VerifyViewer | ConvertFrom-Json
+    if($review.status -cne 'waiting_for_role_instructions_review' -or
+        ($review.roles | Where-Object role -CEQ 'audit_pm').instructions -cne 'preserved_custom' -or
+        [IO.File]::ReadAllText($edited) -cne $customRole -or (Get-FileHash $secretarySoul).Hash -cne $stable.Hash){
+        throw 'A repeat setup changed the custom role or a verified SOUL'
     }
     $env:AGENT_ONE_FIXTURE_DENY_VIEWER='1'
     $refused=$false

@@ -14,6 +14,8 @@ NAS는 네트워크로 연결하는 개인 파일 보관함입니다. Agent-One�
 
 전문 봇은 같은 업무의 후속 배정을 기존 대화에서 이어갑니다. Orca 관리 워커 대화 제목에는 프로젝트, 업무, 역할이 표시됩니다.
 
+이 기능이 포함된 설치판은 Windows와 macOS의 신규 설치 및 기존 설치 업데이트에서 연결한 Orca 봇에 같은 재사용 기준을 적용합니다. Codex에서는 연결된 봇의 `Home`·`Look Around` 및 보관 기록 중 조건에 맞는 대화를 미확인 후보로 표시합니다. 최근 목록은 읽기 전용으로 조회합니다. [Windows 업데이트](docs/operations/windows.md#기존-설치-업데이트) · [macOS 업데이트](docs/operations/macos.md#기존-설치-업데이트)
+
 등록된 사건 없이 작업이 멈추면 뷰어가 원래 대화에서 복구 작업을 시작합니다. 비서는 막힌 원인을 해결할 수 있는지 확인하고 승인된 조치와 독립적으로 할 수 있는 일을 먼저 실행합니다. 새 등록 회신이나 해당 Item에 연결된 전문 작업 결과가 들어오면 다음에 막힌 단계도 같은 방식으로 처리합니다.
 
 ### 프로젝트 세션과 정식 배정
@@ -27,8 +29,8 @@ Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve�
 ## 처음 설치하는 순서
 
 1. **준비합니다.** Orca와 사용할 AI 에이전트(예: Codex), 본인의 NAS 공유 폴더와 Tailscale 연결을 준비합니다. 지원되는 도구 버전은 운영서와 함께 확인합니다. [호환 기록](release/compatibility.json)
-2. **운영체제에 맞는 파일을 받습니다.** 현재 공동 정식판은 **v1.1.3**입니다. Windows x64는 ZIP, Apple Silicon Mac(arm64)은 `.tar.gz`를 받습니다. 같은 페이지의 안내에 따라 서명과 파일 해시를 확인한 뒤 압축을 풉니다. [v1.1.3 정식판](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.3)
-3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다. [Windows v1.1.3 운영서](https://github.com/YoonWoo87/Agent-One/blob/agent-one-v1.1.3/docs/operations/windows.md) · [macOS v1.1.3 운영서](https://github.com/YoonWoo87/Agent-One/blob/agent-one-v1.1.3/docs/operations/macos.md)
+2. **운영체제에 맞는 파일을 받습니다.** Agent-One 본체 정식판에서 Windows x64는 ZIP, Apple Silicon Mac(arm64)은 `.tar.gz`를 받습니다. 같은 페이지의 안내에 따라 서명과 파일 해시를 확인한 뒤 압축을 풉니다. [공동 정식판](https://github.com/YoonWoo87/Agent-One/releases)
+3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다.
 4. **작은 일부터 맡겨 봅니다.** 위의 준비물 목록처럼 확인할 조건이 분명한 요청을 비서에게 보냅니다. Orca 채팅에 결과가 돌아오는지 보고, 파일 링크까지 직접 열어 봅니다.
 
 ## 봇이 하는 일

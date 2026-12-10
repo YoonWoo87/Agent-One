@@ -8,6 +8,7 @@ param(
     [string]$ManifestSha256,
     [string]$NodePath=(Get-Command node.exe).Source,
     [string]$OrcaPath=(Get-Command orca.exe).Source,
+    [string]$CodexPath,
     [string]$OrcaBots=(Join-Path $HOME '.orca/bots'),
     [string]$Manager=(Join-Path $PSScriptRoot 'manage.ps1'),
     [hashtable]$BotNames=@{},
@@ -139,8 +140,10 @@ function Confirm-ToolBinding($Binding,[string]$Mode){
     $null=Confirm-PlainPath $parts[0] $false
     $null=Confirm-PlainPath $parts[1] $false
     $boundHash=Hash-File $parts[1]
-    $priorCompatible=$Mode -in @('producer','evaluator') -and
-        $boundHash -ceq '7996e81297a7a3b274de30dd1262cf21b8c8129265651cf28066c1b9a1cfbf1b'
+    # v1.1.7의 서명 ZIP에서 확인한 관리자는 기존 세 MCP 모드를 계속 실행할 수 있다.
+    $priorCompatible=$boundHash -ceq '3cf792042f92da8e7dd0b900fedc3592376ea76a6ee183a0c7814ee8432a0ef0' -or
+        ($Mode -in @('producer','evaluator') -and
+         $boundHash -ceq '7996e81297a7a3b274de30dd1262cf21b8c8129265651cf28066c1b9a1cfbf1b')
     if(!$priorCompatible -and $boundHash -cne (Hash-File $Manager)){throw 'The existing Orca tool uses a different Windows manager'}
 }
 
@@ -154,6 +157,10 @@ $libraryUpgrade=Test-Path -LiteralPath (Join-Path $release 'packages/library/che
 if(!$libraryUpgrade -and $EnableLibraryCheckpoints){throw 'Install a verified release with checkpoint support first'}
 $roles=Read-JsonFile (Join-Path $release 'profiles/roles.json')
 $catalog=Read-JsonFile (Join-Path $release 'skills/catalog/sources.json')
+$policyPath=Join-Path $release 'profiles/orca-session-policy.md'
+$sessionPolicy=if(Test-Path -LiteralPath $policyPath -PathType Leaf){
+    [IO.File]::ReadAllText((Confirm-PlainPath $policyPath $false).FullName).TrimEnd()
+}
 $names=[ordered]@{
     secretary='Agent-One BISEO'; software_pm='Agent-One 개발 PM'; ui_ux_pm='Agent-One UI·UX PM'
     audit_pm='Agent-One 감수·검증·감사 PM'; quant_pm='Agent-One 퀀트·모델 PM'; ot='Agent-One 독립 OT'
@@ -318,7 +325,7 @@ $results=foreach($role in $names.Keys){
         }
     }
     $soul=Join-Path $botHome 'SOUL.md'
-    Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
+    $soulState=Set-SetupSoul $soul $role $text $sessionPolicy
     $waitPolicy=$null
     $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
     if($role -in @('secretary','ot','wiki','technical_research') -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
@@ -375,7 +382,8 @@ $results=foreach($role in $names.Keys){
         }
         $available.Add($id)
     }
-    [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;waitPolicy=$waitPolicy;
+    [pscustomobject]@{role=$role;bot=$bot.name;instructions=$soulState.instructions;ownTool=$tool;waitPolicy=$waitPolicy;
+        sessionPolicy=$soulState.sessionPolicy;
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
 }
 $readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; librarianMcp='disabled'; viewer='pending'}
@@ -436,4 +444,38 @@ if(!$results.unavailableSkills){
         $status='ready'
     }
 }
-[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results)} | ConvertTo-Json -Depth 8 -Compress
+$recents=Join-Path $release 'packages/orca-adapter/codex-recents.mjs'
+$codexRecents=@{state='preview_unavailable'}
+if(!$CodexPath){
+    $CodexPath=(Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if(!$CodexPath -and $env:APPDATA){
+        $arch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+        $triple=@{x64='x86_64-pc-windows-msvc';arm64='aarch64-pc-windows-msvc'}[$arch]
+        if($triple){
+            $npm=Join-Path $env:APPDATA 'npm/node_modules/@openai/codex'
+            $relative="vendor/$triple/codex/codex.exe"
+            $CodexPath=@((Join-Path $npm "node_modules/@openai/codex-win32-$arch/$relative"),(Join-Path $npm $relative)) |
+                Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+        }
+    }
+}
+if($sessionPolicy -and (Test-Path -LiteralPath $recents -PathType Leaf)){
+    # Import only the read-only entry point. Older packages have a mutating CLI.
+    $previewScript=@'
+import {pathToFileURL} from 'node:url';
+const [helper,executable,...homes]=process.argv.slice(1);
+const {runCodexRecentsPreview}=await import(pathToFileURL(helper));
+const result=typeof runCodexRecentsPreview !== 'function' ? {state:'preview_unavailable'}
+    : executable === '--unavailable' ? {state:'codex_unavailable'}
+    : await runCodexRecentsPreview({executable,botHomes:new Set(homes)});
+console.log(JSON.stringify(result));
+'@
+    try {
+        $botHomes=@($homes.Values)
+        $executable=if($CodexPath){$CodexPath}else{'--unavailable'}
+        $codexRecents=& $NodePath --input-type=module -e $previewScript -- $recents $executable @botHomes | ConvertFrom-Json
+        if($LASTEXITCODE -ne 0 -or !$codexRecents.state){$codexRecents=@{state='unconfirmed'}}
+    } catch {$codexRecents=@{state='unconfirmed'}}
+}
+if($results.instructions -ccontains 'preserved_custom'){$status='waiting_for_role_instructions_review'}
+[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results);codexRecents=$codexRecents} | ConvertTo-Json -Depth 8 -Compress

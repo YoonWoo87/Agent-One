@@ -67,7 +67,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 원래 대화에서 `nas_deploy_preflight`를 호출해 연결과 NAS 기준판을 확인합니다. 확인된 후보는 `nas_deploy_submit`으로 접수합니다. 접수 뒤에는 Agent-One이 원래 ID의 상태를 추적합니다. 연결이 끊겨도 이 도구는 기존 요청의 조회만 실행합니다. `submission_unconfirmed`가 반환되면 기존 보호 원장과 공식 복구 경로에서 원래 ID를 대조합니다. 요청이 없음을 확인하기 전에는 새 접수가 필요하다고 판단하지 않습니다.
 
-새 접수에는 후보가 수정할 수 없는 위치의 Python 실행 파일을 등록하고 `nas_deploy_preflight`의 `submissionEnabled`가 true인지 확인합니다. Windows 로컬 경로에는 드라이브 문자도 포함합니다.
+새 접수에는 후보가 수정할 수 없는 위치의 Python 실행 파일을 등록하고 `nas_deploy_preflight`의 `submissionEnabled`가 true인지 확인합니다. Windows 로컬 경로에는 드라이브 문자도 포함합니다. 원래 Item에 열린 사용자 결정이 있으면 기존 요청은 조회할 수 있고 새 요청은 결정이 끝날 때까지 접수하지 않습니다.
 
 루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.
 ## Travel의 시험 전용 보호 회신
