@@ -12,6 +12,11 @@ jobs:
         with:
           ref: 7d70cd0e288b6d5176fe907b2c17d4809a504552
           persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: validation-helper
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26.13.0'
@@ -100,10 +105,14 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $temporaryTest 'formal-workflow-fixture.mjs'),$fixture.Replace('from "../../', 'from "' + $uri))
           & $node --test $copy
           if ($LASTEXITCODE -ne 0) { throw 'Installed PM acceptance checks failed' }
+          $oldDigest = (Get-Content -Raw -LiteralPath (Join-Path $old 'manifest.sha256')).Trim()
+          $oldPayload = (Resolve-Path (Join-Path $root "releases/$oldDigest")).Path
+          & $node 'validation-helper/validation/installed-upgrade.mjs' $oldPayload $payload '4814ed3d18b17b82a8db853ac5b3d68b21d8b002' '7d70cd0e288b6d5176fe907b2c17d4809a504552'
+          if ($LASTEXITCODE) { throw 'Installed runtime acceptance/Item history was not preserved' }
           $rollback = & $manager -Action Rollback @runtime | ConvertFrom-Json
           $diagnosed = & $manager -Action Diagnose @runtime | ConvertFrom-Json
           if ($rollback.status -cne 'rolled_back' -or $diagnosed.handoff.coreCommit -cne '4814ed3d18b17b82a8db853ac5b3d68b21d8b002') {
             throw 'Rollback did not restore the previous official release'
           }
           Confirm-Preserved
-          'PASS: Windows x64 fresh install, upgrade and rollback of exact official archives with synthetic settings/identifiers and SQLite bytes preserved.'
+          'PASS: Windows x64 fresh install, upgrade and rollback of the signed prior release and the exact PR archive with synthetic settings/identifiers and SQLite bytes preserved.'
