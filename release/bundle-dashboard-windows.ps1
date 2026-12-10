@@ -16,9 +16,13 @@ $files=@(
     'packages/library/filesystem-archive.mts','packages/orca-adapter/cli.mts','packages/runtime/project-session.mjs',
     'packages/viewer/original-viewer.mts',
     'packages/viewer/workspace','platform/macos/bind-owner-nas.mts','platform/macos/work-chat-metadata.mjs',
-    'platform/macos/work-core-version.mjs','platform/macos/work-intake.mjs','platform/macos/work-reader.mts','platform/macos/work-space.mjs',
+    'platform/macos/work-intake.mjs','platform/macos/work-reader.mts','platform/macos/work-space.mjs',
     'platform/macos/work-viewer.mjs','platform/windows/bind-owner-nas.mts','platform/windows/dashboard-context.mjs'
 )
+$versionFiles=@('platform/macos/work-core-version.mjs','platform/macos/work-versions.mjs','packages/runtime/viewer-proof.mjs',
+    'platform/windows/Start-Dashboard.ps1','platform/windows/dashboard-supervisor.mjs','platform/windows/Run-DashboardTask.vbs')
+$files+=@(git -C $repo ls-tree -r --name-only $Commit -- @versionFiles)
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the exact dashboard commit' }
 git -C $repo archive --format=zip "--output=$Output" $Commit -- @files
 if ($LASTEXITCODE -ne 0) { throw 'Could not archive the exact dashboard commit' }
 $hash=(Get-FileHash -LiteralPath $Output -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -1,12 +1,13 @@
 // 검증된 Windows 환경을 공통 운영 MCP와 사설 원문 뷰어에 연결한다.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, isAbsolute } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
 import { compatibleOrca, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
 import { updateLocalSettings } from "../../packages/orca-adapter/windows-local-settings.mjs";
+import { createViewerProof, installedViewerRelease } from "../../packages/runtime/viewer-proof.mjs";
 
 const viewerMount = "/agent-one-i02";
 const viewerModeHeader = "x-agent-one-viewer";
@@ -27,11 +28,12 @@ function viewerIdentity(config) {
     : null;
 }
 
-export function createWindowsViewerServer(config, runtime) {
+export function createWindowsViewerServer(config, runtime, proof) {
   const authenticate = viewerIdentity(config);
   const view = runtime.viewer(authenticate);
   return createServer(async (request, response) => {
     try {
+      if (proof?.answer(request,response)) return;
       if (request.method === "GET" && request.url === "/__agent_one_local_health") {
         response.writeHead(200, { "cache-control": "no-store", [viewerModeHeader]: viewerMode }).end("ready");
         return;
@@ -59,9 +61,10 @@ export function createWindowsViewerServer(config, runtime) {
   });
 }
 
-async function runViewer(config, runtime, port) {
+async function runViewer(config, runtime, port, directory) {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("A registered viewer port is required");
-  const server = createWindowsViewerServer(config, runtime);
+  const proof=createViewerProof(directory,port,installedViewerRelease(resolve(import.meta.dirname,"../..")));
+  const server = createWindowsViewerServer(config, runtime, proof);
   let stopWakes;
   const stop = () => server.close();
   process.once("SIGINT", stop);
@@ -70,7 +73,10 @@ async function runViewer(config, runtime, port) {
     await new Promise((resolve, reject) => {
       server.once("close", resolve);
       server.once("error", reject);
-      server.listen(port, "127.0.0.1", () => { stopWakes = startWakeReconciliation(runtime); });
+      server.listen(port, "127.0.0.1", () => {
+        stopWakes = startWakeReconciliation(runtime);
+        try { proof?.publish(); } catch { /* The viewer can still serve originals. */ }
+      });
     });
   } finally {
     await stopWakes?.();
@@ -101,7 +107,7 @@ async function operate(configPath, mode, orcaExecutable, extra) {
     } else if (mode === "item-turn-end") {
       await runtime.reconcileItemTurn();
     } else if (mode === "viewer") {
-      await runViewer(config, runtime, Number(extra[0]));
+      await runViewer(config, runtime, Number(extra[0]), dirname(configPath));
     } else if (mode === "doctor") {
       viewerIdentity(config);
       if ((await archive.value.probe()).state !== "ready") throw new Error("Windows owner SMB connection could not be verified");

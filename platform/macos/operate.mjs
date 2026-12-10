@@ -6,6 +6,7 @@ import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.
 import { compatibleOrca, probeOrcaReportRoute } from "../../packages/orca-adapter/cli.mts";
 import { withMacSmbMount } from "./bind-owner-nas.mts";
 import { openRuntime } from "./runtime.mjs";
+import { createViewerProof, installedViewerRelease } from "../../packages/runtime/viewer-proof.mjs";
 
 export async function operate(configPath,mode,extra=[]) {
   const path=resolve(configPath), directory=dirname(path);
@@ -40,8 +41,10 @@ export async function operate(configPath,mode,extra=[]) {
       if(!credential.startsWith("agent-one:") || !timingSafeEqual(expected,createHash("sha256").update(credential.slice(10)).digest()))return null;
       return {ownerId:config.ownerId,principalId:config.producerId,projectId:config.projectId};
     });
+    const proof=createViewerProof(directory,port,installedViewerRelease(resolve(import.meta.dirname,"../..")));
     const server=createServer(async(req,res)=>{
       try {
+        if(proof?.answer(req,res))return;
         const r=await viewer(new Request(config.origin+req.url,{method:req.method,headers:req.headers}));
         const headers=Object.fromEntries(r.headers);
         if(r.status===401 && req.headers["tailscale-user-login"]===login)headers["www-authenticate"]='Basic realm="Agent-One"';
@@ -53,7 +56,10 @@ export async function operate(configPath,mode,extra=[]) {
       server.once("error",fail);
       server.once("close",()=>{process.off("SIGTERM",stop);process.off("SIGINT",stop);done();});
       process.once("SIGTERM",stop);process.once("SIGINT",stop);
-      server.listen(port,"127.0.0.1",()=>{stopWakes=startWakeReconciliation(runtime);});
+      server.listen(port,"127.0.0.1",()=>{
+        stopWakes=startWakeReconciliation(runtime);
+        try { proof?.publish(); } catch { /* The viewer can still serve originals. */ }
+      });
     });
   } finally {await stopWakes?.();runtime.close();}
 }

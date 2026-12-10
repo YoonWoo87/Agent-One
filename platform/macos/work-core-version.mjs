@@ -24,27 +24,40 @@ function verifiedManifest(install, digest, file) {
   return parseJson(bytes.toString("utf8"));
 }
 
-function coreVersion(commit, officialSource) {
+function identity(commit, officialSource) {
   if (typeof commit !== "string" || !commitPattern.test(commit)) return undefined;
   const version = officialSource && releaseVersions.get(commit);
-  const build = commit.slice(0, 7);
-  return version ? { version, build } : { build };
+  return {commit,version:version || null};
 }
 
-export function macCoreVersion(install) {
+export function coreIdentity(install, digest, platform) {
   try {
-    const selected = readFileSync(join(install, "selected"), "utf8").trim();
-    const manifest = verifiedManifest(install, selected, "manifest.json");
-    if (manifest?.schema === 1 && manifest.platform === "darwin")
-      return coreVersion(manifest.commit, manifest.arch === "arm64" && manifest.sharedCommit === manifest.commit);
+    if (platform === "darwin") {
+      const manifest = verifiedManifest(install, digest, "manifest.json");
+      if (manifest?.schema === 1 && manifest.platform === "darwin")
+        return identity(manifest.commit, manifest.arch === "arm64" && manifest.sharedCommit === manifest.commit);
+    } else if (platform === "win32") {
+      const manifest = verifiedManifest(install, digest, "windows-release.json");
+      if (manifest?.version === 1 && manifest.handoff?.os === "windows")
+        return identity(manifest.handoff.coreCommit, manifest.handoff.architecture === "x64");
+    }
   } catch { return undefined; }
 }
 
-export function windowsCoreVersion(install) {
+export function installedCoreIdentity(install, platform) {
   try {
-    const { active } = parseJson(readFileSync(join(install, "installation.json"), "utf8"));
-    const manifest = verifiedManifest(install, active, "windows-release.json");
-    if (manifest?.version === 1 && manifest.handoff?.os === "windows")
-      return coreVersion(manifest.handoff.coreCommit, manifest.handoff.architecture === "x64");
+    const selected = platform === "win32"
+      ? parseJson(readFileSync(join(install, "installation.json"), "utf8")).active
+      : readFileSync(join(install, "selected"), "utf8").trim();
+    return coreIdentity(install, selected, platform);
   } catch { return undefined; }
 }
+
+function coreVersion(install, platform) {
+  const observed=installedCoreIdentity(install,platform);
+  if (!observed) return undefined;
+  const build=observed.commit.slice(0,7);
+  return observed.version ? {version:observed.version,build} : {build};
+}
+export const macCoreVersion = install => coreVersion(install,"darwin");
+export const windowsCoreVersion = install => coreVersion(install,"win32");
