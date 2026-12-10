@@ -99,6 +99,14 @@ async function deliverRegisteredReply(route,{db,orca,send,probe=false,read,event
   return report(record.accepted ? "accepted" : "delivery_unconfirmed");
 }
 
+async function readOwnTrialTurn(orca, chat, requestId) {
+  const reply = await orca(["agent","wait",requestId,"--timeout","1",...local]).catch(()=>undefined);
+  const receipt = reply?.ok && reply.result;
+  if (receipt?.requestId !== requestId || receipt.orcaSessionId !== chat || receipt.turn !== "own") return;
+  if (receipt.status === "done" && typeof receipt.outcome === "string" && receipt.outcome.length) return receipt;
+  if (receipt.status === "timed_out" && receipt.stage === "turn_running") return receipt;
+}
+
 export async function receiveRegisteredTrialReplies(route,{db,orca,read,send}) {
   if (route.source!==trialSource || typeof read!=="function") throw Error("A registered protected trial provider is required");
   const active = await replyItemActive(route,orca);
@@ -116,16 +124,30 @@ export async function receiveRegisteredTrialReplies(route,{db,orca,read,send}) {
   const deliveries=[];
   for (const result of replies.filter(reply=>reply.terminal)) {
     const [previous] = readTrialTurns(db,route,[result]);
-    if (!active && (!previous || previous.state === "delivery_unconfirmed")) return {state:"item_inactive",deliveries};
+    let observed;
+    if (!active) {
+      if (!previous) return {state:"item_inactive",deliveries};
+      if (previous.state === "delivery_unconfirmed") {
+        const key = [route.source, route.requestId + "/" + trialEventSlot(result), previous.requestId];
+        const submitted = "source=? AND original_request=? AND transport_id=? AND probe=0 AND submitted=1";
+        if (!db.prepare(`SELECT 1 FROM registered_item_reply WHERE ${submitted}`).get(...key))
+          return {state:"item_inactive",deliveries};
+        observed = await readOwnTrialTurn(orca,route.chat,previous.requestId);
+        if (!observed) return {state:"delivery_unconfirmed",deliveries:[...deliveries,previous]};
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          if (observed.status === "done") recordTrialTurn(db,previous.requestId,observed.outcome);
+          db.prepare(`UPDATE registered_item_reply SET accepted=1 WHERE ${submitted}`).run(...key);
+          db.exec("COMMIT");
+        } catch (error) { db.exec("ROLLBACK"); throw error; }
+      }
+    }
     const delivery=await deliverRegisteredReply(route,{db,orca,send,read:async()=>result,
       eventSlot:trialEventSlot(result),trialBinding:[result.sha256]});
     if (delivery.state!=="accepted") return {state:delivery.state,deliveries:[...deliveries,delivery]};
-    if (!previous?.turnOutcome) {
-      const reply=await orca(["agent","wait",delivery.requestId,"--timeout","1",...local]).catch(()=>undefined);
-      const receipt=reply?.ok && reply.result;
-      if (receipt?.requestId===delivery.requestId && receipt.orcaSessionId===route.chat &&
-          receipt.status==="done" && receipt.turn==="own" && typeof receipt.outcome==="string" && receipt.outcome.length)
-        recordTrialTurn(db,delivery.requestId,receipt.outcome);
+    if (!previous?.turnOutcome && !observed) {
+      const receipt = await readOwnTrialTurn(orca,route.chat,delivery.requestId);
+      if (receipt?.status === "done") recordTrialTurn(db,delivery.requestId,receipt.outcome);
     }
     const [{turnOutcome}] = readTrialTurns(db,route,[result]);
     deliveries.push({...delivery,...(turnOutcome && {turnOutcome})});

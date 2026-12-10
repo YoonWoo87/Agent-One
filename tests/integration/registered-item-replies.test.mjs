@@ -330,3 +330,38 @@ test("a malformed or shortened live reply cannot replay saved signed evidence", 
   assert.equal((await f.call({}, {read:offline})).state, "resumed");
   assert.equal(f.sent.size, 1);
 });
+
+test("a closed Item recovers lost admission through its exact original turn without sending again", async t => {
+  const f = trialFixture(t);
+  f.append("rejected");
+  f.lost = true;
+  const first = await f.call();
+  const requestId = first.deliveries[0].requestId;
+  assert.equal(first.state, "delivery_unconfirmed");
+  f.item.status = "done";
+  f.restart();
+  const calls = [];
+  let observed = {requestId, orcaSessionId:f.opts.chat, status:"done", turn:"own", outcome:"error"};
+  const readOnly = {
+    send:async () => { calls.push("send"); },
+    orca:async args => {
+      if (args[0] === "bot") return {ok:true,result:{item:f.item}};
+      calls.push(args[1]);
+      assert.deepEqual(args.slice(0,3), ["agent","wait",requestId]);
+      return {ok:true,result:observed};
+    },
+  };
+  const exact = observed;
+  for (const wrong of [{requestId:"another"}, {orcaSessionId:"another"}, {turn:"other"}]) {
+    observed = {...exact, ...wrong};
+    await f.call({},readOnly);
+    assert.equal((await f.status()).turns[0].state, "delivery_unconfirmed");
+  }
+  observed = exact;
+  assert.equal((await f.call({},readOnly)).state, "turn_failed");
+  f.restart();
+  assert.deepEqual((await f.status()).turns, [{sourceState:"rejected",requestId,state:"turn_failed",turnOutcome:"error"}]);
+  assert.equal((await f.call({},readOnly)).state, "turn_failed");
+  assert.deepEqual(calls, ["wait","wait","wait","wait"]);
+  assert.equal(f.sent.size, 1);
+});
