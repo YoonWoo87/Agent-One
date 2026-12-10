@@ -62,8 +62,8 @@ Codex 비서를 쓰는 Agent-One은 비서 작업 폴더의 명령 검사로 직
 
 v1.1.1에서는 목표 접수부터 전문 역할의 수정 작업, 재검사, 처음 채팅으로 돌아오는 보고 흐름을 연결했습니다. v1.1.2에서는 이미 도착한 보고를 다시 보내지 않고 도착 확인을 복구할 수 있게 했습니다. v1.1.3에서는 비서가 담당·회신·막힌 이유와 다시 시작할 조건을 알리는 지침과 Windows 운영서를 보강했습니다. [정식판 변경 내역](https://github.com/YoonWoo87/Agent-One/releases)
 
-Agent-One Dashboard는 별도 선택 설치입니다. macOS arm64와 Windows x64용 설치 파일을 제공합니다. 정식 대시보드는 같은 main 커밋에서 만든 Mac·Windows 패키지를 하나의 서명 릴리스로 게시합니다. Windows에서 자동 업데이트를 켜면 호환 정식 패키지를 적용합니다. [대시보드 v0.1.8](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.8) · [설치 안내](docs/optional/dashboard.md)
+Agent-One Dashboard는 별도 선택 설치입니다. macOS arm64와 Windows x64용 설치 파일을 제공합니다. 정식 대시보드는 같은 main 커밋에서 만든 Mac·Windows 패키지를 하나의 서명 릴리스로 게시합니다. Windows에서 자동 업데이트를 켜면 호환 정식 패키지를 적용합니다. [대시보드 v0.1.9](https://github.com/YoonWoo87/Agent-One/releases/tag/dashboard-v0.1.9) · [설치 안내](docs/optional/dashboard.md)
 
-v0.1.9 후보는 상단에서 Orca·Agent-One·대시보드의 실행 정보를 확인합니다. Agent-One 실행 빌드 확인에는 해당 증거를 지원하는 본체가 필요합니다. [버전 표시 안내](docs/optional/dashboard.md#화면-크기와-첨부)
+대시보드 상단에서 Orca·Agent-One·대시보드의 실행 정보를 확인할 수 있습니다. Agent-One 실행 빌드 확인에는 해당 증거를 지원하는 본체가 필요합니다. [버전 표시 안내](docs/optional/dashboard.md#화면-크기와-첨부)
 
 개발 및 운영 담당자는 [현재 상태](STATUS.md), [구현 계획과 작업 목록](docs/plan/TASKS.md), [업데이트마다 문서를 확인하는 절차](AGENTS.md)를 참고하세요.
