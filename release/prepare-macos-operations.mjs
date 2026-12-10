@@ -135,6 +135,7 @@ async function prepare() {
   <key>ProgramArguments</key><array><string>${escape(join(destination,"viewer"))}</string></array>
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>
   </dict></plist>\n`);
+  let activated = false;
   const changed = [];
   if (!upgrade) mkdirSync(destination, { mode: 0o700 });
   try {
@@ -149,7 +150,15 @@ async function prepare() {
     if (!upgrade) execFileSync("/usr/bin/plutil", ["-lint", plist]);
     if (selected() !== previous) throw new Error("Release selection changed during preparation");
     run("select", root, digest, config.orcaExecutable);
+    activated = true;
+    if (apply) apply();
   } catch (error) {
+    if (activated && previous !== digest) {
+      if (selected() !== digest) throw new Error("Release selection changed during rollback", { cause: error });
+      const pointer = join(installRoot,"selected");
+      if (previous) replaceLauncher(pointer, previous + "\n", 0o600);
+      else unlinkSync(pointer);
+    }
     for (const name of changed.reverse()) {
       const path = join(destination, name);
       if (originals.has(name)) replaceLauncher(path, originals.get(name));
@@ -160,11 +169,6 @@ async function prepare() {
   }
   if (apply) {
     try {
-      apply();
-    } catch {
-      sessionPolicy = { state: "unconfirmed" };
-    }
-    try {
       if (typeof runCodexRecentsPreview === "function" && sessionPolicy.state === "verified")
         codexRecents = await runCodexRecentsPreview({ executable: codexExecutable, botHomes: new Set(botHomes) });
     } catch {
@@ -174,9 +178,9 @@ async function prepare() {
   console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents}));
 }
 
-function replaceLauncher(path, text) {
+function replaceLauncher(path, text, mode = 0o700) {
   const temporary = join(dirname(path), ".launcher-" + randomUUID());
-  writeFileSync(temporary, text, { mode: 0o700, flag: "wx" });
+  writeFileSync(temporary, text, { mode, flag: "wx" });
   try { renameSync(temporary, path); }
   finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }

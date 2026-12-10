@@ -1,7 +1,7 @@
 // 검증한 설치판의 공통 재사용 지침을 연결된 로컬 Orca 봇에 적용한다.
 import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -26,8 +26,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     bound.set(profile.roleId, profile.botId);
   }
   for (const [role, id] of [["secretary", config.producerId], ["ot", config.evaluatorId], ["wiki", config.librarianId]]) {
-    if (id && bound.has(role) && bound.get(role) !== id) throw new Error("Conflicting owner role bindings");
-    if (id) bound.set(role, id);
+    if (!bound.has(role) && id) bound.set(role, id);
   }
   const unbound = ["secretary", "ot"].filter(role => !bound.has(role));
   if (unbound.length) return { state: "waiting_for_local_bots", roles: unbound };
@@ -62,7 +61,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     const stat = localEntry(path);
     if (stat && (!stat.isFile() || realpathSync(path) !== path)) throw new Error("Orca SOUL.md is redirected");
     const original = stat ? readFileSync(path) : null;
-    const text = original?.toString("utf8") ?? "";
+    const text = original ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(original) : "";
     const newline = text.includes("\r\n") ? "\r\n" : "\n";
     const block = policy.trimEnd().replace(/\r?\n/gu, newline);
     const managed = [managedStart + hash(block) + " -->", block, managedEnd].join(newline);
@@ -92,19 +91,55 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     return { role, path, original, bytes: updated === text ? null : Buffer.from(updated) };
   });
   function apply() {
-    for (const { path, original, bytes } of changes) {
-      if (!bytes) continue;
-      const temporary = join(dirname(path), ".agent-one-soul-" + randomUUID());
-      writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
-      try {
-        const current = localEntry(path);
-        if ((current && (!current.isFile() || realpathSync(path) !== path || !original?.equals(readFileSync(path))))
-          || (!current && original)) throw new Error("Orca SOUL.md changed during setup");
-        renameSync(temporary, path);
-      } finally {
-        if (localEntry(temporary)) unlinkSync(temporary);
+    const staged = [];
+    function matches(path, bytes) {
+      if (realpathSync(dirname(path)) !== dirname(path)) return false;
+      const stat = localEntry(path);
+      return !stat ? bytes === null : stat.isFile() && realpathSync(path) === path && bytes !== null && readFileSync(path).equals(bytes);
+    }
+    try {
+      for (const change of changes) {
+        if (!change.bytes) continue;
+        const { path, original, bytes } = change;
+        if (!matches(path, original)) throw new Error("Orca SOUL.md changed during setup");
+        const dir = mkdtempSync(join(dirname(path), ".agent-one-soul-"));
+        const entry = { ...change, dir, backup: join(dir, "original"), next: join(dir, "next"), published: false };
+        staged.push(entry);
+        // Keep the original inode (including ACLs) until every role passes readback.
+        if (original !== null) linkSync(path, entry.backup);
+        writeFileSync(entry.next, bytes, { flag: "wx", mode: 0o600 });
       }
-      if (!readFileSync(path).equals(bytes)) throw new Error("Orca session policy readback failed");
+      for (const entry of staged) {
+        if (!matches(entry.path, entry.original)) throw new Error("Orca SOUL.md changed during setup");
+        renameSync(entry.next, entry.path);
+        entry.published = true;
+        if (!matches(entry.path, entry.bytes)) throw new Error("Orca session policy readback failed");
+      }
+    } catch (failure) {
+      const errors = [];
+      for (const entry of staged.toReversed()) {
+        if (!entry.published) continue;
+        try {
+          if (!matches(entry.path, entry.bytes)) throw new Error("Orca SOUL.md changed during rollback");
+          if (entry.original !== null) renameSync(entry.backup, entry.path);
+          else unlinkSync(entry.path);
+          if (!matches(entry.path, entry.original)) throw new Error("Orca SOUL.md rollback readback failed");
+        } catch (error) {
+          entry.keepBackup = true;
+          errors.push(error);
+        }
+      }
+      if (errors.length) throw new AggregateError([failure, ...errors], "Orca policy rollback needs attention");
+      throw failure;
+    } finally {
+      for (const entry of staged) {
+        if (entry.keepBackup) continue;
+        try {
+          if (realpathSync(entry.dir) !== entry.dir) throw new Error();
+          for (const path of [entry.next, entry.backup]) if (localEntry(path)) unlinkSync(path);
+          rmdirSync(entry.dir);
+        } catch { process.emitWarning("Orca policy temporary-file cleanup needs attention"); }
+      }
     }
   }
   if (!prepareOnly) apply();
