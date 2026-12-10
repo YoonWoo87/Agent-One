@@ -8,6 +8,7 @@ param(
     [string]$ManifestSha256,
     [string]$NodePath=(Get-Command node.exe).Source,
     [string]$OrcaPath=(Get-Command orca.exe).Source,
+    [string]$CodexPath,
     [string]$OrcaBots=(Join-Path $HOME '.orca/bots'),
     [string]$Manager=(Join-Path $PSScriptRoot 'manage.ps1'),
     [hashtable]$BotNames=@{},
@@ -321,9 +322,8 @@ $results=foreach($role in $names.Keys){
             $text+=[Environment]::NewLine+'공용 워커 실행기의 절대 경로는 '+$verifiedWorker+' 이다.'+[Environment]::NewLine
         }
     }
-    if($sessionPolicy){$text+=[Environment]::NewLine+$sessionPolicy+[Environment]::NewLine}
     $soul=Join-Path $botHome 'SOUL.md'
-    Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
+    $soulState=Set-SetupSoul $soul $role $text $sessionPolicy
     $waitPolicy=$null
     $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
     if($role -in @('secretary','ot','wiki','technical_research') -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
@@ -380,8 +380,8 @@ $results=foreach($role in $names.Keys){
         }
         $available.Add($id)
     }
-    [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;waitPolicy=$waitPolicy;
-        sessionPolicy=if($sessionPolicy){'verified'}else{'unavailable'};
+    [pscustomobject]@{role=$role;bot=$bot.name;instructions=$soulState.instructions;ownTool=$tool;waitPolicy=$waitPolicy;
+        sessionPolicy=$soulState.sessionPolicy;
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
 }
 $readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; librarianMcp='disabled'; viewer='pending'}
@@ -444,12 +444,25 @@ if(!$results.unavailableSkills){
 }
 $recents=Join-Path $release 'packages/orca-adapter/codex-recents.mjs'
 $codexRecents=@{state='codex_unavailable'}
-$codexExe=Get-Command codex.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-if($sessionPolicy -and $codexExe -and (Test-Path -LiteralPath $recents -PathType Leaf)){
+if(!$CodexPath){
+    $CodexPath=(Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if(!$CodexPath -and $env:APPDATA){
+        $arch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+        $triple=@{x64='x86_64-pc-windows-msvc';arm64='aarch64-pc-windows-msvc'}[$arch]
+        if($triple){
+            $npm=Join-Path $env:APPDATA 'npm/node_modules/@openai/codex'
+            $relative="vendor/$triple/codex/codex.exe"
+            $CodexPath=@((Join-Path $npm "node_modules/@openai/codex-win32-$arch/$relative"),(Join-Path $npm $relative)) |
+                Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+        }
+    }
+}
+if($sessionPolicy -and $CodexPath -and (Test-Path -LiteralPath $recents -PathType Leaf)){
     try {
         $botHomes=@($homes.Values)
-        $codexRecents=& $NodePath $recents $codexExe.Source @botHomes | ConvertFrom-Json
+        $codexRecents=& $NodePath $recents $CodexPath @botHomes | ConvertFrom-Json
         if($LASTEXITCODE -ne 0 -or !$codexRecents.state){$codexRecents=@{state='unconfirmed'}}
     } catch {$codexRecents=@{state='unconfirmed'}}
 }
+if($results.instructions -ccontains 'preserved_custom'){$status='waiting_for_role_instructions_review'}
 [pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results);codexRecents=$codexRecents} | ConvertTo-Json -Depth 8 -Compress

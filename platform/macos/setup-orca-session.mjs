@@ -22,12 +22,16 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     bound.set(profile.roleId, profile.botId);
   }
   for (const [role, id] of [["secretary", config.producerId], ["ot", config.evaluatorId], ["wiki", config.librarianId]]) {
-    if (!bound.has(role) && id) bound.set(role, id);
+    if (id && bound.has(role) && bound.get(role) !== id) throw new Error("Conflicting owner role bindings");
+    if (id) bound.set(role, id);
   }
-  if (!bound.has("secretary") || !bound.has("ot")) throw new Error("Orca requires secretary and evaluator bot bindings");
+  const unbound = ["secretary", "ot"].filter(role => !bound.has(role));
+  if (unbound.length) return { state: "waiting_for_local_bots", roles: unbound };
   const botIds = new Set(bound.values());
   if (botIds.size !== bound.size) throw new Error("Orca role bindings require distinct local bots");
 
+  const unavailable = [...bound].filter(([, id]) => inventory.filter(bot => bot.id === id && !bot.paused).length !== 1);
+  if (unavailable.length) return { state: "waiting_for_local_bots", roles: unavailable.map(([role]) => role) };
   const homes = new Map();
   if (localEntry(botsRoot)) {
     if (!lstatSync(botsRoot).isDirectory() || realpathSync(botsRoot) !== botsRoot) throw new Error("Orca bot root is redirected");
@@ -42,7 +46,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
       homes.set(id, home);
     }
   }
-  const missing = [...bound].filter(([, id]) => !homes.has(id) || inventory.filter(bot => bot.id === id).length !== 1);
+  const missing = [...bound].filter(([, id]) => !homes.has(id));
   if (missing.length) return { state: "waiting_for_local_bots", roles: missing.map(([role]) => role) };
 
   const heading = policy.split(/\r?\n/u, 1)[0];

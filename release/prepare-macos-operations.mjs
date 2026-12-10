@@ -33,10 +33,14 @@ const policyHelper = "platform/macos/setup-orca-session.mjs";
 const policyFile = "profiles/orca-session-policy.md";
 const recentsHelper = "packages/orca-adapter/codex-recents.mjs";
 let sessionPolicy, codexRecents, codexExecutable, botHomes;
-if (manifest.files.some(({ path }) => path === policyHelper || path === policyFile || path === recentsHelper)) {
+const hasPolicy = manifest.files.some(({ path }) => [policyHelper, policyFile, recentsHelper].includes(path));
+if (hasPolicy) {
   if (![policyHelper, policyFile, recentsHelper, "profiles/roles.json"].every(name => manifest.files.some(({ path }) => path === name))) {
     throw new Error("Package is missing the Orca session policy files");
   }
+}
+run("check",root,digest,config.orcaExecutable);
+if (hasPolicy) {
   const reply = JSON.parse(execFileSync(config.orcaExecutable, ["bot", "list", "--environment", "local", "--json"],
     { encoding: "utf8", timeout: 15000, maxBuffer: 4 * 1024 * 1024 }));
   if (!reply.ok || !Array.isArray(reply.result?.bots)) throw new Error("Cannot verify the local Orca bot list");
@@ -44,16 +48,18 @@ if (manifest.files.some(({ path }) => path === policyHelper || path === policyFi
   ({ botHomes, ...sessionPolicy } = setupOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
     inventory: reply.result.bots, roles: JSON.parse(readFileSync(join(staged, "profiles/roles.json"), "utf8")),
     policy: readFileSync(join(staged, policyFile), "utf8") }));
-  if (sessionPolicy.state !== "verified") {
-    console.log(JSON.stringify({ sessionPolicy }));
-    process.exit(0);
+  if (sessionPolicy.state === "verified") {
+    codexExecutable = [
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+      "/Applications/Codex.app/Contents/Resources/codex",
+    ].find(path => existsSync(path)) ?? "codex";
+    const { setupCodexRecents } = await import(pathToFileURL(join(staged, recentsHelper)));
+    codexRecents = await setupCodexRecents({ executable: codexExecutable, botHomes: new Set(botHomes) });
+  } else {
+    codexRecents = { state: "waiting_for_local_bots" };
   }
-  const desktopCodex = "/Applications/Codex.app/Contents/Resources/codex";
-  codexExecutable = existsSync(desktopCodex) ? desktopCodex : "codex";
-  const { setupCodexRecents } = await import(pathToFileURL(join(staged, recentsHelper)));
-  codexRecents = await setupCodexRecents({ executable: codexExecutable, botHomes: new Set(botHomes) });
 }
-run("select",root,digest,config.orcaExecutable);
 const manager=join(staged,"platform/macos/manage.mjs");
 const quote=(value)=>"'"+value.replaceAll("'","'\"'\"'")+"'";
 mkdirSync(destination,{mode:0o700});
@@ -81,4 +87,5 @@ writeFileSync(plist,`<?xml version="1.0" encoding="UTF-8"?>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>
 </dict></plist>\n`,{flag:"wx",mode:0o600});
 execFileSync("/usr/bin/plutil",["-lint",plist]);
+run("select",root,digest,config.orcaExecutable);
 console.log(JSON.stringify({selected:digest,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents}));

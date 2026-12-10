@@ -86,3 +86,53 @@ function Request-SetupBots($Report,$Bot,[string[]]$Missing){
     } finally {[IO.File]::Delete($bodyFile)}
     return $payload.status
 }
+
+function Set-SetupSoul([string]$Path,[string]$Role,[string]$RoleText,[string]$Policy){
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $text=''
+    if(Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue){
+        $file=Confirm-PlainPath $Path $false
+        # Decode strictly, including any UTF-8 BOM so writing preserves it.
+        $text=$utf8.GetString([IO.File]::ReadAllBytes($file.FullName))
+    }
+    $original=$text
+    $newline=if($text.Contains("`r`n")){"`r`n"}elseif($text.Contains("`n")){"`n"}else{[Environment]::NewLine}
+    $body=($RoleText.TrimEnd() -replace '\r?\n',$newline)
+    $prefix="<!-- Agent-One role $Role "
+    $suffix="<!-- end Agent-One role $Role -->"
+    $pattern=[regex]::Escape($prefix)+'(?<hash>[a-f0-9]{64}) -->\r?\n(?<body>[\s\S]*?)\r?\n'+[regex]::Escape($suffix)
+    $blocks=[regex]::Matches($text,$pattern)
+    $hash=Get-SetupFingerprint ($body.Replace("`r`n","`n"))
+    $block=$prefix+$hash+' -->'+$newline+$body+$newline+$suffix
+    $instructions='verified'
+    if($text.Contains($prefix) -or $text.Contains($suffix)){
+        if($blocks.Count -eq 1 -and ([regex]::Matches($text,[regex]::Escape($prefix))).Count -eq 1 -and
+            ([regex]::Matches($text,[regex]::Escape($suffix))).Count -eq 1 -and
+            (Get-SetupFingerprint ($blocks[0].Groups['body'].Value.Replace("`r`n","`n"))) -ceq $blocks[0].Groups['hash'].Value){
+            $text=$text.Remove($blocks[0].Index,$blocks[0].Length).Insert($blocks[0].Index,$block)
+        } else {$instructions='preserved_custom'}
+    } else {
+        # Adopt an exact unmarked installation, keeping all surrounding user text.
+        $escapedLines=@(($RoleText.TrimEnd() -split '\r?\n') | ForEach-Object {[regex]::Escape($_)})
+        $legacy=$escapedLines -join '\r?\n'
+        $matches=[regex]::Matches($text,$legacy)
+        if($matches.Count -eq 1){
+            $text=$text.Remove($matches[0].Index,$matches[0].Length).Insert($matches[0].Index,$block)
+        } elseif($text.Contains("Agent-One 역할 ID: $Role") -or $matches.Count -gt 1){
+            $instructions='preserved_custom'
+        } else {
+            if($text.Length){$text+=$newline+$newline}
+            $text+=$block+$newline
+        }
+    }
+    $policyState='unavailable'
+    if($Policy){
+        $policyBody=$Policy.TrimEnd() -replace '\r?\n',$newline
+        $lines=$text.TrimStart([char]0xFEFF).Replace("`r`n","`n").Split("`n")
+        $heading=($policyBody -split '\r?\n',2)[0]
+        if($lines -cnotcontains $heading){$text+=$newline+$policyBody+$newline}
+        $policyState=if($text.Replace("`r`n","`n").Contains($policyBody.Replace("`r`n","`n"))){'verified'}else{'preserved_custom'}
+    }
+    if(![string]::Equals($text,$original,[StringComparison]::Ordinal)){ Set-VerifiedFile $Path ($utf8.GetBytes($text)) }
+    return @{instructions=$instructions;sessionPolicy=$policyState}
+}
