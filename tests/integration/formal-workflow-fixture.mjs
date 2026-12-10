@@ -23,7 +23,7 @@ export function createFormalWorkflowFixture(directory,projectId) {
   const item={uid:"fixture-formal-item",number:30,version:1,lastEventId:"e1",status:"in_progress",owner:{botId:botId("secretary")},
     assignee:{kind:"bot",botId:botId("secretary")},chat:{id:origin},links:[]};
   const itemWrites=[], itemEvents=[];
-  let nextItemWrite, nextTaskUpdate, nextHandoff, beforeNative;
+  let nextItemWrite, nextTaskUpdate, nextHandoff, beforeNative, loseTaskList;
   const readyWakes=[], retriedWakes=[];
   const assistantReports=[];
   let historyRead, workerChats;
@@ -79,7 +79,12 @@ export function createFormalWorkflowFixture(directory,projectId) {
         if (fault==="after") throw Error("Fixture Task update response lost after its effect");
         return {ok:true,result:{task}};
       }
-      case "task-list":return {ok:true,id:"read-tasks-"+ ++historySequence,result:{tasks}};
+      case "task-list":
+        if (loseTaskList) {
+          loseTaskList=false;
+          throw Error("Fixture task list unavailable");
+        }
+        return {ok:true,id:"read-tasks-"+ ++historySequence,result:{tasks}};
       case "send":{
         if (args[0]==="agent") {
           const wake=readyWakes.find(row=>row.requestId===arg("--retry-request")&&row.target===args[2]&&row.text===args[3]);
@@ -180,6 +185,7 @@ export function createFormalWorkflowFixture(directory,projectId) {
     interruptItemWrite:fault=>{nextItemWrite=fault;},
     loseNextHandoff:()=>{loseHandoff=true;},
     interruptTaskUpdate:fault=>{nextTaskUpdate=fault;},
+    interruptTaskList:()=>{loseTaskList=true;},
     interruptHandoff:()=>{nextHandoff=true;},
     interruptBeforeNative:(operation,callback)=>{beforeNative={operation,callback};},
     ownerDecision,

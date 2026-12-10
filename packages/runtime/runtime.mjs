@@ -538,7 +538,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     if (["wait_role","collect_role"].includes(action) && role==="producer") {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
-      await items.noteRepairCollected(input,result);
+      if (!assignments.isHistoricalStalePm(input)) await items.noteRepairCollected(input,result);
       return result;
     }
     if (["propose_experience","verify_experience","withdraw_experience"].includes(action)) {
