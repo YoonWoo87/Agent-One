@@ -42,7 +42,7 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 ## 기존 설치 업데이트
 
-기존에 신뢰한 Agent-One 공개키로 정식판의 `SHA256SUMS.sig`를 검증한다. Mac 배포 파일과 패키지 매니페스트 해시를 각각 대조하고 새 폴더에 푼다. 그 배포 파일의 준비 스크립트와 기존 설치·개인 설정·런처 절대 경로를 사용한다. 같은 Mac에 연결된 프로젝트가 여러 개면 각 프로젝트의 기존 설정 경로로 실행한다.
+기존에 신뢰한 Agent-One 공개키로 정식판의 릴리스에 동봉된 체크섬의 서명 파일(예: `SHA256SUMS-4814ed3.txt.sig`)를 검증한다. Mac 배포 파일과 패키지 매니페스트 해시를 각각 대조하고 새 폴더에 푼다. 그 배포 파일의 준비 스크립트와 기존 설치·개인 설정·런처 절대 경로를 사용한다. 같은 Mac에 연결된 프로젝트가 여러 개면 각 프로젝트의 기존 설정 경로로 실행한다.
 
 ```sh
 node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS" --upgrade

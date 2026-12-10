@@ -15,6 +15,7 @@ const releaseVersions = new Map([
   ["147de964bece1ee5159640eede045835dfcae79f", "1.1.8"],
   ["1f1cf0c15fa989d171108b9373d2b38821d927d6", "1.1.9"],
   ["b319d8d785e9547b3f7e1825558e75b710a71f26", "1.1.10"],
+  ["4814ed3d18b17b82a8db853ac5b3d68b21d8b002", "1.1.11"],
 ]);
 const digestPattern = /^[a-f0-9]{64}$/u;
 const commitPattern = /^[a-f0-9]{40}$/u;
