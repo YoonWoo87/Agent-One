@@ -9,6 +9,74 @@ import { sha256 } from "../../contracts/archive-v1.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 
+test("recovers an unclaimed report-Run row only after original receipt checks in its authenticated chat", async () => {
+  using scratch=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-route-"));
+  const path=join(scratch.path,"skill.md"), bytes=Buffer.from("synthetic review");
+  writeFileSync(path,bytes);
+  const chat="native-secretary-chat", sender="orca_session_id:"+chat;
+  let coordinator=sender, createCount=0, sendCount=0, foundTasks=[], foundMail=[], available=true;
+  const profile={ownerId:"owner",roleId:"software_pm",botId:"native-software-bot",provider:"codex",model:"default",
+    effort:"default",displayName:"Software PM",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture",
+    skills:{tdd:{path,sha256:sha256(bytes)}}};
+  const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
+    origin:"https://example.invalid",report:{runId:"run_reports",senderHandle:"term_reports"},
+    roleProfiles:[profile,{...profile,roleId:"secretary",botId:"native-secretary-bot"}]};
+  const archive=createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
+  const callOrca=async args=>{
+    const run=args[args.indexOf("--run")+1];
+    switch(args[1]){
+      case "run-current":return {ok:true,result:{run:{id:"run_item",objective:"Original Item objective",coordinator_handle:coordinator}}};
+      case "chats":return {ok:true,result:{chats:[{id:args.includes(profile.botId) ? "old-role-chat" : chat}]}};
+      case "task-create":
+        assert.equal(run,"run_item"); assert.equal(args.includes("--from"),false);
+        return ++createCount===1 ? {ok:false} : {ok:true,result:{task:{id:"task_new",run_id:run}}};
+      case "task-list":return {ok:available,result:{tasks:run==="run_reports" ? foundTasks : []}};
+      case "inbox":return {ok:true,result:{messages:run==="run_reports" ? foundMail : []}};
+      case "send":
+        assert.equal(run,"run_item"); assert.equal(args.includes("--from"),false); sendCount++;
+        return {ok:true,result:{messageId:"msg_new"}};
+      default:throw Error("Unexpected fixture command "+args[1]);
+    }
+  };
+  const deps={archive,callOrca,environment:"windows-native"};
+  const rt=openRuntime(config,scratch.path,{...deps,nativeSession:chat}), noCaller=openRuntime(config,scratch.path,deps);
+  const goal={goalId:"original",revision:1,objective:"Review project work",requiredTestIds:["checked"]};
+  const job={goalId:goal.goalId,revision:1,assignmentId:"old",role:"software_pm",skill:"tdd",instructions:"Review this version"};
+  const call=(name,input)=>rt.execute("producer",name,input);
+  try {
+    await assert.rejects(noCaller.execute("producer","register_chat_goal",{...goal,chatId:chat}),/authenticated original/);
+    await call("register_chat_goal",{...goal,chatId:chat});
+    await assert.rejects(noCaller.execute("producer","assign_role",job),/authenticated original/);
+    assert.equal(createCount,0);
+    coordinator="orca_session_id:another-secretary";
+    await assert.rejects(call("assign_role",job),/Run changed/);
+    coordinator=sender;
+    assert.equal((await call("assign_role",job)).state,"unknown");
+    using db=new DatabaseSync(join(scratch.path,"runtime.sqlite"));
+    db.exec("UPDATE runtime_assignment SET run='run_reports',sender='term_reports'");
+    const old=db.prepare("SELECT * FROM runtime_assignment WHERE assignment='old'").get();
+    const next={...job,assignmentId:"replacement",supersedes:job.assignmentId};
+    assert.equal((await noCaller.execute("producer","collect_role",job)).state,"blocked");
+    foundTasks=[{id:"task_original",run_id:"run_reports",task_title:old.title,spec:old.body}];
+    foundMail=[{id:"msg_original",run_id:"run_reports",from_handle:"term_reports",type:"handoff",subject:old.title,body:old.body,
+      to_handle:"orca_session_id:old-role-chat"}];
+    const observed=await call("collect_role",job);
+    assert.deepEqual(observed.originalTasks,["task_original"]);
+    assert.deepEqual(observed.originalHandoffs,["msg_original"]);
+    await assert.rejects(call("reassign_role",next),/Original task or handoff/);
+    foundTasks=[]; foundMail=[]; available=false;
+    await assert.rejects(call("reassign_role",next),/history is incomplete/);
+    available=true;
+    assert.equal((await call("collect_role",job)).canSupersede,true);
+    await call("reassign_role",next);
+    await call("reassign_role",next);
+    assert.equal((await call("collect_role",job)).state,"stale");
+    assert.deepEqual(db.prepare("SELECT * FROM runtime_assignment WHERE assignment='old'").get(),old);
+    assert.equal(sendCount,1);
+    assert.equal(createCount,2);
+  } finally {rt.close();noCaller.close();}
+});
+
 test("uses authenticated chat ownership, accepts correlated native replies, and verifies one assistant report", async () => {
   using scratch = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "agent-one-chat-"));
   const chat = "native-secretary-chat";
@@ -31,7 +99,7 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
   const dependencies = {archive,environment:"windows-native",nativeSession:chat,callOrca:async(args,bytes)=>{
     const arg = name => args[args.indexOf(name)+1];
-    if (args[1] === "run-current") return {ok:true,result:{run:null}};
+    if (args[1] === "run-current") return {ok:true,result:{run:runCreates ? run : null}};
     if (args[1] === "run-create") { runCreates++; return {ok:true,result:{run}}; }
     if (args[1] === "task-create" || args[1] === "task-update" || args[1] === "send") {
       assert.equal(args.includes("--from"), false);

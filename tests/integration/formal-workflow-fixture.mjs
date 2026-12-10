@@ -19,41 +19,62 @@ export function createFormalWorkflowFixture(directory,projectId) {
   const config={ownerId:"fixture-owner",projectId,libraryId:"fixture-library",producerId:botId("secretary"),evaluatorId:botId("ot"),
     origin:"https://example.invalid",report:{runId:run,senderHandle:sender},roleProfiles};
   const archive=createFilesystemArchivePort({ownerId:config.ownerId,kind:"owner-nas",sinkId:"fixture-sink",root:directory},config.ownerId);
-  const tasks=[],handoffs=[],mail=[];
+  const tasks=[],handoffs=[],mail=[],handoffAttempts=[];
   const item={uid:"fixture-formal-item",number:30,version:1,lastEventId:"e1",status:"in_progress",owner:{botId:botId("secretary")},
     assignee:{kind:"bot",botId:botId("secretary")},chat:{id:origin},links:[]};
-  const itemWrites=[];
+  const itemWrites=[], itemEvents=[];
+  let nextItemWrite, nextTaskUpdate, nextHandoff, beforeNative;
   const readyWakes=[], retriedWakes=[];
   const assistantReports=[];
+  let historyRead;
+  let loseHandoff=false;
+  let historySequence=0;
   let continueSecretary;
   let interruptWake=false;
   const callOrca=async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
     switch (args[1]) {
       case "chats":return {ok:true,result:{chats:arg("--bot")===botId("secretary")?[{id:origin}]:handoffs.filter(h=>h.bot===arg("--bot"))}};
-      case "run-current":return {ok:true,result:{run:{id:run,objective:"Agent-One "+projectId}}};
       case "item":{
-        if (args[2]==="show" && Number(args[3])===item.number) return {ok:true,result:{item:structuredClone(item),events:[]}};
+        if (args[2]==="show" && Number(args[3])===item.number) {
+          const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
+          return {ok:true,result:{item:structuredClone(item),events:itemEvents.filter(e=>Number(e.id.slice(1))>after)}};
+        }
         if (args[2]!=="set" || args[3]!==item.uid || Number(arg("--expected-version"))!==item.version)
           return {ok:false,error:{code:"item_changed"}};
-        item.status=arg("--status");
+        const fault=nextItemWrite;
+        nextItemWrite=undefined;
+        if (fault==="conflict") {
+          item.lastEventId="e"+ ++item.version;
+          itemEvents.push({id:item.lastEventId,kind:"commented",actor:{kind:"owner"},data:{text:"Owner comment"}});
+          return {ok:false,error:{code:"item_changed"}};
+        }
+        item.status=arg("--status").replace("-","_");
         item.version++;
         item.lastEventId="e"+item.version;
         itemWrites.push({status:item.status,comment:Buffer.from(bytes).toString()});
+        itemEvents.push({id:item.lastEventId,kind:"commented",actor:{kind:"bot",botId:item.owner.botId,chatId:origin},
+          data:{text:itemWrites.at(-1).comment}});
+        if (fault==="lost_receipt") throw Error("Fixture write receipt lost");
         return {ok:true,result:{item:structuredClone(item),eventId:item.lastEventId}};
       }
       case "rename":handoffs.find(h=>h.id===arg("--session")).title=arg("--name");return {ok:true};
       case "task-create":{
-        const task={id:"task_formal"+tasks.length,run_id:run,status:"ready"};
+        const task={id:"task_formal"+tasks.length,run_id:run,status:"ready",task_title:arg("--task-title"),spec:Buffer.from(bytes).toString()};
         tasks.push(task);
         return {ok:true,result:{task}};
       }
       case "task-update":{
         const task=tasks.find(task=>task.id===arg("--id"));
+        const fault=nextTaskUpdate;
+        nextTaskUpdate=undefined;
+        if (fault==="before") throw Error("Fixture Task update response lost before its effect");
         task.status=arg("--status");
+        task.result=arg("--result");
+        if (fault==="after") throw Error("Fixture Task update response lost after its effect");
         return {ok:true,result:{task}};
       }
-      case "task-list":return {ok:true,result:{tasks}};
+      case "task-list":return {ok:true,id:"read-tasks-"+ ++historySequence,result:{tasks}};
       case "send":{
         if (args[0]==="agent") {
           const wake=readyWakes.find(row=>row.requestId===arg("--retry-request")&&row.target===args[2]&&row.text===args[3]);
@@ -64,6 +85,11 @@ export function createFormalWorkflowFixture(directory,projectId) {
         }
         const subject=arg("--subject"), body=Buffer.from(bytes).toString(), messageId="msg_formal"+mail.length;
         const type=arg("--type");
+        if (type==="handoff") handoffAttempts.push(arg("--task-id"));
+        if (type==="handoff" && nextHandoff) {
+          nextHandoff=false;
+          throw Error("Fixture handoff response lost without an observable result");
+        }
         const target=arg("--to");
         let recipient=target;
         if (type==="handoff") {
@@ -73,19 +99,28 @@ export function createFormalWorkflowFixture(directory,projectId) {
         }
         const from=args.includes("--from") ? arg("--from") : "orca_session_id:"+origin;
         mail.push({id:messageId,type,run_id:run,from_handle:from,to_handle:recipient,subject,body});
+        if (type==="handoff" && loseHandoff) {
+          loseHandoff=false;
+          throw Error("Fixture handoff receipt lost after delivery");
+        }
         return {ok:true,result:{messageId}};
       }
-      case "inbox":return {ok:true,result:{messages:mail.filter(message=>!args.includes("--terminal")||message.to_handle===arg("--terminal"))}};
+      case "inbox":{
+        const extra=await historyRead?.();
+        return {ok:true,id:"read-mail-"+ ++historySequence,
+          result:{messages:mail.filter(message=>!args.includes("--terminal")||message.to_handle===arg("--terminal")),...extra}};
+      }
       case "read":return {ok:true,result:{state:"done",entries:args.includes("orca_session_id:"+origin) ? assistantReports : []}};
       default:throw Error("Unexpected CLI call "+args[1]);
     }
   };
   function handoff(assignmentId) { return handoffs.find(h=>h.spec.assignment===assignmentId); }
-  function reply(assignmentId,fields={},from) {
+  function reply(assignmentId,fields={},from,disposition="ready") {
     const sent=handoff(assignmentId);
     const requiredOutputs={...Object.fromEntries(sent.spec.profile.lock.requiredOutputs.map(key=>[key,"Observed in the synthetic project"])),...fields};
     mail.push({id:"msg_formal"+mail.length,type:"status",run_id:run,from_handle:"orca_session_id:"+(from??sent.id),to_handle:"run:"+run,
-      thread_id:sent.messageId,payload:{requestId:sent.messageId,botAnswer:{}},body:JSON.stringify({disposition:"ready",requiredOutputs})});
+      thread_id:sent.messageId,payload:{requestId:sent.messageId,botAnswer:{}},body:JSON.stringify({disposition,requiredOutputs})});
+    return mail.at(-1).id;
   }
   function job(goal,role,assignmentId=role) {
     return {goalId:goal.goalId,revision:goal.revision,role,assignmentId,skill:skills[role],instructions:goal.objective};
@@ -100,8 +135,43 @@ export function createFormalWorkflowFixture(directory,projectId) {
     await continueSecretary?.(text);
     return {ok:true,result:{receipt:{orcaSessionId:origin,requestId}}};
   }
-  function open(nativeSession) { return openRuntime(config,directory,{archive,callOrca,environment:"macos-native",nativeSession,sendItemRecovery}); }
-  return {open,job,reply,handoff,origin,item,itemWrites,readyWakes,retriedWakes,
+  function open(nativeSession) {
+    const coordinator=nativeSession ? "orca_session_id:"+nativeSession : sender;
+    const callAsCoordinator=(args,bytes)=>args[1]==="run-current"
+      ? {ok:true,result:{run:{id:run,objective:"Agent-One "+projectId,coordinator_handle:coordinator}}}
+      : callOrca(args,bytes);
+    callAsCoordinator.prepare=async args=>{
+      if (beforeNative?.operation!==args[1]) return;
+      const {callback}=beforeNative;
+      beforeNative=undefined;
+      await callback();
+    };
+    return openRuntime(config,directory,{archive,callOrca:callAsCoordinator,environment:"macos-native",nativeSession,
+      terminalHandle:nativeSession ? undefined : sender,sendItemRecovery});
+  }
+  function ownerDecision(question,prerequisite,answer="승인") {
+    const at=Date.now();
+    const secretary={kind:"bot",botId:item.owner.botId,chatId:origin}, owner={kind:"owner"};
+    function event(kind,actor,data) {
+      item.lastEventId="e"+ ++item.version;
+      itemEvents.push({id:item.lastEventId,kind,actor,data,at});
+      return item.lastEventId;
+    }
+    event("commented",secretary,{ask:{context:"선행 조건 — "+prerequisite,
+      questions:[{prompt:question,options:[{label:"승인"},{label:"보류"}]}]}});
+    event("status",secretary,{from:"in_progress",to:"needs_you"});
+    const receipt=event("commented",owner,{requestId:"fixture-owner-decision",answers:[answer]});
+    event("status",owner,{from:"needs_you",to:"in_progress",cause:"answer"});
+    return receipt;
+  }
+  return {open,job,reply,handoff,origin,item,itemWrites,readyWakes,retriedWakes,tasks,mail,handoffAttempts,
+    onHistoryRead:callback=>{historyRead=callback;},
+    interruptItemWrite:fault=>{nextItemWrite=fault;},
+    loseNextHandoff:()=>{loseHandoff=true;},
+    interruptTaskUpdate:fault=>{nextTaskUpdate=fault;},
+    interruptHandoff:()=>{nextHandoff=true;},
+    interruptBeforeNative:(operation,callback)=>{beforeNative={operation,callback};},
+    ownerDecision,
     onWake:callback=>{continueSecretary=callback;},
     interruptNextWake:()=>{interruptWake=true;},
     recoveryDue:()=>{
