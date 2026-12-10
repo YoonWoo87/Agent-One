@@ -28,11 +28,16 @@ test("workspace binds a reply and transcript to the selected registered bot and 
   }
   const intake=openWorkIntake(":memory:",config,call);
   try{
-    const handle=createWorkspace({authenticate:r=>r.headers.get("tailscale-user-login")==="owner",intake,origin,config,call,jobs:()=>[],linked:()=>[]});
+    const versions={orca:"1.4.291",core:{version:"1.1.5",source:"running"},dashboard:{version:"0.1.6"}};
+    const handle=createWorkspace({authenticate:r=>r.headers.get("tailscale-user-login")==="owner",intake,origin,config,call,jobs:()=>[],linked:()=>[],versions:async()=>versions});
     const h={origin,"content-type":"application/json","tailscale-user-login":"owner"};
     const request=(path,method="GET",headers=h,form={})=>handle(new Request(origin+path,{method,headers}),()=>JSON.stringify(form));
     assert.equal((await request("/space/index","GET",{})).status,403);
-    assert.equal((await (await request("/space/index")).json()).bots.length,1);
+    assert.equal((await request("/space/versions","GET",{})).status,403);
+    assert.deepEqual(await (await request("/space/versions")).json(),versions);
+    const index=await (await request("/space/index")).json();
+    assert.equal(index.bots.length,1);
+    assert.deepEqual(index.versions,versions);
     const route="?"+new URLSearchParams({bot,chat});
     assert.deepEqual((await (await request("/space/thread"+route)).json()).entries,[
       {role:"notice",text:"일단 보류"},{role:"user",text:"사용자 질문"},{role:"assistant",text:"확인"},

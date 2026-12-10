@@ -57,6 +57,8 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ## 선택 설치 대시보드
 
+v0.1.9 대시보드 후보에서 본체 실행 빌드를 보려면 지원하는 본체와 검증한 Windows 대시보드 패키지의 `platform/windows/Start-Dashboard.ps1`을 사용합니다. 시작 스크립트는 기존 포트 원장에서 본체 뷰어의 포트를 읽습니다. 본체는 기존 사용자 전용 `Production`의 상속 권한으로 `viewer-instance.json`을 만들며, 대시보드는 등록된 루프백 포트의 현재 응답으로 빌드를 확인합니다. 이전 공식 서명판이나 이전 시작 도구에서는 실행 빌드가 미확인일 수 있습니다. [버전 표시 안내](../optional/dashboard.md#화면-크기와-첨부)
+
 대시보드는 현재 Windows 본체의 `Production/config.json`과 `runtime.sqlite`를 사용합니다. 운영 원장은 읽기 전용으로 열고, 웹 접수와 첨부는 개인 `%LOCALAPPDATA%\Agent-One\Dashboard` 폴더에 저장합니다. 접속할 때는 Tailscale에 소유자 계정으로 로그인한 뒤 사설 HTTPS 주소를 엽니다. 대시보드는 Serve가 전달한 소유자 신원과 연결을 연 Windows Tailscale 프로세스를 확인합니다. 대시보드에 별도 아이디와 비밀번호를 입력할 필요가 없습니다.
 
 1. 검증한 소스 커밋에서 `release/bundle-dashboard-windows.ps1 -Commit <SHA> -Output <새 ZIP 경로>`를 실행하고 ZIP 해시를 대조합니다. 개인 Dashboard 폴더의 `releases/dashboard-local-<짧은 SHA>`에 풉니다.

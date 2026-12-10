@@ -112,9 +112,10 @@ export function createWorkspace({authenticate,intake,origin,config,call,jobs,lin
     if (post && (request.headers.get("origin")!==origin || request.headers.get("sec-fetch-site")==="cross-site"))
       return problem("대시보드를 다시 열어 주세요.",403);
     try {
+      if (path==="/space/versions") return json(await versions?.() ?? {});
       if (path==="/space/index") {
-        const {bots}=await read(["bot","list"]);
-        return json({versions:versions?.(),projectRefs:projectRefs(),projectId:config.projectId,secretary:config.secretaryBot,
+        const [{bots},observedVersions]=await Promise.all([read(["bot","list"]),versions?.()]);
+        return json({versions:observedVersions,projectRefs:projectRefs(),projectId:config.projectId,secretary:config.secretaryBot,
           bots:bots.filter(b=>directory.has(b.id)).map(b=>({id:b.id,name:b.name,avatar:avatars.get(b.id),paused:!!b.paused,roleId:roles.get(b.id) ?? null})),
           jobs:jobs(actor),recent:intake.recent().map(({id,title,state})=>({id,title,state}))});
       }
