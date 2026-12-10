@@ -812,7 +812,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (intent) {
       if (intent.version===item.version) {
         const result=await advance(JSON.parse(intent.request),ending);
-        if (result.state==="blocked_no_wake" || result.state==="external_block_pending") return result;
+        if (result.state==="blocked_no_wake" || result.state==="external_block_pending" ||
+            ["activity_unverified","external_history_unavailable"].includes(result.reason)) return result;
       }
       db.prepare("DELETE FROM runtime_item_external_intent WHERE scope=? AND item=? AND version=?").run(scope,item.uid,intent.version);
     }
@@ -1065,7 +1066,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (externalBlock.evidenceId!==item.lastEventId) return rejected(item,"external_block_unverified");
       const previous="e"+(BigInt(externalBlock.evidenceId.slice(1))-1n);
       const history=await show(item.number,previous).catch(()=>null);
-      const event=history?.events?.[0];
+      if (!history) return rejected(item,"external_history_unavailable");
+      const event=history.events?.[0];
       const confirmation=JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,
         owner:externalBlock.owner,missing,prerequisite});
       if (!text(missing) || !text(prerequisite) || history?.item.uid!==item.uid || history.item.version!==item.version ||

@@ -612,20 +612,20 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       }
     }
     if (!recovery && beforeAssignmentSend && !await beforeAssignmentSend(a)) return false;
-    if (!currentAssignment(row,baseline(a))) return false;
     const repairGuard=beforeAssignmentSend && db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_repair') WHERE name='superseded_by'").get()
       ? `AND NOT EXISTS (SELECT 1 FROM runtime_item_repair r WHERE r.scope=a.scope AND r.assignment=a.assignment
           AND json_extract(r.plan,'$.goalId')=a.goal AND json_extract(r.plan,'$.revision')=a.revision
           AND (r.superseded_by IS NOT NULL ${recovery ? "" : "OR json_extract(r.details,'$.assignmentFailure') IS NOT NULL"}))` : "";
-    const claim=db.prepare(`UPDATE runtime_assignment AS a SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
+    const admission=db.prepare(`UPDATE runtime_assignment AS a SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
       AND NOT EXISTS (SELECT 1 FROM runtime_assignment n WHERE n.scope=a.scope AND n.goal=a.goal AND n.revision=a.revision AND n.supersedes=a.assignment)
       AND NOT EXISTS (SELECT 1 FROM runtime_undelivered_assignment_link l WHERE l.scope=a.scope AND l.goal=a.goal AND l.revision=a.revision AND l.assignment=a.assignment)
       AND ${recovery ? "" : "NOT "}EXISTS (SELECT 1 FROM runtime_stopped_repair_task t
         WHERE t.scope=a.scope AND t.goal=a.goal AND t.revision=a.revision AND t.assignment=a.assignment
         ${recovery ? "AND t.approval=? AND t.task=a.native_task AND t.run=a.run AND a.message IS NULL AND a.chat IS NULL AND a.reply IS NULL" : ""})
-      ${repairGuard}`)
-      .run(task,chat,...key(a),...(recovery ? [recovery.approval] : []));
-    if (claim.changes) {
+      ${repairGuard}`);
+    const sent=transaction(()=>currentAssignment(row,baseline(a)) &&
+      admission.run(task,chat,...key(a),...(recovery ? [recovery.approval] : [])).changes);
+    if (sent) {
       const receipt=await call(send,Buffer.from(row.body));
       if (receipt?.ok && /^msg_[a-z0-9]+$/i.test(receipt.result?.messageId)) {
         db.prepare("UPDATE runtime_assignment SET message=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")

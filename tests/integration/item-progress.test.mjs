@@ -1434,6 +1434,12 @@ test("Stop applies a verified owner hold after the requesting turn without anoth
   assert.equal((await f.call("advance_item",{...noWake,externalBlock})).state,"external_block_pending");
   assert.equal(f.item.status,"in_progress");
   f.restart();
+  let shows=0;
+  f.beforeShow=()=>{if (++shows===3) throw Error("Temporary history read failure");};
+  await f.finishTurn();
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual(f.writes,[]);
+  f.beforeShow=undefined;
   await f.finishTurn();
   assert.equal(f.item.status,"planned");
   assert.deepEqual((await f.call("item_progress",{itemNumber})).externalBlock,externalBlock);
