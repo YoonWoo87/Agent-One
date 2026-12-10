@@ -150,12 +150,24 @@ async function prepare() {
     if (selected() !== previous) throw new Error("Release selection changed during preparation");
     run("select", root, digest, config.orcaExecutable);
   } catch (error) {
+    const rollbackErrors = [];
     for (const name of changed.reverse()) {
       const path = join(destination, name);
-      if (originals.has(name)) replaceLauncher(path, originals.get(name));
-      else unlinkSync(path);
+      try {
+        const entry = lstatSync(path);
+        if (!entry.isFile() || readFileSync(path, "utf8") !== newFiles.get(name))
+          throw new Error("Launcher changed after installation: " + name);
+        if (originals.has(name)) replaceLauncher(path, originals.get(name));
+        else unlinkSync(path);
+      } catch (failure) {
+        rollbackErrors.push(failure);
+      }
     }
-    if (!upgrade) rmdirSync(destination);
+    if (!upgrade && rollbackErrors.length === 0) {
+      try { rmdirSync(destination); } catch (failure) { rollbackErrors.push(failure); }
+    }
+    if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors],
+      "Launcher rollback could not restore every original");
     throw error;
   }
   if (apply) {
