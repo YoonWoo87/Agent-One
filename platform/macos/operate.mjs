@@ -20,6 +20,7 @@ export async function operate(configPath,mode,extra=[]) {
   let stopWakes;
   try {
     if (["producer","evaluator","librarian"].includes(mode)) return await serveTools(runtime,mode);
+    if (mode==="item-turn-end") return await runtime.reconcileItemTurn();
     if (mode==="revoke") { console.log(JSON.stringify({revoked:runtime.revoke(extra[0],Number(extra[1]))})); return; }
     if(!["viewer","doctor"].includes(mode)) throw new Error("Choose producer, evaluator, librarian, viewer, doctor or revoke");
     const {port,login,passwordSha256}=config.viewer;

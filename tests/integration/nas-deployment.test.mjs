@@ -1,0 +1,224 @@
+// 기존 NAS 경로에 결속된 후보와 원래 배포 요청의 중복 방지를 검증한다.
+import assert from "node:assert/strict";
+import test from "node:test";
+import {mkdtempDisposableSync, writeFileSync} from "node:fs";
+import {join, resolve} from "node:path";
+import {tmpdir} from "node:os";
+import {DatabaseSync} from "node:sqlite";
+import {openNasDeployment,parseDeploymentReply,runDeploymentCommand} from "../../packages/runtime/nas-deployment.mjs";
+
+const candidate = "a".repeat(40), current = "b".repeat(40), rid = "1".repeat(32);
+const input = {itemNumber:126,expectedVersion:7,project:"v2",candidate};
+function fixture(t) {
+  const dir = mkdtempDisposableSync(join(tmpdir(),"nas-deployment-"));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => {db.close(); dir.remove();});
+  const item = {uid:"item-126",number:126,version:7,status:"in_progress",chat:{id:"chat-v2"},
+    owner:{botId:"biseo"},assignee:{botId:"biseo"}};
+  const route = {chat:"chat-v2",bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true,approved:{[candidate]:{
+    itemUid:item.uid,main:current,active:current,localReport:dir.path+"/checks.json",checkout:resolve("candidate")}}};
+  const write = (config={v2:route}) => writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify(config));
+  write();
+  const state={item,route,write,calls:[],lost:false,baseline:current};
+  function open(session="chat-v2"){
+    return openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:session,makeId:()=>rid,
+      orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
+      command:async (registered,action,parameters)=>{
+        state.calls.push({registered,action,parameters});
+        if(action==="baseline") return {main:state.baseline,active:current};
+        if(action==="submit" && state.lost) throw Error("lost admission response");
+        return {request_id:parameters.requestId,sha:candidate,status:action==="status"?"succeeded":"running"};
+      }});
+  }
+  return {...state,state,open};
+}
+
+test("a fixed preapproved candidate is submitted once, recovered after restart, and watched in its original chat",async t=>{
+  const f=fixture(t);
+  const preflight=await f.open().preflight(input);
+  assert.equal(preflight.state,"connected");
+  assert.equal(preflight.submissionEnabled,true);
+  f.state.lost=true;
+  const results=await Promise.all([f.open().submit(input),f.open().submit(input)]);
+  assert.ok(results.every(row=>row.requestId===rid));
+  assert.equal(f.calls.filter(x=>x.action==="submit").length,1);
+  assert.equal(f.calls.find(x=>x.action==="submit").parameters.main,current);
+  assert.equal(f.calls.find(x=>x.action==="submit").parameters.active,current);
+  assert.equal(f.calls.find(x=>x.action==="submit").parameters.checkout,resolve("candidate"));
+  const stored=(await f.open().replyRoutes())[0];
+  assert.equal(stored.chat,"chat-v2");
+  assert.equal(stored.source,"v2-local-direct");
+  f.write({v2:{...f.route,python:undefined}});
+  assert.equal((await f.open().submit(input)).requestId,rid);
+  assert.equal(f.calls.filter(x=>x.action==="submit").length,1);
+  assert.deepEqual(await f.open().status({...input,requestId:rid}),
+    {state:"succeeded",terminal:true,reference:rid,requestId:rid,originalClientRequestId:rid,candidate});
+});
+
+test("missing Python keeps legacy reads available but does not admit new deployment requests",async t=>{
+  const f=fixture(t);
+  f.write({v2:{...f.route,python:undefined}});
+  const runtime=f.open();
+  const preflight=await runtime.preflight(input);
+  assert.equal(preflight.state,"connected");
+  assert.equal(preflight.submissionEnabled,false);
+  assert.equal((await runtime.submit(input)).state,"submission_not_enabled");
+  assert.deepEqual(await runtime.replyRoutes(),[]);
+  f.write({v2:{...f.route,python:undefined,history:{[rid]:{itemUid:f.item.uid,candidate}}}});
+  assert.equal((await runtime.status({...input,requestId:rid})).state,"succeeded");
+  assert.equal((await runtime.submit(input)).requestId,rid);
+  assert.deepEqual(f.calls.map(call=>call.action),["baseline","status","status"]);
+
+  f.write({v2:{...f.route,python:"python"}});
+  assert.equal((await runtime.preflight(input)).state,"deployment_not_registered");
+  assert.equal((await runtime.submit(input)).state,"deployment_not_registered");
+  assert.deepEqual(await runtime.replyRoutes(),[]);
+  await assert.rejects(runDeploymentCommand({project:"v2",readerRoot:resolve(".")},"submit",
+    {requestId:rid,candidate}),/absolute Python executable/);
+});
+
+test("unregistered projects, stale items, unapproved candidates and changed baselines never submit",async t=>{
+  const f=fixture(t);
+  assert.equal((await f.open().preflight({...input,project:"v4"})).state,"deployment_not_registered");
+  await assert.rejects(f.open("another-chat").submit(input),/original authenticated/);
+  assert.equal((await f.open().submit({...input,expectedVersion:6})).state,"item_changed");
+  assert.equal((await f.open().submit({...input,candidate:current})).state,"candidate_not_registered");
+  f.state.baseline="c".repeat(40);
+  assert.equal((await f.open().submit(input)).state,"baseline_changed");
+  assert.equal(f.calls.some(x=>x.action==="submit"),false);
+  assert.equal((await f.open().replyRoutes()).length,0);
+});
+
+test("a NAS reply preserves each project's success and failure semantics and rejects a different request or candidate",()=>{
+  const sample={candidate,requestId:rid};
+  assert.deepEqual(parseDeploymentReply({...sample,project:"v3"},{request_id:rid,sha:candidate,state:"rolled_back"}),
+    {state:"rolled_back",terminal:true,reference:rid});
+  assert.equal(parseDeploymentReply({...sample,project:"travel"},{kind:"travel-delivery",nonce:rid,request_id:rid,
+    sha:candidate,state:"recovery_required"}).terminal,true);
+  assert.throws(()=>parseDeploymentReply({...sample,project:"v2"},{request_id:rid,sha:current,status:"succeeded"}),/candidate/);
+  assert.throws(()=>parseDeploymentReply({...sample,project:"v3"},{request_id:"2".repeat(32),sha:candidate,state:"succeeded"}),/request/);
+});
+
+test("an unsettled recovery_required request blocks new submissions until settled on NAS",async t=>{
+  const dir = mkdtempDisposableSync(join(tmpdir(),"nas-guard-"));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => {db.close(); dir.remove();});
+  const cand1 = "1".repeat(40), cand2 = "2".repeat(40), base = "b".repeat(40);
+  const req1 = "a".repeat(32), req2 = "c".repeat(32);
+  const item = {uid:"item-129",number:129,version:10,status:"working",chat:{id:"chat-travel"},
+    owner:{botId:"biseo"},assignee:{botId:"biseo"}};
+  const route = {chat:"chat-travel",bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true,
+    history:{[req1]:{itemUid:item.uid,candidate:cand1}},
+    approved:{[cand2]:{itemUid:item.uid,main:base,active:base,localReport:dir.path+"/checks.json",
+      bundle:dir.path+"/cand2.bundle",checkout:resolve("cand2")}}};
+  writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({travel:route}));
+  let req1State = "running";
+  let submitCount = 0;
+  const dep = openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:"chat-travel",makeId:()=>req2,
+    orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
+    command:async(_r,action,params)=>{
+      if(action==="baseline") return {main_sha:base,active_release:base};
+      if(action==="status" && req1State==="unavailable") throw Error("Synthetic provider unavailable");
+      if(action==="status" && params.requestId===req1)
+        return {kind:"travel-delivery",nonce:req1,request_id:req1,sha:cand1,state:req1State,reason:"TimeoutExpired"};
+      if(action==="submit"){submitCount+=1; return {kind:"travel-delivery",nonce:req2,request_id:req2,sha:cand2,state:"pending"};}
+      return {kind:"travel-delivery",nonce:params.requestId,request_id:params.requestId,sha:cand2,state:"deployed"};
+    }});
+  assert.equal((await dep.preflight({project:"travel",itemNumber:129})).guard.state,"prior_request_unsettled");
+  req1State="recovery_required";
+  const st = await dep.status({project:"travel",itemNumber:129,requestId:req1});
+  assert.equal(st.state,"recovery_required");
+  assert.equal(st.reason,"TimeoutExpired");
+  const pre = await dep.preflight({project:"travel",itemNumber:129});
+  assert.equal(pre.guard?.state,"recovery_required_blocked");
+  assert.equal(pre.guard?.blockingRequestId,req1);
+  const blocked = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:cand2});
+  assert.equal(blocked.state,"recovery_required_blocked");
+  assert.equal(submitCount,0);
+  for (req1State of ["unavailable","absent","running","unknown_state"]) {
+    const guarded=await dep.preflight({project:"travel",itemNumber:129});
+    assert.equal(guarded.guard.state,"recovery_required_blocked");
+    assert.equal(guarded.submissionEnabled,false);
+    assert.equal((await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:cand2})).state,"recovery_required_blocked");
+    assert.equal(submitCount,0);
+  }
+  req1State = "failed";
+  const ok = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:cand2});
+  assert.equal(ok.state,"pending");
+  assert.equal(submitCount,1);
+});
+
+test("two failures with the same reason open the circuit breaker and block a third submission",async t=>{
+  const dir = mkdtempDisposableSync(join(tmpdir(),"nas-cb-"));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => {db.close(); dir.remove();});
+  const c1 = "1".repeat(40), c2 = "2".repeat(40), c3 = "3".repeat(40), base = "b".repeat(40);
+  const r1 = "a".repeat(32), r2 = "b".repeat(32), r3 = "c".repeat(32);
+  const item = {uid:"item-129",number:129,version:10,status:"working",chat:{id:"chat-travel"},
+    owner:{botId:"biseo"},assignee:{botId:"biseo"}};
+  const route = {chat:"chat-travel",bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true,
+    history:{[r1]:{itemUid:item.uid,candidate:c1},[r2]:{itemUid:item.uid,candidate:c2}},
+    approved:{[c3]:{itemUid:item.uid,main:base,active:base,localReport:dir.path+"/checks.json",
+      bundle:dir.path+"/cand3.bundle",checkout:resolve("cand3")}}};
+  writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({travel:route}));
+  let submitCount = 0;
+  const dep = openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:"chat-travel",makeId:()=>r3,
+    orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
+    command:async(_r,action,params)=>{
+      if(action==="baseline") return {main_sha:base,active_release:base};
+      if(action==="status") {
+        const sha = params.requestId===r1 ? c1 : c2;
+        return {kind:"travel-delivery",nonce:params.requestId,request_id:params.requestId,sha,state:"failed",reason:"TimeoutExpired"};
+      }
+      submitCount += 1;
+      return {kind:"travel-delivery",nonce:r3,request_id:r3,sha:c3,state:"pending"};
+    }});
+  const blocked = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:c3});
+  assert.equal(blocked.state,"circuit_breaker_open");
+  assert.equal(blocked.repeatedReason,"TimeoutExpired");
+  assert.equal(blocked.failureCount,2);
+  assert.equal(submitCount,0);
+});
+
+
+test("distinct concurrent candidates reserve only one pending request across database connections",async t=>{
+  const dir=mkdtempDisposableSync(join(tmpdir(),"nas-concurrent-"));
+  const dbPath=join(dir.path,"test.sqlite");
+  const db1=new DatabaseSync(dbPath), db2=new DatabaseSync(dbPath);
+  t.after(()=>{db1.close();db2.close();dir.remove();});
+  const item={uid:"item",number:126,version:7,status:"working",chat:{id:"chat"},owner:{botId:"bot"},assignee:{botId:"bot"}};
+  const other="c".repeat(40);
+  const proof={itemUid:item.uid,main:current,active:current,localReport:resolve("report"),checkout:resolve("candidate")};
+  writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({v2:{chat:"chat",bot:"bot",readerRoot:resolve("."),
+    python:process.execPath,anchoredSubmit:true,approved:{[candidate]:proof,[other]:proof}}}));
+  let baselineCount=0,submitCount=0,status="running";
+  const barrier=Promise.withResolvers();
+  const open=(db,id)=>openNasDeployment({dir:dir.path,db,scope:"test",nativeSession:"chat",makeId:()=>id,
+    orca:async()=>({ok:true,result:{item}}),command:async(route,action,params)=>{
+      if (action==="baseline") {
+        if (++baselineCount===2) barrier.resolve();
+        await barrier.promise;
+        return {main:current,active:current};
+      }
+      if (action==="submit") {
+        submitCount++;
+        return {request_id:params.requestId,sha:params.candidate,status};
+      }
+      const original=db.prepare("SELECT candidate FROM runtime_nas_request WHERE request_id=?").get(params.requestId);
+      return {request_id:params.requestId,sha:original.candidate,status};
+    }});
+  const first=open(db1,rid),second=open(db2,"2".repeat(32));
+  const results=await Promise.all([first.submit(input),second.submit({...input,candidate:other})]);
+  assert.deepEqual(results.map(x=>x.state).sort(),["prior_request_unsettled","running"]);
+  assert.equal(submitCount,1);
+  const next=results[0].state==="running" ? other : candidate;
+  const runtime=results[0].state==="running" ? second : first;
+  for (status of ["pending","absent","unknown_state","recovery_required"]) {
+    const blocked=await runtime.submit({...input,candidate:next});
+    assert.equal(blocked.state,status==="recovery_required" ? "recovery_required_blocked" : "prior_request_unsettled");
+    assert.equal(submitCount,1);
+  }
+  status="succeeded";
+  assert.equal((await runtime.submit({...input,candidate:next})).state,"succeeded");
+  assert.equal(submitCount,2);
+});

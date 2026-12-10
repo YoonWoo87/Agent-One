@@ -93,9 +93,15 @@ FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지
 
 비서는 사용자 대화를 목표에 먼저 연결한다. 터미널 코디네이터의 전용 Run은 기존 뷰어 호스트가 정식 회신을 읽기 전용으로 대조하고 원래 대화에 Orca handoff를 전달한다. 호스트를 다시 시작하면 미결 회신을 재확인한다. 비서가 자기 대화의 Run을 소유한 경우에는 Orca가 원래 회신을 그 대화로 전달한다. 비서는 `goal_status`와 `collect_role`로 원래 배정의 결과를 읽고 다음 조치를 결정한다. 채팅의 마지막 `NO_REPLY`와 수락 전의 작업 접수 알림은 납품 증거로 쓰지 않는다.
 
-대기 전환 검증이 포함된 설치판에서 비서는 원래 Item 대화의 `item_progress`와 `advance_item`을 사용한다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건을 사용한다. 사용자의 결정이 필요하면 원래 Item에 Needs you 질문을 올리고, 사용자가 답변하면 같은 대화가 재개된다. 재개 사건, 실행 가능한 일, 사용자에게 요청할 결정이 모두 없으면 진행 중 상태를 유지하고 차단 사유와 선행 조건을 Item 활동과 Agent-One 원장에 기록한다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출한다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정한다.
+대기 전환 검증이 포함된 설치판에서 비서는 원래 Item 대화의 `item_progress`와 `advance_item`을 사용한다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건 또는 검증된 보호 요청 회신을 사용한다. 사용자의 결정이 필요하면 원래 Item에 Needs you 질문을 올리고, 사용자가 답변하면 같은 대화가 재개된다. 현재 실행과 검증된 회신, 열린 질문이 모두 없으면 예정 상태와 차단 사유를 Item 활동과 Agent-One 원장에 기록한다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출한다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정한다.
 
-Codex 비서·검수·위키·조사 봇의 워커 실행 제한을 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 각 봇 작업 폴더의 절대 경로를 전달해 Node로 실행한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
+Codex 비서·검수·위키·조사 봇의 워커 실행 제한을 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 각 봇 작업 폴더의 절대 경로를 전달해 Node로 실행한다. 비서의 턴 종료 검사도 등록하려면 비서 작업 폴더 인수 뒤에 검증한 판본 해시, 배포본의 관리 명령, 설치 루트, 개인 설정 파일을 차례로 지정한다. 예를 들어 배포 디렉터리에서 다음 명령을 실행한다.
+
+```sh
+node "$INSTALL/releases/$TRUSTED_MANIFEST_SHA256/packages/runtime/orca-wait-command-hook.mjs" --install "$SECRETARY_WORKSPACE" "$TRUSTED_MANIFEST_SHA256" "$PWD/platform/macos/manage.mjs" "$INSTALL" "$CONFIG"
+```
+
+한 턴에 최대 8개를 확인하고 다음 턴에는 이전 페이지에 이어서 처리한다. 판본 전환 시 비서 훅을 새 해시로 다시 등록한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
 
 등록된 외부 회신과 Item에 결속된 해결 배정 결과는 실행 중인 뷰어를 통해 기존 대화로 돌아옵니다. [등록 회신과 해결 배정](registered-item-replies.md)을 참고합니다.
 
@@ -119,3 +125,5 @@ Orca CLI가 `--wake-id`를 지원하면 Agent-One이 검증한 사건 ID를 함�
 비서는 목표 등록 후 `record_project_progress`로 마지막 결정, 다음 행동과 근거를 남깁니다. 새 PM 배정은 이 기록을 작업 지시보다 먼저 전달받습니다. 개인 설정 폴더의 브리프를 다른 프로젝트와 공유하지 마세요. [파일 위치와 대시보드에서 찾는 방법](../optional/dashboard.md#프로젝트-진행현황과-pm-세션)
 
 여러 프로젝트를 한 답변으로 보고하려면 각 `finish`가 돌려준 `report.chatReplyBlock`을 같은 원래 대화에 한 번씩 그대로 싣는다. 프로젝트별 PM 회신과 필요한 독립 판정, 공식 보고 도착이 모두 확인되어야 전체 Item을 완료할 수 있다. 원래 비서 대화를 자동으로 다시 깨우려면 본체 뷰어 서비스가 실행 중이어야 한다. 선택 설치 대시보드만 실행하면 공식 회신의 자동 확인과 후속 호출이 진행되지 않는다.
+
+프로젝트 NAS 직접 배포의 연결 확인과 원래 요청 조회는 [등록 배포 경로](registered-item-replies.md#프로젝트의-nas-직접-배포-등록)를 따릅니다.

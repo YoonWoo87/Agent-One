@@ -69,6 +69,12 @@ console.log(JSON.stringify({ mode, orca, config: JSON.parse(readFileSync(config)
         throw 'Operational launcher changed its private config, runtime mode, or standard input'
     }
 
+    $stopArgs=@('-Action','Operate','-Mode','item-turn-end','-ConfigPath',$config,'-ManifestSha256')
+    $turn=Invoke-Operation ($stopArgs+@($manifest.manifestSha256)) $request
+    if($turn.code -or ($turn.output|ConvertFrom-Json).mode -cne 'item-turn-end'){throw 'Registered Stop release did not run'}
+    $stale=Invoke-Operation ($stopArgs+@(('b'*64))) $request
+    if($stale.code -or $stale.output){throw 'A stale Stop hook ran after the selected release changed'}
+
     $viewer=Invoke-Operation @('-Action','Operate','-Mode','viewer','-ConfigPath',$config) $request
     if(!$viewer.code -or $viewer.error -notmatch 'registered Windows viewer port resolver'){throw 'Viewer must require the registered port resolver'}
     $acl=Get-Acl -LiteralPath $config

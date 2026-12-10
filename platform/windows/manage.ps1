@@ -8,7 +8,7 @@ param(
     [string]$NodePath,
     [string]$OrcaPath,
     [string]$ConfigPath,
-    [ValidateSet('producer','evaluator','librarian','viewer','doctor','revoke')][string]$Mode,
+    [ValidateSet('producer','evaluator','librarian','viewer','doctor','revoke','item-turn-end')][string]$Mode,
     [string]$PortResolver,
     [string]$GoalId,
     [int]$Revision
@@ -186,6 +186,7 @@ if($Action -eq 'Rollback'){
     } finally {$mutex.Dispose()}
     return
 }
+if($Action -eq 'Operate' -and $Mode -eq 'item-turn-end' -and $state.active -cne $ManifestSha256){return}
 $directory=Join-Path $releaseRoot $state.active
 $release=Read-release $directory $state.active
 Verify-Runtime $release

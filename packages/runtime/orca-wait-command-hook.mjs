@@ -3,6 +3,7 @@ import {lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs
 import {isAbsolute,join} from "node:path";
 import {randomUUID} from "node:crypto";
 import {fileURLToPath} from "node:url";
+import {spawnSync} from "node:child_process";
 
 const commandHead = /(?:^|[\s&|;('"])(?:"[^"\r\n]*?[\\/]orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?"|'[^'\r\n]*?[\\/]orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?'|(?:[^\s"';|&()]+[\\/])?orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?)\s+["']?bot["']?\s+["']?item["']?\s+["']?set["']?(?=\s|$)/giu;
 const shellWords = /(?:"[^"]*"|'[^']*'|[^\s"';&|\r\n])+|[;&|\r\n]/gu;
@@ -47,7 +48,7 @@ export function secretaryPolicy(input) {
   return null;
 }
 
-function install(workspace) {
+function install(workspace,stopArgs) {
   if(!isAbsolute(workspace??"")||!lstatSync(workspace).isDirectory())throw Error("Use the real Agent-One secretary workspace path");
   const dir=join(workspace,".codex");
   mkdirSync(dir,{recursive:true});
@@ -80,19 +81,56 @@ function install(workspace) {
     writeFileSync(temporary,bytes,{flag:"wx",mode:0o600});
     renameSync(temporary,path);
   };
-  if(source!==currentPolicy)atomic(policyPath,source);
+  let changed=false;
   if(!managed.length){
     groups.push({hooks:[{type:"command",command,timeout:5}]});
-    atomic(configPath,JSON.stringify(config,null,2)+"\n");
+    changed=true;
   }
+  if(stopArgs.length) {
+    validateStopArgs(stopArgs);
+    const stop=config.hooks.Stop??=[];
+    if(!Array.isArray(stop)) throw Error("Invalid Codex Stop settings");
+    const stopCommand=command+" --turn-end "+stopArgs.map(quote).join(" ");
+    const entries=stop.flatMap(group=>group.hooks??[]).filter(hook=>hook.command?.includes(marker));
+    if(entries.length>1 || entries.some(hook=>hook.type!=="command" || !hook.command.startsWith(command+" --turn-end ")))
+      throw Error("An Agent-One Stop hook was registered with a different command");
+    if(!entries.length) {
+      stop.push({hooks:[{type:"command",command:stopCommand,timeout:60}]});
+      changed=true;
+    } else if(entries[0].command!==stopCommand) {
+      entries[0].command=stopCommand;
+      changed=true;
+    }
+  }
+  if(source!==currentPolicy)atomic(policyPath,source);
+  if(changed)atomic(configPath,JSON.stringify(config,null,2)+"\n");
   return {state:"installed",configPath,command};
 }
 
+// The manager verifies the selected release and pins that selection for this invocation.
+function validateStopArgs(args) {
+  const windows=process.platform==="win32";
+  const [digest,...paths]=args;
+  if (!/^[a-f0-9]{64}$/u.test(digest ?? "") || paths.length!==(windows ? 5 : 3) ||
+      !paths.every(isAbsolute)) throw Error("Use the registered digest, manager, installation root and private configuration");
+}
+
 if (import.meta.main && process.argv[2]==="--install") {
-  console.log(JSON.stringify(install(process.argv[3])));
+  console.log(JSON.stringify(install(process.argv[3],process.argv.slice(4))));
 } else if (import.meta.main) {
   try {
     const input = JSON.parse(readFileSync(0,"utf8"));
+    if (process.argv[2]==="--turn-end" && input.hook_event_name==="Stop" && process.env.ORCA_AGENT_SESSION_ID) {
+      const args=process.argv.slice(3);
+      validateStopArgs(args);
+      const [digest,manager,root,config,orca,pwsh]=args;
+      const command=pwsh ?? process.execPath;
+      const argv=pwsh ? ["-NoProfile","-NonInteractive","-File",manager,"-Action","Operate","-Root",root,
+        "-ConfigPath",config,"-NodePath",process.execPath,"-OrcaPath",orca,"-Mode","item-turn-end","-ManifestSha256",digest] :
+        [manager,"run",root,config,"item-turn-end",digest];
+      const result=spawnSync(command,argv,{windowsHide:true,timeout:55000,stdio:["ignore","ignore","inherit"]});
+      if(result.status!==0) process.exitCode=1;
+    }
     const reason=secretaryPolicy(input);
     if (reason) {
       process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",

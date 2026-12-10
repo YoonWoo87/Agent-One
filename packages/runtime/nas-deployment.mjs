@@ -1,0 +1,512 @@
+// 기존 프로젝트별 NAS 직접 배포 명령과 원본 요청 검증을 제공한다.
+import {execFile} from "node:child_process";
+import {createHash,createPublicKey,randomUUID,verify} from "node:crypto";
+import {readFile} from "node:fs/promises";
+import {isAbsolute, join, parse} from "node:path";
+import {promisify} from "node:util";
+
+import {readTrialTurns} from "./trial-turns.mjs";
+
+const matchesPattern=(pattern,value)=>typeof value==="string" && pattern.test(value);
+const run = promisify(execFile);
+const requestPattern = /^[a-f0-9]{32}$/u;
+const shaPattern = /^[a-f0-9]{40}$/u;
+const sha256Pattern = /^[a-f0-9]{64}$/u;
+const routeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+const local = ["--environment","local","--json"];
+export const trialSource="travel-signed-admin";
+const trialOperation="travel-item129-test-controller";
+const trialDomain="agent-one-travel-protected-reply.v1\0";
+const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
+const exactKeys=(value,keys)=>value && Object.keys(value).length===keys.length &&
+  keys.every(key=>Object.hasOwn(value,key));
+const sortedJson=value=>JSON.stringify(Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b ? -1 : a>b ? 1 : 0)));
+
+function trialBinding(route) {
+  return {operation:trialOperation,project:"travel",request_id:route.requestId,review_parent:route.reviewParent,
+    controller:route.controller,phase:route.phase,item_number:route.item,item_uid:route.itemUid,bot_id:route.botId,
+    chat:route.chat,candidate:route.candidate,image_digest:route.imageDigest,input_sha256:route.inputSha256};
+}
+
+export function validateTrialRoute(route) {
+  if (route?.source!==trialSource || route.project!=="travel" ||
+      !matchesPattern(requestPattern,route.requestId) || !matchesPattern(requestPattern,route.reviewParent) ||
+      route.requestId===route.reviewParent || !matchesPattern(shaPattern,route.candidate) ||
+      !matchesPattern(/^sha256:[a-f0-9]{64}$/u,route.imageDigest) || !matchesPattern(sha256Pattern,route.inputSha256) ||
+      !["install","prepare-web","execute"].includes(route.phase) || route.item!==129 ||
+      ![route.controller,route.issuer,route.itemUid,route.botId,route.chat].every(value=>typeof value==="string" && routeId.test(value)) ||
+      !absoluteExecutable(route.reader) || !matchesPattern(sha256Pattern,route.readerSha256) ||
+      !matchesPattern(sha256Pattern,route.publicKeySha256) || typeof route.publicKey!=="string" ||
+      !route.publicKey.startsWith("-----BEGIN PUBLIC KEY-----"))
+    throw Error("Invalid protected trial registration");
+  const key=createPublicKey(route.publicKey);
+  if (key.asymmetricKeyType!=="ed25519" || digest(key.export({type:"spki",format:"der"}))!==route.publicKeySha256)
+    throw Error("Protected trial issuer key does not match its registration");
+  return key;
+}
+
+function decodeBase64(value,maxBytes) {
+  if (typeof value!=="string" || !value.length || value.length>4*Math.ceil(maxBytes/3)) throw Error("Invalid protected reply bytes");
+  const bytes=Buffer.from(value,"base64");
+  if (bytes.length>maxBytes || bytes.toString("base64")!==value) throw Error("Invalid protected reply bytes");
+  return bytes;
+}
+
+export function parseTrialReplies(route,raw) {
+  const key=validateTrialRoute(route);
+  if (!exactKeys(raw,["receipts"]) || !Array.isArray(raw.receipts) || raw.receipts.length>4)
+    throw Error("Invalid protected trial status");
+  const binding=trialBinding(route), ids=new Set();
+  const bindingKeys=Object.keys(binding);
+  const claimKeys=[...bindingKeys,"receipt_id","state","original_sha256","previous_sha256"];
+  const next={
+    start:["registered","rejected"],registered:["running","succeeded","rejected","failed","recovery_required"],
+    running:["succeeded","failed","recovery_required"],failed:["recovered"],recovery_required:["recovered"],
+  };
+  let previous="start", previousSha=null;
+  return raw.receipts.map(packet=>{
+    if (!exactKeys(packet,["envelope","original"]) || !exactKeys(packet.envelope,["key_id","claims","signature"]))
+      throw Error("Invalid protected trial receipt");
+    const {key_id,claims,signature}=packet.envelope;
+    if (key_id!==route.issuer || !exactKeys(claims,claimKeys) || bindingKeys.some(key=>claims[key]!==binding[key]) ||
+        !matchesPattern(requestPattern,claims.receipt_id) || [route.requestId,route.reviewParent].includes(claims.receipt_id) ||
+        ids.has(claims.receipt_id) || !Object.hasOwn(next,previous) || !next[previous].includes(claims.state) ||
+        claims.previous_sha256!==previousSha)
+      throw Error("Protected trial receipt does not match the registered request or its previous receipt");
+    const original=decodeBase64(packet.original,128*1024);
+    if (digest(original)!==claims.original_sha256) throw Error("Protected trial original hash mismatch");
+    // The claim set is flat and uses ASCII identifiers. The signer commits to these exact canonical bytes.
+    const message=Buffer.from(trialDomain+'{"claims":'+sortedJson(claims)+',"key_id":'+JSON.stringify(key_id)+'}');
+    const sig=decodeBase64(signature,64);
+    if (sig.length!==64 || !verify(null,message,key,sig)) throw Error("Protected trial signature rejected");
+    previous=claims.state;
+    previousSha=digest(message);
+    ids.add(claims.receipt_id);
+    return {state:previous,reference:claims.receipt_id,sha256:previousSha,packet,
+      terminal:!["registered","running"].includes(previous)};
+  });
+}
+
+export class TrialTransportUnavailable extends Error {}
+
+export async function runTrialStatus(route) {
+  validateTrialRoute(route);
+  let bytes;
+  try { bytes=await readFile(route.reader); }
+  catch (error) {
+    if (error.code==="ENOENT") throw new TrialTransportUnavailable("Registered trial reader unavailable");
+    throw error;
+  }
+  if (digest(bytes)!==route.readerSha256) throw Error("Protected trial reader hash mismatch");
+  let stdout;
+  try { ({stdout}=await run(route.reader,["status","--request",route.requestId],{timeout:45000,maxBuffer:1024*1024,windowsHide:true})); }
+  catch (error) {
+    if ((error.killed || error.code==="ENOENT" || error.code===75) && !error.stdout)
+      throw new TrialTransportUnavailable("Registered trial reader unavailable");
+    throw Error("Protected trial reader failed");
+  }
+  return JSON.parse(stdout.trim().split(/\r?\n/u).at(-1));
+}
+const trustedCli = "import runpy,sys; module, root = sys.argv[1:3]; sys.path.insert(0,root); sys.argv = [module,*sys.argv[3:]]; runpy.run_module(module,run_name='__main__',alter_sys=True)";
+const travelBaseline = 'import json; from operations.pc_delivery.local_direct_cli import rpc; print(json.dumps(rpc("baseline")))';
+const v3Baseline = 'import json,sys; from pathlib import Path; from scripts.nas.direct_delivery import remote; print(json.dumps(remote(json.loads(Path(sys.argv[1]).read_bytes()),"baseline",{})))';
+
+export const deploymentAdapters = Object.freeze({
+  v2:Object.freeze({source:"v2-local-direct", module:"tools.v2_local_direct.cli", success:"succeeded",
+    terminal:["succeeded","failed","needs_rebase","active_changed","rolled_back","recovery_required","rejected"]}),
+  v3:Object.freeze({source:"v3-local-direct", module:"scripts.nas.direct_delivery", success:"succeeded",
+    terminal:["succeeded","failed","rolled_back","recovery_required","needs_rebase"]}),
+  travel:Object.freeze({source:"travel-local-direct", module:"operations.pc_delivery.local_direct_cli", success:"deployed",
+    terminal:["deployed","prepared","needs_rebase","failed","recovery_required"]}),
+});
+
+function adapterFor(project) {
+  return Object.hasOwn(deploymentAdapters,project) ? deploymentAdapters[project] : undefined;
+}
+
+function absoluteExecutable(path) {
+  return typeof path==="string" && isAbsolute(path) &&
+    (process.platform!=="win32" || parse(path).root.length>1);
+}
+
+export function parseDeploymentReply(route, raw) {
+  const adapter = adapterFor(route.project);
+  if (!adapter || raw?.request_id !== route.requestId ||
+      (route.project === "travel" && (raw.kind !== "travel-delivery" || !matchesPattern(requestPattern,raw.nonce))))
+    throw Error("NAS reply does not match the registered request");
+  const state = route.project === "v2" ? raw.status : raw.state;
+  if (state === "absent") return {state,terminal:false};
+  if (raw.sha !== route.candidate) throw Error("NAS reply does not match the registered candidate");
+  if (typeof state !== "string" || !/^[a-z_]+$/u.test(state)) throw Error("Invalid NAS reply state");
+  const reason = typeof raw.reason === "string" && raw.reason.trim() ? raw.reason.trim() :
+    typeof raw.error === "string" && raw.error.trim() ? raw.error.trim() :
+    typeof raw.result?.reason === "string" && raw.result.reason.trim() ? raw.result.reason.trim() : undefined;
+  return {state,terminal:adapter.terminal.includes(state),reference:route.project === "travel" ? raw.nonce : raw.request_id,
+    ...(reason ? {reason} : {})};
+}
+
+async function cliOutput(executable, argv, cwd, timeout, maxBuffer=262144) {
+  const options = {cwd,timeout,maxBuffer,windowsHide:true};
+  let stdout;
+  try { ({stdout} = await run(executable,argv,options)); }
+  catch (error) {
+    if (!Number.isInteger(error.code) || !error.stdout) throw Error("Registered deployment command unavailable");
+    ({stdout} = error);
+  }
+  const rows = stdout.trim().split(/\r?\n/u);
+  try { return JSON.parse(rows.at(-1)); }
+  catch { throw Error("Registered deployment command returned no structured receipt"); }
+}
+
+export async function runDeploymentCommand(route, action, input={}) {
+  const adapter = adapterFor(route.project);
+  if (!adapter || !isAbsolute(route.readerRoot)) throw Error("Invalid deployment adapter binding");
+  if ((action === "submit" || route.python !== undefined) && !absoluteExecutable(route.python))
+    throw Error("A registered absolute Python executable is required");
+  const {python="python",readerRoot,clientConfig} = route;
+  const safe = ["-E","-s","-B"];
+  const command = [...safe,"-m",adapter.module,...(route.project === "v3" && clientConfig ? ["--config",clientConfig] : [])];
+  if (action === "baseline") {
+    const args = route.project === "travel" ? [...safe,"-c",travelBaseline] :
+      route.project === "v3" ? [...safe,"-c",v3Baseline,clientConfig ?? "C:/ProgramData/OptlevCI/private/direct-v3/client.json"] :
+        [...command,"baseline"];
+    return cliOutput(python,args,readerRoot,45000);
+  }
+  if (!matchesPattern(requestPattern,input.requestId)) throw Error("Invalid NAS request ID");
+  if (action === "status") return cliOutput(python,[...command,"status","--request",input.requestId],readerRoot,45000);
+  if (action !== "submit" || !matchesPattern(shaPattern,input.candidate)) throw Error("Unsupported deployment action");
+  if (![input.main,input.active].every(value => matchesPattern(shaPattern,value))) throw Error("Both expected NAS baseline SHAs are required");
+  const args = [...command,"submit","--sha",input.candidate,"--request",input.requestId,"--local-report",input.localReport,
+    "--expect-main",input.main,"--expect-active",input.active];
+  if (route.project === "travel") args.push("--bundle",input.bundle);
+  if (!isAbsolute(input.checkout ?? "")) throw Error("An exact registered candidate checkout is required");
+  return cliOutput(python,["-I","-B","-c",trustedCli,adapter.module,readerRoot,...args.slice(safe.length+2)],
+    input.checkout,360000);
+}
+
+export function openNasDeployment({dir, db, scope, orca, nativeSession, command=runDeploymentCommand,
+  trialStatus=runTrialStatus, makeId=()=>randomUUID().replaceAll("-",""), failureLimit=2}) {
+  if (!Number.isSafeInteger(failureLimit) || failureLimit<1) throw Error("Invalid deployment failure limit");
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_request (
+    scope TEXT NOT NULL, project TEXT NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL,
+    chat TEXT NOT NULL, bot TEXT NOT NULL, candidate TEXT NOT NULL, request_id TEXT NOT NULL, nas_request_id TEXT,
+    baseline TEXT NOT NULL, last_state TEXT, last_reason TEXT, updated_at INTEGER,
+    PRIMARY KEY(scope,project,item_uid,candidate), UNIQUE(scope,project,request_id)
+  ) STRICT`);
+  const existingCols = new Set(db.prepare("PRAGMA table_info(runtime_nas_request)").all().map(c => c.name));
+  if (!existingCols.has("last_state")) db.exec("ALTER TABLE runtime_nas_request ADD COLUMN last_state TEXT");
+  if (!existingCols.has("last_reason")) db.exec("ALTER TABLE runtime_nas_request ADD COLUMN last_reason TEXT");
+  if (!existingCols.has("updated_at")) db.exec("ALTER TABLE runtime_nas_request ADD COLUMN updated_at INTEGER");
+  const insert = db.prepare(`INSERT INTO runtime_nas_request
+    (scope,project,item,item_uid,chat,bot,candidate,request_id,baseline) VALUES(?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(scope,project,item_uid,candidate) DO NOTHING`);
+  const byCandidate = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? AND candidate=?");
+  const byId = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? AND (request_id=? OR nas_request_id=?)");
+  const byItem = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=? AND project=? AND item_uid=? ORDER BY COALESCE(updated_at, 0) ASC, rowid ASC");
+  const bindId = db.prepare("UPDATE runtime_nas_request SET nas_request_id=? WHERE scope=? AND project=? AND request_id=? AND nas_request_id IS NULL");
+  const updateState = db.prepare("UPDATE runtime_nas_request SET last_state=?, last_reason=?, updated_at=? WHERE scope=? AND project=? AND request_id=? AND (last_state IS ? OR ?='recovery_required')");
+  const list = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=?");
+
+  async function registration() {
+    try {
+      const data = JSON.parse(await readFile(join(dir,"nas-deployment.json"),"utf8"));
+      if (!data || Array.isArray(data) || typeof data !== "object") throw Error("Invalid private NAS deployment registration");
+      return data;
+    } catch (error) { if (error.code === "ENOENT") return {}; throw error; }
+  }
+
+  async function binding(input) {
+    if (!nativeSession) throw Error("Use the original authenticated Orca secretary chat");
+    if (!Number.isSafeInteger(input.itemNumber) || input.itemNumber < 1) throw Error("Invalid Orca Item number");
+    const response = await orca(["bot","item","show",String(input.itemNumber),...local]);
+    const item = response?.ok && response.result?.item;
+    if (!item || item.number !== input.itemNumber || item.chat?.id !== nativeSession || item.chat.gone ||
+        !item.owner?.botId || item.assignee?.botId !== item.owner.botId) throw Error("Use the original authenticated Orca secretary chat");
+    const config = await registration();
+    const route = adapterFor(input.project) && Object.hasOwn(config,input.project) ? config[input.project] : undefined;
+    if (!route || route.chat !== nativeSession || route.bot !== item.owner.botId || !isAbsolute(route.readerRoot ?? "") ||
+        (route.python !== undefined && !absoluteExecutable(route.python)) ||
+        (route.clientConfig !== undefined && (input.project !== "v3" || !isAbsolute(route.clientConfig))))
+      return {item,reason:"deployment_not_registered"};
+    return {item,route:{...route,project:input.project}};
+  }
+
+  async function baseline(route) {
+    const raw = await command(route,"baseline");
+    const main = route.project === "travel" ? raw?.main_sha : raw?.main;
+    const active = route.project === "travel" ? raw?.active_release : raw?.active;
+    if (![main,active].every(value => matchesPattern(shaPattern,value))) throw Error("NAS baseline is unverified");
+    return {main,active};
+  }
+
+  function matches(row, item) {
+    return row?.item === item.number && row.chat === item.chat.id && row.bot === item.owner.botId;
+  }
+
+  function recordState(route, row, result) {
+    // A transient observation cannot settle a recorded recovery requirement.
+    if ((row.last_state==="recovery_required" && !result.terminal) ||
+        (row.last_state===result.state && (result.reason===undefined || row.last_reason===result.reason))) return;
+    // A verified recovery requirement also wins over a competing refresh of the same row.
+    updateState.run(result.state,result.reason ?? null,Date.now(),scope,route.project,row.request_id,row.last_state,result.state);
+  }
+
+  async function inspect(route, row) {
+    const requestId = row.nas_request_id ?? row.request_id;
+    try {
+      const raw = await command(route,"status",{requestId});
+      const result = parseDeploymentReply({...route,requestId,candidate:row.candidate},raw);
+      recordState(route,row,result);
+      return {...result,requestId,originalClientRequestId:row.request_id,candidate:row.candidate};
+    } catch {
+      return {state:"submission_unconfirmed",requestId,originalClientRequestId:row.request_id,candidate:row.candidate};
+    }
+  }
+
+  function itemRows(route,item) {
+    const rows=byItem.all(scope,route.project,item.uid);
+    if (rows.some(row=>!matches(row,item))) throw Error("Existing request belongs to a different deployment binding");
+    return rows;
+  }
+
+  function storedGuard(route,item) {
+    const updatedRows=itemRows(route,item);
+    const adapter=adapterFor(route.project);
+    for (const row of updatedRows) {
+      if (row.last_state==="recovery_required" || !adapter.terminal.includes(row.last_state))
+        return {state:row.last_state==="recovery_required" ? "recovery_required_blocked" : "prior_request_unsettled",
+          blockingRequestId:row.nas_request_id ?? row.request_id,blockingCandidate:row.candidate,
+          ...(row.last_reason ? {reason:row.last_reason} : {})};
+    }
+    const streaks = new Map();
+    for (const row of updatedRows) {
+      if (row.last_state === adapter?.success) {
+        streaks.clear();
+        continue;
+      }
+      if ((row.last_state === "failed" || row.last_state === "recovery_required") && row.last_reason) {
+        const listForReason = streaks.get(row.last_reason) ?? [];
+        listForReason.push(row.nas_request_id ?? row.request_id);
+        streaks.set(row.last_reason, listForReason);
+      }
+    }
+    for (const [repeatedReason, requestIds] of streaks.entries()) {
+      if (requestIds.length >= failureLimit) {
+        return {state: "circuit_breaker_open", repeatedReason, failureCount: requestIds.length, requestIds};
+      }
+    }
+    return undefined;
+  }
+
+  async function evaluateGuards(route,item) {
+    const adapter=adapterFor(route.project);
+    for (const [id,history] of Object.entries(route.history ?? {})) {
+      if (history?.itemUid!==item.uid) continue;
+      if (!requestPattern.test(id) || !matchesPattern(shaPattern,history.candidate)) throw Error("Invalid registered deployment history");
+      const known=byId.get(scope,route.project,item.uid,id,id);
+      if (!known) insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,history.candidate,id,"{}");
+      const row=known ?? byCandidate.get(scope,route.project,item.uid,history.candidate);
+      if (!matches(row,item) || row.candidate!==history.candidate || ![row.request_id,row.nas_request_id].includes(id))
+        throw Error("Conflicting registered deployment history");
+    }
+    for (const row of itemRows(route,item)) {
+      if (row.last_state==="recovery_required" || !adapter.terminal.includes(row.last_state)) await inspect(route,row);
+    }
+    return storedGuard(route,item);
+  }
+
+  async function preflight(input) {
+    const {item,route,reason} = await binding(input);
+    if (reason) return {state:reason,project:input.project,version:item.version};
+    try {
+      const base = await baseline(route);
+      const guard = await evaluateGuards(route, item);
+      return {state:"connected",project:route.project,version:item.version,
+        submissionEnabled:!guard && route.anchoredSubmit === true && absoluteExecutable(route.python) &&
+          (route.project !== "v3" || route.fixedRequestId === true),
+        ...base,
+        ...(guard ? {guard} : {})};
+    }
+    catch { return {state:"deployment_connection_unverified",project:route.project,version:item.version}; }
+  }
+
+  async function submit(input) {
+    const {item,route,reason} = await binding(input);
+    if (reason) return {state:reason};
+    if (item.version !== input.expectedVersion) return {state:"item_changed",version:item.version};
+    if (!["in_progress","working"].includes(item.status) || !matchesPattern(shaPattern,input.candidate))
+      throw Error("An active Item and an exact candidate are required");
+    let row = byCandidate.get(scope,route.project,item.uid,input.candidate);
+    if (row) {
+      if (!matches(row,item)) throw Error("Existing request belongs to a different deployment binding");
+      return inspect(route,row);
+    }
+    const guard = await evaluateGuards(route, item);
+    if (guard) {
+      row=byCandidate.get(scope,route.project,item.uid,input.candidate);
+      if (row && matches(row,item)) return inspect(route,row);
+      return guard;
+    }
+    const proof = route.approved && Object.hasOwn(route.approved,input.candidate) && route.approved[input.candidate];
+    if (route.anchoredSubmit !== true || !absoluteExecutable(route.python)) return {state:"submission_not_enabled"};
+    if (!proof || proof.itemUid !== item.uid || !isAbsolute(proof.localReport ?? "") || !isAbsolute(proof.checkout ?? "") ||
+        (route.project === "travel" && !isAbsolute(proof.bundle ?? "")) ||
+        (route.project === "v3" && route.fixedRequestId !== true)) return {state:"candidate_not_registered"};
+    const current = await baseline(route);
+    if (proof.main !== current.main || proof.active !== current.active) return {state:"baseline_changed",...current};
+    const latest = await binding(input);
+    if (latest.reason || latest.item.uid !== item.uid || latest.item.version !== item.version || latest.item.status !== item.status ||
+        JSON.stringify(latest.route) !== JSON.stringify(route)) return {state:"item_changed",version:latest.item.version};
+    const requestId = makeId();
+    // Recheck and reserve under a database write lock, including across runtime processes.
+    let existing;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      existing=byCandidate.get(scope,route.project,item.uid,input.candidate);
+      if (existing && !matches(existing,item)) throw Error("Existing request belongs to a different deployment binding");
+      if (!existing) {
+        const currentGuard=storedGuard(route,item);
+        if (currentGuard) { db.exec("COMMIT"); return currentGuard; }
+        insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,input.candidate,requestId,JSON.stringify(current));
+      }
+      row=existing ?? byCandidate.get(scope,route.project,item.uid,input.candidate);
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    if (existing) return inspect(route,row);
+    try {
+      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,checkout:proof.checkout,...current});
+      const official = raw?.request_id;
+      if (route.project === "v3" && official !== requestId && matchesPattern(requestPattern,official) && raw.sha === input.candidate) {
+        parseDeploymentReply({...route,requestId:official,candidate:input.candidate},raw);
+        bindId.run(official,scope,route.project,requestId);
+        row = byCandidate.get(scope,route.project,item.uid,input.candidate);
+      }
+      const parsed = parseDeploymentReply({...route,requestId:row.nas_request_id ?? requestId,candidate:input.candidate},raw);
+      recordState(route,row,parsed);
+      return { ...parsed, requestId:row.nas_request_id ?? requestId,originalClientRequestId:requestId,candidate:input.candidate };
+    } catch {
+      return inspect(route,row);
+    }
+  }
+
+  async function status(input) {
+    const {item,route,reason} = await binding(input);
+    if (!matchesPattern(requestPattern,input.requestId)) throw Error("Invalid NAS request ID");
+    if (input.project==="travel") {
+      const trials=(await registration()).travelTrial;
+      const entries=Array.isArray(trials) ? trials.filter(entry=>entry?.requestId===input.requestId) : [];
+      if (entries.length>1) return {state:"submission_unconfirmed",requestId:input.requestId};
+      const trial=entries.length && {...entries[0],source:trialSource,project:"travel"};
+      if (trial) {
+        if (trial.item!==item.number || trial.itemUid!==item.uid || trial.chat!==item.chat.id || trial.botId!==item.owner.botId)
+          return {state:"request_not_registered"};
+        try {
+          let proofs;
+          try { proofs=readTrialOriginals(db,trial,await trialStatus(trial)); }
+          catch (error) {
+            if (!(error instanceof TrialTransportUnavailable)) throw error;
+            proofs=readStoredTrialOriginals(db,trial);
+            if (!proofs.at(-1)?.terminal) throw error;
+          }
+          const proof=proofs.at(-1);
+          if (proof) return {state:proof.state,terminal:proof.terminal,reference:proof.reference,
+            sha256:proof.sha256,source:trial.source,requestId:trial.requestId,phase:trial.phase,candidate:trial.candidate,
+            imageDigest:trial.imageDigest,turns:readTrialTurns(db,trial,proofs)};
+        } catch { /* Exact admission or outcome remains unconfirmed. */ }
+        return {state:"submission_unconfirmed",source:trial.source,requestId:trial.requestId};
+      }
+    }
+    if (reason) return {state:reason};
+    const row = byId.get(scope,route.project,item.uid,input.requestId,input.requestId);
+    if (matches(row,item)) return inspect(route,row);
+    const history = route.history && Object.hasOwn(route.history,input.requestId) && route.history[input.requestId];
+    if (history?.itemUid !== item.uid || !matchesPattern(shaPattern,history?.candidate)) return {state:"request_not_registered"};
+    insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,history.candidate,input.requestId,"{}");
+    const synced = byId.get(scope,route.project,item.uid,input.requestId,input.requestId);
+    if (!matches(synced,item) || synced.candidate!==history.candidate) throw Error("Conflicting registered deployment history");
+    return inspect(route,synced);
+  }
+
+  async function replyRoutes() {
+    const config = await registration();
+    return list.all(scope).flatMap(row => {
+      const adapter = adapterFor(row.project);
+      const route = Object.hasOwn(config,row.project) && config[row.project];
+      if (!adapter || !route || route.chat !== row.chat || route.bot !== row.bot || !isAbsolute(route.readerRoot ?? "") ||
+            (route.python !== undefined && !absoluteExecutable(route.python))) return [];
+      return [{...route,source:adapter.source,project:row.project,item:row.item,itemUid:row.item_uid,chat:row.chat,botId:row.bot,
+        requestId:row.nas_request_id ?? row.request_id,candidate:row.candidate}];
+    });
+  }
+  async function observeWait(item) {
+    for (const route of await replyRoutes()) {
+      if (route.project!=="travel" || route.itemUid!==item.uid || route.item!==item.number ||
+          route.chat!==item.chat.id || route.botId!==item.owner.botId) continue;
+      try {
+        const result=parseDeploymentReply(route,await command(route,"status",{requestId:route.requestId}));
+        if (["pending","running"].includes(result.state))
+          return {note:`Agent-One [travel-local-direct:${route.requestId}] 원래 NAS 요청 회신`};
+      } catch { /* Pending status must be read from the original protected route. */ }
+    }
+    for (const route of await trialRoutes().catch(()=>[])) {
+      if (route.itemUid!==item.uid || route.item!==item.number || route.chat!==item.chat.id || route.botId!==item.owner.botId) continue;
+      try {
+        const last=readTrialOriginals(db,route,await trialStatus(route)).at(-1);
+        if (last && !last.terminal)
+          return {note:`Agent-One [${trialSource}:${route.requestId}] 원래 보호 시험 요청 회신`};
+      } catch { /* Without a verified provider and original, the Item cannot wait for this request. */ }
+    }
+  }
+  async function trialRoutes() {
+    const config=await registration();
+    if (!Object.hasOwn(config,"travelTrial")) return [];
+    if (!Array.isArray(config.travelTrial)) throw Error("Invalid private Travel trial registrations");
+    const ids=new Set();
+    return config.travelTrial.map(input=>{
+      const route={...input,source:trialSource,project:"travel"};
+      validateTrialRoute(route);
+      if (ids.has(route.requestId)) throw Error("Duplicate protected trial registration");
+      ids.add(route.requestId);
+      return route;
+    });
+  }
+  return {preflight,submit,status,replyRoutes,observeWait,trialRoutes,trialStatus};
+}
+
+function initTrialOriginals(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS registered_trial_original (
+    request_id TEXT NOT NULL, position INTEGER NOT NULL, fingerprint TEXT NOT NULL, packet TEXT NOT NULL,
+    PRIMARY KEY(request_id,position), UNIQUE(fingerprint)
+  ) STRICT`);
+}
+
+export function readStoredTrialOriginals(db,route) {
+  validateTrialRoute(route);
+  initTrialOriginals(db);
+  const rows=db.prepare("SELECT position,fingerprint,packet FROM registered_trial_original WHERE request_id=? ORDER BY position LIMIT 5").all(route.requestId);
+  const proofs=parseTrialReplies(route,{receipts:rows.map(row=>JSON.parse(row.packet))});
+  if (rows.some((row,index)=>row.position!==index || row.fingerprint!==proofs[index].sha256))
+    throw Error("Protected trial receipt history changed");
+  return proofs;
+}
+
+export function readTrialOriginals(db,route,raw) {
+  const replies=parseTrialReplies(route,raw);
+  initTrialOriginals(db);
+  const select=db.prepare("SELECT fingerprint FROM registered_trial_original WHERE request_id=? ORDER BY position");
+  const insert=db.prepare("INSERT INTO registered_trial_original VALUES(?,?,?,?)");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const saved=select.all(route.requestId);
+    if (saved.length>replies.length || saved.some((row,index)=>row.fingerprint!==replies[index].sha256))
+      throw Error("Protected trial receipt history changed");
+    for (const [index,result] of replies.entries()) {
+      if (index>=saved.length) insert.run(route.requestId,index,result.sha256,JSON.stringify(result.packet));
+    }
+    db.exec("COMMIT");
+    return replies;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}

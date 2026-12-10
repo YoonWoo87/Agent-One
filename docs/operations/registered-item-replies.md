@@ -45,3 +45,42 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 원래 대화에 기존 Orca Run이 있으면, Orca가 해당 총괄 대화의 Run으로 확인한 경우에만 같은 Item의 해결 배정에 사용합니다. 이 재사용은 해당 해결 배정 범위에 적용합니다.
 
 이전 배정을 이어갈 때는 같은 목표·역할의 실제 회신을 먼저 확인합니다. 참조가 거부되면 해당 값을 정정해 같은 원인에 대한 해결 배정을 다시 접수할 수 있습니다.
+
+## 프로젝트의 NAS 직접 배포 등록
+
+운영 `config.json` 옆의 관리자 관리 파일 `nas-deployment.json`에 연결을 등록합니다. 키는 현재 `v2`, `v3`, `travel`입니다. 다른 프로젝트의 실제 배포 경로는 소유자와 접수·상태 계약을 확인한 후 전용 어댑터를 추가합니다.
+
+각 프로젝트의 필드는 다음과 같습니다.
+
+| 필드 | 내용 |
+|---|---|
+| `chat`, `bot` | 실제 프로젝트 비서 대화와 Orca 봇 ID |
+| `readerRoot` | 관리자 관리의 신뢰 배포 CLI 체크아웃 절대 경로 |
+| `python` | 새 요청 접수에 필요한 관리자 승인 Python 실행 파일의 절대 경로. 기준판과 기존 요청 조회만 할 때는 생략 가능 |
+| `clientConfig` | V3의 선택 항목. 기존 보호 클라이언트 설정의 절대 경로 |
+| `anchoredSubmit` | 세 CLI의 기준 SHA 검사를 적용한 설치를 확인한 뒤 true로 전환 |
+| `fixedRequestId` | V3의 고정 요청 ID 지원을 확인한 뒤 true로 전환 |
+| `approved` | 정확 후보 SHA별 `itemUid`, `main`, `active`, `checkout`, `localReport` 및 여행의 `bundle` 경로 |
+| `history` | 기존 정확 NAS 요청 ID별 원래 `itemUid`, `candidate`. 조회에 사용 |
+
+읽기 전용 전환에서는 `approved`를 생략하고 `anchoredSubmit`을 false로 둡니다. 배포 코드는 `readerRoot`의 검토된 도구에서 불러오며 작업 폴더인 `checkout`에서 정확 후보 Git 객체를 준비합니다. 도구의 관리자 설정은 담당자가 관리하고, 비서나 후보 소스에는 수정 권한을 주지 않습니다.
+
+원래 대화에서 `nas_deploy_preflight`를 호출해 연결과 NAS 기준판을 확인합니다. 확인된 후보는 `nas_deploy_submit`으로 접수합니다. 접수 뒤에는 Agent-One이 원래 ID의 상태를 추적합니다. 연결이 끊겨도 이 도구는 기존 요청의 조회만 실행합니다. `submission_unconfirmed`가 반환되면 기존 보호 원장과 공식 복구 경로에서 원래 ID를 대조합니다. 요청이 없음을 확인하기 전에는 새 접수가 필요하다고 판단하지 않습니다.
+
+새 접수에는 후보가 수정할 수 없는 위치의 Python 실행 파일을 등록하고 `nas_deploy_preflight`의 `submissionEnabled`가 true인지 확인합니다. Windows 로컬 경로에는 드라이브 문자도 포함합니다.
+
+루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.
+## Travel의 시험 전용 보호 회신
+
+적격 Travel 운영자는 실제 보호 원장에 시험 요청이 접수된 뒤 Agent-One 운영 설정 `nas-deployment.json`의 `travelTrial` 배열에 그 회신 경로를 등록합니다. 기존 `travel` 배포 경로는 같은 설정의 기존 키를 사용합니다. 각 시험 경로는 다음 값을 고정합니다.
+
+- `requestId`는 실제 보호 ID, `reviewParent`는 별도의 자료 심사 부모 ID입니다.
+- `item`, `itemUid`, `chat`, `botId`는 원래 Orca Item과 비서 대화를 고정합니다.
+- `controller`, `issuer`, `phase`, `candidate`, `imageDigest`, `inputSha256`는 권위 발급자와 단계의 정확 입력을 고정합니다. 조작은 `travel-item129-test-controller`입니다.
+- `reader`는 기존 보호 원장에 인증해 읽는 실행 파일의 절대 경로입니다. `readerSha256`로 파일을, `publicKey`와 `publicKeySha256`로 발급자의 Ed25519 SPKI를 대조합니다. 개인 서명 키는 발급자에게 있습니다.
+
+Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합니다. 응답은 `receipts` 배열이며 각 항목은 `original`의 Base64 바이트와 `envelope`의 `key_id`, `claims`, `signature`를 담습니다. 발급자는 `agent-one-travel-protected-reply.v1` 뒤 NUL과 정렬한 ASCII JSON `{"claims":...,"key_id":...}`를 서명합니다. claims는 위 등록값의 snake_case 필드와 `project`, `operation`, `receipt_id`, `state`, `original_sha256`, `previous_sha256`를 담습니다. 첫 항목의 `previous_sha256`는 null이고 이후에는 직전 서명 메시지의 SHA-256입니다. Item 번호 키는 `item_number`이며 `chat`은 원래 대화 ID입니다.
+
+서명이 확인된 `registered` 또는 `running` 상태에서만 대기합니다. 최종 성공, 거절, 실패, 회수 필요와 이후 독립 회수를 원래 바이트와 함께 보존합니다. 같은 원래 요청과 단계 결과에는 하나의 Orca 전송 ID를 재사용합니다. 회신 접수와 독립 턴 완료는 `agent wait`의 원래 ID로 구분합니다. 원래 비서 대화에서는 `nas_deploy_status`에 프로젝트 `travel`과 정확 요청 ID를 전달합니다. 권한 있는 제공자와 실제 요청이 준비되면 같은 Item에서 독립 수용을 검증합니다.
+
+`nas_deploy_status`의 `state`는 서명된 시험 결과입니다. `turns` 배열은 각 결과를 전달한 Orca 요청 ID와 원래 대화의 처리 상태를 보여 줍니다. `delivery_unconfirmed`는 전송 접수 확인 전, `turn_unconfirmed`는 접수 후 원래 턴의 종료 확인 전입니다. 종료가 확인되면 `resumed` 또는 `turn_failed`와 실제 `turnOutcome`을 보관합니다. 판독기 연결이 끊긴 동안에는 저장된 서명과 원문을 다시 검증해 이미 확인한 최종 결과를 조회할 수 있습니다.

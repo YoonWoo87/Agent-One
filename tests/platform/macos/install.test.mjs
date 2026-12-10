@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempDisposableSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -81,7 +81,37 @@ test("the exact Mac distribution stages with its bundled manager and includes th
   assert.equal(digest, built.manifestSha256);
   execFileSync(process.execPath, [manager, "stage", root, digest, join(distribution, "package")]);
   assert.equal(hash(readFileSync(join(root, "releases", digest, "manifest.json"))), digest);
+  const staged = join(root, "releases", digest);
+  execFileSync(process.execPath, ["--input-type=module", "-e",
+    'import {pathToFileURL} from "node:url"; await import(pathToFileURL(process.argv[1]));',
+    join(staged, "platform/macos/operate.mjs")]);
   const guide = join(distribution, "docs/operations/macos.md");
   assert.match(readFileSync(guide, "utf8"), /\]\(github-review-receipt\.md\)/u);
   assert.match(readFileSync(join(dirname(guide), "github-review-receipt.md"), "utf8"), /receive-github-review\.mjs/u);
+  verifyMacStop(realpathSync(scratch.path),root,manager,digest);
 });
+
+function verifyMacStop(directory,root,manager,digest) {
+  const config=join(directory,"config.json");
+  const orca=join(directory,"synthetic-orca"), observed=join(directory,"listed");
+  writeFileSync(orca,`#!/bin/sh
+case "$*" in
+  --version) echo 1.4.291 ;;
+  "bot item list --help") printf 'orca bot item list\\n--here --cursor --status --environment --json --limit\\n' ;;
+  "bot item list --here --status in-progress,waiting --limit 8 --environment local --json")
+    echo "$ORCA_AGENT_SESSION_ID" > "${observed}"
+    echo '{"ok":true,"result":{"items":[]}}' ;;
+  *) exit 1 ;;
+esac`,{mode:0o700});
+  writeFileSync(config,JSON.stringify({ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",
+    evaluatorId:"ot",origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},orcaExecutable:orca,
+    nas:{ownerId:"owner",libraryId:"library",sinkId:"sink",account:"owner",host:"fixture.invalid",
+      share:"Synthetic",mountPoint:"/Volumes/Synthetic",project:"Synthetic"}}),{mode:0o600});
+  execFileSync(process.execPath,[manager,"select",root,digest,orca]);
+  const hook=join(root,"releases",digest,"packages/runtime/orca-wait-command-hook.mjs");
+  execFileSync(process.execPath,[hook,"--install",directory,digest,manager,root,config]);
+  const {command}=JSON.parse(readFileSync(join(directory,".codex","hooks.json"),"utf8")).hooks.Stop[0].hooks[0];
+  execFileSync("/bin/sh",["-c",command],{input:'{"hook_event_name":"Stop"}',
+    env:{...process.env,ORCA_AGENT_SESSION_ID:"synthetic-chat"}});
+  assert.equal(readFileSync(observed,"utf8").trim(),"synthetic-chat");
+}
