@@ -28,7 +28,7 @@ export async function previewCodexRecents(call, { botHomes, codexHome }) {
       if (!Array.isArray(page?.data) || !(page.nextCursor === null || typeof page.nextCursor === "string"))
         throw new Error("Unsupported Codex history response");
       for (const thread of page.data) {
-        if (!identity.test(thread.id) || thread.originator !== "orca_desktop" || thread.archived !== archived ||
+        if (!identity.test(thread.id) || thread.originator !== "orca_desktop" ||
             thread.projectId !== null || thread.attachedToThreadId !== null || thread.ephemeral !== false ||
             !idle.has(thread.status?.type) || thread.section !== null || !botHomes.has(thread.cwd) ||
             !inside(codexHome, thread.path)) continue;
