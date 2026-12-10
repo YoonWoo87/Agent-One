@@ -28,6 +28,7 @@ if(!$IsWindows){throw 'Windows is required'}
 . (Join-Path $PSScriptRoot 'setup-readiness.ps1')
 $pwsh=(Get-Process -Id $PID).Path
 $Root=[IO.Path]::GetFullPath($Root)
+if(![IO.Path]::IsPathFullyQualified($ConfigPath)){throw 'Use an absolute local configuration path'}
 $ConfigPath=[IO.Path]::GetFullPath($ConfigPath)
 $Manager=[IO.Path]::GetFullPath($Manager)
 $windowsApps=(Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsApps')+'\'
@@ -49,6 +50,7 @@ function Invoke-Orca([string[]]$Arguments){
     $reply.result
 }
 function Read-JsonFile([string]$Path){
+    if($Path -ieq $ConfigPath){$null=Resolve-PrivateConfig $Path $Root}
     $null=Confirm-PlainPath $Path $false
     [IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable
 }
@@ -177,7 +179,8 @@ function Confirm-ToolBinding($Binding,[string]$Mode,[string]$BotId){
     $null=Confirm-PlainPath $managerPath $false
     $boundHash=Hash-File $managerPath
     # v1.1.7의 서명 ZIP에서 확인한 관리자는 기존 세 MCP 모드를 계속 실행할 수 있다.
-    $priorCompatible=$boundHash -ceq '3cf792042f92da8e7dd0b900fedc3592376ea76a6ee183a0c7814ee8432a0ef0' -or
+    $priorCompatible=$boundHash -ceq 'c891d6ccd506df376c3ad07b2b0bb4e82eef37e7802613c128f9bd2b3051a837' -or
+        $boundHash -ceq '3cf792042f92da8e7dd0b900fedc3592376ea76a6ee183a0c7814ee8432a0ef0' -or
         ($Mode -in @('producer','evaluator') -and
          $boundHash -ceq '7996e81297a7a3b274de30dd1262cf21b8c8129265651cf28066c1b9a1cfbf1b')
     if(!$priorCompatible -and $boundHash -cne (Hash-File $Manager)){throw 'The existing Orca tool uses a different Windows manager'}
@@ -225,11 +228,15 @@ foreach($role in $selected.Keys){
 
 if($Package -or $ManifestSha256){
     if(!$Package -or !$ManifestSha256){throw 'Provide the verified package and its manifest digest together'}
-    if(Get-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue){
+    $existingConfig=$null
+    $configFile=try {Get-Item -LiteralPath $ConfigPath -Force -ErrorAction Stop}
+        catch [System.Management.Automation.ItemNotFoundException] {$null}
+    if($configFile){
         $existingConfig=Read-JsonFile $ConfigPath
         Confirm-PrivateBindings $existingConfig $selected
     }
-    if($EnableLibraryCheckpoints){
+    if($EnableLibraryCheckpoints -or $existingConfig.checkpointCapture -eq $true -or
+        $existingConfig.librarianId -or $mcpLaunchers.ContainsKey('librarian')){
         $candidateManifest=Join-Path $Package 'windows-release.json'
         $manifest=Read-JsonFile $candidateManifest
         if((Hash-File $candidateManifest) -cne $ManifestSha256 -or
