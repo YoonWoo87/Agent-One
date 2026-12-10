@@ -27,9 +27,10 @@ function fixture(directory) {
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:directory},"owner");
   const tasks=[], chats=[], mail=[], dispatches=[];
   const controls={};
-  const deps = {archive,environment:"macos-native",callOrca:async (args,bytes)=>{
+  const deps = {archive,environment:"macos-native",terminalHandle:config.report.senderHandle,callOrca:async (args,bytes)=>{
     const arg = name => args[args.indexOf(name)+1];
     const ok = result => ({ok:true,result});
+    if (args[1]==="run-current") return ok({run:{id:config.report.runId,coordinator_handle:config.report.senderHandle}});
     if (args[1]==="task-create") {
       const task={id:"task_fixture"+tasks.length,run_id:"run_fixture",
         task_title:arg("--task-title"),spec:Buffer.from(bytes).toString()};

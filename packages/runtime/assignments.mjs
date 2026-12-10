@@ -158,14 +158,23 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       throw Error("Original Run history is incomplete.");
     return {tasks:tasks.result.tasks,mail:mail.result.messages,receipts:[tasks.id,mail.id]};
   }
+  const knownHandoff=db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND run=? AND title=? AND body=? LIMIT 1");
+  function possibleOriginal(row,title,body) {
+    if (body===row.body) return true;
+    if (title!==row.title) return false;
+    // Titles can repeat. Exclude a namesake only when its exact bytes belong to another recorded handoff.
+    if (typeof body!=="string" || !knownHandoff.get(scope,row.run,title,body)) return true;
+    const own=JSON.parse(row.body).correlationId, other=JSON.parse(body).correlationId;
+    return !own || !other || own===other;
+  }
   async function inspectReportRoute(row, history) {
     const blocked=reason=>({state:"blocked",assignmentId:row.assignment,runId:row.run,reason});
     if (!nativeSession || originFor(row.goal,row.revision)?.chatId!==nativeSession)
       return blocked("Inspect this prepared report-Run assignment in its authenticated original secretary chat.");
     try {
       const {tasks,mail}=history ?? await readRunHistory(row.run);
-      const matches=tasks.filter(t=>(t.task_title??t.title)===row.title || t.spec===row.body || t.id===row.native_task);
-      const handoffs=mail.filter(m=>m.type==="handoff" && (m.subject===row.title || m.body===row.body || m.id===row.message));
+      const matches=tasks.filter(t=>possibleOriginal(row,t.task_title??t.title,t.spec) || t.id===row.native_task);
+      const handoffs=mail.filter(m=>m.type==="handoff" && (possibleOriginal(row,m.subject,m.body) || m.id===row.message));
       if (matches.length || handoffs.length || row.native_task || row.message || row.chat || row.reply!==null) {
         const targets=new Set(["bot:"+row.bot]);
         if (handoffs.length) for (const chat of await botChats(row)) targets.add("orca_session_id:"+chat.id);
@@ -189,7 +198,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       !linkedPrior.get(scope,row.goal,row.revision,row.assignment) && !supersededBy.get(scope,row.goal,row.revision,row.assignment);
   }
   function confirmedSuccessor(next,history,messageId,replyId) {
-    const sent=history.mail.filter(m=>m.type==="handoff" && (m.id===next.message || m.subject===next.title || m.body===next.body));
+    const sent=history.mail.filter(m=>m.type==="handoff" && (m.id===next.message || possibleOriginal(next,m.subject,m.body)));
     const tasks=history.tasks.filter(t=>t.id===next.native_task);
     const replies=roleAnswers(next,history.mail,next.message);
     const status=reviewReply(next,next.reply).state==="present" ? "completed" : "blocked";
@@ -466,12 +475,12 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   const stopResult=row=>`Agent-One: ${stopReason} (${row.assignment})`;
   async function unsentNativeTask(row) {
     const {tasks,mail}=await readRunHistory(row.run);
-    const matches=tasks.filter(task=>task.id===row.native_task || (task.task_title??task.title)===row.title || task.spec===row.body);
+    const matches=tasks.filter(task=>task.id===row.native_task || possibleOriginal(row,task.task_title??task.title,task.spec));
     const [task]=matches;
     if (matches.length!==1 || task.id!==row.native_task || task.run_id!==row.run ||
         (task.task_title??task.title)!==row.title || task.spec!==row.body ||
         task.dispatch_id || task.active_dispatch_id || mail.some(m=>m.task_id===task.id ||
-          (m.type==="handoff" && (m.subject===row.title || m.body===row.body)))) return;
+          (m.type==="handoff" && possibleOriginal(row,m.subject,m.body)))) return;
     return task;
   }
   async function writeNativeStatus(row,status,result) {
