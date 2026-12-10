@@ -234,6 +234,39 @@ exit 0
         $second.readiness.librarianMcp -ne 'verified' -or @($second.roles.skills).Count -ne 8){
         throw 'Role installation or repeat setup differs'
     }
+    $pack.Output=Join-Path $scratch.FullName 'upgrade-package'
+    $pack.CoreCommit='c'*40
+    $upgrade=& (Join-Path $repo 'platform/windows/package-release.ps1') @pack | ConvertFrom-Json
+    $selectionPath=Join-Path $runtime 'installation.json'
+    $originalSelection=(Get-FileHash $selectionPath).Hash
+    $originalConfig=[IO.File]::ReadAllText($config)
+    foreach($field in @('producerId','evaluatorId','librarianId','roleProfiles','report')){
+        $mismatch=$originalConfig | ConvertFrom-Json -AsHashtable
+        if($field -eq 'roleProfiles'){$mismatch.roleProfiles[0].botId='bot_other'}
+        elseif($field -eq 'report'){$mismatch.report.senderHandle='term_other'}
+        else {$mismatch[$field]='bot_other'}
+        Write-Text $config ($mismatch | ConvertTo-Json -Depth 10)
+        $configHash=(Get-FileHash $config).Hash
+        $refused=$false
+        try {$null=& $setup @options -Package $pack.Output -ManifestSha256 $upgrade.manifestSha256}
+        catch {$refused=$_.Exception.Message -like '*verified private configuration*' -or $_.Exception.Message -like '*does not own*'}
+        if(!$refused -or (Get-FileHash $selectionPath).Hash -cne $originalSelection -or
+            (Get-FileHash $config).Hash -cne $configHash -or
+            (Test-Path -LiteralPath (Join-Path $runtime ('releases/'+$upgrade.manifestSha256)))){
+            throw "Package setup changed state before validating existing $field"
+        }
+    }
+    Write-Text $config $originalConfig
+    $pack.Output=Join-Path $scratch.FullName 'without-checkpoints'
+    $pack.Files=@($fileList | Where-Object {$_ -cne 'packages/library/checkpoints.mjs'})
+    $older=& (Join-Path $repo 'platform/windows/package-release.ps1') @pack | ConvertFrom-Json
+    $refused=$false
+    try {$null=& $setup @options -Package $pack.Output -ManifestSha256 $older.manifestSha256 -EnableLibraryCheckpoints}
+    catch {$refused=$_.Exception.Message -like '*checkpoint support first*'}
+    if(!$refused -or (Get-FileHash $selectionPath).Hash -cne $originalSelection -or
+        (Test-Path -LiteralPath (Join-Path $runtime ('releases/'+$older.manifestSha256)))){
+        throw 'An incompatible checkpoint choice changed the active installation'
+    }
     $stable=Get-FileHash $secretarySoul
     $edited=Join-Path $bots 'audit_pm/SOUL.md'
     $customRole=[IO.File]::ReadAllText($edited).Replace('## Agent-One 역할 스킬 실행 조건','## 사용자가 수정한 스킬 조건')

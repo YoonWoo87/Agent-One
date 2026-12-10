@@ -55,6 +55,21 @@ function Read-JsonFile([string]$Path){
 function Get-SetupFingerprint([string]$Text){
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant()
 }
+function Confirm-PrivateBindings($Config,$Bindings){
+    if(!$Bindings.secretary -or !$Bindings.ot -or $Config.producerId -cne $Bindings.secretary.id -or
+        $Config.evaluatorId -cne $Bindings.ot.id){
+        throw 'The selected BISEO and OT IDs must match the verified private configuration'
+    }
+    if($Config.librarianId -and $Config.librarianId -cne $Bindings.wiki.id){
+        throw 'The selected library bot differs from the verified private configuration'
+    }
+    foreach($profile in $Config.roleProfiles){
+        if(!$Bindings.ContainsKey($profile.roleId) -or $profile.botId -cne $Bindings[$profile.roleId].id){
+            throw 'The selected role bot differs from the verified private configuration'
+        }
+    }
+    Confirm-SetupReport $Config.report
+}
 function Initialize-PrivateConfig($Bindings,$Report){
     $inputs=Read-JsonFile $OwnerSettings
     if(!$inputs.ownerId -or !$inputs.projectId -or !$inputs.libraryId -or !$inputs.origin -or
@@ -201,6 +216,18 @@ foreach($role in $selected.Keys){
 
 if($Package -or $ManifestSha256){
     if(!$Package -or !$ManifestSha256){throw 'Provide the verified package and its manifest digest together'}
+    if(Get-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue){
+        $existingConfig=Read-JsonFile $ConfigPath
+        Confirm-PrivateBindings $existingConfig $selected
+    }
+    if($EnableLibraryCheckpoints){
+        $candidateManifest=Join-Path $Package 'windows-release.json'
+        $manifest=Read-JsonFile $candidateManifest
+        if((Hash-File $candidateManifest) -cne $ManifestSha256 -or
+            'packages/library/checkpoints.mjs' -cnotin @($manifest.files.path)){
+            throw 'Install a verified release with checkpoint support first'
+        }
+    }
     $null=Invoke-Manager @('-Action','Install','-Package',$Package,'-ManifestSha256',$ManifestSha256)
 }
 $installed=Invoke-Manager @('-Action','Diagnose')
@@ -261,13 +288,7 @@ if(!(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){
 }
 $doctor=Invoke-Manager @('-Action','Operate','-Mode','doctor','-ConfigPath',$ConfigPath)
 $config=Read-JsonFile $ConfigPath
-if($config.producerId -cne $selected.secretary.id -or $config.evaluatorId -cne $selected.ot.id){
-    throw 'The selected BISEO and OT IDs must match the verified private configuration'
-}
-Confirm-SetupReport $config.report
-if($config.librarianId -and $config.librarianId -cne $selected.wiki.id){
-    throw 'The selected library bot differs from the verified private configuration'
-}
+Confirm-PrivateBindings $config $selected
 if($EnableLibraryCheckpoints -and (!$config.librarianId -or $config.checkpointCapture -ne $true)){
     $config.librarianId=$selected.wiki.id
     $config.checkpointCapture=$true
