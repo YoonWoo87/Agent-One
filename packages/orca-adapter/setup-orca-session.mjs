@@ -61,7 +61,11 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     const stat = localEntry(path);
     if (stat && (!stat.isFile() || realpathSync(path) !== path)) throw new Error("Orca SOUL.md is redirected");
     const original = stat ? readFileSync(path) : null;
-    const text = original ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(original) : "";
+    let text = "";
+    if (original) {
+      try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(original); }
+      catch { throw new Error("Orca SOUL.md is not valid UTF-8"); }
+    }
     const newline = text.includes("\r\n") ? "\r\n" : "\n";
     const block = policy.trimEnd().replace(/\r?\n/gu, newline);
     const managed = [managedStart + hash(block) + " -->", block, managedEnd].join(newline);

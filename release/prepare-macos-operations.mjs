@@ -56,6 +56,8 @@ async function prepare() {
     return value;
   };
   const previous = selected();
+  const pointer = join(installRoot, "selected");
+  const previousPointer = previous && { bytes:readFileSync(pointer), mode:lstatSync(pointer).mode & 0o777 };
   if (upgrade && !previous) throw new Error("No existing release is selected");
   const quote=(value)=>"'"+value.replaceAll("'","'\"'\"'")+"'";
   const launcher = (args, forward = true) => '#!/bin/sh\nexec ' + args.map(quote).join(" ") + (forward ? ' "$@"\n' : "\n");
@@ -64,6 +66,7 @@ async function prepare() {
   if (config.librarianId && has("packages/library/checkpoints.mjs")) modes.push("librarian");
   const newFiles = new Map();
   const originals = new Map();
+  const originalModes = new Map();
   const manager = "platform/macos/manage.mjs";
   const worker = "packages/orca-adapter/named-worker.mjs";
   const recentsHelper = "packages/orca-adapter/codex-recents.mjs";
@@ -81,6 +84,7 @@ async function prepare() {
       if (!required && error.code === "ENOENT") return;
       throw error;
     }
+    originalModes.set(name, lstatSync(path).mode & 0o777);
     const text = readFileSync(path, "utf8");
     if (name === "codex-recents" && text === unavailableLauncher) {
       originals.set(name, text);
@@ -153,18 +157,27 @@ async function prepare() {
     activated = true;
     if (apply) apply();
   } catch (error) {
+    const rollbackErrors = [];
     if (activated && previous !== digest) {
-      if (selected() !== digest) throw new Error("Release selection changed during rollback", { cause: error });
-      const pointer = join(installRoot,"selected");
-      if (previous) replaceLauncher(pointer, previous + "\n", 0o600);
-      else unlinkSync(pointer);
+      try {
+        if (selected() !== digest) throw new Error("Release selection changed during rollback");
+        if (previousPointer) replaceLauncher(pointer, previousPointer.bytes, previousPointer.mode);
+        else unlinkSync(pointer);
+      } catch (failure) { rollbackErrors.push(failure); }
     }
     for (const name of changed.reverse()) {
       const path = join(destination, name);
-      if (originals.has(name)) replaceLauncher(path, originals.get(name));
-      else unlinkSync(path);
+      try {
+        privatePath(path);
+        if (!readFileSync(path).equals(Buffer.from(newFiles.get(name)))) throw new Error("Launcher changed after installation: " + name);
+        if (originals.has(name)) replaceLauncher(path, originals.get(name), originalModes.get(name));
+        else unlinkSync(path);
+      } catch (failure) { rollbackErrors.push(failure); }
     }
-    if (!upgrade) rmdirSync(destination);
+    if (!upgrade && rollbackErrors.length === 0) {
+      try { rmdirSync(destination); } catch (failure) { rollbackErrors.push(failure); }
+    }
+    if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], "Launcher rollback could not restore every original");
     throw error;
   }
   if (apply) {
