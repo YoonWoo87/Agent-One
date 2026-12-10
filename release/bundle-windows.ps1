@@ -50,6 +50,10 @@ try {
         'docs/operations/windows.md','docs/operations/github-review-receipt.md','docs/operations/registered-item-replies.md')
     $setupFiles=@('platform/windows/setup.ps1','platform/windows/stage-skills.mjs')
     $setupHelpers=@('platform/windows/setup-orca.ps1','platform/windows/setup-readiness.ps1')
+    $setupScript=Join-Path $tree 'platform/windows/setup.ps1'
+    if((Test-Path -LiteralPath $setupScript -PathType Leaf) -and [IO.File]::ReadAllText($setupScript).Contains("'start-mcp.ps1'")){
+        $distributionFiles+='platform/windows/start-mcp.ps1'
+    }
     $setupPresent=@($setupFiles | Where-Object { Test-Path -LiteralPath (Join-Path $tree $_) -PathType Leaf })
     if($setupPresent.Count -notin @(0,$setupFiles.Count)){throw 'The Windows setup files must be bundled together'}
     $helpersPresent=@($setupHelpers | Where-Object { Test-Path -LiteralPath (Join-Path $tree $_) -PathType Leaf })

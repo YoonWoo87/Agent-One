@@ -713,6 +713,16 @@ test("A repair cannot hand off after the original Item changes during send prepa
   assert.equal(f.handoff(),undefined);
 });
 
+test("A question opened during native task preparation blocks creation and handoff",async t=>{
+  const f=fixture(t),goalId="repair-question",revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  f.beforeTaskCreate=()=>{f.item.question={decisions:["pending"]};};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const result=await f.call("advance_item",{...noWake,remediation});
+  assert.equal(result.state,"repair_unconfirmed");
+  assert.equal(f.handoff(),undefined);
+});
+
 test("An unsent repair wakes its original chat and only a redesigned plan can create another assignment",async t => {
   const f=fixture(t),goalId="redesign",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});

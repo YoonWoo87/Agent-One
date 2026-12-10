@@ -147,7 +147,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
   const recordRepairVersion=db.prepare(`UPDATE runtime_item_repair SET item_version=?
     WHERE scope=? AND item=? AND checkpoint=? AND (item_version IS NULL OR item_version<?)`);
-  const claimRepair=db.prepare(`UPDATE runtime_item_repair SET item_version=?,started_at=?,details=json_set(details,'$.noteOrigin',json(?))
+  const claimRepair=db.prepare(`UPDATE runtime_item_repair SET item_version=?,started_at=?,details=json_set(details,'$.claimPid',?,'$.noteOrigin',json(?))
     WHERE scope=? AND item=? AND checkpoint=? AND started_at IS NULL AND assigned=0 AND superseded_by IS NULL`);
   const repairForAssignment=db.prepare(`SELECT * FROM runtime_item_repair WHERE scope=? AND assignment=?
     AND json_extract(plan,'$.goalId')=? AND json_extract(plan,'$.revision')=?`);
@@ -1142,6 +1142,21 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (!inserted) return rejected(item,"repair_plan_changed");
       let saved=getRepair.get(scope,item.uid,repairCheckpoint);
       if (saved.plan!==encoded || saved.chat!==chatId || saved.bot!==botId) return rejected(item,"repair_plan_changed");
+      const claimPid=JSON.parse(saved.details).claimPid;
+      if (saved.started_at && Number.isSafeInteger(claimPid) && claimPid>0 && !saved.assigned && !saved.collected) {
+        try { process.kill(claimPid,0); }
+        catch (error) {
+          if (error.code==="ESRCH") {
+            // Native task creation always follows the durable assignment insert.
+            db.prepare(`UPDATE runtime_item_repair SET item_version=NULL,started_at=NULL
+              WHERE scope=? AND item=? AND checkpoint=? AND started_at=? AND details=? AND superseded_by IS NULL
+              AND assigned=0 AND collected=0 AND NOT EXISTS (
+                SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?)`)
+              .run(scope,item.uid,repairCheckpoint,saved.started_at,saved.details,scope,goalId,revision,id);
+            saved=getRepair.get(scope,item.uid,repairCheckpoint);
+          }
+        }
+      }
       const block=getBlock.get(scope,item.uid);
       if (supersedes===undefined && !saved.collected && !saved.assigned &&
           JSON.parse(saved.details).assignmentFailure?.notSent && block?.version===item.version &&
@@ -1167,7 +1182,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         return savedState();
       }
       const note=inserted.changes || supersedes!==undefined ? `차단 원인 해결 작업 ${id}\n${missing}\n선행 조건 — ${prerequisite}` : undefined;
-      if (!claimRepair.run(item.version,Date.now(),JSON.stringify({event:item.lastEventId,version:item.version}),scope,item.uid,repairCheckpoint).changes) return savedState();
+      if (!claimRepair.run(item.version,Date.now(),process.pid,JSON.stringify({event:item.lastEventId,version:item.version}),scope,item.uid,repairCheckpoint).changes) return savedState();
       let result;
       try { result=await assignRepair(assignment); }
       catch (error) { result={state:"assignment_error",reason:String(error.message).slice(0,500)}; }
@@ -1324,7 +1339,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (nativeSession!==repair.chat || repair.item_version===null || (!repair.assigned && repair.started_at==null) || repair.superseded_by ||
         JSON.parse(repair.details).assignmentFailure) return false;
     const item=await recoveryItem(repair);
-    if (!item || item.version!==repair.item_version || !activeRecoveryRoute(repair,item) || item.question?.decisions?.length) return false;
+    if (!item || item.version!==repair.item_version || !activeRecoveryRoute(repair,item) || item.question || item.wait || item.snoozedUntil>Date.now()) return false;
     const plan=JSON.parse(repair.plan);
     return plan.supersedes===undefined || canFollowLinkedOt(item,plan);
   }
