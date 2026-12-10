@@ -274,20 +274,44 @@ esac`, { mode: 0o700 });
   writeFileSync(join(oldPackage, "manifest.json"), previousBytes);
   const fault = join(directory,"fail-policy.mjs");
   writeFileSync(fault,`import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module";
-const rename = fs.renameSync;
+const rename = fs.renameSync, read = fs.readFileSync;
+const event = name => fs.appendFileSync(process.env.FAULT_EVENTS, name + "\\n");
+let wroteOt = false;
 fs.renameSync = (from,to) => {
+  if (to === process.env.FAULT_POINTER && read(from,"utf8").trim() === process.env.FAULT_CANDIDATE) {
+    if (process.env.FAULT_MODE === "select") { event("select refused"); throw Error("Synthetic selection failure"); }
+    const result = rename(from,to);
+    event("candidate exposed");
+    return result;
+  }
   if (from.endsWith("/next") && to.endsWith("/ot/SOUL.md")) {
-    fs.writeFileSync(process.env.FAULT_OBSERVED, "second role");
-    throw new Error("Synthetic second-role failure");
+    if (process.env.FAULT_MODE === "write") {
+      fs.writeFileSync(process.env.FAULT_OBSERVED, "second role");
+      throw Error("Synthetic second-role failure");
+    }
+    const result = rename(from,to);
+    wroteOt = true;
+    return result;
   }
   return rename(from,to);
 };
+fs.readFileSync = (path,...args) => {
+  if (wroteOt && typeof path === "string" && path.endsWith("/ot/SOUL.md")) {
+    wroteOt = false;
+    event("role readback");
+    if (process.env.FAULT_MODE === "readback") throw Error("Synthetic readback failure");
+  }
+  return read(path,...args);
+};
 syncBuiltinESMExports();`);
   const faultObserved = join(directory,"fault-observed");
-  let injectFault = false;
+  const events = join(directory,"selection-events");
+  let injectFault = "";
   const run = (source, digest, target, targetLaunchers, ...args) => spawnSync(process.execPath,
-    [...(injectFault ? ["--import",fault] : []), prepare, source, digest, target, config, targetLaunchers, ...args],
-    { env: { ...process.env, HOME: target === root ? home : newHome, FAULT_OBSERVED:faultObserved }, encoding: "utf8" });
+    [prepare, source, digest, target, config, targetLaunchers, ...args],
+    { env: { ...process.env, HOME: target === root ? home : newHome,
+      ...(injectFault && {NODE_OPTIONS:"--import="+JSON.stringify(fault),FAULT_MODE:injectFault,FAULT_EVENTS:events,
+        FAULT_POINTER:join(target,"selected"),FAULT_CANDIDATE:digest,FAULT_OBSERVED:faultObserved}) }, encoding: "utf8" });
   const fresh = run(oldPackage, previous, root, launchers);
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.equal(JSON.parse(fresh.stdout).selected, previous);
@@ -301,7 +325,7 @@ syncBuiltinESMExports();`);
   writeFileSync(producer, launcherBefore);
   const beforeLaunchers = () => Object.fromEntries(readdirSync(launchers).map(name=>[name,readFileSync(join(launchers,name))]));
   const before = beforeLaunchers();
-  injectFault = true;
+  injectFault = "write";
   const failed = run(packaged, current, root, launchers, "--upgrade");
   assert.notEqual(failed.status,0);
   assert.equal(readFileSync(faultObserved,"utf8"),"second role");
@@ -318,7 +342,18 @@ syncBuiltinESMExports();`);
   assert.equal(existsSync(join(newRoot,"selected")),false);
   assert.equal(existsSync(newLaunchers),false);
   for (const role of ["secretary","ot"]) assert.deepEqual(readdirSync(join(newHome,".orca","bots",role)),["bot.json"]);
-  injectFault = false;
+  for (const faultMode of ["readback","select"]) {
+    injectFault = faultMode;
+    writeFileSync(events,"");
+    const failure = run(packaged,current,root,launchers,"--upgrade");
+    assert.notEqual(failure.status,0);
+    const observed = readFileSync(events,"utf8").trim().split("\n");
+    assert.deepEqual(observed,faultMode === "readback" ? ["role readback"] : ["role readback","select refused"]);
+    assert.equal(readFileSync(join(root,"selected"),"utf8").trim(),previous);
+    assert.deepEqual(beforeLaunchers(),before);
+    for (const role of ["secretary","ot"]) assert.equal(readFileSync(join(home,".orca","bots",role,"SOUL.md"),"utf8"),"# 개인 지침\n");
+  }
+  injectFault = "";
   const upgrade = run(packaged, current, root, launchers, "--upgrade");
   assert.equal(upgrade.status, 0, upgrade.stderr);
   assert.equal(JSON.parse(upgrade.stdout).previous, previous);
