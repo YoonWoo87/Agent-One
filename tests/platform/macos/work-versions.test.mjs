@@ -11,6 +11,7 @@ import { switchVersion } from "../../../platform/windows/dashboard-supervisor.mj
 const oldCore="6f36d2f6550f94810078b5788635ff15faa5da51";
 const newCore="ec151c9eeae101b83d32d257ac378e98ab16bf46";
 const publishedCore="147de964bece1ee5159640eede045835dfcae79f";
+const latestCore="1f1cf0c15fa989d171108b9373d2b38821d927d6";
 const oldIdentity={commit:oldCore,version:"1.1.5"};
 const newIdentity={commit:newCore,version:"1.1.7"};
 
@@ -70,11 +71,14 @@ test("a changed Mac selection is reported as installed until a service supplies 
 
 test("Windows selected core is distinguished from the unverified running core and checks manifest bytes",async()=>{
   const install=mkdtempSync(join(tmpdir(),"agent-one-win-version-"));
-  const {hash,target}=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:publishedCore,os:"windows",architecture:"x64"}});
+  const {hash}=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:publishedCore,os:"windows",architecture:"x64"}});
   writeFileSync(join(install,"installation.json"),JSON.stringify({active:hash}));
   const read=()=>observeCoreBuilds(install,install,"win32");
   assert.deepEqual(await read(),{running:undefined,installed:{commit:publishedCore,version:"1.1.8"}});
-  writeFileSync(target,"modified");
+  const latest=manifest(install,"windows-release.json",{version:1,handoff:{coreCommit:latestCore,os:"windows",architecture:"x64"}});
+  writeFileSync(join(install,"installation.json"),JSON.stringify({active:latest.hash}));
+  assert.deepEqual(await read(),{running:undefined,installed:{commit:latestCore,version:"1.1.9"}});
+  writeFileSync(latest.target,"modified");
   assert.deepEqual(await read(),{running:undefined,installed:undefined});
 });
 
@@ -83,14 +87,14 @@ test("Mac Core paths accept a private matching installation with a custom settin
   t.after(()=>rmSync(base,{force:true,recursive:true}));
   const coreInstall=join(base,"custom-install");
   mkdirSync(coreInstall,{mode:0o700});
-  const {hash}=manifest(coreInstall,"manifest.json",{schema:1,platform:"darwin",arch:"arm64",commit:publishedCore,sharedCommit:publishedCore});
+  const {hash}=manifest(coreInstall,"manifest.json",{schema:1,platform:"darwin",arch:"arm64",commit:latestCore,sharedCommit:latestCore});
   writeFileSync(join(coreInstall,"selected"),hash,{mode:0o600});
   const coreConfig=join(base,"custom-runtime.json");
   const identity={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"producer"};
   writeFileSync(coreConfig,JSON.stringify(identity),{mode:0o600});
   const database=join(base,"runtime.sqlite");
   assert.deepEqual(await macCoreBuilds(database,{...identity,coreInstall,coreConfig})(),
-    {running:undefined,installed:{commit:publishedCore,version:"1.1.8"}});
+    {running:undefined,installed:{commit:latestCore,version:"1.1.9"}});
   assert.deepEqual(await macCoreBuilds(database,{...identity,projectId:"different",coreInstall,coreConfig})(),{});
   assert.deepEqual(await macCoreBuilds(database,{...identity,coreInstall,coreConfig:join(coreInstall,"custom-runtime.json")})(),{});
 });
