@@ -129,12 +129,15 @@ test("the pending-wake check uses a verified legacy route for another project",a
   assert.equal(reads,2);
   const v2={...route,source:"v2-local-direct",project:"v2"};
   writeFileSync(path,JSON.stringify([v2]));
-  state="waiting_for_resource";
+  state="building";
   assert.match((await deployment.observeWait(item)).note,/v2-local-direct/u);
   assert.equal(reads,3);
+  state="waiting_for_resource";
+  assert.equal(await deployment.observeWait(item),undefined);
+  assert.equal(reads,4);
   writeFileSync(path,JSON.stringify([{...v2,source:"wrong-source"}]));
   assert.equal(await deployment.observeWait(item),undefined);
-  assert.equal(reads,3);
+  assert.equal(reads,4);
 });
 
 test("a NAS reply preserves each project's success and failure semantics and rejects a different request or candidate",()=>{

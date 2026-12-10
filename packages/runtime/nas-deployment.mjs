@@ -113,7 +113,7 @@ const v3Baseline = 'import json,sys; from pathlib import Path; from scripts.nas.
 
 export const deploymentAdapters = Object.freeze({
   v2:Object.freeze({source:"v2-local-direct", module:"tools.v2_local_direct.cli", success:"succeeded",
-    pending:["receiving","accepted","queued","building","waiting_for_resource"],
+    pending:["queued","building"],
     terminal:["succeeded","failed","needs_rebase","active_changed","rolled_back","recovery_required","rejected"]}),
   v3:Object.freeze({source:"v3-local-direct", module:"scripts.nas.direct_delivery", success:"succeeded",
     pending:["accepted","publishing","building","deploying"],
