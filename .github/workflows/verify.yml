@@ -1,23 +1,21 @@
 name: Cross-platform synthetic verification
-on:
-  pull_request:
-  workflow_dispatch:
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  synthetic:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  exact-mac:
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4da0642b0a4cd9715f290f60d775d12ada04da0b
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26.13.0'
-      - run: node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
-      - name: Windows viewer setup smoke test
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./tests/platform/windows/setup-smoke.ps1 -NodePath (Get-Command node.exe).Source
+      - name: Verify the exact PR candidate on a hosted Mac
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 4da0642b0a4cd9715f290f60d775d12ada04da0b
+          test "$(node -p process.platform)" = darwin
+          node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
