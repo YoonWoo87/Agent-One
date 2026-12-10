@@ -49,9 +49,9 @@ const tools={
   propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],
   verify_experience:["evaluator","Verify a scoped lesson against accepted evidence.",object({role:string,id:string,evidenceId:string})],
   withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
-  register_chat_goal:["producer","Register in the original secretary chat. For a new revision, provide approvalEventId for the owner's latest exact revisionProposal.confirmation comment on the original Item.",{
+  register_chat_goal:["producer","Register and bind this goal to the current secretary chat so assignments and the official report return here. Use this tool for requests originating in a secretary chat. If caller verification fails, keep the goal unregistered in that chat. For a new revision, provide approvalEventId for the owner's latest exact revisionProposal.confirmation comment on the original Item.",{
     ...object({...baseline,chatId:string}),properties:{...baseline,chatId:string,approvalEventId:string}}],
-  register_goal:["producer","Record the approved objective and acceptance tests before assigning work.",object(baseline)],
+  register_goal:["producer","Record a standalone goal without a secretary-chat origin. For a request in the original secretary chat, use register_chat_goal.",object(baseline)],
   read_project_progress:["both","Read the shared brief before starting or resuming work. For a formal Item goal, pass its goal ID to read the bound project's brief.",
     {type:"object",properties:{goalId:string},additionalProperties:false}],
   record_project_progress:["producer","Update the shared brief with the confirmed decisions, open questions, next action, and evidence for the latest revision of a registered goal.",object({goalId:string,revision:integer,summary:string,next:string,evidence:string})],
