@@ -1,4 +1,4 @@
-// 현재 사용자 Codex의 Orca 기록 후보를 공식 로컬 앱 서버에서 읽는다.
+// 현재 사용자 Codex의 Orca 최근 기록 후보를 공식 로컬 앱 서버에서 읽어 미리보기로 표시한다.
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -16,32 +16,31 @@ function inside(root, path) {
     && statSync(path).isFile();
 }
 
-// 현재 사용자에게 확인되지 않은 Orca 최근 기록 후보를 읽기 전용으로 표시한다.
 export async function previewCodexRecents(call, { botHomes, codexHome }) {
-  const candidates = new Map();
-  const listParams = { currentAccountOnly: true, useStateDbOnly: true, sortKey: "created_at" };
+  const idleSystemCandidates = new Set(), unclassifiedArchives = new Set();
   for (const archived of [true, false]) {
+    const seenCursors = new Set();
     let cursor;
-    const seen = new Set();
     do {
-      const page = await call("thread/list", { ...listParams, archived, limit: 100, cursor });
-      if (!Array.isArray(page?.data) || !(page.nextCursor === null || typeof page.nextCursor === "string")) {
+      const page = await call("thread/list", {
+        currentAccountOnly: true, useStateDbOnly: true, sortKey: "created_at", limit: 100, archived, cursor,
+      });
+      if (!Array.isArray(page?.data) || !(page.nextCursor === null || typeof page.nextCursor === "string"))
         throw new Error("Unsupported Codex history response");
-      }
       for (const thread of page.data) {
-        if (!identity.test(thread.id) || thread.originator !== "orca_desktop" || thread.projectId !== null ||
-          thread.attachedToThreadId !== null || thread.ephemeral !== false || thread.section !== null ||
-          !idle.has(thread.status?.type) || !botHomes.has(thread.cwd) || !inside(codexHome, thread.path)) continue;
-        if (archived || systemChat.test(thread.name ?? "")) {
-          candidates.set(thread.id, { threadId: thread.id, reason: archived ? "orca_archive" : "orca_home" });
-        }
+        if (!identity.test(thread.id) || thread.originator !== "orca_desktop" || thread.archived !== archived ||
+            thread.projectId !== null || thread.attachedToThreadId !== null || thread.ephemeral !== false ||
+            !idle.has(thread.status?.type) || thread.section !== null || !botHomes.has(thread.cwd) ||
+            !inside(codexHome, thread.path)) continue;
+        if (archived) unclassifiedArchives.add(thread.id);
+        else if (systemChat.test(thread.name ?? "")) idleSystemCandidates.add(thread.id);
       }
       cursor = page.nextCursor;
-      if (cursor && seen.has(cursor)) throw new Error("Codex returned a repeated history cursor");
-      seen.add(cursor);
+      if (cursor && seenCursors.has(cursor)) throw new Error("Codex returned a repeated history cursor");
+      if (cursor) seenCursors.add(cursor);
     } while (cursor);
   }
-  return { state: "preview", unconfirmed: candidates.size, candidates: [...candidates.values()].slice(0, 50) };
+  return { state: "preview", idleSystemCandidates: idleSystemCandidates.size, unclassifiedArchives: unclassifiedArchives.size };
 }
 
 export async function setupCodexRecents({ executable = "codex", botHomes, codexHome = join(homedir(), ".codex") }) {

@@ -16,7 +16,7 @@ function localEntry(path) {
   }
 }
 
-export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, policy }) {
+export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, policy, prepareOnly = false }) {
   const bound = new Map();
   for (const profile of config.roleProfiles ?? []) {
     if (profile.ownerId !== config.ownerId || !Object.hasOwn(roles, profile.roleId)
@@ -26,12 +26,16 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     bound.set(profile.roleId, profile.botId);
   }
   for (const [role, id] of [["secretary", config.producerId], ["ot", config.evaluatorId], ["wiki", config.librarianId]]) {
-    if (!bound.has(role) && id) bound.set(role, id);
+    if (id && bound.has(role) && bound.get(role) !== id) throw new Error("Conflicting owner role bindings");
+    if (id) bound.set(role, id);
   }
-  if (!bound.has("secretary") || !bound.has("ot")) throw new Error("Orca requires secretary and evaluator bot bindings");
+  const unbound = ["secretary", "ot"].filter(role => !bound.has(role));
+  if (unbound.length) return { state: "waiting_for_local_bots", roles: unbound };
   const botIds = new Set(bound.values());
   if (botIds.size !== bound.size) throw new Error("Orca role bindings require distinct local bots");
 
+  const unavailable = [...bound].filter(([, id]) => inventory.filter(bot => bot.id === id && !bot.paused).length !== 1);
+  if (unavailable.length) return { state: "waiting_for_local_bots", roles: unavailable.map(([role]) => role) };
   const homes = new Map();
   if (localEntry(botsRoot)) {
     if (!lstatSync(botsRoot).isDirectory() || realpathSync(botsRoot) !== botsRoot) throw new Error("Orca bot root is redirected");
@@ -46,7 +50,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
       homes.set(id, home);
     }
   }
-  const missing = [...bound].filter(([, id]) => !homes.has(id) || inventory.filter(bot => bot.id === id).length !== 1);
+  const missing = [...bound].filter(([, id]) => !homes.has(id));
   if (missing.length) return { state: "waiting_for_local_bots", roles: missing.map(([role]) => role) };
 
   const heading = policy.split(/\r?\n/u, 1)[0];
@@ -87,29 +91,32 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     }
     return { role, path, original, bytes: updated === text ? null : Buffer.from(updated) };
   });
-  for (const { path, original, bytes } of changes) {
-    if (!bytes) continue;
-    const temporary = join(dirname(path), ".agent-one-soul-" + randomUUID());
-    writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
-    try {
-      const current = localEntry(path);
-      if ((current && (!current.isFile() || realpathSync(path) !== path || !original?.equals(readFileSync(path))))
-        || (!current && original)) throw new Error("Orca SOUL.md changed during setup");
-      renameSync(temporary, path);
-    } finally {
-      if (localEntry(temporary)) unlinkSync(temporary);
+  function apply() {
+    for (const { path, original, bytes } of changes) {
+      if (!bytes) continue;
+      const temporary = join(dirname(path), ".agent-one-soul-" + randomUUID());
+      writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
+      try {
+        const current = localEntry(path);
+        if ((current && (!current.isFile() || realpathSync(path) !== path || !original?.equals(readFileSync(path))))
+          || (!current && original)) throw new Error("Orca SOUL.md changed during setup");
+        renameSync(temporary, path);
+      } finally {
+        if (localEntry(temporary)) unlinkSync(temporary);
+      }
+      if (!readFileSync(path).equals(bytes)) throw new Error("Orca session policy readback failed");
     }
-    if (!readFileSync(path).equals(bytes)) throw new Error("Orca session policy readback failed");
   }
+  if (!prepareOnly) apply();
   return { state: "verified", botHomes: [...homes.values()], roles: changes.filter(change => !change.customized).map(({ role }) => role),
-    preservedCustom: changes.filter(change => change.customized).map(({ role }) => role) };
+    preservedCustom: changes.filter(change => change.customized).map(({ role }) => role), ...(prepareOnly && { apply }) };
 }
 
-export async function applyLocalOrcaSessionPolicy({ botsRoot, config, inventory, rolesURL, policyURL }) {
+export async function applyLocalOrcaSessionPolicy({ botsRoot, config, inventory, rolesURL, policyURL, prepareOnly }) {
   const reply = inventory ? null : JSON.parse((await run(config.orcaExecutable, ["bot", "list", "--environment", "local", "--json"],
     { encoding: "utf8", timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true })).stdout);
   const bots = inventory ?? reply?.result?.bots;
   if ((!inventory && !reply?.ok) || !Array.isArray(bots)) throw new Error("Cannot verify the local Orca bot list");
-  return setupOrcaSessionPolicy({ botsRoot, config, inventory: bots, roles: JSON.parse(readFileSync(rolesURL, "utf8")),
+  return setupOrcaSessionPolicy({ botsRoot, config, inventory: bots, prepareOnly, roles: JSON.parse(readFileSync(rolesURL, "utf8")),
     policy: readFileSync(policyURL, "utf8") });
 }

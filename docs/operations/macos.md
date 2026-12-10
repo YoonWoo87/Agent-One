@@ -32,9 +32,9 @@ node release/create-macos-package.mjs "$PACKAGE" "$VERIFIED_COMMIT" "$(orca --ve
 node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS"
 ```
 
-변수에는 절대 경로와 검토한 판본을 사용한다. 준비 명령은 확인한 Orca 봇의 `SOUL.md`에 공통 세션 규칙을 한 번 추가한다. `sessionPolicy`에 확인한 역할과 보존한 개인 규칙을 기록한다. `waiting_for_local_bots`에는 연결이 필요한 역할이 표시되며, 연결 후 같은 명령을 다시 실행할 수 있다. 로그인 항목, MCP 등록과 네트워크 경로는 운영 활성화 단계에서 설정한다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
+변수에는 절대 경로와 검토한 판본을 사용한다. 준비 명령은 확인한 Orca 봇의 `SOUL.md`에 공통 세션 규칙을 한 번 추가한다. `sessionPolicy`에 확인한 역할과 보존한 개인 규칙을 기록한다. `waiting_for_local_bots`에는 연결이 필요한 역할이 표시되며, 본체 선택과 기본 런처 생성은 완료한다. 이때 봇 지침과 Codex 기록은 보류한다. 봇을 연결한 뒤 기존 런처 디렉터리에 `--upgrade`로 다시 실행한다. 로그인 항목, MCP 등록과 네트워크 경로는 운영 활성화 단계에서 설정한다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
 
-설치 시 로컬 Codex 앱 서버에서 현재 계정의 Orca 보관 기록과 연결된 봇의 대기 중인 `Home`·`Look Around`를 확인한다. 프로젝트와 사용자 구역이 없는 대상만 `Orca 실행 기록`에 모으고, 확인된 보관 기록만 읽음 처리한다. 이 작업은 `codexRecents`에 결과를 남긴다. 호환되는 Codex가 나중에 준비되거나 새 기록을 정리하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행할 수 있다.
+설치 시 현재 계정의 연결된 봇에 대해 대기 중인 `Home`·`Look Around`와 보관 기록 중 조건에 맞는 대화를 읽기 전용으로 조회한다. 일반 대화와 관리 작업을 구분할 수 없는 기록은 미확인 후보로 `codexRecents`에 표시한다. 사용자 구역과 읽음 상태는 그대로 유지된다. 새 후보를 조회하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행한다.
 
 ## 기존 설치 업데이트
 
@@ -44,7 +44,7 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS" --upgrade
 ```
 
-설치판은 신규 설치와 같은 세션 정책을 현재 연결된 봇과 로컬 Codex에 적용한다. 이미 등록한 MCP와 뷰어 런처 주소, 개인 설정과 SQLite를 그대로 쓴다. 적용이 끝나면 `selected`, `sessionPolicy`, `codexRecents`를 확인한다. 기존 프로세스는 진행 중인 작업을 마친 뒤 서비스별로 다시 연결한다. `"$LAUNCHERS/doctor"`와 동일 대화 ID 재사용, Codex 최근 목록의 실제 구역을 확인한다. 서명된 이전 판본으로 되돌릴 때는 검증한 그 판본의 패키지를 현재 준비 스크립트에서 같은 `--upgrade` 명령으로 선택한다.
+설치판은 신규 설치와 같은 세션 정책을 현재 연결된 봇과 로컬 Codex에 적용한다. 이미 등록한 MCP와 뷰어 런처 주소, 개인 설정과 SQLite를 그대로 쓴다. 적용이 끝나면 `selected`, `sessionPolicy`, `codexRecents`를 확인한다. 기존 프로세스는 진행 중인 작업을 마친 뒤 서비스별로 다시 연결한다. `"$LAUNCHERS/doctor"`와 동일 대화 ID 재사용, Codex 미확인 후보와 구역·읽음 상태 보존을 확인한다. 서명된 이전 판본으로 되돌릴 때는 검증한 그 판본의 패키지를 현재 준비 스크립트에서 같은 `--upgrade` 명령으로 선택한다.
 
 ## 운영 활성화
 

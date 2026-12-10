@@ -32,6 +32,7 @@ for (const file of ["platform/macos/operate.mjs","platform/macos/runtime.mjs","p
 const trustedManager=resolve(import.meta.dirname,"../platform/macos/manage.mjs");
 const run=(...args)=>execFileSync(process.execPath,[trustedManager,...args],{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
 run("stage",root,digest,source);
+run("check",root,digest,config.orcaExecutable);
 const installRoot = realpathSync(root);
 const staged = join(installRoot, "releases", digest);
 const lock = join(installRoot, ".prepare-launchers");
@@ -100,25 +101,19 @@ async function prepare() {
   const policyHelper = "packages/orca-adapter/setup-orca-session.mjs";
   const policyFile = "profiles/orca-session-policy.md";
   if (upgrade && has(policyFile)) readManaged("codex-recents", false, args => stagedLauncher(args[1], recentsHelper));
-  let sessionPolicy, codexRecents, codexExecutable, botHomes;
+  let sessionPolicy, codexRecents, codexExecutable, botHomes, apply;
   if (manifest.files.some(({ path }) => path === policyHelper || path === policyFile || path === recentsHelper)) {
     if (![policyHelper, policyFile, recentsHelper, "profiles/roles.json"].every(name => manifest.files.some(({ path }) => path === name))) {
       throw new Error("Package is missing the Orca session policy files");
     }
     const { applyLocalOrcaSessionPolicy } = await import(pathToFileURL(join(staged, policyHelper)));
-    ({ botHomes, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
-      rolesURL: join(staged, "profiles/roles.json"), policyURL: join(staged, policyFile) }));
-    if (sessionPolicy.state !== "verified") {
-      console.log(JSON.stringify({ sessionPolicy }));
-      return;
-    }
+    ({ botHomes, apply, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
+      rolesURL: join(staged, "profiles/roles.json"), policyURL: join(staged, policyFile), prepareOnly: true }));
     const desktopCodex = "/Applications/Codex.app/Contents/Resources/codex";
     codexExecutable = existsSync(desktopCodex) ? desktopCodex : "codex";
-    const { setupCodexRecents } = await import(pathToFileURL(join(staged, recentsHelper)));
-    codexRecents = await setupCodexRecents({ executable: codexExecutable, botHomes: new Set(botHomes) });
   }
-  if (botHomes) {
-    newFiles.set("codex-recents", launcher([process.execPath, join(staged, recentsHelper), codexExecutable, ...botHomes], false));
+  if (codexExecutable && (botHomes || originals.has("codex-recents"))) {
+    newFiles.set("codex-recents", launcher([process.execPath, join(staged, recentsHelper), codexExecutable, ...(botHomes ?? [])], false));
   }
   const label="org.agent-one.viewer."+createHash("sha256").update(configFile).digest("hex").slice(0,16);
   const escape=(value)=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
@@ -151,6 +146,19 @@ async function prepare() {
     if (!upgrade) rmdirSync(destination);
     throw error;
   }
+  if (apply) {
+    try {
+      apply();
+    } catch {
+      sessionPolicy = { state: "unconfirmed" };
+    }
+    try {
+      const { setupCodexRecents } = await import(pathToFileURL(join(staged, recentsHelper)));
+      codexRecents = await setupCodexRecents({ executable: codexExecutable, botHomes: new Set(botHomes) });
+    } catch {
+      codexRecents = { state: "unconfirmed" };
+    }
+  } else if (sessionPolicy) codexRecents = { state: sessionPolicy.state };
   console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents}));
 }
 

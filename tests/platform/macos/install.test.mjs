@@ -42,6 +42,60 @@ test("installs the common Orca rule in each connected Mac role exactly once", ()
   assert.ok(readFileSync(first, "utf8").includes(nextPolicy));
 });
 
+test("Mac preparation checks the selector before changing bots and completes a clean installation", {
+  skip: process.platform !== "darwin",
+}, () => {
+  using scratch = mkdtempDisposableSync(join(realpathSync(tmpdir()), "agent-one-prepare-"));
+  const home = scratch.path, source = join(home, "package"), root = join(home, "install");
+  const repo = fileURLToPath(new URL("../../../", import.meta.url));
+  const paths = ["platform/macos/manage.mjs", "packages/orca-adapter/setup-orca-session.mjs", "platform/macos/runtime.mjs",
+    "platform/macos/operate.mjs", "packages/core/goal-ledger.mts", "packages/viewer/original-viewer.mts",
+    "packages/orca-adapter/codex-recents.mjs", "profiles/orca-session-policy.md", "profiles/roles.json"];
+  const files = paths.map(path => {
+    const target = join(source, path);
+    mkdirSync(dirname(target), { recursive: true });
+    const content = path.endsWith("/codex-recents.mjs")
+      ? 'export function setupCodexRecents() { throw Error("Unexpected Codex access"); }'
+      : readFileSync(join(repo, path));
+    writeFileSync(target, content);
+    return { path, sha256: hash(content) };
+  });
+  const manifest = JSON.stringify({schema:1,platform:"darwin",arch:process.arch,nodeVersion:process.versions.node,
+    orcaVersion:"1.4.291",commit:"1".repeat(40),files});
+  writeFileSync(join(source,"manifest.json"),manifest);
+  const config = join(home,"config.json"), cli = join(home,"orca"), destination = join(home,"launchers");
+  writeFileSync(config,JSON.stringify({ownerId:"fixture",orcaExecutable:cli,producerId:"bot_secretary",evaluatorId:"bot_ot"}),{mode:0o600});
+  for (const role of ["secretary","ot"]) {
+    const dir = join(home,".orca","bots",role);
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,"bot.json"),JSON.stringify({id:"bot_"+role}));
+    writeFileSync(join(dir,"SOUL.md"),"custom");
+  }
+  const prepare = () => spawnSync(process.execPath,[join(repo,"release/prepare-macos-operations.mjs"),source,
+    hash(manifest),root,config,destination],{env:{...process.env,HOME:home},encoding:"utf8"});
+  writeFileSync(cli,`#!/bin/sh
+if [ "$1" = "--version" ]; then echo unknown; else
+echo '{"ok":true,"result":{"bots":[{"id":"bot_secretary"},{"id":"bot_ot"}]}}'
+fi`,{mode:0o700});
+  const rejected = prepare();
+  assert.notEqual(rejected.status,0);
+  assert.match(rejected.stderr,/Unable to identify the installed Orca CLI/);
+  assert.equal(existsSync(join(root,"selected")),false);
+  for (const role of ["secretary","ot"]) assert.equal(readFileSync(join(home,".orca","bots",role,"SOUL.md"),"utf8"),"custom");
+  writeFileSync(cli,`#!/bin/sh
+if [ "$1" = "--version" ]; then echo 1.4.291; else echo '{"ok":true,"result":{"bots":[]}}'; fi`);
+  const ready = prepare();
+  assert.equal(ready.status,0,ready.stderr);
+  const result = JSON.parse(ready.stdout);
+  assert.equal(readFileSync(join(root,"selected"),"utf8").trim(),hash(manifest));
+  assert.equal(result.sessionPolicy.state,"waiting_for_local_bots");
+  assert.deepEqual(result.sessionPolicy.roles,["secretary","ot"]);
+  assert.equal(result.codexRecents.state,"waiting_for_local_bots");
+  assert.equal(existsSync(join(destination,"doctor")),true);
+  assert.equal(existsSync(join(destination,"codex-recents")),false);
+  for (const role of ["secretary","ot"]) assert.equal(readFileSync(join(home,".orca","bots",role,"SOUL.md"),"utf8"),"custom");
+});
+
 test("Mac private install selects verified bytes and returns to a staged previous release", { skip: process.platform !== "darwin" }, () => {
   const scratch = mkdtempSync(join(tmpdir(), "agent-one-mac-install-"));
   const root = join(scratch, "private");
