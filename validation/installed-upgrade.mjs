@@ -60,8 +60,12 @@ async function register(produce,fixture) {
   await produce("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
     goals:[{goalId:baseline.goalId,projectRef:"Synthetic documents",pmRole:"software_pm"}]});
   await produce("register_chat_goal",{...baseline,chatId:fixture.origin});
-  const {candidate:a}=await produce("submit",{...baseline,files:files("initial")});
-  const {candidate:b}=await produce("replace_candidate",{...baseline,previousCandidateSha256:a.candidateSha256,files:files("ready")});
+  const first=await produce("submit",{...baseline,files:files("initial")});
+  assert.ok(first.candidate,"Initial synthetic archive did not complete: "+JSON.stringify(first));
+  const a=first.candidate;
+  const second=await produce("replace_candidate",{...baseline,previousCandidateSha256:a.candidateSha256,files:files("ready")});
+  assert.ok(second.candidate,"Synthetic replacement archive did not complete: "+JSON.stringify(second));
+  const b=second.candidate;
   assert.notEqual(a.candidateSha256,b.candidateSha256);
   await produce("evidence",observation(b,"producer-pass",true));
   return {a,b};
@@ -204,7 +208,7 @@ async function verifyCurrentGuard(root) {
 }
 
 console.log(JSON.stringify({environment,oldCommit,newCommit,oldManifestSha256:oldPayload.manifestSha256,newManifestSha256:newPayload.manifestSha256}));
-using historical=mkdtempDisposableSync(join(realpathSync(tmpdir()),"agent-one-installed-pm-history-"));
-using current=mkdtempDisposableSync(join(realpathSync(tmpdir()),"agent-one-installed-pm-current-"));
+using historical=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"aoh-"));
+using current=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"aoc-"));
 await verifyHistoricalUpgrade(historical.path);
 await verifyCurrentGuard(current.path);
