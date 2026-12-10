@@ -634,6 +634,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     return true;
   }
+  const stalePmReply=Object.freeze({state:"blocked",reason:"The PM reply identifies an earlier candidate. Review the candidate pinned to this assignment."});
   const olderPmCandidate=db.prepare(`SELECT 1 FROM core_candidate pinned
     JOIN core_candidate prior ON prior.owner=pinned.owner AND prior.project=pinned.project
       AND prior.goal=pinned.goal AND prior.sequence<pinned.sequence
@@ -674,7 +675,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       const claimed=/^(?:sha256:)?([a-f0-9]{64})$/iu.exec(fields.candidate_id.trim())?.[1].toLowerCase();
       const pinned=lock.candidate.candidateSha256;
       if (claimed && claimed!==pinned && olderPmCandidate.get(producer.ownerId,producer.projectId,row.goal,row.revision,pinned,claimed,scope,row.assignment))
-        return {state:"blocked",reason:"The PM reply identifies an earlier candidate. Review the candidate pinned to this assignment."};
+        return stalePmReply;
     }
     if (review.state==="present" && row.role==="ot" && JSON.parse(row.body).otManifest) {
       const verdict=stagedVerdict(row);
@@ -695,22 +696,28 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   const acceptedTaskCandidate=db.prepare(`SELECT 1 FROM core_candidate c JOIN core_acceptance a ON a.candidate=c.sequence
     WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=?`);
+  function historicalStalePm(row,review) {
+    return row?.role==="software_pm" && row.reply!==null && (review??reviewReply(row,row.reply))===stalePmReply &&
+      Boolean(acceptedTaskCandidate.get(producer.ownerId,producer.projectId,row.goal,row.revision,candidateOf(row)));
+  }
   async function response(row, chat, reply) {
     const review=reviewReply(row,reply);
     let taskSettled=Boolean(row.task_settled);
     const status=review.state==="present"?"completed":"blocked";
-    if (taskSettled) {
+    const historical=historicalStalePm(row,review);
+    if (taskSettled || historical) {
       try {
         const list=await call(["orchestration","task-list","--environment","local","--run",row.run,"--full","--json"]);
         const task=list?.ok && list.result.tasks.find(t=>t.id===row.native_task && (!t.run_id || t.run_id===row.run));
-        taskSettled=task?.status===status;
-        if (!taskSettled && row.role==="software_pm" &&
-          acceptedTaskCandidate.get(producer.ownerId,producer.projectId,row.goal,row.revision,candidateOf(row))) {
-          // Rechecking a settled PM reply on an accepted candidate must preserve its recorded terminal outcome.
-          if (!task || task.status==="completed" || task.status==="blocked")
-            return {state:"replied",chat,reply,outputReview:review,taskSettled:Boolean(task)};
+        if (historical) {
+          // Native settlement may have succeeded before its local acknowledgement was saved.
+          if (task?.status!=="completed" && task?.status!=="blocked") return {state:"unknown"};
+          return {state:"replied",chat,reply,outputReview:task.status==="completed"?{state:"present"}:review,taskSettled:true};
         }
-      } catch { return {state:"replied",chat,reply,outputReview:review,taskSettled:false}; }
+        taskSettled=task?.status===status;
+      } catch {
+        return historical ? {state:"unknown"} : {state:"replied",chat,reply,outputReview:review,taskSettled:false};
+      }
     }
     if (!taskSettled) {
       try {
@@ -874,7 +881,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     if (unclaimedReportRoute(row)) return inspectReportRoute(row);
     if (row.reply!==null) {
-      await nameChat(row).catch(()=>{});
+      if (!historicalStalePm(row)) await nameChat(row).catch(()=>{});
       return response(row,row.chat,row.reply);
     }
     if (legacyUnsent(row)) return {state:"blocked",reason:"This prepared assignment predates project briefs. Use reassign_role with this assignment as supersedes and a new assignment ID."};
@@ -1046,5 +1053,5 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
   }
   return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
-    canContinue,verifyCoordinatorTerminal,linkUndelivered,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask};
+    isHistoricalStalePm:a=>historicalStalePm(get(a)),canContinue,verifyCoordinatorTerminal,linkUndelivered,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask};
 }

@@ -18,7 +18,7 @@ test("each project requires its own verified formal PM and independent OT",async
   let otherProjectOtChat;
   for (const {project,goalId,objective,role} of projects) await t.test(project,async()=>{
     const fixture=createFormalWorkflowFixture(directory.path,project);
-    const secretaryChat=project==="업무일지" ? fixture.origin : undefined;
+    const secretaryChat=["업무일지","MyFolio"].includes(project) ? fixture.origin : undefined;
     let runtime=fixture.open(secretaryChat);
     const produce=(action,args)=>runtime.execute("producer",action,args);
     const baseline={goalId,revision:project==="업무일지"?2:1,objective,requiredTestIds:["actual-use"]};
@@ -157,8 +157,23 @@ test("each project requires its own verified formal PM and independent OT",async
         const nativeTask=id=>db.prepare("SELECT native_task FROM runtime_assignment WHERE goal=? AND assignment=?").get(goalId,id).native_task;
         assert.equal(tasks.find(t=>t.id===nativeTask(supplemental.assignmentId)).status,"completed");
         assert.equal(tasks.find(t=>t.id===nativeTask(original.assignmentId)).status,"blocked");
+        db.prepare(`INSERT INTO runtime_item_repair(scope,item,item_number,bot,chat,checkpoint,assignment,details,plan,assigned,collected)
+          SELECT scope,?,?,bot,chat,?,?,?,?,1,1 FROM runtime_origin WHERE goal=? AND revision=?`)
+          .run(fixture.item.uid,fixture.item.number,"past-repair",supplemental.assignmentId,'{"reviewFailure":null}',
+            JSON.stringify({goalId,revision:baseline.revision}),goalId,baseline.revision);
+        db.exec(`CREATE TRIGGER reject_historical_repair_write BEFORE UPDATE ON runtime_item_repair
+          WHEN OLD.checkpoint='past-repair' BEGIN SELECT RAISE(ABORT,'Historical Item repair changed'); END`);
+        // The native update committed but its acknowledgement was lost before local settlement.
+        db.prepare("UPDATE runtime_assignment SET task_settled=0 WHERE goal=? AND assignment=?").run(goalId,supplemental.assignmentId);
+        fixture.interruptTaskList();
+        assert.equal((await produce("collect_role",supplemental)).state,"unknown");
+        const native=fixture.tasks.find(t=>t.id===nativeTask(supplemental.assignmentId));
+        native.status="active";
+        assert.equal((await produce("collect_role",supplemental)).state,"unknown");
+        assert.equal(native.status,"active");
+        native.status="completed";
         const review=await produce("collect_role",supplemental);
-        assert.equal(review.outputReview.state,"blocked");
+        assert.equal(review.outputReview.state,"present");
         assert.equal(review.taskSettled,true);
         assert.equal((await produce("collect_role",original)).state,"stale");
         assert.deepEqual(dispositions(),tasks);
