@@ -154,10 +154,14 @@ async function prepare() {
       changed.push(name);
     }
     if (!upgrade) execFileSync("/usr/bin/plutil", ["-lint", plist]);
-    if (selected() !== previous) throw new Error("Release selection changed during preparation");
-    run("select", root, digest, config.orcaExecutable);
-    activated = true;
-    if (apply) apply();
+    const activate = () => {
+      if (selected() !== previous) throw new Error("Release selection changed during preparation");
+      run("select", root, digest, config.orcaExecutable);
+      activated = true;
+    };
+    // 역할 지침의 읽기 검증 전에 launchd나 MCP가 새 선택을 읽지 않게 한다.
+    if (apply) apply(activate);
+    else activate();
   } catch (error) {
     const rollbackErrors = [];
     if (activated && previous !== digest) {

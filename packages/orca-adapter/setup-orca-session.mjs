@@ -94,7 +94,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     }
     return { role, path, original, bytes: updated === text ? null : Buffer.from(updated) };
   });
-  function apply() {
+  function apply(finalize) {
     const staged = [];
     function matches(path, bytes) {
       if (realpathSync(dirname(path)) !== dirname(path)) return false;
@@ -119,6 +119,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
         entry.published = true;
         if (!matches(entry.path, entry.bytes)) throw new Error("Orca session policy readback failed");
       }
+      finalize?.();
     } catch (failure) {
       const errors = [];
       for (const entry of staged.toReversed()) {
