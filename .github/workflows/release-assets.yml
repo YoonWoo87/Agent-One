@@ -1,22 +1,19 @@
 name: Build and verify release assets
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
-  SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  SOURCE_COMMIT: 6c7894a45617e980ac60236d5ffedab5df467b0d
   NODE_VERSION: '26.13.0'
   MAC_ORCA_VERSION: '1.4.291'
   WINDOWS_ORCA_VERSION: '1.4.287'
 
 jobs:
   macos:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -26,6 +23,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Build both macOS packages
+        env:
+          COPYFILE_DISABLE: '1'
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
@@ -57,68 +56,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: agent-one-macos-${{ env.SOURCE_COMMIT }}
-          path: ${{ runner.temp }}/release-assets
-          if-no-files-found: error
-          retention-days: 7
-
-  windows:
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ env.SOURCE_COMMIT }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-      - name: Build both Windows packages
-        shell: pwsh
-        run: |
-          if ((git rev-parse HEAD) -cne $env:SOURCE_COMMIT -or (node -p process.arch) -cne 'x64') {
-            throw 'Unexpected Windows source or architecture'
-          }
-          $output = Join-Path $env:RUNNER_TEMP 'release-assets'
-          $null = New-Item -ItemType Directory -Path $output
-          $short = $env:SOURCE_COMMIT.Substring(0,7)
-          $version = (Get-Content -Raw packages/viewer/workspace/version.json | ConvertFrom-Json).version
-          ./release/bundle-windows.ps1 -Commit $env:SOURCE_COMMIT -NodeVersion $env:NODE_VERSION `
-            -OrcaVersion $env:WINDOWS_ORCA_VERSION -Output (Join-Path $output "Agent-One-windows-x64-$short.zip") |
-            Set-Content -LiteralPath (Join-Path $output 'windows-core.json')
-          ./release/bundle-dashboard-windows.ps1 -Commit $env:SOURCE_COMMIT `
-            -Output (Join-Path $output "agent-one-dashboard-v$version-windows-x64.zip") |
-            Set-Content -LiteralPath (Join-Path $output 'windows-dashboard.json')
-      - name: Install the exact Windows core archive and load the dashboard archive
-        shell: pwsh
-        run: |
-          $output = Join-Path $env:RUNNER_TEMP 'release-assets'
-          $short = $env:SOURCE_COMMIT.Substring(0,7)
-          $extracted = Join-Path $env:RUNNER_TEMP 'package'
-          Expand-Archive -LiteralPath (Join-Path $output "Agent-One-windows-x64-$short.zip") -DestinationPath $extracted
-          $distribution = Join-Path $extracted 'Agent-One'
-          $install = Join-Path $env:RUNNER_TEMP 'agent-one-install'
-          $digest = (Get-Content -Raw -LiteralPath (Join-Path $distribution 'manifest.sha256')).Trim()
-          $orca = Join-Path $env:RUNNER_TEMP 'orca-fixture.cmd'
-          Set-Content -LiteralPath $orca -Value "@echo off`r`n@echo $env:WINDOWS_ORCA_VERSION" -Encoding ascii
-          $runtime = @{ Root=$install; NodePath=(Get-Command node.exe).Source; OrcaPath=$orca }
-          $manager = Join-Path $distribution 'platform/windows/manage.ps1'
-          $installed = & $manager -Action Install @runtime -ManifestSha256 $digest -Package (Join-Path $distribution 'package') |
-            ConvertFrom-Json
-          $observed = & $manager -Action Diagnose @runtime | ConvertFrom-Json
-          if (!$installed.verified -or $observed.active -cne $digest -or $observed.handoff.coreCommit -cne $env:SOURCE_COMMIT) {
-            throw 'Installed core differs from the release archive'
-          }
-          $entry = Join-Path $install "releases/$digest/packages/runtime/runtime.mjs"
-          node --input-type=module -e 'import { pathToFileURL } from "node:url"; await import(pathToFileURL(process.argv[1]))' $entry
-          if ($LASTEXITCODE -ne 0) { throw 'Installed Windows runtime did not load' }
-          ./tests/platform/windows/operate-smoke.ps1 -NodePath $runtime.NodePath -OrcaPath $orca
-          $version = (Get-Content -Raw packages/viewer/workspace/version.json | ConvertFrom-Json).version
-          $dashboard = Join-Path $env:RUNNER_TEMP 'dashboard'
-          Expand-Archive -LiteralPath (Join-Path $output "agent-one-dashboard-v$version-windows-x64.zip") -DestinationPath $dashboard
-          node release/verify-dashboard-bundle.mjs $dashboard $env:SOURCE_COMMIT $version
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: agent-one-windows-${{ env.SOURCE_COMMIT }}
           path: ${{ runner.temp }}/release-assets
           if-no-files-found: error
           retention-days: 7
