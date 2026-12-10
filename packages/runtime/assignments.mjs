@@ -464,15 +464,42 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const otEdition=a.role==="ot" && db.prepare(`SELECT request FROM runtime_editions
       WHERE scope=? AND goal=? AND revision=? AND receipt IS NOT NULL AND revoked=0`).get(scope,a.goalId,a.revision);
     const otManifest=otEdition ? JSON.parse(otEdition.request).manifest : undefined;
+    let otEvaluation;
+    if (otManifest?.candidateSha256===candidateSha256) {
+      const failedOtTests=db.prepare(`SELECT DISTINCT json_extract(e.value,'$.testId') AS testId
+        FROM core_evidence e JOIN core_candidate c ON c.sequence=e.candidate
+        WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?
+        AND json_extract(e.value,'$.verdict')='FAIL'
+        AND json_extract(e.value,'$.testId') GLOB 'ot:*' ORDER BY testId`)
+        .all(producer.ownerId,producer.projectId,a.goalId,a.revision).map(({testId})=>testId);
+      otEvaluation={
+        target:{goalId:a.goalId,revision:a.revision,candidateSha256},
+        testIds:[...new Set([...registered.requiredTestIds.filter(id=>id.startsWith("ot:")),...failedOtTests])],
+        toolServer:"agent-one-ot",
+      };
+    }
     const jsonTransport=" Pass the UTF-8 JSON through Orca reply --body-file so shell quoting cannot alter it.";
-    const returnFormat=(a.role==="ot" && otManifest?.candidateSha256===candidateSha256
-      ? "In this assigned OT chat, use inspect to read the exact originals, evidence to record independent ot: test observations, and ot to register the verdict with their evidence IDs. Answer the original Orca handoff with one JSON object containing disposition and requiredOutputs. In requiredOutputs set candidate_id to the exact candidate hash, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs. Use blocked or needs_owner with a reason when testing cannot proceed."
+    const returnFormat=(otEvaluation
+      ? [
+        "In this assigned Orca chat, use this installation's bot-owned evaluator endpoint, normally named agent-one-ot.",
+        "The tool name alone does not identify the project or installation.",
+        "Use read-only inspect with otEvaluation.target and otManifest and confirm the exact candidate before writing evidence.",
+        "If the endpoint is unregistered, its project or assigned-chat context cannot be confirmed, or it reports a missing or different edition, use this installation's configured signed evaluator launcher from the current chat's native shell and repeat only the read-only check.",
+        "Do not retry a rejected evidence or verdict write through another connector.",
+        "For each listed ID, set evidence.testId to that exact value and evidence.id to a distinct observation identifier.",
+        "If no test IDs are listed, choose an independent scenario, for example evidence.testId=ot:reopen and evidence.id=observation-reopen-1.",
+        "Set ot.evidenceIds to the actual recorded observation IDs.",
+        "The target and test IDs in otEvaluation take precedence over field names and IDs in coordinator instructions.",
+        "Answer the original Orca handoff with one JSON object containing disposition and requiredOutputs.",
+        "In requiredOutputs set candidate_id to the exact candidate hash, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs.",
+        "Use blocked or needs_owner with a reason when the correct endpoint or testing is unavailable.",
+      ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,defect:a.defect,replyTo,stageRecord,sessionName,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
-      ...(otManifest?.candidateSha256===candidateSha256 && {otManifest}),profile:JSON.parse(snapshot),returnFormat});
+      ...(otEvaluation && {otManifest,otEvaluation}),profile:JSON.parse(snapshot),returnFormat});
     requireCurrentInput();
     const {runId,senderHandle}=await assignmentRoute(a);
     const createTask=["orchestration","task-create","--environment","local",...senderArgs(senderHandle),
