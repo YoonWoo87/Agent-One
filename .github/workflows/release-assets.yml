@@ -109,6 +109,8 @@ jobs:
           $oldPayload = (Resolve-Path (Join-Path $root "releases/$oldDigest")).Path
           & $node 'validation-helper/validation/installed-upgrade.mjs' $oldPayload $payload '4814ed3d18b17b82a8db853ac5b3d68b21d8b002' '7d70cd0e288b6d5176fe907b2c17d4809a504552'
           if ($LASTEXITCODE) { throw 'Installed runtime acceptance/Item history was not preserved' }
+          & $node 'validation-helper/validation/long-path.mjs' $oldPayload $payload
+          if ($LASTEXITCODE) { throw 'Windows archive path control failed' }
           $rollback = & $manager -Action Rollback @runtime | ConvertFrom-Json
           $diagnosed = & $manager -Action Diagnose @runtime | ConvertFrom-Json
           if ($rollback.status -cne 'rolled_back' -or $diagnosed.handoff.coreCommit -cne '4814ed3d18b17b82a8db853ac5b3d68b21d8b002') {
