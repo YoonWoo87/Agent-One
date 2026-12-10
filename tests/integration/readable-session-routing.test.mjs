@@ -88,7 +88,12 @@ test("reuse-and-isolation · 같은 목표와 역할에서 채팅 ID가 유지�
     const initial=await producer("assign_role",job);
     assert.equal(initial.state,"replied");
     const revised={...goal,revision:2,objective:"마이폴리오 자산 그래프 검토"};
-    await producer("register_goal",revised);
+    // Existing unbound databases can contain revisions admitted by an earlier release.
+    await assert.rejects(producer("register_goal",revised),/verified owner approval/);
+    using historical = new DatabaseSync(join(scratch.path,"runtime.sqlite"));
+    const {value}=historical.prepare("SELECT value FROM core_goal WHERE goal=? AND revision=1").get(goal.goalId);
+    historical.prepare("INSERT INTO core_goal VALUES(?,?,?,?,?)").run("owner","project",goal.goalId,2,
+      JSON.stringify({...JSON.parse(value),...revised}));
     const follow={...job,revision:2,assignmentId:"follow"};
     assert.equal((await producer("assign_role",follow)).chat,initial.chat,
       "A later assignment for the same goal and role must reuse its native chat");

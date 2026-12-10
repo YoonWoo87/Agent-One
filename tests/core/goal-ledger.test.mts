@@ -7,7 +7,7 @@ import test from "node:test";
 import { sha256 } from "../../contracts/archive-v1.mts";
 import { createSyntheticArchivePort, isSyntheticOwner, originals, request, syntheticSink } from "../../contracts/fixtures/archive.mts";
 import { acceptanceInput, caller } from "../../contracts/fixtures/i01.mts";
-import { CoreConflict, CoreDenied, GoalLedger, type CoreActor } from "../../packages/core/goal-ledger.mts";
+import { CoreConflict, CoreDenied, GoalLedger, goalBaselineValue, type CoreActor } from "../../packages/core/goal-ledger.mts";
 
 const { candidate, goal, evidence, ot } = acceptanceInput;
 const actor: CoreActor = { ...caller, permissions: ["manage", "produce", "accept", "read"] };
@@ -109,8 +109,16 @@ test("reject missing OT, synthetic sink, uncorroborated receipt and open defects
   }
 });
 
+// Simulate a receipt committed by the trusted Item adapter; Core only consumes an exact match.
+function storeVerifiedRevision(db: DatabaseSync) {
+  db.prepare("INSERT INTO core_goal_revision_receipt VALUES(?,?,?,?,?,?,?)").run(
+    actor.ownerId,actor.projectId,goal.goalId,2,goalBaselineValue(goal),goalBaselineValue({...goal,revision:2}),
+    JSON.stringify({eventId:"e8",digest:"a".repeat(64)}));
+}
+
 test("a superseded candidate or revision cannot use previous evidence or acceptance", async () => {
-  const ledger = new GoalLedger(":memory:");
+  const db = new DatabaseSync(":memory:");
+  const ledger = new GoalLedger(db);
   try {
     populate(ledger);
     const replacement = { ...candidate, candidateSha256: sha256(new Uint8Array([1])) };
@@ -118,6 +126,9 @@ test("a superseded candidate or revision cannot use previous evidence or accepta
     assert.throws(() => ledger.recordEvidence(actor, workerEvidence), CoreConflict);
     assert.deepEqual(await ledger.evaluate(actor, replacement, await archiveProof()),
       { ...replacement, state: "blocked", reason: "evidence" });
+    assert.throws(()=>ledger.recordGoal(actor,{...goal,revision:2},1),/verified owner approval/);
+    storeVerifiedRevision(db);
+    assert.throws(()=>ledger.recordGoal(actor,{...goal,revision:2,objective:"Different"},1),/verified owner approval/);
     ledger.recordGoal(actor, { ...goal, revision: 2 }, 1);
     await assert.rejects(ledger.evaluate(actor, replacement), CoreConflict);
     assert.throws(() => ledger.recordGoal(actor, { ...goal, revision: 3 }, 1), CoreConflict);
@@ -127,13 +138,15 @@ test("a superseded candidate or revision cannot use previous evidence or accepta
 });
 
 test("fence acceptance when the goal changes while corroborating a receipt", async () => {
-  const ledger = new GoalLedger(":memory:");
+  const db = new DatabaseSync(":memory:");
+  const ledger = new GoalLedger(db);
   try {
     populate(ledger);
     const archived = await archiveProof();
     const original = archived.port;
     const checking = ledger.evaluate(actor, candidate, {
       ...archived, port: { ...original, async lookup(input) {
+        storeVerifiedRevision(db);
         ledger.recordGoal(actor, { ...goal, revision: 2 }, 1);
         return original.lookup(input);
       } },

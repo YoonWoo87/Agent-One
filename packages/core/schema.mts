@@ -3,6 +3,11 @@ export const schema = `
     owner TEXT NOT NULL, project TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL,
     value TEXT NOT NULL, PRIMARY KEY (owner, project, goal, revision)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS core_goal_revision_receipt (
+    owner TEXT NOT NULL, project TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL,
+    previous_value TEXT NOT NULL, approved_value TEXT NOT NULL, receipt TEXT NOT NULL,
+    PRIMARY KEY(owner,project,goal,revision)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS core_candidate (
     sequence INTEGER PRIMARY KEY,
     owner TEXT NOT NULL, project TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL,
