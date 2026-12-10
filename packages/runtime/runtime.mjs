@@ -7,6 +7,7 @@ import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
+import { requiredTestResults } from "../core/assessment.mts";
 import { GoalLedger } from "../../packages/core/goal-ledger.mts";
 import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
 import { queryArchives } from "../../packages/library/archive-query.mts";
@@ -536,7 +537,10 @@ export function openRuntime(config, directory, dependencies = {}) {
         WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=?`)
         .get(ownerId,projectId,input.goalId,latest.revision,candidate??"");
       const formalProof=decision && !active.revoked ? formalProofFor({goalId:input.goalId,revision:latest.revision,candidateSha256:candidate}) : null;
-      return {goal:JSON.parse(latest.value), officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
+      const goal=JSON.parse(latest.value);
+      const requiredTests=candidate ? requiredTestResults(goal.requiredTestIds,
+        history.filter(entry=>entry.candidate===candidate).map(entry=>entry.evidence)) : null;
+      return {goal, requiredTests, officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
     }
     if (action==="replace_candidate" && role==="producer") {
       if (!/^[a-f0-9]{64}$/.test(input.previousCandidateSha256)) throw new Error("Expected prior candidate hash");
