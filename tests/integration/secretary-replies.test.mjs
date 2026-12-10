@@ -139,8 +139,8 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     const nextStep={...pm,assignmentId:"pm-next",continueFrom:"pm-inline",instructions:"Verify the same work once more"};
     chats[0].closed=true;
     const beforeClosed=requests;
-    assert.equal((await call("assign_role",nextStep)).state,"unknown");
-    assert.equal((await call("collect_role",nextStep)).state,"unknown");
+    assert.equal((await call("assign_role",nextStep)).state,"blocked");
+    assert.equal((await call("collect_role",nextStep)).state,"blocked");
     assert.equal(requests,beforeClosed);
     assert.equal(chats.length,1);
     chats[0].closed=false;
@@ -184,7 +184,9 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     assert.ok(stage.assignments.some(a=>a.assignment==="pm-inline" && a.supersedes==="pm" && a.replied));
     assert.equal(new Set(chats.map(chat=>chat.title)).size,chats.length);
     assert.match(chats[0].title,/^\[개발\] 여행 · 인터뷰 진행률 수정 · [a-f0-9]{8}$/);
-    assert.match(chats.at(-1).title,/^\[도서관\] project · Deliver exact bytes · [a-f0-9]{8}$/);
+    const priorWiki=mail.find(m=>m.type==="handoff" && JSON.parse(m.body).assignment===earlyWiki.assignmentId);
+    assert.equal(mail.at(-1).to_handle,priorWiki.to_handle);
+    assert.match(mail.at(-1).subject,/^Deliver exact bytes · /);
     await completeHandoff(wiki,lookup.results[0].url);
     const read=await rt.execute("evaluator","inspect",{...goal,file:file.path});
     assert.equal(read.base64,file.base64);

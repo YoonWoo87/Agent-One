@@ -162,7 +162,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(JSON.parse(chats.at(-1).body).profile.experiences[0].id,"reopen");
     await producer("withdraw_experience",{...lesson,reason:"Superseded by a new contract"});
     await producer("assign_role",{...job,goalId:next.goalId,assignmentId:"again"});
-    assert.deepEqual(JSON.parse(chats.at(-1).body).profile.experiences,[]);
+    assert.equal(handoffs.at(-1).id,chats.at(-1).id);
+    assert.deepEqual(JSON.parse(handoffs.at(-1).body).profile.experiences,[]);
     const view=rt.viewer(async()=>({ownerId:"owner",projectId:"project",principalId:"secretary"}));
     assert.equal(await (await view(new Request(a.links[0]))).text(),"lost");
     assert.equal(await (await view(new Request(b.links[0]))).text(),"saved");
@@ -187,7 +188,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     await t.test("collects a parallel baseline assignment after the first candidate", async () => {
       const baseline={...goal,goalId:"parallel"};
       const first={...job,goalId:baseline.goalId,assignmentId:"first-pm"};
-      const second={...first,assignmentId:"second-pm"};
+      const second={...first,assignmentId:"second-pm",separateChat:true};
       replies.set(first.assignmentId,null);
       replies.set(second.assignmentId,null);
       await producer("register_goal",baseline);

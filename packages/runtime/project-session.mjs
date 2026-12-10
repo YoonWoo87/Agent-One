@@ -18,6 +18,13 @@ export function formatSessionName(roleId,projectId,topic,discriminator) {
   return "["+label+"] "+project+" · "+(clip(topic,64) || "프로젝트 상담")+" · "+digest(String(discriminator)).slice(0,8);
 }
 
+export function formatRoleSubject(roleId, topic, displayName) {
+  const label=clip(displayName || roleLabels[roleId] || "상담",12);
+  const summary=line(topic.split(/\r?\n/u,1)[0]).replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/giu,"").trim();
+  const title=summary.slice(0,34-label.length-3).toWellFormed().replace(/\uFFFD$/u,"").trimEnd();
+  return (title || "업무") + " · " + label;
+}
+
 function scopeHash(ownerId,projectId,projectRef) {
   return digest(JSON.stringify(projectRef ? [ownerId,projectId,projectRef] : [ownerId,projectId]));
 }
