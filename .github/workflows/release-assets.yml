@@ -8,6 +8,10 @@ jobs:
   upgrade:
     runs-on: windows-2025
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 4814ed3d18b17b82a8db853ac5b3d68b21d8b002
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26.13.0'
@@ -78,6 +82,23 @@ jobs:
           Confirm-Preserved
           $manager = Join-Path $new 'platform/windows/manage.ps1'
           $runtime = @{ Root = $root; NodePath = $node; OrcaPath = $orca }
+          $active = & $manager -Action Diagnose @runtime | ConvertFrom-Json
+          if ($active.active -cne 'f632bc6b2a3ee1ea762b519ea99265b13537cb10c78d94877e8c668a15a78a6c') {
+            throw 'Unexpected Windows manifest after upgrade'
+          }
+          $payload = (Resolve-Path (Join-Path $root "releases/$($active.active)")).Path
+          $uri = [uri]::new($payload + '\').AbsoluteUri
+          $test = Get-Content -Raw -LiteralPath 'tests/integration/item-progress.test.mjs'
+          if ([regex]::Matches($test, 'from "\.\./\.\./').Count -ne 5) {
+            throw 'Unexpected test imports'
+          }
+          $copy = Join-Path $env:RUNNER_TEMP 'installed-item-progress.test.mjs'
+          [IO.File]::WriteAllText($copy, $test.Replace('from "../../', 'from "' + $uri))
+          $testResult = & $node --test --test-reporter=tap --test-name-pattern 'A goal revision needs the latest exact owner approval|An existing unbound goal cannot acquire' $copy
+          $testResult
+          if ($LASTEXITCODE -ne 0 -or $testResult -notcontains '# pass 2' -or $testResult -notcontains '# fail 0') {
+            throw 'Installed feature checks failed'
+          }
           $rollback = & $manager -Action Rollback @runtime | ConvertFrom-Json
           $diagnosed = & $manager -Action Diagnose @runtime | ConvertFrom-Json
           if ($rollback.status -cne 'rolled_back' -or $diagnosed.handoff.coreCommit -cne 'b319d8d785e9547b3f7e1825558e75b710a71f26') {
