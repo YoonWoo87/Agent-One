@@ -85,6 +85,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     await assert.rejects(producer("assign_role",job),/Register/);
     await producer("register_chat_goal",{...goal,chatId:"synthetic-origin-chat"});
     await producer("register_goal",goal);
+    const testResults=async()=>(await producer("goal_status",goal)).requiredTests;
+    assert.equal(await testResults(),null);
     await assert.rejects(producer("assign_role",{...job,role:"technical_research"}),/direct owner/);
     assert.equal((await producer("assign_role",job)).state,"unknown");
     rt.close(); rt=openRuntime(config,scratch.path,deps);
@@ -92,6 +94,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal((await producer("assign_role",job)).outputReview.state,"missing");
     assert.equal(chats.length,1);
     const a=await producer("submit",{...goal,files:files("lost")});
+    assert.deepEqual(await testResults(),[{testId:"save",status:"missing",evidence:[]}]);
     await evidence(producer,a.candidate,"save","PASS");
     replies.set("test-first",null);
     await producer("assign_role",otJob("test-first"));
@@ -106,6 +109,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     const input={...goal,previousCandidateSha256:a.candidate.candidateSha256,files:files("saved")};
     const b=await producer("replace_candidate",input);
     assert.deepEqual(await producer("replace_candidate",input),b);
+    assert.deepEqual(await testResults(),[{testId:"save",status:"missing",evidence:[]}]);
     assert.equal((await producer("collect_role",job)).state,"stale");
     await assert.rejects(producer("replace_candidate",{...input,files:files("late")}),/stale/);
     await assert.rejects(evidence(evaluator,a.candidate,"ot:old","PASS"),/mismatch/);
@@ -115,6 +119,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     await producer("assign_role",otJob("test-replacement"));
     otAssignment="test-replacement";
     await evidence(producer,b.candidate,"save","PASS");
+    assert.deepEqual(await testResults(),[{testId:"save",status:"PASS",evidence:[{id:"save",verdict:"PASS"}]}]);
     await evidence(evaluator,b.candidate,"ot:other","PASS");
     await assert.rejects(evaluator("ot",{...b.candidate,verdict:"PASS",evidenceIds:["ot:other"]}),/retest/);
     assert.equal((await producer("finish",{...b.candidate,unresolved:0})).state,"blocked");
@@ -185,6 +190,23 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal((await view(new Request(b.links[0]))).status,404);
     await assert.rejects(rt.execute("librarian","read_original",original), /No authorized library original/);
 
+    await t.test("every observation of a required test must pass on the current candidate",async()=>{
+      const baseline={...goal,goalId:"test-diagnostics",requiredTestIds:["save","reopen"]};
+      const {candidate}=await producer("submit",{...baseline,files:files("diagnostics")});
+      await evidence(producer,candidate,"save","PASS");
+      const observations=[{id:"save",verdict:"PASS"}];
+      for(const verdict of ["NOT_RUN","UNPROVEN","FAIL"]){
+        const id="save-"+verdict;
+        await producer("evidence",{...candidate,id,testId:"save",verdict,sourceRef:"result.txt",
+          expected:"saved",observed:"The reopen check has not demonstrated persistence"});
+        observations.push({id,verdict});
+        const status=await producer("goal_status",baseline);
+        assert.deepEqual(status.requiredTests,[
+          {testId:"save",status:verdict,evidence:[...observations].sort((a,b)=>a.id.localeCompare(b.id,"en"))},
+          {testId:"reopen",status:"missing",evidence:[]},
+        ]);
+      }
+    });
     await t.test("collects a parallel baseline assignment after the first candidate", async () => {
       const baseline={...goal,goalId:"parallel"};
       const first={...job,goalId:baseline.goalId,assignmentId:"first-pm"};

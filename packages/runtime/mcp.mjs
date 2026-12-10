@@ -54,7 +54,7 @@ const tools={
   read_project_progress:["both","Read the shared brief before starting or resuming work. For a formal Item goal, pass its goal ID to read the bound project's brief.",
     {type:"object",properties:{goalId:string},additionalProperties:false}],
   record_project_progress:["producer","Update the shared brief with the confirmed decisions, open questions, next action, and evidence for the latest revision of a registered goal.",object({goalId:string,revision:integer,summary:string,next:string,evidence:string})],
-  goal_status:["producer","Resume a goal by reading its current baseline, build and evidence history.",object({goalId:string})],
+  goal_status:["producer","Read the current baseline, candidate and requiredTests with evidence IDs. Use collect_role to check outstanding replies, reassign_role for blocked assignments or assign_rework for recorded failures. Use finish for the acceptance decision. Keep scope changes on the existing owner decision path.",object({goalId:string})],
   replace_candidate:["producer","Submit a corrected build against the same baseline. Specify the superseded candidate hash.",object({...baseline,previousCandidateSha256:string,files})],
   submit:["producer","Archive original bytes for a goal revision. Retry with identical inputs. A receipt alone does not accept the goal.",
     object({...baseline,files})],
