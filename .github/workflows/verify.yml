@@ -8,7 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 4da0642b0a4cd9715f290f60d775d12ada04da0b
+          ref: 11aa71f24329baaaa34ac13aa5fcb15bad0da5c7
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -16,6 +16,6 @@ jobs:
       - name: Verify the exact PR candidate on a hosted Mac
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 4da0642b0a4cd9715f290f60d775d12ada04da0b
+          test "$(git rev-parse HEAD)" = 11aa71f24329baaaa34ac13aa5fcb15bad0da5c7
           test "$(node -p process.platform)" = darwin
           node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
