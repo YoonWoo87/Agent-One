@@ -7,7 +7,7 @@ import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
-import { requiredTestResults } from "../core/assessment.mts";
+import { isDocumentedPass, requiredTestResults } from "../core/assessment.mts";
 import { GoalLedger, goalBaselineValue } from "../../packages/core/goal-ledger.mts";
 import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
 import { queryArchives } from "../../packages/library/archive-query.mts";
@@ -581,7 +581,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       const formalProof=decision && !active.revoked ? formalProofFor({goalId:input.goalId,revision:latest.revision,candidateSha256:candidate}) : null;
       const goal=JSON.parse(latest.value);
       const requiredTests=candidate ? requiredTestResults(goal.requiredTestIds,
-        history.filter(entry=>entry.candidate===candidate).map(entry=>entry.evidence)) : null;
+        history.filter(entry=>entry.candidate===candidate).map(entry=>entry.evidence),Boolean(decision)) : null;
       const proposal=input.proposedRevision===undefined ? {} : {
         revisionProposal:proposeRevision({...input.proposedRevision,goalId:input.goalId})};
       return {goal, ...proposal, requiredTests, officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
@@ -651,7 +651,7 @@ export function openRuntime(config, directory, dependencies = {}) {
           WHERE p.scope=? AND p.goal=? AND p.revision=? AND p.candidate=? AND p.assignment=? AND p.evidence=?`);
         const sources=verdict.evidenceIds.map(id=>cited.get(ownerId,projectId,...key,id));
         if (sources.some(source=>!source)) throw Error("Cite evidence recorded by this OT assignment");
-        if (verdict.verdict==="PASS" && sources.some(source=>JSON.parse(source.value).verdict!=="PASS"))
+        if (verdict.verdict==="PASS" && sources.some(source=>!isDocumentedPass(JSON.parse(source.value))))
           throw Error("A PASS verdict requires passing cited OT evidence");
         db.prepare("INSERT INTO runtime_ot_verdict VALUES(?,?,?,?,?,?)").run(...key,value);
       });

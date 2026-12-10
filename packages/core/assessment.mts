@@ -8,18 +8,26 @@ export function sameCandidate(left: Candidate, right: Candidate): boolean {
     && left.revision === right.revision && left.candidateSha256 === right.candidateSha256;
 }
 
-export function requiredTestResults(testIds: readonly string[], current: readonly Evidence[]) {
+export function isDocumentedPass(entry: Evidence): boolean {
+  return entry.verdict === "PASS" && Boolean(entry.expected.trim() && entry.observed.trim());
+}
+
+export function requiredTestResults(testIds: readonly string[], current: readonly Evidence[], historical = false) {
   return testIds.map(testId => {
-    const evidence = current.filter(entry => entry.testId === testId).map(({id, verdict}) => ({id, verdict}));
-    // Every observation must pass. Report the strongest outstanding verdict and keep all supporting IDs.
+    const recorded = current.filter(entry => entry.testId === testId);
+    const incomplete = historical ? [] : recorded.filter(entry => entry.verdict === "PASS" && !isDocumentedPass(entry));
+    const observations = recorded.filter(entry => !incomplete.includes(entry));
     let status: Evidence["verdict"] | "missing" = "missing";
-    if (evidence.length) {
-      if (evidence.every(entry => entry.verdict === "PASS")) status = "PASS";
-      else if (evidence.some(entry => entry.verdict === "FAIL")) status = "FAIL";
-      else if (evidence.some(entry => entry.verdict === "UNPROVEN")) status = "UNPROVEN";
+    if (observations.length) {
+      if (observations.every(entry => entry.verdict === "PASS")) status = "PASS";
+      else if (observations.some(entry => entry.verdict === "FAIL")) status = "FAIL";
+      else if (observations.some(entry => entry.verdict === "UNPROVEN")) status = "UNPROVEN";
       else status = "NOT_RUN";
+    } else if (incomplete.length) {
+      status = "UNPROVEN";
     }
-    return {testId, status, evidence};
+    const evidence = recorded.map(({id, verdict}) => ({id, verdict}));
+    return {testId, status, evidence, ...(incomplete.length && {incompleteEvidenceIds: incomplete.map(({id}) => id)})};
   });
 }
 
@@ -35,7 +43,7 @@ export function assessmentBlock(
   if (!ot || !sameCandidate(ot, candidate) || ot.verdict !== "PASS" || ot.evaluatorId === producerId
     || !ot.evidenceIds.length || !ot.evidenceIds.every((id) =>
       current.some((entry) => entry.id === id && entry.testId.startsWith("ot:")
-        && entry.submittedBy === ot.evaluatorId && entry.verdict === "PASS"))) {
+        && entry.submittedBy === ot.evaluatorId && isDocumentedPass(entry)))) {
     return { ...candidate, state: "blocked", reason: "independent-ot" };
   }
   if (goal.archiveRequired && !archiveVerified) {

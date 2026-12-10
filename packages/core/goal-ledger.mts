@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { confirmOwnerArchive, sha256, validArchiveReference, type ArchivePort } from "../../contracts/archive-v1.mts";
 import { isSha256, type Candidate, type Evidence, type EvidenceId, type GoalContract, type GoalId, type OtVerdict } from "../../contracts/draft.mts";
 import type { AcceptanceDecision, AcceptanceInput, CallerContext, FixedReport } from "../../contracts/integration-draft.mts";
-import { assessmentBlock, sameCandidate } from "./assessment.mts";
+import { assessmentBlock, isDocumentedPass, sameCandidate } from "./assessment.mts";
 import { schema } from "./schema.mts";
 
 type Permission = "manage" | "produce" | "evaluate" | "accept" | "read";
@@ -119,6 +119,9 @@ export class GoalLedger {
       if (prior?.value === value) return;
       this.#requireOpen(current.sequence);
       if (prior) throw new CoreConflict("Evidence ID already belongs to different evidence");
+      if (evidence.verdict === "PASS" && !isDocumentedPass(evidence)) {
+        throw new TypeError("PASS evidence requires an expected and observed outcome");
+      }
       this.#db.prepare("INSERT INTO core_evidence VALUES (?,?,?)").run(current.sequence, evidence.id, value);
     });
   }
@@ -167,7 +170,7 @@ export class GoalLedger {
       FROM core_evidence e JOIN core_candidate c ON c.sequence=e.candidate
       WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?
       AND json_extract(e.value,'$.verdict')='FAIL'`).all(actor.ownerId,actor.projectId,candidate.goalId,candidate.revision);
-    return previous.filter(({test}) => !current.some(e=>e.testId===test && e.verdict==="PASS"
+    return previous.filter(({test}) => !current.some(e=>e.testId===test && isDocumentedPass(e)
         && (!e.testId.startsWith("ot:") || citations?.includes(e.id)))
       || current.some(e=>e.testId===test && e.verdict!=="PASS"));
   }
