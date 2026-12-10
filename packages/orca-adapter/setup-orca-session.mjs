@@ -26,8 +26,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     bound.set(profile.roleId, profile.botId);
   }
   for (const [role, id] of [["secretary", config.producerId], ["ot", config.evaluatorId], ["wiki", config.librarianId]]) {
-    if (id && bound.has(role) && bound.get(role) !== id) throw new Error("Conflicting owner role bindings");
-    if (id) bound.set(role, id);
+    if (id && !bound.has(role)) bound.set(role, id);
   }
   const unbound = ["secretary", "ot"].filter(role => !bound.has(role));
   if (unbound.length) return { state: "waiting_for_local_bots", roles: unbound };
@@ -62,7 +61,12 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     const stat = localEntry(path);
     if (stat && (!stat.isFile() || realpathSync(path) !== path)) throw new Error("Orca SOUL.md is redirected");
     const original = stat ? readFileSync(path) : null;
-    const text = original?.toString("utf8") ?? "";
+    // 지원하지 않는 인코딩은 지침의 원본 바이트를 바꾸지 않는다.
+    let text = "";
+    if (original) {
+      try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(original); }
+      catch { throw new Error("Orca SOUL.md is not valid UTF-8"); }
+    }
     const newline = text.includes("\r\n") ? "\r\n" : "\n";
     const block = policy.trimEnd().replace(/\r?\n/gu, newline);
     const managed = [managedStart + hash(block) + " -->", block, managedEnd].join(newline);
@@ -91,20 +95,43 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     }
     return { role, path, original, bytes: updated === text ? null : Buffer.from(updated) };
   });
+  function verifyOriginal(path, expected) {
+    const current = localEntry(path);
+    if ((current && (!current.isFile() || realpathSync(path) !== path || !expected?.equals(readFileSync(path)))) ||
+        (!current && expected)) throw new Error("Orca SOUL.md changed during setup");
+  }
+  function replacePolicy(path, expected, bytes, onWrite) {
+    const temporary = join(dirname(path), ".agent-one-soul-" + randomUUID());
+    writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
+    try {
+      verifyOriginal(path, expected);
+      renameSync(temporary, path);
+      onWrite?.();
+    } finally {
+      if (localEntry(temporary)) unlinkSync(temporary);
+    }
+    if (!readFileSync(path).equals(bytes)) throw new Error("Orca session policy readback failed");
+  }
   function apply() {
-    for (const { path, original, bytes } of changes) {
-      if (!bytes) continue;
-      const temporary = join(dirname(path), ".agent-one-soul-" + randomUUID());
-      writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
-      try {
-        const current = localEntry(path);
-        if ((current && (!current.isFile() || realpathSync(path) !== path || !original?.equals(readFileSync(path))))
-          || (!current && original)) throw new Error("Orca SOUL.md changed during setup");
-        renameSync(temporary, path);
-      } finally {
-        if (localEntry(temporary)) unlinkSync(temporary);
+    const pending = changes.filter(change => change.bytes);
+    for (const { path, original } of pending) verifyOriginal(path, original);
+    const applied = [];
+    try {
+      for (const change of pending)
+        replacePolicy(change.path, change.original, change.bytes, () => applied.push(change));
+    } catch (error) {
+      const rollbackErrors = [];
+      for (const { path, original, bytes } of applied.reverse()) {
+        try {
+          if (original) replacePolicy(path, bytes, original);
+          else { verifyOriginal(path, bytes); unlinkSync(path); }
+        } catch (failure) {
+          rollbackErrors.push(failure);
+        }
       }
-      if (!readFileSync(path).equals(bytes)) throw new Error("Orca session policy readback failed");
+      if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors],
+        "Orca session policy rollback could not confirm all original files");
+      throw error;
     }
   }
   if (!prepareOnly) apply();
