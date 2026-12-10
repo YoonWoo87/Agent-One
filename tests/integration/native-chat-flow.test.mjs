@@ -43,7 +43,7 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     if (args[1] === "task-list") return {ok:true,result:{tasks:[{id:"task_native",status:"completed"}]}};
     if (args[1] === "send") {
       if (arg("--to")==="bot:native-independent-ot-bot") {
-        otHandoff={title:arg("--subject"),body:Buffer.from(bytes).toString()};
+        otHandoff={subject:arg("--subject"),title:arg("--subject"),body:Buffer.from(bytes).toString()};
         return {ok:true,result:{messageId:"msg_ot"}};
       }
       sendCount++; title = arg("--subject"); body = Buffer.from(bytes).toString();
@@ -68,21 +68,26 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
       throw new Error("Name applied, CLI response lost");
     }
     if (args[1] === "chats" && arg("--bot")==="native-independent-ot-bot")
-      return {ok:true,result:{chats:otHandoff ? [{id:otChat,title:otHandoff.title}] : []}};
+      return {ok:true,result:{chats:otHandoff ? [
+        {id:"native-ot-decoy-chat",title:otHandoff.subject},{id:otChat,title:otHandoff.title}] : []}};
     if (args[1] === "chats" && loseNextListing) {
       loseNextListing = false;
       throw new Error("Runtime temporarily unavailable");
     }
     if (args[1] === "chats") return {ok:true,result:{chats:arg("--bot") === "native-secretary-bot" ?
       [{id:chat}] : [{id:roleChat,title:renamedTitle ?? ("Native secretary with a long display name: "+title).slice(0,80)}]}};
-    if (args[1] === "inbox") return {ok:true,result:{messages:showRoleReply ? [
+    if (args[1] === "inbox") return {ok:true,result:{messages:[
+      ...(body ? [{id:"msg_original",run_id:run.id,from_handle:"orca_session_id:"+chat,to_handle:"orca_session_id:"+roleChat,
+        type:"handoff",subject:title,body}] : []),
+      ...(otHandoff ? [{id:"msg_ot",run_id:run.id,from_handle:"orca_session_id:"+chat,to_handle:"orca_session_id:"+otChat,
+        type:"handoff",subject:otHandoff.subject,body:otHandoff.body}] : []),...(showRoleReply ? [
       {run_id:run.id,from_handle:"orca_session_id:unrelated-chat",to_handle:"run:"+run.id,type:"status",body:reply,
         thread_id:"msg_original",payload:{requestId:"msg_original",botAnswer:{}}},
       {run_id:run.id,from_handle:"orca_session_id:"+roleChat,to_handle:"orca_session_id:"+chat,type:"status",body:reply,
         thread_id:"msg_original",payload:'{"requestId":"msg_original","botAnswer":{}}'},
       {run_id:run.id,from_handle:"orca_session_id:"+otChat,to_handle:"orca_session_id:"+chat,type:"status",body:otReply,
         thread_id:"msg_ot",payload:{requestId:"msg_ot",botAnswer:{}}},
-    ] : []}};
+    ] : [])]}};
     if (args[1] === "read") {
       const entries = args.includes("orca_session_id:"+roleChat) ?
         [{kind:"message",role:"assistant",text:"An older turn"},
@@ -142,6 +147,10 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     await producer("assign_role",otJob);
     await assert.rejects(evaluator("evidence",{...result,id:"independent",testId:"ot:signature"}),/assigned OT|OT assignment chat/);
     assert.equal(JSON.parse(otHandoff.body).otManifest.candidateSha256,candidate.candidateSha256);
+    assert.match(otHandoff.subject,/^Verify the published release · 검수$/);
+    const decoy=openRuntime(config,scratch.path,{...dependencies,nativeSession:"native-ot-decoy-chat"});
+    try { await assert.rejects(decoy.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:[]}),/current formal OT assignment chat/); }
+    finally { decoy.close(); }
     const independent=openRuntime(config,scratch.path,{...dependencies,nativeSession:otChat});
     try {
       await independent.execute("evaluator","evidence",{...result,id:"independent",testId:"ot:signature"});
