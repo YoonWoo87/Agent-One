@@ -67,6 +67,7 @@ async function prepare() {
   const manager = "platform/macos/manage.mjs";
   const worker = "packages/orca-adapter/named-worker.mjs";
   const recentsHelper = "packages/orca-adapter/codex-recents.mjs";
+  const unavailableLauncher = launcher([process.execPath, "-e", 'console.log(JSON.stringify({state:"preview_unavailable"}))'], false);
   function stagedLauncher(path, file) {
     if (typeof path !== "string") return false;
     const release = relative(join(installRoot, "releases"), path).split(sep)[0];
@@ -81,6 +82,10 @@ async function prepare() {
       throw error;
     }
     const text = readFileSync(path, "utf8");
+    if (name === "codex-recents" && text === unavailableLauncher) {
+      originals.set(name, text);
+      return;
+    }
     const argumentsLine = text.match(/^#!\/bin\/sh\nexec (.*)\n$/u)?.[1];
     const tokens = argumentsLine?.match(/'(?:[^']|'"'"')*'/gu);
     const args = tokens?.map(token => token.slice(1, -1).replaceAll("'\"'\"'", "'"));
@@ -100,8 +105,9 @@ async function prepare() {
   }
   const policyHelper = "packages/orca-adapter/setup-orca-session.mjs";
   const policyFile = "profiles/orca-session-policy.md";
-  if (upgrade && has(policyFile)) readManaged("codex-recents", false, args => stagedLauncher(args[1], recentsHelper));
-  let sessionPolicy, codexRecents, codexExecutable, botHomes, apply;
+  if (upgrade) readManaged("codex-recents", false, args => stagedLauncher(args[1], recentsHelper));
+  let sessionPolicy, codexExecutable, botHomes, apply, runCodexRecentsPreview;
+  let codexRecents = { state: "preview_unavailable" };
   if (manifest.files.some(({ path }) => path === policyHelper || path === policyFile || path === recentsHelper)) {
     if (![policyHelper, policyFile, recentsHelper, "profiles/roles.json"].every(name => manifest.files.some(({ path }) => path === name))) {
       throw new Error("Package is missing the Orca session policy files");
@@ -109,11 +115,17 @@ async function prepare() {
     const { applyLocalOrcaSessionPolicy } = await import(pathToFileURL(join(staged, policyHelper)));
     ({ botHomes, apply, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
       rolesURL: join(staged, "profiles/roles.json"), policyURL: join(staged, policyFile), prepareOnly: true }));
-    const desktopCodex = "/Applications/Codex.app/Contents/Resources/codex";
-    codexExecutable = existsSync(desktopCodex) ? desktopCodex : "codex";
+    ({ runCodexRecentsPreview } = await import(pathToFileURL(join(staged, recentsHelper))));
+    codexExecutable = [
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+      "/Applications/Codex.app/Contents/Resources/codex",
+    ].find(path => existsSync(path)) ?? "codex";
   }
-  if (codexExecutable && (botHomes || originals.has("codex-recents"))) {
-    newFiles.set("codex-recents", launcher([process.execPath, join(staged, recentsHelper), codexExecutable, ...(botHomes ?? [])], false));
+  if (typeof runCodexRecentsPreview === "function" && botHomes) {
+    newFiles.set("codex-recents", launcher([process.execPath, join(staged, recentsHelper), "--preview", codexExecutable, ...botHomes], false));
+  } else if (originals.has("codex-recents")) {
+    newFiles.set("codex-recents", unavailableLauncher);
   }
   const label="org.agent-one.viewer."+createHash("sha256").update(configFile).digest("hex").slice(0,16);
   const escape=(value)=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
@@ -153,8 +165,8 @@ async function prepare() {
       sessionPolicy = { state: "unconfirmed" };
     }
     try {
-      const { setupCodexRecents } = await import(pathToFileURL(join(staged, recentsHelper)));
-      codexRecents = await setupCodexRecents({ executable: codexExecutable, botHomes: new Set(botHomes) });
+      if (typeof runCodexRecentsPreview === "function" && sessionPolicy.state === "verified")
+        codexRecents = await runCodexRecentsPreview({ executable: codexExecutable, botHomes: new Set(botHomes) });
     } catch {
       codexRecents = { state: "unconfirmed" };
     }

@@ -3,11 +3,11 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setupCodexRecents } from "./codex-recents.mjs";
+import { runCodexRecentsPreview } from "./codex-recents.mjs";
 import { applyLocalOrcaSessionPolicy } from "./setup-orca-session.mjs";
 
 export async function updateLocalSettings({ configPath, config, policy, roles, installPath, inventory,
-  botsRoot = join(realpathSync(homedir()), ".orca", "bots"), arrange = setupCodexRecents }) {
+  botsRoot = join(realpathSync(homedir()), ".orca", "bots"), arrange = runCodexRecentsPreview }) {
   const file = join(dirname(configPath), ".agent-one-local-settings.sqlite");
   const key = JSON.stringify([installPath, config.ownerId, config.producerId, config.evaluatorId, config.librarianId,
     config.roleProfiles?.map(({ roleId, botId, ownerId }) => [roleId, botId, ownerId])]);
@@ -21,7 +21,7 @@ export async function updateLocalSettings({ configPath, config, policy, roles, i
     const { botHomes, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({
       botsRoot, config, inventory, rolesURL: roles, policyURL: policy,
     });
-    const codexRecents = botHomes ? await arrange({ executable: "codex.exe", botHomes: new Set(botHomes) }) : undefined;
+    const codexRecents = botHomes ? await arrange({ botHomes: new Set(botHomes) }) : undefined;
     const result = { sessionPolicy, codexRecents };
     database.prepare("INSERT OR REPLACE INTO local_settings (id, key, result) VALUES (1, ?, ?)").run(key, JSON.stringify(result));
     database.exec("COMMIT");

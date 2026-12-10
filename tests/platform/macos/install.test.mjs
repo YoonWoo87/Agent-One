@@ -71,8 +71,8 @@ test("Mac preparation checks the selector before changing bots and completes a c
     writeFileSync(join(dir,"bot.json"),JSON.stringify({id:"bot_"+role}));
     writeFileSync(join(dir,"SOUL.md"),"custom");
   }
-  const prepare = () => spawnSync(process.execPath,[join(repo,"release/prepare-macos-operations.mjs"),source,
-    hash(manifest),root,config,destination],{env:{...process.env,HOME:home},encoding:"utf8"});
+  const prepare = (output = destination, digest = hash(manifest)) => spawnSync(process.execPath,[join(repo,"release/prepare-macos-operations.mjs"),source,
+    digest,root,config,output],{env:{...process.env,HOME:home},encoding:"utf8"});
   writeFileSync(cli,`#!/bin/sh
 if [ "$1" = "--version" ]; then echo unknown; else
 echo '{"ok":true,"result":{"bots":[{"id":"bot_secretary"},{"id":"bot_ot"}]}}'
@@ -94,6 +94,37 @@ if [ "$1" = "--version" ]; then echo 1.4.291; else echo '{"ok":true,"result":{"b
   assert.equal(existsSync(join(destination,"doctor")),true);
   assert.equal(existsSync(join(destination,"codex-recents")),false);
   for (const role of ["secretary","ot"]) assert.equal(readFileSync(join(home,".orca","bots",role,"SOUL.md"),"utf8"),"custom");
+  writeFileSync(cli,`#!/bin/sh
+if [ "$1" = "--version" ]; then echo 1.4.291; else
+echo '{"ok":true,"result":{"bots":[{"id":"bot_secretary"},{"id":"bot_ot"}]}}'
+fi`);
+  const legacyOutput = join(home,"legacy-launchers");
+  const legacy = prepare(legacyOutput);
+  assert.equal(legacy.status,0,legacy.stderr);
+  assert.equal(JSON.parse(legacy.stdout).codexRecents.state,"preview_unavailable");
+  assert.equal(existsSync(join(legacyOutput,"codex-recents")),false);
+
+  const previewFixture = `
+export function runCodexRecentsPreview({botHomes}) {
+  if (botHomes.size !== 2) throw Error("missing installed bots");
+  return {state:"preview",unclassifiedArchives:3,idleSystemCandidates:2};
+}
+if (import.meta.main) {
+  const [flag,executable,...homes] = process.argv.slice(2);
+  if (flag !== "--preview" || !executable) throw Error("missing preview command");
+  console.log(JSON.stringify(runCodexRecentsPreview({botHomes:new Set(homes)})));
+}`;
+  const helper = files.find(({path})=>path.endsWith("codex-recents.mjs"));
+  writeFileSync(join(source,helper.path),previewFixture);
+  helper.sha256 = hash(previewFixture);
+  const previewManifest = JSON.stringify({...JSON.parse(manifest),files});
+  writeFileSync(join(source,"manifest.json"),previewManifest);
+  const previewOutput = join(home,"preview-launchers");
+  const preview = prepare(previewOutput,hash(previewManifest));
+  assert.equal(preview.status,0,preview.stderr);
+  const expected = {state:"preview",unclassifiedArchives:3,idleSystemCandidates:2};
+  assert.deepEqual(JSON.parse(preview.stdout).codexRecents,expected);
+  assert.deepEqual(JSON.parse(execFileSync(join(previewOutput,"codex-recents"),{encoding:"utf8"})),expected);
 });
 
 test("Mac private install selects verified bytes and returns to a staged previous release", { skip: process.platform !== "darwin" }, () => {
@@ -243,6 +274,9 @@ esac`, { mode: 0o700 });
   assert.equal(installed.status, 0, installed.stderr);
   assert.deepEqual(JSON.parse(installed.stdout).sessionPolicy, JSON.parse(upgrade.stdout).sessionPolicy);
   assert.match(readFileSync(join(newHome, ".orca", "bots", "secretary", "SOUL.md"), "utf8"), /기존 프로젝트 대화와 워커 재사용/u);
+  const rollback = run(oldPackage, previous, root, launchers, "--upgrade");
+  assert.equal(rollback.status, 0, rollback.stderr);
+  assert.deepEqual(JSON.parse(execFileSync(join(launchers, "codex-recents"), {env:{...process.env,HOME:home},encoding:"utf8"})), {state:"preview_unavailable"});
   assert.equal(readFileSync(soul, "utf8"), after);
 }
 

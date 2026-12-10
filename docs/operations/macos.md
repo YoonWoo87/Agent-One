@@ -34,7 +34,7 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 변수에는 절대 경로와 검토한 판본을 사용한다. 준비 명령은 확인한 Orca 봇의 `SOUL.md`에 공통 세션 규칙을 한 번 추가한다. `sessionPolicy`에 확인한 역할과 보존한 개인 규칙을 기록한다. `waiting_for_local_bots`에는 연결이 필요한 역할이 표시되며, 본체 선택과 기본 런처 생성은 완료한다. 이때 봇 지침과 Codex 기록은 보류한다. 봇을 연결한 뒤 기존 런처 디렉터리에 `--upgrade`로 다시 실행한다. 로그인 항목, MCP 등록과 네트워크 경로는 운영 활성화 단계에서 설정한다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
 
-설치 시 현재 계정의 연결된 봇에 대해 대기 중인 `Home`·`Look Around`와 보관 기록 중 조건에 맞는 대화를 읽기 전용으로 조회한다. 일반 대화와 관리 작업을 구분할 수 없는 기록은 미확인 후보로 `codexRecents`에 표시한다. 사용자 구역과 읽음 상태는 그대로 유지된다. 새 후보를 조회하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행한다.
+설치 시 현재 계정의 연결된 봇에 대해 대기 중인 `Home`·`Look Around`와 보관 기록 중 조건에 맞는 대화를 읽기 전용으로 조회한다. `codexRecents.state`가 `preview`이면 `idleSystemCandidates`에 유휴 시스템 대화 수, `unclassifiedArchives`에 관리 여부를 구분할 수 없는 보관 기록 수를 표시한다. 제목과 대화 ID는 출력하지 않는다. 구역 생성, 이동, 읽음 처리는 수행하지 않는다. 읽기 전용 기능이 없는 판본은 `preview_unavailable`을 표시한다. 사용자 구역과 읽음 상태는 그대로 유지된다. 새 후보를 조회하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행한다.
 
 ## 기존 설치 업데이트
 

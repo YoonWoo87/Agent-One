@@ -87,10 +87,11 @@ if (mode === "doctor") {
     Write-Text (Join-Path $source 'packages/orca-adapter/codex-recents.mjs') @'
 // This fixture checks the installed executable and never starts the app-server.
 import assert from "node:assert/strict";
-const [executable, ...homes] = process.argv.slice(2);
-assert.equal(executable, process.execPath);
-assert.equal(new Set(homes).size, 8);
-console.log(JSON.stringify({state:"fixture_verified"}));
+export function runCodexRecentsPreview({executable,botHomes}) {
+    assert.equal(executable, process.execPath);
+    assert.equal(botHomes.size, 8);
+    return {state:"preview",unclassifiedArchives:2,idleSystemCandidates:3};
+}
 '@
     Write-Text $orca @'
 # 운영과 격리된 로컬 봇·도구 응답을 보관한다.
@@ -190,7 +191,7 @@ exit 0
     Write-Text $legacySoul ($legacyText+"`r`n기존 설치 메모")
     $second=& $setup @options -VerifyViewer -EnableLibraryCheckpoints | ConvertFrom-Json
     $third=& $setup @options -VerifyViewer | ConvertFrom-Json
-    if($second.codexRecents.state -ne 'fixture_verified' -or $third.status -ne 'ready'){throw 'Repeat setup did not complete'}
+    if($second.codexRecents.state -ne 'preview' -or $second.codexRecents.unclassifiedArchives -ne 2 -or $second.codexRecents.idleSystemCandidates -ne 3 -or $third.status -ne 'ready'){throw 'Repeat setup did not complete'}
     foreach($role in $names.Keys){
         $soul=Join-Path $bots ($role+'/SOUL.md')
         $body=[IO.File]::ReadAllText($soul).Replace("`r`n","`n")

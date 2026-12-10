@@ -43,7 +43,20 @@ export async function previewCodexRecents(call, { botHomes, codexHome }) {
   return { state: "preview", idleSystemCandidates: idleSystemCandidates.size, unclassifiedArchives: unclassifiedArchives.size };
 }
 
-export async function setupCodexRecents({ executable = "codex", botHomes, codexHome = join(homedir(), ".codex") }) {
+function installedCodex() {
+  if (process.platform !== "win32") return "codex";
+  const triple = {x64:"x86_64-pc-windows-msvc",arm64:"aarch64-pc-windows-msvc"}[process.arch];
+  if (process.env.APPDATA && triple) {
+    const npm = join(process.env.APPDATA,"npm","node_modules","@openai","codex");
+    const relative = join("vendor",triple,"codex","codex.exe");
+    for (const path of [join(npm,"node_modules","@openai","codex-win32-"+process.arch,relative),join(npm,relative)]) {
+      if (existsSync(path)) return path;
+    }
+  }
+  return "codex.exe";
+}
+
+export async function setupCodexRecents({ executable = installedCodex(), botHomes, codexHome = join(homedir(), ".codex") }) {
   if (!existsSync(codexHome)) return { state: "codex_unavailable" };
   const child = spawn(executable, ["app-server", "--listen", "stdio://"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   const lines = createInterface({ input: child.stdout });
@@ -90,7 +103,10 @@ export async function setupCodexRecents({ executable = "codex", botHomes, codexH
   }
 }
 
+export { setupCodexRecents as runCodexRecentsPreview };
+
 if (import.meta.main) {
-  const [executable, ...homes] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const [executable, ...homes] = args[0] === "--preview" ? args.slice(1) : args;
   console.log(JSON.stringify(await setupCodexRecents({ executable, botHomes: new Set(homes) })));
 }

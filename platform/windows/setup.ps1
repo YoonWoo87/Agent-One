@@ -445,7 +445,7 @@ if(!$results.unavailableSkills){
     }
 }
 $recents=Join-Path $release 'packages/orca-adapter/codex-recents.mjs'
-$codexRecents=@{state='codex_unavailable'}
+$codexRecents=@{state='preview_unavailable'}
 if(!$CodexPath){
     $CodexPath=(Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if(!$CodexPath -and $env:APPDATA){
@@ -459,10 +459,21 @@ if(!$CodexPath){
         }
     }
 }
-if($sessionPolicy -and $CodexPath -and (Test-Path -LiteralPath $recents -PathType Leaf)){
+if($sessionPolicy -and (Test-Path -LiteralPath $recents -PathType Leaf)){
+    # Import only the read-only entry point. Older packages have a mutating CLI.
+    $previewScript=@'
+import {pathToFileURL} from 'node:url';
+const [helper,executable,...homes]=process.argv.slice(1);
+const {runCodexRecentsPreview}=await import(pathToFileURL(helper));
+const result=typeof runCodexRecentsPreview !== 'function' ? {state:'preview_unavailable'}
+    : executable === '--unavailable' ? {state:'codex_unavailable'}
+    : await runCodexRecentsPreview({executable,botHomes:new Set(homes)});
+console.log(JSON.stringify(result));
+'@
     try {
         $botHomes=@($homes.Values)
-        $codexRecents=& $NodePath $recents $CodexPath @botHomes | ConvertFrom-Json
+        $executable=if($CodexPath){$CodexPath}else{'--unavailable'}
+        $codexRecents=& $NodePath --input-type=module -e $previewScript -- $recents $executable @botHomes | ConvertFrom-Json
         if($LASTEXITCODE -ne 0 -or !$codexRecents.state){$codexRecents=@{state='unconfirmed'}}
     } catch {$codexRecents=@{state='unconfirmed'}}
 }
