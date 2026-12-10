@@ -11,6 +11,8 @@ $ErrorActionPreference='Stop'
 . $RegistryResolver -RegistryPath (Join-Path (Split-Path -Parent $RegistryResolver) 'port-registry.json')
 $port=Get-ProjectPort -Project agent-one -Profile dashboard-windows -Service viewer
 $httpsPort=Get-ProjectPort -Project agent-one -Profile dashboard-windows -Service serve-https
+$coreViewerPort=$null
+try { $coreViewerPort=Get-ProjectPort -Project agent-one -Profile i02-windows -Service viewer } catch { }
 Assert-ProjectPortsAvailable -Project agent-one -Profile dashboard-windows -ExcludePort $httpsPort
 $base=Join-Path $env:LOCALAPPDATA 'Agent-One'
 $dashboard=Join-Path $base 'Dashboard'
@@ -60,6 +62,7 @@ $settings=[ordered]@{
     legacyOrigin=$(if($shortAddress){$legacyOrigin})
     port=$port; autoUpdate=$AutoUpdate.IsPresent
     productionConfig=$config; database=$database; coreInstall=(Join-Path $base 'Runtime')
+    coreViewerPort=$coreViewerPort
     orcaExecutable=$OrcaPath; github=$GitHubPath
     sshKeygen=(Get-Command ssh-keygen.exe).Source; tar=(Get-Command tar.exe).Source
     releaseKey=(Join-Path $dashboard 'agent-one-release-ed25519.pub')
