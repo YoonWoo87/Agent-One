@@ -6,7 +6,8 @@ import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { sendLocal } from "./receive-github-review.mjs";
-import { deploymentAdapters, parseDeploymentReply, readTrialOriginals, runDeploymentCommand, trialSource } from "./nas-deployment.mjs";
+import { readTrialTurns, recordTrialTurn, replyBinding, trialEventSlot } from "./trial-turns.mjs";
+import { deploymentAdapters, parseDeploymentReply, readStoredTrialOriginals, readTrialOriginals, runDeploymentCommand, trialSource, TrialTransportUnavailable } from "./nas-deployment.mjs";
 
 const run = promisify(execFile);
 const local = ["--environment", "local", "--json"];
@@ -41,7 +42,7 @@ async function replyItemActive(route,orca) {
 }
 
 async function deliverRegisteredReply(route,{db,orca,send,probe=false,read,eventSlot,trialBinding}) {
-  const {source,project,requestId,candidate,item,itemUid,chat,botId}=route;
+  const {source,project,requestId,candidate,item,chat}=route;
   db.exec(`CREATE TABLE IF NOT EXISTS registered_item_reply (
     source TEXT NOT NULL, original_request TEXT NOT NULL, probe INTEGER NOT NULL,
     binding TEXT NOT NULL, message TEXT NOT NULL, source_receipt TEXT NOT NULL,
@@ -49,7 +50,7 @@ async function deliverRegisteredReply(route,{db,orca,send,probe=false,read,event
     PRIMARY KEY (source, original_request, probe)
   ) STRICT`);
   const key = [source, eventSlot ? requestId+"/"+eventSlot : requestId, Number(probe)];
-  const binding = JSON.stringify([project, candidate, item, itemUid, botId, chat,...(trialBinding ?? [])]);
+  const binding = replyBinding(route, trialBinding);
   const where = "source=? AND original_request=? AND probe=?";
   const get = () => db.prepare(`SELECT * FROM registered_item_reply WHERE ${where}`).get(...key);
   let record = get();
@@ -58,7 +59,7 @@ async function deliverRegisteredReply(route,{db,orca,send,probe=false,read,event
     ...(row && { sourceReceipt: JSON.parse(row.source_receipt), requestId: row.transport_id }) });
   if (record?.accepted) return report("accepted");
   const verifyItem = () => replyItemActive(route,orca);
-  if (!record?.submitted && !await verifyItem()) return report("item_inactive");
+  if ((eventSlot || !record?.submitted) && !await verifyItem()) return report("item_inactive");
   if (!record) {
     const {state,terminal,reference,sha256} = await read();
     const receipt = {state,reference,...(sha256 && {sha256})};
@@ -100,23 +101,38 @@ async function deliverRegisteredReply(route,{db,orca,send,probe=false,read,event
 
 export async function receiveRegisteredTrialReplies(route,{db,orca,read,send}) {
   if (route.source!==trialSource || typeof read!=="function") throw Error("A registered protected trial provider is required");
-  if (!await replyItemActive(route,orca)) return {state:"item_inactive",deliveries:[]};
-  const replies=readTrialOriginals(db,route,await read(route));
+  const active = await replyItemActive(route,orca);
+  let raw;
+  let unavailable = false;
+  try {
+    raw = await read(route);
+  } catch (error) {
+    if (!(error instanceof TrialTransportUnavailable)) throw error;
+    unavailable = true;
+  }
+  const replies = unavailable ? readStoredTrialOriginals(db,route) : readTrialOriginals(db,route,raw);
+  if (unavailable && !replies.at(-1)?.terminal) return {state:"provider_unavailable",deliveries:[]};
   if (!replies.length) return {state:"request_not_registered",deliveries:[]};
   const deliveries=[];
   for (const result of replies.filter(reply=>reply.terminal)) {
+    const [previous] = readTrialTurns(db,route,[result]);
+    if (!active && (!previous || previous.state === "delivery_unconfirmed")) return {state:"item_inactive",deliveries};
     const delivery=await deliverRegisteredReply(route,{db,orca,send,read:async()=>result,
-      eventSlot:result.state==="recovered" ? "recovery" : "terminal",trialBinding:[result.sha256]});
+      eventSlot:trialEventSlot(result),trialBinding:[result.sha256]});
     if (delivery.state!=="accepted") return {state:delivery.state,deliveries:[...deliveries,delivery]};
-    const reply=await orca(["agent","wait",delivery.requestId,"--timeout","1",...local]).catch(()=>undefined);
-    const receipt=reply?.ok && reply.result;
-    const done=receipt?.requestId===delivery.requestId && receipt.orcaSessionId===route.chat &&
-      receipt.status==="done" && receipt.turn==="own" && typeof receipt.outcome==="string";
-    deliveries.push({...delivery,...(done && {turnOutcome:receipt.outcome})});
-    if (!done) return {state:"turn_unconfirmed",deliveries};
+    if (!previous?.turnOutcome) {
+      const reply=await orca(["agent","wait",delivery.requestId,"--timeout","1",...local]).catch(()=>undefined);
+      const receipt=reply?.ok && reply.result;
+      if (receipt?.requestId===delivery.requestId && receipt.orcaSessionId===route.chat &&
+          receipt.status==="done" && receipt.turn==="own" && typeof receipt.outcome==="string" && receipt.outcome.length)
+        recordTrialTurn(db,delivery.requestId,receipt.outcome);
+    }
+    const [{turnOutcome}] = readTrialTurns(db,route,[result]);
+    deliveries.push({...delivery,...(turnOutcome && {turnOutcome})});
+    if (!turnOutcome) return {state:"turn_unconfirmed",deliveries};
   }
   return {state:deliveries.some(delivery=>delivery.turnOutcome!=="success") ? "turn_failed" :
-    deliveries.length ? "resumed" : "awaiting_reply",deliveries};
+    deliveries.length ? "resumed" : active ? "awaiting_reply" : "item_inactive",deliveries};
 }
 
 export function watchRegisteredItemReplies(directory, db, orca, deploymentRoutes = async () => [], trial) {

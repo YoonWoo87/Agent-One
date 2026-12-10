@@ -55,7 +55,8 @@ function fixture(t,legacyItemCompletions) {
         const events=after ? state.events.filter(event=>Number(event.id?.slice(1))>after) : state.events;
         return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3])),events}));
       }
-      case "bot item list": return ok({items:state.items.filter(entry=>entry.status==="in_progress").map(({number})=>({number}))});
+      case "bot item list": if (state.page) return ok(state.page(args));
+        return ok({items:state.items.filter(entry=>entry.status==="in_progress").map(({number})=>({number}))});
       case "bot chats --environment": return ok({chats:arg("--bot")===botId ? [{id:chatId,title:"Demo"}] :
         handoff ? [{id:workerChat,title:handoff.subject}] : []});
       case "orchestration run-current": return ok({run:{id:nativeRun,objective:state.nativeObjective ?? "Agent-One project"}});
@@ -233,6 +234,31 @@ test("An ending turn preserves a current worker and an open question",async t =>
   assert.equal((await f.finishTurn()).length,0);
   assert.equal(f.item.question.eventId,"e8");
   assert.deepEqual(f.writes,[]);
+});
+
+test("A new Stop process resumes a bounded Item page and wraps after the last page",async t=>{
+  const f=fixture(t);
+  const visited=[];
+  f.page=args=>{
+    assert.equal(args[args.indexOf("--limit")+1],"8");
+    const cursor=args.includes("--cursor") ? args[args.indexOf("--cursor")+1] : null;
+    visited.push(cursor);
+    return cursor ? {items:[{number:itemNumber}]} : {items:[],nextCursor:"older"};
+  };
+  await f.finishTurn();
+  f.restart();
+  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
+  await f.finishTurn();
+  assert.deepEqual(visited,[null,"older",null]);
+});
+
+test("An unconfirmed repair observation preserves its in-progress Item at turn end",async t=>{
+  const f=fixture(t),goalId="repair-unobserved";
+  await f.call("register_chat_goal",{goalId,revision:1,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
+  const remediation={goalId,revision:1,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
+  assert.equal((await f.finishTurn())[0].state,"activity_unverified");
+  assert.equal(f.item.status,"in_progress");
 });
 
 test("An ending turn parks work mentioned only in a plan",async t => {

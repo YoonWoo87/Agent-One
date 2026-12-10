@@ -47,6 +47,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_turn_page (
+    scope TEXT NOT NULL,chat TEXT NOT NULL,cursor TEXT NOT NULL, PRIMARY KEY(scope,chat)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_recovery (
     scope TEXT NOT NULL, item TEXT NOT NULL, checkpoint TEXT NOT NULL, version INTEGER NOT NULL,
     item_number INTEGER NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL, details TEXT NOT NULL,
@@ -594,11 +596,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const turn=await observeTurn(item.chat.id);
     if (turn==="working" && !ending) return {state:item.status,...summary(item)};
     if (turn==="unknown") return {state:"activity_unverified",...summary(item)};
-    const {activeWorkers,unknown}=await observeDispatches(item);
+    const dispatches=await observeDispatches(item);
+    const {activeWorkers}=dispatches;
+    let unknown=dispatches.unknown;
     for (const {assignment,plan} of activeRepairs.all(scope,item.uid,item.owner.botId,item.chat.id)) {
       const {goalId,revision}=JSON.parse(plan);
       const result=await observeRepair?.({goalId,revision,assignmentId:assignment,chatId:item.chat.id,botId:item.owner.botId}).catch(()=>undefined);
       if (result==="active" || result==="replied" || result==="conflict") activeWorkers.push(assignment);
+      else if (result!=="ended" && result!=="stale") unknown=true;
     }
     if (activeWorkers.length) return {state:item.status,activeWorkers,...summary(item)};
     if (unknown) return {state:"activity_unverified",...summary(item)};
@@ -635,13 +640,23 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function reconcileTurn() {
     if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
-    const reply=await call(["bot","item","list","--here","--status","in-progress,waiting","--limit","100",...local]);
-    if (!reply?.ok || !Array.isArray(reply.result?.items)) throw Error("Orca Item list unavailable");
+    // Limit work per Stop. Persist the Orca cursor because every hook starts a fresh process.
+    const page=db.prepare("SELECT cursor FROM runtime_item_turn_page WHERE scope=? AND chat=?").get(scope,nativeSession);
+    const reply=await call(["bot","item","list","--here","--status","in-progress,waiting","--limit","8",
+      ...(page ? ["--cursor",page.cursor] : []),...local]);
+    if (!reply?.ok || !Array.isArray(reply.result?.items)) {
+      if (page) db.prepare("DELETE FROM runtime_item_turn_page WHERE scope=? AND chat=? AND cursor=?").run(scope,nativeSession,page.cursor);
+      throw Error("Orca Item list unavailable");
+    }
     const results=[];
     for (const {number} of reply.result.items) {
       const view=await show(number).catch(()=>undefined);
       if (view) results.push(await reconcileItem(view.item,{ending:true}));
     }
+    const next=reply.result.nextCursor;
+    if (typeof next==="string" && next && next!==page?.cursor)
+      db.prepare("INSERT OR REPLACE INTO runtime_item_turn_page VALUES(?,?,?)").run(scope,nativeSession,next);
+    else db.prepare("DELETE FROM runtime_item_turn_page WHERE scope=? AND chat=?").run(scope,nativeSession);
     return results;
   }
 

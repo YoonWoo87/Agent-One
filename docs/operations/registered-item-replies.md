@@ -82,3 +82,5 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합니다. 응답은 `receipts` 배열이며 각 항목은 `original`의 Base64 바이트와 `envelope`의 `key_id`, `claims`, `signature`를 담습니다. 발급자는 `agent-one-travel-protected-reply.v1` 뒤 NUL과 정렬한 ASCII JSON `{"claims":...,"key_id":...}`를 서명합니다. claims는 위 등록값의 snake_case 필드와 `project`, `operation`, `receipt_id`, `state`, `original_sha256`, `previous_sha256`를 담습니다. 첫 항목의 `previous_sha256`는 null이고 이후에는 직전 서명 메시지의 SHA-256입니다. Item 번호 키는 `item_number`이며 `chat`은 원래 대화 ID입니다.
 
 서명이 확인된 `registered` 또는 `running` 상태에서만 대기합니다. 최종 성공, 거절, 실패, 회수 필요와 이후 독립 회수를 원래 바이트와 함께 보존합니다. 같은 원래 요청과 단계 결과에는 하나의 Orca 전송 ID를 재사용합니다. 회신 접수와 독립 턴 완료는 `agent wait`의 원래 ID로 구분합니다. 원래 비서 대화에서는 `nas_deploy_status`에 프로젝트 `travel`과 정확 요청 ID를 전달합니다. 권한 있는 제공자와 실제 요청이 준비되면 같은 Item에서 독립 수용을 검증합니다.
+
+`nas_deploy_status`의 `state`는 서명된 시험 결과입니다. `turns` 배열은 각 결과를 전달한 Orca 요청 ID와 원래 대화의 처리 상태를 보여 줍니다. `delivery_unconfirmed`는 전송 접수 확인 전, `turn_unconfirmed`는 접수 후 원래 턴의 종료 확인 전입니다. 종료가 확인되면 `resumed` 또는 `turn_failed`와 실제 `turnOutcome`을 보관합니다. 판독기 연결이 끊긴 동안에는 저장된 서명과 원문을 다시 검증해 이미 확인한 최종 결과를 조회할 수 있습니다.

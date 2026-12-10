@@ -112,17 +112,20 @@ test("an unsettled recovery_required request blocks new submissions until settle
     approved:{[cand2]:{itemUid:item.uid,main:base,active:base,localReport:dir.path+"/checks.json",
       bundle:dir.path+"/cand2.bundle",checkout:resolve("cand2")}}};
   writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({travel:route}));
-  let req1State = "recovery_required";
+  let req1State = "running";
   let submitCount = 0;
   const dep = openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:"chat-travel",makeId:()=>req2,
     orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
     command:async(_r,action,params)=>{
       if(action==="baseline") return {main_sha:base,active_release:base};
+      if(action==="status" && req1State==="unavailable") throw Error("Synthetic provider unavailable");
       if(action==="status" && params.requestId===req1)
         return {kind:"travel-delivery",nonce:req1,request_id:req1,sha:cand1,state:req1State,reason:"TimeoutExpired"};
       if(action==="submit"){submitCount+=1; return {kind:"travel-delivery",nonce:req2,request_id:req2,sha:cand2,state:"pending"};}
       return {kind:"travel-delivery",nonce:params.requestId,request_id:params.requestId,sha:cand2,state:"deployed"};
     }});
+  assert.equal((await dep.preflight({project:"travel",itemNumber:129})).guard.state,"prior_request_unsettled");
+  req1State="recovery_required";
   const st = await dep.status({project:"travel",itemNumber:129,requestId:req1});
   assert.equal(st.state,"recovery_required");
   assert.equal(st.reason,"TimeoutExpired");
@@ -132,6 +135,13 @@ test("an unsettled recovery_required request blocks new submissions until settle
   const blocked = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:cand2});
   assert.equal(blocked.state,"recovery_required_blocked");
   assert.equal(submitCount,0);
+  for (req1State of ["unavailable","absent","running","unknown_state"]) {
+    const guarded=await dep.preflight({project:"travel",itemNumber:129});
+    assert.equal(guarded.guard.state,"recovery_required_blocked");
+    assert.equal(guarded.submissionEnabled,false);
+    assert.equal((await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:cand2})).state,"recovery_required_blocked");
+    assert.equal(submitCount,0);
+  }
   req1State = "failed";
   const ok = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:cand2});
   assert.equal(ok.state,"pending");
@@ -163,11 +173,52 @@ test("two failures with the same reason open the circuit breaker and block a thi
       submitCount += 1;
       return {kind:"travel-delivery",nonce:r3,request_id:r3,sha:c3,state:"pending"};
     }});
-  await dep.status({project:"travel",itemNumber:129,requestId:r1});
-  await dep.status({project:"travel",itemNumber:129,requestId:r2});
   const blocked = await dep.submit({project:"travel",itemNumber:129,expectedVersion:10,candidate:c3});
   assert.equal(blocked.state,"circuit_breaker_open");
   assert.equal(blocked.repeatedReason,"TimeoutExpired");
   assert.equal(blocked.failureCount,2);
   assert.equal(submitCount,0);
+});
+
+
+test("distinct concurrent candidates reserve only one pending request across database connections",async t=>{
+  const dir=mkdtempDisposableSync(join(tmpdir(),"nas-concurrent-"));
+  const dbPath=join(dir.path,"test.sqlite");
+  const db1=new DatabaseSync(dbPath), db2=new DatabaseSync(dbPath);
+  t.after(()=>{db1.close();db2.close();dir.remove();});
+  const item={uid:"item",number:126,version:7,status:"working",chat:{id:"chat"},owner:{botId:"bot"},assignee:{botId:"bot"}};
+  const other="c".repeat(40);
+  const proof={itemUid:item.uid,main:current,active:current,localReport:resolve("report"),checkout:resolve("candidate")};
+  writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({v2:{chat:"chat",bot:"bot",readerRoot:resolve("."),
+    python:process.execPath,anchoredSubmit:true,approved:{[candidate]:proof,[other]:proof}}}));
+  let baselineCount=0,submitCount=0,status="running";
+  const barrier=Promise.withResolvers();
+  const open=(db,id)=>openNasDeployment({dir:dir.path,db,scope:"test",nativeSession:"chat",makeId:()=>id,
+    orca:async()=>({ok:true,result:{item}}),command:async(route,action,params)=>{
+      if (action==="baseline") {
+        if (++baselineCount===2) barrier.resolve();
+        await barrier.promise;
+        return {main:current,active:current};
+      }
+      if (action==="submit") {
+        submitCount++;
+        return {request_id:params.requestId,sha:params.candidate,status};
+      }
+      const original=db.prepare("SELECT candidate FROM runtime_nas_request WHERE request_id=?").get(params.requestId);
+      return {request_id:params.requestId,sha:original.candidate,status};
+    }});
+  const first=open(db1,rid),second=open(db2,"2".repeat(32));
+  const results=await Promise.all([first.submit(input),second.submit({...input,candidate:other})]);
+  assert.deepEqual(results.map(x=>x.state).sort(),["prior_request_unsettled","running"]);
+  assert.equal(submitCount,1);
+  const next=results[0].state==="running" ? other : candidate;
+  const runtime=results[0].state==="running" ? second : first;
+  for (status of ["pending","absent","unknown_state","recovery_required"]) {
+    const blocked=await runtime.submit({...input,candidate:next});
+    assert.equal(blocked.state,status==="recovery_required" ? "recovery_required_blocked" : "prior_request_unsettled");
+    assert.equal(submitCount,1);
+  }
+  status="succeeded";
+  assert.equal((await runtime.submit({...input,candidate:next})).state,"succeeded");
+  assert.equal(submitCount,2);
 });

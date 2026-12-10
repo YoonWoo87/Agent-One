@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { join, resolve } from "node:path";
 import { receiveRegisteredItemReply, receiveRegisteredTrialReplies, watchRegisteredItemReplies } from "../../packages/runtime/registered-item-replies.mjs";
-import { openNasDeployment, runTrialStatus } from "../../packages/runtime/nas-deployment.mjs";
+import { openNasDeployment, runTrialStatus, TrialTransportUnavailable } from "../../packages/runtime/nas-deployment.mjs";
 
 const route = { source: "travel-local-direct", project: "travel", item: 129, itemUid: "travel-item",
   botId: "secretary-bot", chat: "travel-chat", requestId: "1".repeat(32), candidate: "2".repeat(40), readerRoot: resolve(".") };
@@ -132,6 +132,11 @@ function trialFixture(t) {
   };
   return Object.assign(state,{
     directory:folder.path,
+    status:async(read=deps.read)=>{
+      writeFileSync(resolve(folder.path,"nas-deployment.json"),JSON.stringify({travelTrial:[opts]}));
+      return openNasDeployment({dir:folder.path,db,scope:"synthetic",nativeSession:opts.chat,
+        orca:deps.orca,trialStatus:read}).status({itemNumber:opts.item,requestId:opts.requestId,project:"travel"});
+    },
     call:(overrides={},dependencies={})=>receiveRegisteredTrialReplies({...opts,...overrides},{db,...deps,...dependencies}),
     restart:()=>{db.close();db=new DatabaseSync(ledger);},
     stored:()=>db.prepare("SELECT packet FROM registered_trial_original ORDER BY position").all().map(row=>JSON.parse(row.packet)),
@@ -278,4 +283,50 @@ test("the watcher still checks valid routes when the other registration source i
   writeFileSync(path, "{");
   await watchRegisteredItemReplies(dir.path, db, orca, async () => [route])();
   assert.equal(reads, 2);
+});
+
+test("lost acknowledgement and the exact failed native turn remain observable across offline restarts", async t => {
+  const f = trialFixture(t);
+  const offline = async () => { throw new TrialTransportUnavailable(); };
+  assert.equal((await f.call({}, {read:offline})).state, "provider_unavailable");
+  f.append("registered");
+  assert.equal((await f.call()).state, "awaiting_reply");
+  assert.equal((await f.call({}, {read:offline})).state, "provider_unavailable");
+  f.append("succeeded");
+  f.lost = true;
+  const first = await f.call();
+  const requestId = first.deliveries[0].requestId;
+  const expected = {sourceState:"succeeded", requestId};
+  assert.deepEqual((await f.status()).turns, [{...expected, state:"delivery_unconfirmed"}]);
+  f.restart();
+  f.lost = false;
+  f.turn = null;
+  assert.equal((await f.call({}, {read:offline})).state, "turn_unconfirmed");
+  assert.deepEqual((await f.status(offline)).turns, [{...expected, state:"turn_unconfirmed"}]);
+  // The original turn may close the Item before the watcher collects its outcome.
+  f.item.status = "done";
+  f.turn = "error";
+  assert.equal((await f.call({}, {read:offline})).state, "turn_failed");
+  f.restart();
+  f.turn = null;
+  assert.deepEqual((await f.status(offline)).turns, [{...expected, state:"turn_failed", turnOutcome:"error"}]);
+  assert.equal((await f.call({}, {read:offline})).state, "turn_failed");
+  assert.equal(f.sent.size, 1);
+});
+
+test("a malformed or shortened live reply cannot replay saved signed evidence", async t => {
+  const f = trialFixture(t);
+  f.append("registered");
+  f.append("failed");
+  f.beforeSend = () => { f.item.status = "needs_you"; };
+  assert.equal((await f.call()).state, "delivery_unconfirmed");
+  f.beforeSend = undefined;
+  f.item.status = "planned";
+  f.restart();
+  await assert.rejects(f.call({}, {read:async () => { throw SyntaxError("bad live JSON"); }}), /bad live JSON/);
+  await assert.rejects(f.call({}, {read:async () => ({receipts:[]})}), /history changed/);
+  assert.equal(f.sent.size, 0);
+  const offline = async () => { throw new TrialTransportUnavailable(); };
+  assert.equal((await f.call({}, {read:offline})).state, "resumed");
+  assert.equal(f.sent.size, 1);
 });

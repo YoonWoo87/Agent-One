@@ -324,7 +324,7 @@ $results=foreach($role in $names.Keys){
     if($role -in @('secretary','ot','wiki','technical_research') -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
         $hookArgs=@('--install',$botHome)
         if($role -eq 'secretary'){
-            $hookArgs+=@((Join-Path $release 'platform/windows/operate.mjs'),$ConfigPath,$OrcaPath)
+            $hookArgs+=@($installed.active,$Manager,$Root,$ConfigPath,$OrcaPath,$pwsh)
         }
         $waitPolicy=(& $NodePath $hook @hookArgs | ConvertFrom-Json).state
         if($LASTEXITCODE -ne 0 -or $waitPolicy -ne 'installed'){throw 'Agent-One secretary waiting policy could not be installed'}

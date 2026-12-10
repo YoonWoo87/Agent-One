@@ -7,7 +7,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 
 const hex = /^[0-9a-f]{64}$/;
-const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/library\/checkpoints\.mjs|packages\/orca-adapter\/named-worker\.mjs|packages\/runtime\/(?:runtime|mcp|assignments|item-progress|orca-wait-command-hook|nas-deployment|project-session|receive-github-review|registered-item-replies)\.mjs|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
+const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/library\/checkpoints\.mjs|packages\/orca-adapter\/named-worker\.mjs|packages\/runtime\/(?:runtime|mcp|assignments|item-progress|orca-wait-command-hook|nas-deployment|trial-turns|project-session|receive-github-review|registered-item-replies)\.mjs|profiles\/roles\.json|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fileInside(root, relative) {
@@ -95,6 +95,7 @@ try {
     const root = privateRoot(resolve(installPath));
     const pointer = join(root, "selected");
     const selected = existsSync(pointer) ? readFileSync(fileInside(root, "selected"), "utf8").trim() : null;
+    if (action==="run" && source==="item-turn-end" && selected!==process.argv[6]) process.exit(0);
     if (selected) {
       if (!hex.test(selected)) throw new Error("Invalid selected release");
       const release = join(root, "releases", selected);
