@@ -85,7 +85,9 @@ async function prepare() {
       throw error;
     }
     originalModes.set(name, lstatSync(path).mode & 0o777);
-    const text = readFileSync(path, "utf8");
+    const bytes = readFileSync(path);
+    const text = bytes.toString("utf8");
+    if (!bytes.equals(Buffer.from(text))) throw new Error("Launcher is not valid UTF-8: " + name);
     if (name === "codex-recents" && text === unavailableLauncher) {
       originals.set(name, text);
       return;
@@ -146,7 +148,7 @@ async function prepare() {
     for (const [name, text] of newFiles) {
       const path = join(destination, name);
       if (originals.has(name)) {
-        if (readFileSync(path, "utf8") !== originals.get(name)) throw new Error("Launcher changed during preparation: " + name);
+        if (!readFileSync(path).equals(Buffer.from(originals.get(name)))) throw new Error("Launcher changed during preparation: " + name);
         replaceLauncher(path, text);
       } else writeFileSync(path, text, { mode: name === basename(plist) ? 0o600 : 0o700, flag: "wx" });
       changed.push(name);
