@@ -154,6 +154,10 @@ $libraryUpgrade=Test-Path -LiteralPath (Join-Path $release 'packages/library/che
 if(!$libraryUpgrade -and $EnableLibraryCheckpoints){throw 'Install a verified release with checkpoint support first'}
 $roles=Read-JsonFile (Join-Path $release 'profiles/roles.json')
 $catalog=Read-JsonFile (Join-Path $release 'skills/catalog/sources.json')
+$policyPath=Join-Path $release 'profiles/orca-session-policy.md'
+$sessionPolicy=if(Test-Path -LiteralPath $policyPath -PathType Leaf){
+    [IO.File]::ReadAllText((Confirm-PlainPath $policyPath $false).FullName).TrimEnd()
+}
 $names=[ordered]@{
     secretary='Agent-One BISEO'; software_pm='Agent-One 개발 PM'; ui_ux_pm='Agent-One UI·UX PM'
     audit_pm='Agent-One 감수·검증·감사 PM'; quant_pm='Agent-One 퀀트·모델 PM'; ot='Agent-One 독립 OT'
@@ -317,6 +321,7 @@ $results=foreach($role in $names.Keys){
             $text+=[Environment]::NewLine+'공용 워커 실행기의 절대 경로는 '+$verifiedWorker+' 이다.'+[Environment]::NewLine
         }
     }
+    if($sessionPolicy){$text+=[Environment]::NewLine+$sessionPolicy+[Environment]::NewLine}
     $soul=Join-Path $botHome 'SOUL.md'
     Set-VerifiedFile $soul ([Text.Encoding]::UTF8.GetBytes($text))
     $waitPolicy=$null
@@ -376,6 +381,7 @@ $results=foreach($role in $names.Keys){
         $available.Add($id)
     }
     [pscustomobject]@{role=$role;bot=$bot.name;instructions='verified';ownTool=$tool;waitPolicy=$waitPolicy;
+        sessionPolicy=if($sessionPolicy){'verified'}else{'unavailable'};
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
 }
 $readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; librarianMcp='disabled'; viewer='pending'}
@@ -436,4 +442,14 @@ if(!$results.unavailableSkills){
         $status='ready'
     }
 }
-[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results)} | ConvertTo-Json -Depth 8 -Compress
+$recents=Join-Path $release 'packages/orca-adapter/codex-recents.mjs'
+$codexRecents=@{state='codex_unavailable'}
+$codexExe=Get-Command codex.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+if($sessionPolicy -and $codexExe -and (Test-Path -LiteralPath $recents -PathType Leaf)){
+    try {
+        $botHomes=@($homes.Values)
+        $codexRecents=& $NodePath $recents $codexExe.Source @botHomes | ConvertFrom-Json
+        if($LASTEXITCODE -ne 0 -or !$codexRecents.state){$codexRecents=@{state='unconfirmed'}}
+    } catch {$codexRecents=@{state='unconfirmed'}}
+}
+[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results);codexRecents=$codexRecents} | ConvertTo-Json -Depth 8 -Compress

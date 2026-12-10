@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { pathToFileURL } from "node:url";
 
 const [packagePath, digest, installPath, configPath, outputPath] = process.argv.slice(2);
 if (process.platform !== "darwin" || !outputPath || !/^[0-9a-f]{64}$/.test(digest))
@@ -26,8 +28,33 @@ for (const file of ["platform/macos/operate.mjs","platform/macos/runtime.mjs","p
 const trustedManager=resolve(import.meta.dirname,"../platform/macos/manage.mjs");
 const run=(...args)=>execFileSync(process.execPath,[trustedManager,...args],{stdio:"inherit"});
 run("stage",root,digest,source);
+const staged = join(realpathSync(root), "releases", digest);
+const policyHelper = "platform/macos/setup-orca-session.mjs";
+const policyFile = "profiles/orca-session-policy.md";
+const recentsHelper = "packages/orca-adapter/codex-recents.mjs";
+let sessionPolicy, codexRecents, codexExecutable, botHomes;
+if (manifest.files.some(({ path }) => path === policyHelper || path === policyFile || path === recentsHelper)) {
+  if (![policyHelper, policyFile, recentsHelper, "profiles/roles.json"].every(name => manifest.files.some(({ path }) => path === name))) {
+    throw new Error("Package is missing the Orca session policy files");
+  }
+  const reply = JSON.parse(execFileSync(config.orcaExecutable, ["bot", "list", "--environment", "local", "--json"],
+    { encoding: "utf8", timeout: 15000, maxBuffer: 4 * 1024 * 1024 }));
+  if (!reply.ok || !Array.isArray(reply.result?.bots)) throw new Error("Cannot verify the local Orca bot list");
+  const { setupOrcaSessionPolicy } = await import(pathToFileURL(join(staged, policyHelper)));
+  ({ botHomes, ...sessionPolicy } = setupOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
+    inventory: reply.result.bots, roles: JSON.parse(readFileSync(join(staged, "profiles/roles.json"), "utf8")),
+    policy: readFileSync(join(staged, policyFile), "utf8") }));
+  if (sessionPolicy.state !== "verified") {
+    console.log(JSON.stringify({ sessionPolicy }));
+    process.exit(0);
+  }
+  const desktopCodex = "/Applications/Codex.app/Contents/Resources/codex";
+  codexExecutable = existsSync(desktopCodex) ? desktopCodex : "codex";
+  const { setupCodexRecents } = await import(pathToFileURL(join(staged, recentsHelper)));
+  codexRecents = await setupCodexRecents({ executable: codexExecutable, botHomes: new Set(botHomes) });
+}
 run("select",root,digest,config.orcaExecutable);
-const manager=join(realpathSync(root),"releases",digest,"platform/macos/manage.mjs");
+const manager=join(staged,"platform/macos/manage.mjs");
 const quote=(value)=>"'"+value.replaceAll("'","'\"'\"'")+"'";
 mkdirSync(destination,{mode:0o700});
 const modes = ["producer","evaluator","viewer","revoke","doctor"];
@@ -41,6 +68,10 @@ if (manifest.files.some(entry=>entry.path==="packages/orca-adapter/named-worker.
   const workerArgs=["/usr/bin/env","AGENT_ONE_ORCA_EXECUTABLE="+config.orcaExecutable,process.execPath,workerPath].map(quote).join(" ");
   writeFileSync(join(destination,"named-worker"), '#!/bin/sh\nexec '+workerArgs+' "$@"\n',{mode:0o700,flag:"wx"});
 }
+if (botHomes) {
+  const recentsArgs = [process.execPath, join(staged, recentsHelper), codexExecutable, ...botHomes].map(quote).join(" ");
+  writeFileSync(join(destination, "codex-recents"), '#!/bin/sh\nexec '+recentsArgs+'\n', { mode: 0o700, flag: "wx" });
+}
 const label="org.agent-one.viewer."+createHash("sha256").update(configFile).digest("hex").slice(0,16);
 const escape=(value)=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
 const plist=join(destination,label+".plist");
@@ -50,4 +81,4 @@ writeFileSync(plist,`<?xml version="1.0" encoding="UTF-8"?>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>
 </dict></plist>\n`,{flag:"wx",mode:0o600});
 execFileSync("/usr/bin/plutil",["-lint",plist]);
-console.log(JSON.stringify({selected:digest,launchers:destination,viewerLaunchAgent:basename(plist)}));
+console.log(JSON.stringify({selected:digest,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents}));

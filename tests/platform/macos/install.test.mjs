@@ -6,9 +6,32 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { setupOrcaSessionPolicy } from "../../../platform/macos/setup-orca-session.mjs";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const manage = new URL("../../../platform/macos/manage.mjs", import.meta.url);
+
+test("installs the common Orca rule in each connected Mac role exactly once", () => {
+  using scratch = mkdtempDisposableSync(join(realpathSync(tmpdir()), "agent-one-orca-setup-"));
+  const policy = readFileSync(new URL("../../../profiles/orca-session-policy.md", import.meta.url), "utf8").trimEnd();
+  const roles = JSON.parse(readFileSync(new URL("../../../profiles/roles.json", import.meta.url), "utf8"));
+  const roleProfiles = Object.keys(roles).map(roleId => ({ roleId, ownerId: "fixture", botId: "bot_" + roleId }));
+  for (const { roleId, botId } of roleProfiles) {
+    const path = join(scratch.path, roleId);
+    mkdirSync(path);
+    writeFileSync(join(path, "bot.json"), JSON.stringify({ id: botId }));
+  }
+  const first = join(scratch.path, "secretary", "SOUL.md");
+  writeFileSync(first, "# 개인 지침\n");
+  const options = { botsRoot: scratch.path, roles, config: { ownerId: "fixture", roleProfiles }, policy,
+    inventory: roleProfiles.map(p => ({ id: p.botId })) };
+  assert.equal(setupOrcaSessionPolicy({ ...options, inventory: options.inventory.slice(1) }).state, "waiting_for_local_bots");
+  assert.equal(readFileSync(first, "utf8"), "# 개인 지침\n");
+  assert.equal(setupOrcaSessionPolicy(options).roles.length, 8);
+  assert.equal(setupOrcaSessionPolicy(options).roles.length, 8);
+  assert.ok(readFileSync(first, "utf8").startsWith("# 개인 지침\n"));
+  for (const { roleId } of roleProfiles) assert.equal(readFileSync(join(scratch.path, roleId, "SOUL.md"), "utf8").split(policy).length, 2);
+});
 
 test("Mac private install selects verified bytes and returns to a staged previous release", { skip: process.platform !== "darwin" }, () => {
   const scratch = mkdtempSync(join(tmpdir(), "agent-one-mac-install-"));

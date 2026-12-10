@@ -78,6 +78,8 @@ if (mode === "doctor") {
     $listFile=Join-Path $scratch.FullName 'bot-list.json'
     Write-Text $listFile (ConvertTo-Json -InputObject $botList[0..6] -Depth 4)
     Write-Text (Join-Path $source 'profiles/roles.json') ($roles | ConvertTo-Json -Depth 6)
+    $policy=[IO.File]::ReadAllText((Join-Path $repo 'profiles/orca-session-policy.md')).TrimEnd()
+    Write-Text (Join-Path $source 'profiles/orca-session-policy.md') $policy
     Write-Text $orca @'
 # 운영과 격리된 로컬 봇·도구 응답을 보관한다.
 $ErrorActionPreference='Stop'
@@ -169,6 +171,11 @@ exit 0
     if($waiting.status -ne 'waiting_for_private_config'){throw 'Missing private configuration was not reported'}
     $first=& $setup @options -OwnerSettings $ownerInputs -ReportWorkspace $scratch.FullName | ConvertFrom-Json
     $second=& $setup @options -VerifyViewer -EnableLibraryCheckpoints | ConvertFrom-Json
+    foreach($role in $names.Keys){
+        $soul=Join-Path $bots ($role+'/SOUL.md')
+        if([regex]::Matches([IO.File]::ReadAllText($soul),[regex]::Escape($policy)).Count -ne 1){throw "Orca default policy differs for $role"}
+    }
+    if(@($first.roles+$second.roles | Where-Object sessionPolicy -NE 'verified').Count){throw 'Missing Orca policy readback'}
     if($first.status -ne 'waiting_for_viewer_verification' -or $second.status -ne 'ready' -or $second.roles.Count -ne 8 -or
         @($second.roles.ownTool | Where-Object {$_}).Count -ne 3 -or
         $second.readiness.librarianMcp -ne 'verified' -or @($second.roles.skills).Count -ne 8){

@@ -12,6 +12,8 @@ pwsh -NoProfile -File release/bundle-windows.ps1 -Commit $Commit -NodeVersion $N
 
 ## Orca 첫 설정
 
+`setup.ps1`은 설치된 공통 재사용 지침을 8개 역할의 `SOUL.md`에 포함하고 `roles[].sessionPolicy`에 검증 결과를 기록합니다. `codexRecents`에는 현재 계정에서 확인된 Orca 보관 기록과 연결된 봇의 대기 중인 `Home`·`Look Around`의 정리 결과가 표시됩니다. 프로젝트나 사용자가 선택한 구역이 없는 대상만 `Orca 실행 기록`으로 모으며, 확인된 보관 기록에만 읽음 처리를 적용합니다. 호환되는 Codex가 준비된 뒤 같은 설정을 다시 실행할 수 있습니다.
+
 다운로드한 ZIP에서 `platform/windows/setup.ps1`을 실행하면 검증판 설치부터 기존 봇 확인, 누락된 봇의 생성 카드 요청, 역할 지침과 고정 스킬 배치, 전용 MCP 등록과 설정시험까지 이어집니다. 기존 BISEO가 있으면 그 봇의 Home으로 한 번만 생성 요청을 보냅니다. 다른 기존 봇에게 맡기려면 `-ProvisioningBot`에 그 봇의 이름을 지정합니다. 기존 봇이 전혀 없으면 Orca에서 `Agent-One BISEO`를 한 번 만든 뒤 설치 설정을 실행합니다. 누락된 봇은 Orca 카드에서 소유자가 승인합니다. 같은 표시명의 로컬 봇을 다시 만들지 않습니다. 표시 이름이 다른 경우 `-BotNames @{secretary='내 비서'}`처럼 명시할 수 있습니다.
 
 ```powershell

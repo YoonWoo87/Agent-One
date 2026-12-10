@@ -23,7 +23,7 @@ Mac 계정만 접근 가능한 새 디렉터리(0700)에 config.json(0600)을 �
 }
 ```
 
-report에는 전용 Orca 보고용 Run ID와 그 코디네이터의 핸들을 넣는다. NAS 설정은 실제 SMB 마운트에 기록된 호스트·공유·계정과 일치해야 한다. viewer.login은 실제 개인 Tailscale 로그인이다. 강한 임의 비밀번호는 사용자에게만 전달하고 설정에는 해당 UTF-8 비밀번호의 SHA-256만 입력한다. NAS 계정의 암호는 운영체제 마운트가 관리한다.
+report에는 전용 Orca 보고용 Run ID와 그 코디네이터의 핸들을 넣는다. 대화 재사용 설정은 `roleProfiles`에 연결한 로컬 봇에 적용한다. 이 배열을 사용하지 않으면 `producerId`, `evaluatorId`와 선택한 `librarianId`에 `orca bot list`가 반환한 로컬 봇 ID를 지정한다. NAS 설정은 실제 SMB 마운트에 기록된 호스트·공유·계정과 일치해야 한다. viewer.login은 실제 개인 Tailscale 로그인이다. 강한 임의 비밀번호는 사용자에게만 전달하고 설정에는 해당 UTF-8 비밀번호의 SHA-256만 입력한다. NAS 계정의 암호는 운영체제 마운트가 관리한다.
 
 ## 릴리스 준비
 
@@ -32,7 +32,9 @@ node release/create-macos-package.mjs "$PACKAGE" "$VERIFIED_COMMIT" "$(orca --ve
 node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" "$INSTALL" "$CONFIG" "$LAUNCHERS"
 ```
 
-변수에는 절대 경로와 검토한 판본을 사용한다. 선택된 설치물 안에서 모듈을 읽는다. 준비 명령은 로그인 항목, 봇 설정, 네트워크 경로를 활성화하지 않는다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
+변수에는 절대 경로와 검토한 판본을 사용한다. 준비 명령은 확인한 Orca 봇의 `SOUL.md`에 공통 세션 규칙을 한 번 추가한다. `sessionPolicy`에 확인한 역할과 보존한 개인 규칙을 기록한다. `waiting_for_local_bots`에는 연결이 필요한 역할이 표시되며, 연결 후 같은 명령을 다시 실행할 수 있다. 로그인 항목, MCP 등록과 네트워크 경로는 운영 활성화 단계에서 설정한다. 런처 디렉터리는 새 경로여야 한다. 준비 후 `"$LAUNCHERS/doctor"`로 Orca 연결, 보고 수신함 조회, 전용 SMB 마운트, DB 및 뷰어 설정을 검사한다. 시작 전 producer와 evaluator 런처 각각에 MCP tools/list를 보내 등록 범위를 확인할 수 있다.
+
+설치 시 로컬 Codex 앱 서버에서 현재 계정의 Orca 보관 기록과 연결된 봇의 대기 중인 `Home`·`Look Around`를 확인한다. 프로젝트와 사용자 구역이 없는 대상만 `Orca 실행 기록`에 모으고, 확인된 보관 기록만 읽음 처리한다. 이 작업은 `codexRecents`에 결과를 남긴다. 호환되는 Codex가 나중에 준비되거나 새 기록을 정리하려면 `"$LAUNCHERS/codex-recents"`로 다시 실행할 수 있다.
 
 ## 운영 활성화
 
