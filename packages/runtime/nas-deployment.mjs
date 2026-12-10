@@ -113,10 +113,13 @@ const v3Baseline = 'import json,sys; from pathlib import Path; from scripts.nas.
 
 export const deploymentAdapters = Object.freeze({
   v2:Object.freeze({source:"v2-local-direct", module:"tools.v2_local_direct.cli", success:"succeeded",
+    pending:["receiving","accepted","queued","building","waiting_for_resource"],
     terminal:["succeeded","failed","needs_rebase","active_changed","rolled_back","recovery_required","rejected"]}),
   v3:Object.freeze({source:"v3-local-direct", module:"scripts.nas.direct_delivery", success:"succeeded",
+    pending:["accepted","publishing","building","deploying"],
     terminal:["succeeded","failed","rolled_back","recovery_required","needs_rebase"]}),
   travel:Object.freeze({source:"travel-local-direct", module:"operations.pc_delivery.local_direct_cli", success:"deployed",
+    pending:["pending","running"],
     terminal:["deployed","prepared","needs_rebase","failed","recovery_required"]}),
 });
 
@@ -472,7 +475,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         if (checked.has(key)) continue;
         const result=parseDeploymentReply(route,await command(route,"status",{requestId:route.requestId}));
         checked.add(key);
-        if (["pending","running"].includes(result.state))
+        if (adapterFor(route.project).pending.includes(result.state))
           return {note:`Agent-One [${key}] 원래 NAS 요청 회신`};
       } catch { /* Pending status must be read from the original protected route. */ }
     }

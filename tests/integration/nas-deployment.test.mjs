@@ -114,18 +114,27 @@ test("the pending-wake check uses a verified legacy route for another project",a
   const route={source:"v3-local-direct",project:"v3",item:item.number,itemUid:item.uid,chat:item.chat.id,
     botId:item.owner.botId,requestId:rid,candidate,readerRoot:resolve(".")};
   let reads=0;
-  const deployment=openNasDeployment({dir:dir.path,db,scope:"test",command:async(_route,action,{requestId})=>{
+  let state="deploying";
+  const deployment=openNasDeployment({dir:dir.path,db,scope:"test",command:async(registered,action,{requestId})=>{
     assert.equal(action,"status");
     reads++;
-    return {request_id:requestId,sha:candidate,state:"running"};
+    return {request_id:requestId,sha:candidate,[registered.project==="v2" ? "status" : "state"]:state};
   }});
   const path=join(dir.path,"registered-item-replies.json");
   writeFileSync(path,JSON.stringify([{...route,chat:"another-chat"},route]));
   assert.match((await deployment.observeWait(item)).note,/v3-local-direct/u);
   assert.equal(reads,1);
-  writeFileSync(path,JSON.stringify([{...route,source:"wrong-source"}]));
+  state="unknown";
   assert.equal(await deployment.observeWait(item),undefined);
-  assert.equal(reads,1);
+  assert.equal(reads,2);
+  const v2={...route,source:"v2-local-direct",project:"v2"};
+  writeFileSync(path,JSON.stringify([v2]));
+  state="waiting_for_resource";
+  assert.match((await deployment.observeWait(item)).note,/v2-local-direct/u);
+  assert.equal(reads,3);
+  writeFileSync(path,JSON.stringify([{...v2,source:"wrong-source"}]));
+  assert.equal(await deployment.observeWait(item),undefined);
+  assert.equal(reads,3);
 });
 
 test("a NAS reply preserves each project's success and failure semantics and rejects a different request or candidate",()=>{
