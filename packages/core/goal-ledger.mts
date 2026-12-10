@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { confirmOwnerArchive, sha256, validArchiveReference, type ArchivePort } from "../../contracts/archive-v1.mts";
 import { isSha256, type Candidate, type Evidence, type EvidenceId, type GoalContract, type GoalId, type OtVerdict } from "../../contracts/draft.mts";
 import type { AcceptanceDecision, AcceptanceInput, CallerContext, FixedReport } from "../../contracts/integration-draft.mts";
-import { assessmentBlock, sameCandidate } from "./assessment.mts";
+import { assessmentBlock, hasDocumentedOtCitations, isDocumentedPass, isOtEvidence, sameCandidate } from "./assessment.mts";
 import { schema } from "./schema.mts";
 
 type Permission = "manage" | "produce" | "evaluate" | "accept" | "read";
@@ -119,6 +119,9 @@ export class GoalLedger {
       if (prior?.value === value) return;
       this.#requireOpen(current.sequence);
       if (prior) throw new CoreConflict("Evidence ID already belongs to different evidence");
+      if (evidence.verdict === "PASS" && !isDocumentedPass(evidence)) {
+        throw new TypeError("PASS evidence requires an expected and observed outcome");
+      }
       this.#db.prepare("INSERT INTO core_evidence VALUES (?,?,?)").run(current.sequence, evidence.id, value);
     });
   }
@@ -130,11 +133,17 @@ export class GoalLedger {
       || !["PASS", "FAIL", "UNPROVEN", "NOT_RUN"].includes(ot.verdict)) throw new TypeError("Invalid OT verdict");
   }
 
-  #checkOtRetests(actor: CoreActor, ot: OtVerdict, sequence: number): void {
+  #evidenceFor(sequence: number): Evidence[] {
+    return this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=? ORDER BY id")
+      .all(sequence).map(row => this.#json<Evidence>(row));
+  }
+
+  #checkOtPass(actor: CoreActor, ot: OtVerdict, evidence: Evidence[]): void {
     if (ot.verdict !== "PASS") return;
-    const evidence=this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=?").all(sequence)
-      .map(row=>this.#json<Evidence>(row));
-    if (this.#openFailedTests(actor,ot,evidence,ot.evidenceIds).length) {
+    if (!hasDocumentedOtCitations(ot, evidence)) {
+      throw new CoreConflict("A PASS verdict requires documented independent OT evidence");
+    }
+    if (this.#openFailedTests(actor, ot, evidence, ot.evidenceIds).length) {
       throw new CoreConflict("Failed tests require current, cited retest evidence before OT passes");
     }
   }
@@ -144,7 +153,7 @@ export class GoalLedger {
     const current = this.#requireCurrent(actor, ot);
     if (current.producer === actor.principalId) throw new CoreDenied("Producer cannot act as independent evaluator");
     this.#requireOpen(current.sequence);
-    this.#checkOtRetests(actor, ot, current.sequence);
+    this.#checkOtPass(actor, ot, this.#evidenceFor(current.sequence));
   }
 
   recordOt(actor: CoreActor, ot: OtVerdict): void {
@@ -156,9 +165,18 @@ export class GoalLedger {
       const value = JSON.stringify(ot);
       if (prior?.value === value) return;
       this.#requireOpen(current.sequence);
-      if (prior) throw new CoreConflict("Independent verdict already exists for this candidate");
-      this.#checkOtRetests(actor, ot, current.sequence);
-      this.#db.prepare("INSERT INTO core_ot VALUES (?,?)").run(current.sequence, value);
+      const evidence = this.#evidenceFor(current.sequence);
+      if (prior) {
+        const previous = this.#json<OtVerdict>(prior);
+        const correctsBlankPass = ot.verdict === "PASS" && previous.verdict === "PASS"
+          && previous.evaluatorId === ot.evaluatorId && evidence.some(entry =>
+            previous.evidenceIds.includes(entry.id) && isOtEvidence(entry, previous)
+            && entry.verdict === "PASS" && !isDocumentedPass(entry));
+        if (!correctsBlankPass) throw new CoreConflict("Independent verdict already exists for this candidate");
+      }
+      this.#checkOtPass(actor, ot, evidence);
+      this.#db.prepare(`INSERT INTO core_ot VALUES (?,?)
+        ON CONFLICT(candidate) DO UPDATE SET value=excluded.value`).run(current.sequence, value);
     });
   }
 
@@ -167,7 +185,7 @@ export class GoalLedger {
       FROM core_evidence e JOIN core_candidate c ON c.sequence=e.candidate
       WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?
       AND json_extract(e.value,'$.verdict')='FAIL'`).all(actor.ownerId,actor.projectId,candidate.goalId,candidate.revision);
-    return previous.filter(({test}) => !current.some(e=>e.testId===test && e.verdict==="PASS"
+    return previous.filter(({test}) => !current.some(e=>e.testId===test && isDocumentedPass(e)
         && (!e.testId.startsWith("ot:") || citations?.includes(e.id)))
       || current.some(e=>e.testId===test && e.verdict!=="PASS"));
   }
@@ -205,8 +223,7 @@ export class GoalLedger {
       const current = this.#requireCurrent(actor, candidate);
       const prior = this.#acceptance(current.sequence);
       if (prior) return { ...candidate, state: "accepted", acceptanceRef: this.#text(prior, "reference") };
-      const evidence: Evidence[] = this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=? ORDER BY id")
-        .all(current.sequence).map((row) => this.#json<Evidence>(row));
+      const evidence = this.#evidenceFor(current.sequence);
       const otRow = this.#db.prepare("SELECT value FROM core_ot WHERE candidate=?").get(current.sequence);
       const ot = preparedOt ? preparedOt() : otRow ? this.#json<OtVerdict>(otRow) : undefined;
       const blocked = assessmentBlock({ goal, candidate, producerId: current.producer, evidence, ot }, archiveVerified);

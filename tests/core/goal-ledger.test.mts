@@ -209,3 +209,83 @@ test("archive lookup cannot move acceptance or attribution to a different projec
     ledger.close();
   }
 });
+
+test("PASS requires an expected and observed outcome before recording new evidence", async () => {
+  const ledger = new GoalLedger(":memory:");
+  try {
+    ledger.recordGoal(actor, goal, 0);
+    ledger.recordCandidate(actor, candidate, workerEvidence.environment);
+    assert.throws(() => ledger.recordEvidence(actor, { ...workerEvidence, expected: "" }), /PASS evidence requires/);
+    assert.throws(() => ledger.recordEvidence(evaluator, { ...otEvidence, observed: " \t\n" }), /PASS evidence requires/);
+    ledger.recordEvidence(actor, { ...workerEvidence, id: "unproven:empty", observed: "", verdict: "UNPROVEN" });
+    ledger.recordEvidence(evaluator, { ...otEvidence, id: "ot:not-run", observed: "", verdict: "NOT_RUN" });
+    ledger.recordEvidence(actor, workerEvidence);
+    ledger.recordEvidence(evaluator, otEvidence);
+    ledger.recordOt(evaluator, ot);
+    ledger.recordDefectReview(actor, candidate, 0);
+    assert.deepEqual(await ledger.evaluate(actor, candidate, await archiveProof()),
+      { ...candidate, state: "blocked", reason: "evidence" });
+  } finally {
+    ledger.close();
+  }
+});
+
+test("legacy blank expected/observed PASS cannot create a new acceptance", async (t) => {
+  for (const malformed of [
+    { ...workerEvidence, expected: "" },
+    { ...otEvidence, observed: " \t" },
+  ]) await t.test(malformed.testId, async () => {
+    const db = new DatabaseSync(":memory:");
+    const ledger = new GoalLedger(db);
+    try {
+      populate(ledger);
+      db.prepare("UPDATE core_evidence SET value=? WHERE id=?").run(JSON.stringify(malformed), malformed.id);
+      const decision = await ledger.evaluate(actor, candidate, await archiveProof());
+      assert.deepEqual(decision, { ...candidate, state: "blocked",
+        reason: malformed.testId.startsWith("ot:") ? "independent-ot" : "evidence" });
+      assert.equal(ledger.readReport(actor, candidate), undefined);
+      if (!malformed.testId.startsWith("ot:")) {
+        ledger.recordEvidence(actor, { ...workerEvidence, id: "documented-rerun" });
+        assert.equal((await ledger.evaluate(actor, candidate, await archiveProof())).state, "accepted");
+      }
+    } finally {
+      ledger.close();
+    }
+  });
+});
+
+test("a prior accepted report still replays after a legacy blank observation is read", async () => {
+  const db = new DatabaseSync(":memory:");
+  const ledger = new GoalLedger(db);
+  try {
+    populate(ledger);
+    const accepted = await ledger.evaluate(actor, candidate, await archiveProof());
+    const fixed = ledger.readReport(actor, candidate);
+    assert.equal(accepted.state, "accepted");
+    assert.ok(fixed);
+    db.prepare("UPDATE core_evidence SET value=? WHERE id=?")
+      .run(JSON.stringify({ ...workerEvidence, observed: "" }), workerEvidence.id);
+    assert.deepEqual(await ledger.evaluate(actor, candidate), accepted);
+    assert.deepEqual(ledger.readReport(actor, candidate), fixed);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("the same evaluator can correct a pending verdict that cites legacy blank OT evidence", async () => {
+  const db = new DatabaseSync(":memory:");
+  const ledger = new GoalLedger(db);
+  try {
+    populate(ledger);
+    db.prepare("UPDATE core_evidence SET value=? WHERE id=?")
+      .run(JSON.stringify({ ...otEvidence, observed: "" }), otEvidence.id);
+    ledger.recordEvidence(evaluator, { ...otEvidence, id: "ot:documented-rerun" });
+    const corrected = { ...ot, evidenceIds: ["ot:documented-rerun"] };
+    assert.equal((await ledger.evaluate(actor, candidate, await archiveProof())).state, "blocked");
+    ledger.recordOt(evaluator, corrected);
+    assert.equal((await ledger.evaluate(actor, candidate, await archiveProof())).state, "accepted");
+    assert.throws(() => ledger.recordOt(evaluator, ot), CoreConflict);
+  } finally {
+    ledger.close();
+  }
+});
