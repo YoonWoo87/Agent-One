@@ -693,6 +693,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return fields.candidate_id===candidateSha256 && fields.verdict===verdict.verdict
       && Array.isArray(fields.evidence_refs) && verdict.evidenceIds.every(id=>fields.evidence_refs.includes(id));
   }
+  const acceptedTaskCandidate=db.prepare(`SELECT 1 FROM core_candidate c JOIN core_acceptance a ON a.candidate=c.sequence
+    WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=?`);
   async function response(row, chat, reply) {
     const review=reviewReply(row,reply);
     let taskSettled=Boolean(row.task_settled);
@@ -700,7 +702,14 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (taskSettled) {
       try {
         const list=await call(["orchestration","task-list","--environment","local","--run",row.run,"--full","--json"]);
-        taskSettled=list?.ok && list.result.tasks.some(t=>t.id===row.native_task && t.status===status);
+        const task=list?.ok && list.result.tasks.find(t=>t.id===row.native_task && (!t.run_id || t.run_id===row.run));
+        taskSettled=task?.status===status;
+        if (!taskSettled && row.role==="software_pm" &&
+          acceptedTaskCandidate.get(producer.ownerId,producer.projectId,row.goal,row.revision,candidateOf(row))) {
+          // Rechecking a settled PM reply on an accepted candidate must preserve its recorded terminal outcome.
+          if (!task || task.status==="completed" || task.status==="blocked")
+            return {state:"replied",chat,reply,outputReview:review,taskSettled:Boolean(task)};
+        }
       } catch { return {state:"replied",chat,reply,outputReview:review,taskSettled:false}; }
     }
     if (!taskSettled) {

@@ -3,6 +3,7 @@ import { mkdtempDisposableSync,realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { createFormalWorkflowFixture } from "./formal-workflow-fixture.mjs";
 
 const projects=[
@@ -103,6 +104,10 @@ test("each project requires its own verified formal PM and independent OT",async
         await produce("reassign_role",corrected);
         fixture.reply(corrected.assignmentId,{candidate_id:candidate.candidateSha256});
         assert.equal((await produce("collect_role",corrected)).outputReview.state,"present");
+        const supplemental={...newPm,assignmentId:"zz-supplemental",separateChat:true};
+        await produce("assign_role",supplemental);
+        fixture.reply(supplemental.assignmentId,{candidate_id:candidate.candidateSha256});
+        assert.equal((await produce("collect_role",supplemental)).outputReview.state,"present");
         assert.equal((await finish()).reason,"independent-ot");
         currentOt=fixture.job(baseline,"ot","ot-for-replacement");
         await produce("assign_role",currentOt);
@@ -139,6 +144,26 @@ test("each project requires its own verified formal PM and independent OT",async
       const confirmed=await finish();
       assert.equal(confirmed.report.delivery,"verified");
       assert.deepEqual(confirmed.formalProof,accepted.formalProof);
+      if (project==="MyFolio") {
+        // Recreate the persisted reply from a release which settled this supplemental PM as completed.
+        using db=new DatabaseSync(join(directory.path,"runtime.sqlite"));
+        const supplemental=fixture.job(baseline,"software_pm","zz-supplemental");
+        const original=fixture.job(baseline,"software_pm","pm-for-replacement");
+        assert.notEqual(confirmed.formalProof.pm.assignmentId,supplemental.assignmentId);
+        assert.equal(db.prepare(`UPDATE runtime_assignment SET reply=json_set(reply,'$.requiredOutputs.candidate_id',?)
+          WHERE goal=? AND assignment=? AND task_settled=1`).run(firstDecision.candidateSha256,goalId,supplemental.assignmentId).changes,1);
+        const dispositions=()=>fixture.tasks.map(({id,status,result})=>({id,status,result}));
+        const tasks=dispositions();
+        const nativeTask=id=>db.prepare("SELECT native_task FROM runtime_assignment WHERE goal=? AND assignment=?").get(goalId,id).native_task;
+        assert.equal(tasks.find(t=>t.id===nativeTask(supplemental.assignmentId)).status,"completed");
+        assert.equal(tasks.find(t=>t.id===nativeTask(original.assignmentId)).status,"blocked");
+        const review=await produce("collect_role",supplemental);
+        assert.equal(review.outputReview.state,"blocked");
+        assert.equal(review.taskSettled,true);
+        assert.equal((await produce("collect_role",original)).state,"stale");
+        assert.deepEqual(dispositions(),tasks);
+        assert.deepEqual((await finish()).report,confirmed.report);
+      }
       otherProjectOtChat=currentChat;
     } finally {runtime.close();}
   });
