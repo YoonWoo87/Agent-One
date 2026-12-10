@@ -81,6 +81,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,observeRepair:assignments.observeRepair,
+    observeProtectedWait:nasDeployment.observeWait,
     canContinueRepair:assignments.canContinue,
     repairRoute({goalId,revision,role,skill,chatId,botId}) {
       const origin=originFor(goalId,revision);
@@ -647,7 +648,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
   }
-  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,
+  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:items.reconcileTurn,
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       const revoked = transaction(() => {

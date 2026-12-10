@@ -46,6 +46,8 @@ Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve�
 
 대기 전환 검증을 포함한 설치판에서 비서는 실행 가능한 작업을 먼저 진행합니다. 막힌 원인에 승인된 해결 역할이 있으면 Item에 사유를 기록하고 별도 작업을 배정합니다. 같은 배정의 회신은 기존 대화에 연결됩니다. 사용자의 결정이 필요하면 원래 Item의 Needs you에서 승인 범위를 안내합니다. 사용자가 답변하면 원래 대화가 재개됩니다. 등록된 NAS 응답과 해결 배정의 재개 절차는 [원래 Item 대화 운영서](docs/operations/registered-item-replies.md)를 참고합니다.
 
+현재 실행과 검증된 회신 경로, 열린 사용자 질문이 모두 없으면 비서는 차단 사유와 재개 조건을 Item에 남깁니다. Orca 화면에서는 예정으로 표시합니다.
+
 Codex 비서를 쓰는 Agent-One은 비서 작업 폴더의 명령 검사로 직접 대기 설정을 차단할 수 있습니다. 정식 검토와 연결된 GitHub 댓글은 등록한 검토 수신 도구에서 원래 Item 대화로 전달할 수 있습니다. 연결과 검증 방법은 [Windows 운영 가이드](docs/operations/windows.md)와 [macOS 운영 가이드](docs/operations/macos.md)에 있습니다.
 
 ## 보관과 찾기

@@ -423,8 +423,14 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const chat=await findChat(row);
     if (!chat) return;
     const reply=await mailboxReply(row,chat);
-    const state=reply?.body ? "replied" : reply?.conflict ? "conflict" :
-      (await readAssignmentTrace(row,chat))?.done ? "ended" : undefined;
+    const trace=reply ? undefined : await readAssignmentTrace(row,chat);
+    let state=reply?.body ? "replied" : reply?.conflict ? "conflict" : trace?.done ? "ended" : undefined;
+    if (trace && !trace.done) {
+      const view=await call(["agent","show","orca_session_id:"+chat,"--environment","local","--json"]).catch(()=>undefined);
+      if (view?.ok && view.result?.orcaSessionId===chat && view.result.places?.some(
+        place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working"))
+        state="active";
+    }
     return currentGoal() ? state : "stale";
   }
   async function collect(a) {

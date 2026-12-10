@@ -91,6 +91,8 @@ async function operate(configPath, mode, orcaExecutable, extra) {
   try {
     if (["producer", "evaluator", "librarian"].includes(mode)) {
       await serveTools(runtime, mode);
+    } else if (mode === "item-turn-end") {
+      await runtime.reconcileItemTurn();
     } else if (mode === "viewer") {
       await runViewer(config, runtime, Number(extra[0]));
     } else if (mode === "doctor") {

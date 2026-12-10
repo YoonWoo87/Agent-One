@@ -38,7 +38,7 @@ function latestWorkResult(item) {
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
-  repairRoute,assignRepair,observeRepair,canContinueRepair,sendRecovery = input => sendLocal(input,call)}) {
+  repairRoute,assignRepair,observeRepair,canContinueRepair,observeProtectedWait,sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
     !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
@@ -115,7 +115,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const pendingRepairs=db.prepare(`SELECT p.*,p.rowid AS cursor FROM runtime_item_repair p
     LEFT JOIN runtime_item_recovery r ON r.scope=p.scope AND r.item=p.item AND r.checkpoint=p.checkpoint
     WHERE p.scope=? AND p.rowid>? AND p.collected=0 AND coalesce(r.accepted,0)=0 ORDER BY p.rowid LIMIT 8`);
-  const activeRepairs=db.prepare(`SELECT p.assignment FROM runtime_item_repair p
+  const activeRepairs=db.prepare(`SELECT p.assignment,p.plan FROM runtime_item_repair p
     LEFT JOIN runtime_item_recovery r ON r.scope=p.scope AND r.item=p.item AND r.checkpoint=p.checkpoint
     LEFT JOIN runtime_item_recovery ended ON ended.scope=p.scope AND ended.item=p.item AND ended.checkpoint=p.checkpoint||':ended'
     WHERE p.scope=? AND p.item=? AND p.bot=? AND p.chat=? AND p.assigned=1 AND p.collected=0
@@ -449,7 +449,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const {goalId,revision}=JSON.parse(job.plan);
         const assignment={goalId,revision,assignmentId:job.assignment};
         const outcome=await observeRepair({...assignment,chatId:job.chat,botId:job.bot});
-        if (!outcome) continue;
+        if (!outcome || outcome==="active") continue;
         const details=JSON.stringify({...JSON.parse(job.details),repairResult:{...assignment,outcome}});
         const receiptCheckpoint=outcome==="ended" ? `${job.checkpoint}:ended` : job.checkpoint;
         if (!getRecovery.get(scope,job.item,receiptCheckpoint)) queueRecovery.run(scope,job.item,receiptCheckpoint,
@@ -560,6 +560,88 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return {error:rejected(latest,response?.error?.code ?? "write_unconfirmed")};
   }
 
+  async function observeTurn(chat) {
+    const response=await call(["agent","show","orca_session_id:"+chat,...local]).catch(()=>undefined);
+    const found=response?.ok && response.result;
+    if (found?.orcaSessionId!==chat || !Array.isArray(found.places)) return "unknown";
+    const places=found.places.filter(place=>place.kind==="chat" && place.orcaSessionId===chat);
+    if (places.some(place=>place.state==="working")) return "working";
+    return places.length && places.every(place=>place.state==="done") ? "idle" : "unknown";
+  }
+
+  async function observeDispatches(item) {
+    const ids=[...new Set(workInProgress(item).map(link=>link.latest ?? link.ref))];
+    const activeWorkers=[];
+    let unknown=false;
+    for (const id of ids) {
+      if (!safeId.test(id ?? "")) { unknown=true; continue; }
+      const reply=await call(["orchestration","worker-show","--dispatch",id,...local]).catch(()=>undefined);
+      const worker=reply?.ok && reply.result;
+      if (reply?.error?.code==="not_found") continue;
+      if (worker?.dispatchId!==id) { unknown=true; continue; }
+      if (["succeeded","failed","stopped","abandoned","settled"].includes(worker.state) ||
+          worker.liveness==="exited" || worker.terminalState==="released") continue;
+      if (worker.liveness==="live" && worker.terminalState==="active") activeWorkers.push(id);
+      else unknown=true;
+    }
+    return {activeWorkers,unknown};
+  }
+
+  async function reconcileItem(item,{ending=false}={}) {
+    if (!isWorking(item.status) || item.question?.decisions?.length) return {state:item.status,...summary(item)};
+    const turn=await observeTurn(item.chat.id);
+    if (turn==="working" && !ending) return {state:item.status,...summary(item)};
+    if (turn==="unknown") return {state:"activity_unverified",...summary(item)};
+    const {activeWorkers,unknown}=await observeDispatches(item);
+    for (const {assignment,plan} of activeRepairs.all(scope,item.uid,item.owner.botId,item.chat.id)) {
+      const {goalId,revision}=JSON.parse(plan);
+      const result=await observeRepair?.({goalId,revision,assignmentId:assignment,chatId:item.chat.id,botId:item.owner.botId}).catch(()=>undefined);
+      if (result==="active" || result==="replied" || result==="conflict") activeWorkers.push(assignment);
+    }
+    if (activeWorkers.length) return {state:item.status,activeWorkers,...summary(item)};
+    if (unknown) return {state:"activity_unverified",...summary(item)};
+    const pending=await observeProtectedWait?.(item);
+    if (!ending && await observeTurn(item.chat.id)!=="idle")
+      return {state:"activity_changed",...summary(item)};
+    const latest=(await show(item.number)).item;
+    if (latest.uid!==item.uid || latest.version!==item.version || latest.question?.decisions?.length)
+      return rejected(latest,"item_changed");
+    if (pending) {
+      const moved=await move(item,"waiting","--note-file",pending.note);
+      return moved.error ?? {state:"waiting",...summary(moved.item)};
+    }
+    const recovery=getRecovery.get(scope,item.uid,checkpoint(item));
+    const saved=getBlock.get(scope,item.uid);
+    const details={state:"blocked_no_wake",attempts:[],missing:"현재 실행 또는 검증된 회신 경로 없음",
+      prerequisite:"실행할 다음 조치 또는 동일 Item의 검증된 회신",userAction:"none",
+      ...(saved?.version<=item.version ? JSON.parse(saved.details) :
+        recovery?.version===item.version ? JSON.parse(recovery.details) : {})};
+    const comment=["차단됨 (blocked_no_wake)",...details.attempts.map(value=>"- "+value),
+      "확인되지 않은 근거 — "+details.missing,"필요한 선행 조건 — "+details.prerequisite].join("\n");
+    const moved=await move(item,"planned","--comment-file",comment);
+    if (moved.error) return moved.error;
+    const movedItem=moved.item;
+    transaction(()=>{
+      saveBlock.run(scope,item.uid,movedItem.version,JSON.stringify(details));
+      if (recovery?.version===item.version && !recovery.submitted)
+        queueRecovery.run(scope,item.uid,recovery.checkpoint,movedItem.version,item.number,item.owner.botId,item.chat.id,
+          recovery.details,recovery.transport);
+    });
+    return {...details,...summary(movedItem)};
+  }
+
+  async function reconcileTurn() {
+    if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
+    const reply=await call(["bot","item","list","--here","--status","in-progress","--limit","100",...local]);
+    if (!reply?.ok || !Array.isArray(reply.result?.items)) throw Error("Orca Item list unavailable");
+    const results=[];
+    for (const {number} of reply.result.items) {
+      const view=await show(number).catch(()=>undefined);
+      if (view && isWorking(view.item.status)) results.push(await reconcileItem(view.item,{ending:true}));
+    }
+    return results;
+  }
+
   function confirmsApproval(before,{item,events,nextCursor},body,approvalQuestion) {
     if (item.uid!==before.uid || item.status!=="needs_you" || nextCursor ||
         ![2,3].includes(events.length) || item.version-before.version!==events.length) return false;
@@ -623,8 +705,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (!attempts.length || !text(missing) || !text(prerequisite))
         return rejected(item,"approval_requires_blocker");
     }
-    const activeWorkers = workInProgress(item)
-      .map(link=>link.latest ?? link.ref);
+    if (item.question?.decisions?.length) return rejected(item,"item_state_changed");
+    const {activeWorkers,unknown}=await observeDispatches(item);
     if (remediation !== undefined) {
       if (wakeId || item.status==="waiting" || !attempts.length || !text(missing) || !text(prerequisite))
         return rejected(item,"repair_requires_blocker");
@@ -651,21 +733,26 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const saved=getRepair.get(scope,item.uid,repairCheckpoint);
       if (saved.plan!==encoded || saved.chat!==chatId || saved.bot!==botId) return rejected(item,"repair_plan_changed");
       const note=inserted.changes ? `차단 원인 해결 작업 ${id}\n${missing}\n선행 조건 — ${prerequisite}` : undefined;
-      const moved=isWorking(item.status) && !note ? {item} : await move(item,"in-progress",note && "--comment-file",note);
-      if (moved.error) return moved.error;
-      recordRepairVersion.run(moved.item.version,scope,item.uid,repairCheckpoint,moved.item.version);
+      recordRepairVersion.run(item.version,scope,item.uid,repairCheckpoint,item.version);
       const result=await assignRepair(assignment);
       const assigned=["sent","waiting","replied"].includes(result.state);
       if (assigned) transaction(()=>{
         markAssigned.run(scope,item.uid,repairCheckpoint);
-        clearBlock.run(scope,item.uid,moved.item.version);
-        retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
+        clearBlock.run(scope,item.uid,item.version);
+        retireDiagnostic.run(scope,item.uid,item.version,formalWakePrefix);
       });
+      let current=(await show(itemNumber)).item;
+      if (assigned && current.uid===item.uid && current.version===item.version && (!isWorking(item.status) || note)) {
+        const moved=await move(item,"in-progress",note && "--comment-file",note);
+        if (moved.error) return {...moved.error,assignmentId:id,assignmentState:result.state};
+        current=moved.item;
+        recordRepairVersion.run(current.version,scope,item.uid,repairCheckpoint,current.version);
+      }
       return {state:assigned ? "repair_assigned" : "repair_unconfirmed",
-        assignmentId:id,assignmentState:result.state,nextActions,activeWorkers,...summary(moved.item)};
+        assignmentId:id,assignmentState:result.state,nextActions,activeWorkers,...summary(current)};
     }
     activeWorkers.push(...repairAssignments(item));
-    if (nextActions.length || activeWorkers.length) {
+    if (activeWorkers.length || nextActions.length && await observeTurn(item.chat.id)==="working") {
       const progress = {state:"continue",nextActions,activeWorkers};
       const moved = isWorking(item.status) ? {item} : await move(item,"in-progress");
       if (moved.error) return moved.error;
@@ -673,6 +760,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       clearBlock.run(scope,item.uid,item.version);
       return {...progress,...summary(moved.item)};
     }
+    if (unknown) return rejected(item,"activity_unverified");
     if (approvalQuestion !== undefined) {
       const comment=["확인한 시도",...attempts.map(value=>"- "+value),
         "확인되지 않은 근거 — "+missing,"승인이 필요한 범위 — "+prerequisite].join("\n").trim();
@@ -707,11 +795,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       queueRecovery.run(scope,item.uid,origin,item.version,item.number,bot,nativeSession,encoded,randomUUID());
       return {state:"recovery_queued",...summary(item)};
     }
-    if (isWorking(item.status) && current?.version === item.version && current.details === encoded)
+    if (["planned","in_progress","working"].includes(item.status) && current?.version === item.version && current.details === encoded)
       return {...details,...summary(item)};
     const comment = ["차단됨 (blocked_no_wake)", "확인한 시도", ...attempts.map(value=>"- "+value),
       "확인되지 않은 근거 — "+missing,"필요한 선행 조건 — "+prerequisite,"현재 사용자에게 요청한 조치 없음"].join("\n");
-    const moved = await move(item,"in-progress","--comment-file",comment);
+    const turn=await observeTurn(item.chat.id);
+    if (turn==="unknown") return rejected(item,"activity_unverified");
+    const moved = await move(item,turn==="working" && isWorking(item.status) ? "in-progress" : "planned","--comment-file",comment);
     if (moved.error) return moved.error;
     saveBlock.run(scope,item.uid,moved.item.version,encoded);
     return {...details,...summary(moved.item)};
@@ -719,6 +809,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function status({itemNumber}) {
     const {item} = await show(itemNumber);
+    if (isWorking(item.status)) {
+      const current=await reconcileItem(item);
+      if (!isWorking(current.state) || current.activeWorkers?.length) return current;
+    }
     if (isWorking(item.status)) {
       const repairs=repairAssignments(item);
       if (repairs.length) return {state:"repair_assigned",activeWorkers:repairs,...summary(item)};
@@ -742,7 +836,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!repair) return !requireRepair;
     if (nativeSession!==repair.chat || repair.item_version===null) return false;
     const item=await recoveryItem(repair);
-    return !!item && item.version===repair.item_version && isWorking(item.status) && activeRecoveryRoute(repair,item);
+    return !!item && item.version===repair.item_version && activeRecoveryRoute(repair,item);
   }
 
   async function resume({itemNumber,expectedVersion}) {
@@ -775,6 +869,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {advance,status,resume,reconcile,bindFormal,completeFormal,completeExisting,formalPMFor,formalProjectFor,
+  return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,noteRepairCollected,verifyRepairSend};
 }

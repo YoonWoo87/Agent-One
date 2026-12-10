@@ -270,5 +270,16 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         requestId:row.nas_request_id ?? row.request_id,candidate:row.candidate}];
     });
   }
-  return {preflight,submit,status,replyRoutes};
+  async function observeWait(item) {
+    for (const route of await replyRoutes()) {
+      if (route.project!=="travel" || route.itemUid!==item.uid || route.item!==item.number ||
+          route.chat!==item.chat.id || route.botId!==item.owner.botId) continue;
+      try {
+        const result=parseDeploymentReply(route,await command(route,"status",{requestId:route.requestId}));
+        if (["pending","running"].includes(result.state))
+          return {note:`Agent-One [travel-local-direct:${route.requestId}] 원래 NAS 요청 회신`};
+      } catch { /* Pending status must be read from the original protected route. */ }
+    }
+  }
+  return {preflight,submit,status,replyRoutes,observeWait};
 }

@@ -29,6 +29,8 @@ function fixture(t,legacyItemCompletions) {
   const automation = {id:wakeId,name:"Production deploy",enabled:true,once:{by:Date.now()+60_000},
     on:[{source:"github",event:"workflow_run.completed"}],bot:{botId,runsIn:"chat",chat:{sessionId:chatId}}};
   const state = {item,items:[item],automation,runs:[],events:[],calls:[],writes:[]};
+  state.turn = "working";
+  state.workers = new Map();
   state.deliveries = [];
   state.mail=[];
   let handoff;
@@ -53,6 +55,7 @@ function fixture(t,legacyItemCompletions) {
         const events=after ? state.events.filter(event=>Number(event.id?.slice(1))>after) : state.events;
         return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3])),events}));
       }
+      case "bot item list": return ok({items:state.items.filter(entry=>entry.status==="in_progress").map(({number})=>({number}))});
       case "bot chats --environment": return ok({chats:arg("--bot")===botId ? [{id:chatId,title:"Demo"}] :
         handoff ? [{id:workerChat,title:handoff.subject}] : []});
       case "orchestration run-current": return ok({run:{id:nativeRun,objective:state.nativeObjective ?? "Agent-One project"}});
@@ -64,6 +67,11 @@ function fixture(t,legacyItemCompletions) {
       case "orchestration inbox": return ok({messages:state.mail});
       case "orchestration task-update": return ok({task:{id:arg("--id"),status:arg("--status")}});
       case "agent read": return ok({state:"done",entries:state.trace ?? []});
+      case "agent show": return ok({orcaSessionId:chatId,places:[{kind:"chat",orcaSessionId:chatId,state:state.turn}]});
+      case "orchestration worker-show": {
+        const dispatchId=arg("--dispatch");
+        return ok({dispatchId, state:"ready", liveness:"live", terminalState:"active",...state.workers.get(dispatchId)});
+      }
       case "automations show":
         if (state.readError) throw Error("automation lookup failed");
         return ok({automation:structuredClone(automation)});
@@ -128,6 +136,7 @@ function fixture(t,legacyItemCompletions) {
     call:(action,input) => runtime.execute("producer",action,input),
     revoke:(goal,revision) => runtime.revoke(goal,revision),
     reconcile:() => runtime.reconcileWakes(),
+    finishTurn:() => runtime.reconcileItemTurn(),
     recoveryDue:() => {
       using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
       db.exec("UPDATE runtime_item_recovery SET checked_at=0");
@@ -196,6 +205,53 @@ function fixture(t,legacyItemCompletions) {
     link:() => item.links.push({kind:"automation",ref:wakeId,active:true})
   });
 }
+
+test("A finished idle Item parks after restart even when its working link is stale",async t => {
+  const f=fixture(t);
+  f.turn="done";
+  f.item.links=[{kind:"dispatch",ref:"old",latest:"last-dispatch",state:"working"}];
+  f.workers.set("last-dispatch",{state:"succeeded",liveness:"exited",terminalState:"released"});
+  f.restart();
+  const status=await f.call("item_progress",{itemNumber});
+  assert.equal(status.state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+  assert.equal(f.item.links[0].latest,"last-dispatch");
+  assert.match(f.writes[0].body,/blocked_no_wake/);
+  assert.equal(f.deliveries.length,0);
+});
+
+test("An ending turn preserves a current worker and an open question",async t => {
+  const f=fixture(t);
+  f.item.links=[{kind:"dispatch",ref:"live",state:"working"}];
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  f.item.links=[];
+  f.item.status="needs_you";
+  f.item.question={eventId:"e8",decisions:[{question:"Continue?",replies:[{label:"Yes"}]}]};
+  assert.equal((await f.finishTurn()).length,0);
+  assert.equal(f.item.question.eventId,"e8");
+  assert.deepEqual(f.writes,[]);
+});
+
+test("An ending turn parks work mentioned only in a plan",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  assert.equal((await f.call("advance_item",{...noWake,nextActions:["Perform the authorized read"]})).state,"continue");
+  assert.equal(f.item.status,"in_progress");
+  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+});
+
+test("A late idle write does not overwrite a newer dispatch",async t => {
+  const f=fixture(t);
+  f.turn="done";
+  f.beforeWrite=item=>{
+    item.version++;
+    item.links.push({kind:"dispatch",ref:"new-dispatch",state:"working"});
+  };
+  assert.equal((await f.call("item_progress",{itemNumber})).reason,"item_changed");
+  assert.equal(f.item.status,"in_progress");
+  assert.equal(f.item.links[0].ref,"new-dispatch");
+});
 
 for (const outcome of ["verified-reply","native-collection","ended-without-reply"]) test("The runtime reconciles a recovery assignment after "+outcome,async t => {
   const f=fixture(t);
