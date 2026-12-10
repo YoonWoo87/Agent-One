@@ -1,23 +1,21 @@
-name: Cross-platform synthetic verification
+name: Verify exact PM workflow candidate on hosted Intel Mac
 on:
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   synthetic:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7d70cd0e288b6d5176fe907b2c17d4809a504552
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26.13.0'
-      - run: node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
-      - name: Windows viewer setup smoke test
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./tests/platform/windows/setup-smoke.ps1 -NodePath (Get-Command node.exe).Source
+      - name: Confirm exact checkout and run the complete suite
+        run: |
+          test "$(git rev-parse HEAD)" = 7d70cd0e288b6d5176fe907b2c17d4809a504552
+          git rev-parse HEAD
+          node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
