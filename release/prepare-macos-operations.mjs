@@ -56,6 +56,8 @@ async function prepare() {
     return value;
   };
   const previous = selected();
+  const pointer = join(installRoot, "selected");
+  const previousPointer = previous && { bytes:readFileSync(pointer), mode:lstatSync(pointer).mode & 0o777 };
   if (upgrade && !previous) throw new Error("No existing release is selected");
   const quote=(value)=>"'"+value.replaceAll("'","'\"'\"'")+"'";
   const launcher = (args, forward = true) => '#!/bin/sh\nexec ' + args.map(quote).join(" ") + (forward ? ' "$@"\n' : "\n");
@@ -64,6 +66,7 @@ async function prepare() {
   if (config.librarianId && has("packages/library/checkpoints.mjs")) modes.push("librarian");
   const newFiles = new Map();
   const originals = new Map();
+  const originalModes = new Map();
   const manager = "platform/macos/manage.mjs";
   const worker = "packages/orca-adapter/named-worker.mjs";
   const recentsHelper = "packages/orca-adapter/codex-recents.mjs";
@@ -81,7 +84,10 @@ async function prepare() {
       if (!required && error.code === "ENOENT") return;
       throw error;
     }
-    const text = readFileSync(path, "utf8");
+    originalModes.set(name, lstatSync(path).mode & 0o777);
+    const bytes = readFileSync(path);
+    const text = bytes.toString("utf8");
+    if (!bytes.equals(Buffer.from(text))) throw new Error("Launcher is not valid UTF-8: " + name);
     if (name === "codex-recents" && text === unavailableLauncher) {
       originals.set(name, text);
       return;
@@ -135,13 +141,14 @@ async function prepare() {
   <key>ProgramArguments</key><array><string>${escape(join(destination,"viewer"))}</string></array>
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>
   </dict></plist>\n`);
+  let activated = false;
   const changed = [];
   if (!upgrade) mkdirSync(destination, { mode: 0o700 });
   try {
     for (const [name, text] of newFiles) {
       const path = join(destination, name);
       if (originals.has(name)) {
-        if (readFileSync(path, "utf8") !== originals.get(name)) throw new Error("Launcher changed during preparation: " + name);
+        if (!readFileSync(path).equals(Buffer.from(originals.get(name)))) throw new Error("Launcher changed during preparation: " + name);
         replaceLauncher(path, text);
       } else writeFileSync(path, text, { mode: name === basename(plist) ? 0o600 : 0o700, flag: "wx" });
       changed.push(name);
@@ -149,21 +156,33 @@ async function prepare() {
     if (!upgrade) execFileSync("/usr/bin/plutil", ["-lint", plist]);
     if (selected() !== previous) throw new Error("Release selection changed during preparation");
     run("select", root, digest, config.orcaExecutable);
+    activated = true;
+    if (apply) apply();
   } catch (error) {
+    const rollbackErrors = [];
+    if (activated && previous !== digest) {
+      try {
+        if (selected() !== digest) throw new Error("Release selection changed during rollback");
+        if (previousPointer) replaceLauncher(pointer, previousPointer.bytes, previousPointer.mode);
+        else unlinkSync(pointer);
+      } catch (failure) { rollbackErrors.push(failure); }
+    }
     for (const name of changed.reverse()) {
       const path = join(destination, name);
-      if (originals.has(name)) replaceLauncher(path, originals.get(name));
-      else unlinkSync(path);
+      try {
+        privatePath(path);
+        if (!readFileSync(path).equals(Buffer.from(newFiles.get(name)))) throw new Error("Launcher changed after installation: " + name);
+        if (originals.has(name)) replaceLauncher(path, originals.get(name), originalModes.get(name));
+        else unlinkSync(path);
+      } catch (failure) { rollbackErrors.push(failure); }
     }
-    if (!upgrade) rmdirSync(destination);
+    if (!upgrade && rollbackErrors.length === 0) {
+      try { rmdirSync(destination); } catch (failure) { rollbackErrors.push(failure); }
+    }
+    if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], "Launcher rollback could not restore every original");
     throw error;
   }
   if (apply) {
-    try {
-      apply();
-    } catch {
-      sessionPolicy = { state: "unconfirmed" };
-    }
     try {
       if (typeof runCodexRecentsPreview === "function" && sessionPolicy.state === "verified")
         codexRecents = await runCodexRecentsPreview({ executable: codexExecutable, botHomes: new Set(botHomes) });
@@ -174,9 +193,9 @@ async function prepare() {
   console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents}));
 }
 
-function replaceLauncher(path, text) {
+function replaceLauncher(path, text, mode = 0o700) {
   const temporary = join(dirname(path), ".launcher-" + randomUUID());
-  writeFileSync(temporary, text, { mode: 0o700, flag: "wx" });
+  writeFileSync(temporary, text, { mode, flag: "wx" });
   try { renameSync(temporary, path); }
   finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }

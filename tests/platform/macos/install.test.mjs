@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempDisposableSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, mkdtempSync, realpathSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -40,6 +40,33 @@ test("installs the common Orca rule in each connected Mac role exactly once", ()
   assert.equal(readFileSync(edited, "utf8"), before);
   assert.match(readFileSync(first, "utf8"), /^# 개인 지침\n/);
   assert.ok(readFileSync(first, "utf8").includes(nextPolicy));
+});
+
+test("native role bindings take precedence over ledger principals; malformed UTF-8 aborts every write", () => {
+  using scratch = mkdtempDisposableSync(join(realpathSync(tmpdir()), "agent-one-policy-bytes-"));
+  const roles = {secretary:{},ot:{}};
+  const inventory = ["native-secretary","native-ot","actor-producer","actor-evaluator"].map(id=>({id}));
+  const config = {ownerId:"owner",producerId:"actor-producer",evaluatorId:"actor-evaluator",
+    roleProfiles:Object.keys(roles).map(roleId=>({ownerId:"owner",roleId,botId:"native-"+roleId}))};
+  const options = {botsRoot:scratch.path,roles,config,inventory,policy:"## Fixture policy\nRule"};
+  const soul = id=>join(scratch.path,id,"SOUL.md");
+  const good = Buffer.from("\uFEFFuser-only\r\n");
+  const invalid = Buffer.from([0x66,0x80,0x67]);
+  for (const {id} of inventory) {
+    mkdirSync(join(scratch.path,id));
+    writeFileSync(join(scratch.path,id,"bot.json"),JSON.stringify({id}));
+    writeFileSync(soul(id),id === "native-ot" ? invalid : good);
+  }
+  assert.throws(()=>setupOrcaSessionPolicy(options), /utf-8/i);
+  assert.deepEqual(readFileSync(soul("native-ot")),invalid);
+  assert.deepEqual(readFileSync(soul("native-secretary")),good);
+  writeFileSync(soul("native-ot"),good);
+  assert.equal(setupOrcaSessionPolicy(options).state,"verified");
+  for (const {id} of inventory) {
+    const bytes = readFileSync(soul(id));
+    assert.deepEqual(bytes.subarray(0,good.length),good);
+    assert.equal(bytes.includes(Buffer.from("## Fixture policy")),id.startsWith("native-"));
+  }
 });
 
 test("Mac preparation checks the selector before changing bots and completes a clean installation", {
@@ -218,7 +245,8 @@ function verifyMacUpgrade(directory, distribution, current) {
   const config = join(directory, "upgrade-config.json");
   const orca = join(directory, "upgrade-orca");
   const oldPackage = join(directory, "old-package");
-  const approved = { ownerId: "owner", producerId: "bot_secretary", evaluatorId: "bot_ot", orcaExecutable: orca };
+  const approved = { ownerId:"owner", producerId:"ledger-producer", evaluatorId:"ledger-evaluator", orcaExecutable:orca,
+    roleProfiles:["secretary","ot"].map(roleId=>({ownerId:"owner",roleId,botId:"bot_"+roleId})) };
   writeFileSync(config, JSON.stringify(approved), { mode: 0o600 });
   writeFileSync(orca, `#!/bin/sh
 case "$*" in
@@ -244,9 +272,22 @@ esac`, { mode: 0o700 });
   const previousBytes = JSON.stringify({ ...manifest, commit: "1".repeat(40) });
   const previous = hash(previousBytes);
   writeFileSync(join(oldPackage, "manifest.json"), previousBytes);
+  const fault = join(directory,"fail-policy.mjs");
+  writeFileSync(fault,`import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module";
+const rename = fs.renameSync;
+fs.renameSync = (from,to) => {
+  if (from.endsWith("/next") && to.endsWith("/ot/SOUL.md")) {
+    fs.writeFileSync(process.env.FAULT_OBSERVED, "second role");
+    throw new Error("Synthetic second-role failure");
+  }
+  return rename(from,to);
+};
+syncBuiltinESMExports();`);
+  const faultObserved = join(directory,"fault-observed");
+  let injectFault = false;
   const run = (source, digest, target, targetLaunchers, ...args) => spawnSync(process.execPath,
-    [prepare, source, digest, target, config, targetLaunchers, ...args],
-    { env: { ...process.env, HOME: target === root ? home : newHome }, encoding: "utf8" });
+    [...(injectFault ? ["--import",fault] : []), prepare, source, digest, target, config, targetLaunchers, ...args],
+    { env: { ...process.env, HOME: target === root ? home : newHome, FAULT_OBSERVED:faultObserved }, encoding: "utf8" });
   const fresh = run(oldPackage, previous, root, launchers);
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.equal(JSON.parse(fresh.stdout).selected, previous);
@@ -258,6 +299,26 @@ esac`, { mode: 0o700 });
   assert.notEqual(run(packaged, current, root, launchers, "--upgrade").status, 0);
   assert.equal(readFileSync(join(root, "selected"), "utf8").trim(), previous);
   writeFileSync(producer, launcherBefore);
+  const beforeLaunchers = () => Object.fromEntries(readdirSync(launchers).map(name=>[name,readFileSync(join(launchers,name))]));
+  const before = beforeLaunchers();
+  injectFault = true;
+  const failed = run(packaged, current, root, launchers, "--upgrade");
+  assert.notEqual(failed.status,0);
+  assert.equal(readFileSync(faultObserved,"utf8"),"second role");
+  assert.equal(readFileSync(join(root,"selected"),"utf8").trim(),previous);
+  assert.deepEqual(beforeLaunchers(),before);
+  for (const role of ["secretary","ot"]) {
+    const dir = join(home,".orca","bots",role);
+    assert.deepEqual(readdirSync(dir).sort(),["SOUL.md","bot.json"]);
+    assert.equal(readFileSync(join(dir,"SOUL.md"),"utf8"),"# 개인 지침\n");
+  }
+  const newRoot = join(directory,"clean-root"), newLaunchers = join(directory,"clean-launchers");
+  const failedClean = run(packaged,current,newRoot,newLaunchers);
+  assert.notEqual(failedClean.status,0);
+  assert.equal(existsSync(join(newRoot,"selected")),false);
+  assert.equal(existsSync(newLaunchers),false);
+  for (const role of ["secretary","ot"]) assert.deepEqual(readdirSync(join(newHome,".orca","bots",role)),["bot.json"]);
+  injectFault = false;
   const upgrade = run(packaged, current, root, launchers, "--upgrade");
   assert.equal(upgrade.status, 0, upgrade.stderr);
   assert.equal(JSON.parse(upgrade.stdout).previous, previous);
