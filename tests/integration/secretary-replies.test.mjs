@@ -147,7 +147,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     closeBeforeDelivery=chats[0].closed=false;
     await call("assign_role",nextStep);
     assert.equal(mail.at(-1).to_handle,request.to_handle);
-    await completeHandoff(nextStep,"A separate reply for the next step");
+    await completeHandoff(nextStep,"A separate reply for the next step",{disposition:"completed"});
     assert.equal((await call("collect_role",{...pm,assignmentId:"pm-inline"})).state,"replied");
     const isolated={...nextStep,assignmentId:"pm-isolated",separateChat:true};
     await call("assign_role",isolated);

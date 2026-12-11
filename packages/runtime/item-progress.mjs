@@ -903,25 +903,29 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return {...details,...summary(movedItem)};
   }
 
-  async function reconcileTurn() {
+  async function reconcileTurn({budget=25_000}={}) {
     if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
-    // Limit work per Stop. Persist the Orca cursor because every hook starts a fresh process.
-    const page=db.prepare("SELECT cursor FROM runtime_item_turn_page WHERE scope=? AND chat=?").get(scope,nativeSession);
-    const reply=await call(["bot","item","list","--here","--status","in-progress,waiting","--limit","8",
-      ...(page ? ["--cursor",page.cursor] : []),...local]);
-    if (!reply?.ok || !Array.isArray(reply.result?.items)) {
-      if (page) db.prepare("DELETE FROM runtime_item_turn_page WHERE scope=? AND chat=? AND cursor=?").run(scope,nativeSession,page.cursor);
-      throw Error("Orca Item list unavailable");
-    }
+    // The Stop hook ends this process after 55 seconds. Save the Orca cursor after each small page so the next turn continues there.
+    const until=Date.now()+budget;
     const results=[];
-    for (const {number} of reply.result.items) {
-      const view=await show(number).catch(()=>undefined);
-      if (view) results.push(await reconcileItem(view.item,{ending:true}));
+    for (let pages=0; pages<4; pages++) {
+      const page=db.prepare("SELECT cursor FROM runtime_item_turn_page WHERE scope=? AND chat=?").get(scope,nativeSession);
+      const reply=await call(["bot","item","list","--here","--status","in-progress,waiting","--limit","2",
+        ...(page ? ["--cursor",page.cursor] : []),...local]);
+      if (!reply?.ok || !Array.isArray(reply.result?.items)) {
+        if (page) db.prepare("DELETE FROM runtime_item_turn_page WHERE scope=? AND chat=? AND cursor=?").run(scope,nativeSession,page.cursor);
+        throw Error("Orca Item list unavailable");
+      }
+      for (const {number} of reply.result.items) {
+        const view=await show(number).catch(()=>undefined);
+        if (view) results.push(await reconcileItem(view.item,{ending:true}));
+      }
+      const next=reply.result.nextCursor;
+      const more=typeof next==="string" && next && next!==page?.cursor;
+      if (more) db.prepare("INSERT OR REPLACE INTO runtime_item_turn_page VALUES(?,?,?)").run(scope,nativeSession,next);
+      else db.prepare("DELETE FROM runtime_item_turn_page WHERE scope=? AND chat=?").run(scope,nativeSession);
+      if (!more || Date.now()>=until) break;
     }
-    const next=reply.result.nextCursor;
-    if (typeof next==="string" && next && next!==page?.cursor)
-      db.prepare("INSERT OR REPLACE INTO runtime_item_turn_page VALUES(?,?,?)").run(scope,nativeSession,next);
-    else db.prepare("DELETE FROM runtime_item_turn_page WHERE scope=? AND chat=?").run(scope,nativeSession);
     return results;
   }
 

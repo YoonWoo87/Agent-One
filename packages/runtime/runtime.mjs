@@ -407,7 +407,8 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (typeof text !== "string" || text.length > 256 || !text.trim() || requestedLibrary !== libraryId) {
       return { complete: false, results: [] };
     }
-    let available = true;
+    let missingTextIndex = false;
+    const archiveVerificationFailures = new Set();
     const observations = new Map();
     const current = (source) => {
       const record = published(source.sourceId, source.revision);
@@ -429,7 +430,7 @@ export function openRuntime(config, directory, dependencies = {}) {
           const { manifest } = record.request;
           const textByPath = new Map(JSON.parse(text_by_path ?? "[]"));
           for (const file of manifest.files) {
-            if (text_by_path === null && indexableText(file.path, file.size)) available = false;
+            if (text_by_path === null && indexableText(file.path, file.size)) missingTextIndex = true;
             const source = { sourceId: goal, revision, manifestSha256: manifest.manifestSha256, file: file.path };
             indexed.push({
               ownerId, projectId, libraryId, source, title: file.path,
@@ -449,7 +450,9 @@ export function openRuntime(config, directory, dependencies = {}) {
         if (observed.state === "verified" && observed.receipt.receiptRef === registered.receipt.receiptRef) {
           return Boolean(current(record.source));
         }
-        if (current(record.source)) available = false;
+        if (current(record.source)) {
+          archiveVerificationFailures.add(observed.state === "verified" ? "receipt_mismatch" : observed.state);
+        }
         return false;
       },
     }, caller, { libraryId: requestedLibrary, text });
@@ -462,8 +465,11 @@ export function openRuntime(config, directory, dependencies = {}) {
       });
     }
     return {
-      complete: searchResult.complete && available,
+      complete: searchResult.complete && !missingTextIndex && archiveVerificationFailures.size === 0,
       results,
+      ...(archiveVerificationFailures.size > 0 && {
+        archiveVerificationFailures: [...archiveVerificationFailures].sort(),
+      }),
     };
   }
   async function readLibraryOriginal({ libraryId: requestedLibrary, sourceId, revision, manifestSha256, file }) {

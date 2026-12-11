@@ -12,11 +12,17 @@ test("operational search uses the persisted, authorized archive across launches"
   const scratch = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "agent-one-search-"));
   const config = {
     ownerId: "owner", projectId: "project", libraryId: "library", producerId: "secretary", evaluatorId: "ot",
+    librarianId: "wiki",
     origin: "https://example.invalid", report: { runId: "run_test", senderHandle: "term_test" },
   };
-  const archive = createFilesystemArchivePort({
+  const storage = createFilesystemArchivePort({
     ownerId: "owner", kind: "owner-nas", sinkId: "sink", root: scratch.path,
   }, "owner");
+  let verificationFailure;
+  const archive = {
+    ...storage,
+    lookup: (request) => verificationFailure ?? storage.lookup(request),
+  };
   const dependencies = {
     archive, environment: "windows-native",
     publicOriginal(link) {
@@ -48,6 +54,23 @@ test("operational search uses the persisted, authorized archive across launches"
     assert.equal((await runtime.execute("producer", "search", { ...search, text: "별첨" })).results[0].title, "별첨.dat");
     assert.deepEqual(await runtime.execute("producer", "search", { ...search, libraryId: "other" }), { complete: false, results: [] });
     await assert.rejects(runtime.execute("evaluator", "search", search));
+
+    const filenameSearch = { ...search, text: source.files[0].path };
+    for (const state of ["unknown", "denied", "conflict", "pending"]) {
+      verificationFailure = { state, reason: "private fixture details", requestRef: "private-fixture-reference" };
+      assert.deepEqual(await runtime.execute("librarian", "search", filenameSearch), {
+        complete: false, results: [], archiveVerificationFailures: [state],
+      });
+      assert.deepEqual(await runtime.execute("librarian", "search", { ...filenameSearch, libraryId: "other" }), {
+        complete: false, results: [],
+      });
+    }
+    verificationFailure = { state: "verified", receipt: { receiptRef: "different-receipt" } };
+    assert.deepEqual(await runtime.execute("librarian", "search", filenameSearch), {
+      complete: false, results: [], archiveVerificationFailures: ["receipt_mismatch"],
+    });
+    verificationFailure = undefined;
+    assert.equal((await runtime.execute("librarian", "search", filenameSearch)).complete, true);
 
     const anotherProject = openRuntime({ ...config, projectId: "other" }, scratch.path, dependencies);
     try {

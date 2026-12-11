@@ -269,7 +269,8 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
       await independent.execute("evaluator","ot",{...candidate,verdict:"PASS",evidenceIds:["independent"]});
     } finally {independent.close();}
     const requiredOutputs=Object.fromEntries(JSON.parse(otHandoff.body).profile.lock.requiredOutputs.map(key=>[key,"Observed release evidence"]));
-    otReply=JSON.stringify({disposition:"ready",requiredOutputs:{...requiredOutputs,candidate_id:candidate.candidateSha256,
+    assert.match(JSON.parse(otHandoff.body).returnFormat,/disposition \(ready, blocked or needs_owner\)/);
+    otReply=JSON.stringify({disposition:"completed",requiredOutputs:{...requiredOutputs,candidate_id:candidate.candidateSha256,
       verdict:"PASS",evidence_refs:["independent"]}});
     assert.equal((await producer("collect_role",otJob)).outputReview.state,"present");
     const initial = await Promise.all([finish(), finish()]);
