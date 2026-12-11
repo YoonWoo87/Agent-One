@@ -383,7 +383,7 @@ function verifyMacStop(directory,root,manager,digest) {
 case "$*" in
   --version) echo 1.4.291 ;;
   "bot item list --help") printf 'orca bot item list\\n--here --cursor --status --environment --json --limit\\n' ;;
-  "bot item list --here --status in-progress,waiting --limit 8 --environment local --json")
+  "bot item list --here --status in-progress,waiting --limit 2 --environment local --json")
     echo "$ORCA_AGENT_SESSION_ID" > "${observed}"
     echo '{"ok":true,"result":{"items":[]}}' ;;
   *) exit 1 ;;
