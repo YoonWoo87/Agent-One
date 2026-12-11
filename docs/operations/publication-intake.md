@@ -14,7 +14,7 @@ node release/submit-publication.mjs <checkout> <inbox> <refs/heads/work/branch> 
 
 변경을 작성·구현하지 않았고 해당 변경의 요구사항과 시험 근거를 검증할 역량이 있는 사람 또는 별도 독립 검수 에이전트가 후보를 검수한다. 검수 결과에는 확인한 커밋 SHA, 검증한 항목과 결과, 남은 문제를 담고, 병합 또는 게시 담당자가 그 결과를 PR이나 등록 이슈에 연결한다. 정확한 PR 후보에 대해 macOS와 Windows의 필수 CI가 모두 통과해야 한다. 후보가 바뀌면 새 커밋의 검수와 CI 결과를 확인한다.
 
-Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 게시를 막는 문제가 해결되면 결과를 수락한다. Mac 담당자가 부재해도 자격을 갖춘 독립 검수로 진행하며, 위임 범위에서 소유자의 검토나 재승인을 받지 않는다. 기존 서명 담당자의 역할은 검증한 산출물을 보호된 키로 서명하는 것이다.
+Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 게시를 막는 문제가 해결되면 결과를 수락한다. Mac 담당자가 부재해도 자격을 갖춘 독립 검수로 진행하며, 위임 범위에서 소유자의 검토나 재승인을 받지 않는다. 서명 담당자의 역할은 검증한 산출물을 보호된 키로 서명하는 것이다.
 
 ## 병합과 본체 게시
 
@@ -23,6 +23,32 @@ Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 �
 본체 기능이나 기본 설정을 바꾸는 릴리스는 Windows·macOS에서 신규 설치와 직전 정식판의 인플레이스 업데이트를 함께 검증한다. 새 설정은 기존 설치 경로에서 재실행 가능한 적용 단계에 연결한다. 개인 설정·저장 데이터·연결 식별자의 보존과 해당 기능의 실제 적용 결과를 확인한다. 장치에서 확인한 설치판 커밋과 새 기능의 결과를 원래 요청에 기록한다.
 
 이 위임은 [저장소 작업 규칙](../../AGENTS.md)에 따른다. 각 PC의 설치 전환, 운영 설정 및 서명 권한 변경은 해당 작업의 승인 절차를 따른다. 서명은 기존에 허용된 키 또는 서명 서비스에서 수행한다.
+
+## Windows 본체 단독 게시
+
+Windows 담당자 `snetdori`는 Mac 패키지의 서명이나 설치를 기다리지 않고 Windows x64 본체만 게시할 수 있다. 독립 검수, 양 OS 필수 CI, 일반 병합은 위 절차와 같다. `YoonWoo87`은 [#107](https://github.com/YoonWoo87/Agent-One/issues/107)에서 이 권한을 승인했다.
+
+| | 공동 정식판 | Windows 단독 정식판 |
+|---|---|---|
+| 태그 | `agent-one-vX.Y.Z` | `agent-one-windows-x64-vX.Y.Z` |
+| 패키지 | Mac과 Windows | Windows만 |
+| 서명 신원과 영역 | `agent-one-release` | `agent-one-windows-release` |
+| 비밀키 보관 | 기존 서명 담당자 | Windows 담당자 |
+
+허용된 공개키는 [`release/allowed_signers`](../../release/allowed_signers)에 있다. 각 키는 자기 영역에만 유효하므로 Windows 키로 만든 서명은 Mac 패키지나 공동 정식판의 검증을 통과하지 못한다. 두 종류의 태그는 같은 버전 번호를 나눠 쓰지 않고, 새 정식판은 앞선 모든 본체 정식판보다 높은 번호를 사용한다.
+
+1. 병합된 정확한 커밋의 CI 산출물에서 Windows 패키지를 받아 매니페스트와 해시를 대조하고, 격리 폴더에서 직전 정식판의 업데이트와 되돌리기를 확인한다.
+2. Windows 패키지 한 줄만 담은 `SHA256SUMS-<커밋 7자리>.txt`에 서명한다.
+   ```text
+   ssh-keygen -Y sign -f <Windows 공개키 파일> -n agent-one-windows-release SHA256SUMS-<커밋 7자리>.txt
+   ```
+3. 패키지, 체크섬, `.sig`를 초안에 올리고, 다시 내려받은 파일로 검증한 뒤 게시한다.
+   ```text
+   ssh-keygen -Y verify -f release/allowed_signers -I agent-one-windows-release -n agent-one-windows-release -s SHA256SUMS-<커밋 7자리>.txt.sig < SHA256SUMS-<커밋 7자리>.txt
+   ```
+4. 게시할 때 `--latest=false`를 사용해 공동 정식판을 최신 표시로 유지한다. 태그, 대상 커밋, 해시와 서명 결과를 원래 요청에 기록한다.
+
+비밀키와 암호는 저장소, 이슈, 채팅에 올리지 않는다. 키를 잃거나 노출이 의심되면 `release/allowed_signers`에서 해당 줄을 제거하는 PR을 먼저 병합하고 새 키를 등록한다.
 
 ## Dashboard 서명 요청과 게시
 
