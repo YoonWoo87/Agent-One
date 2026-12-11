@@ -245,6 +245,16 @@ test("An ending turn preserves a current worker and an open question",async t =>
   assert.deepEqual(f.writes,[]);
 });
 
+test("An ending turn keeps an in-progress Item that Orca will wake",async t => {
+  const f=fixture(t);
+  f.link();
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  assert.deepEqual(f.writes,[]);
+  f.item.links[0].active=false;
+  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
+  assert.equal(f.item.status,"planned");
+});
+
 test("A new Stop process resumes a bounded Item page and wraps after the last page",async t=>{
   const f=fixture(t);
   const visited=[];

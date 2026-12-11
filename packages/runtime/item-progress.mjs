@@ -855,6 +855,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       else if (result!=="ended" && result!=="stale") unknown=true;
     }
     if (activeWorkers.length) return {state:item.status,activeWorkers,...summary(item)};
+    // Orca still holds a wake for this Item, so ending the turn does not abandon it.
+    if (!waiting && hasActiveAutomation(item)) return {state:item.status,...summary(item)};
     if (unknown) return {state:"activity_unverified",...summary(item)};
     const pending=await observeProtectedWait?.(item);
     if (!ending && await observeTurn(item.chat.id)!=="idle")
