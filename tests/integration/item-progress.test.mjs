@@ -264,7 +264,7 @@ test("A new Stop process resumes a bounded Item page and wraps after the last pa
 test("An unconfirmed repair observation preserves its in-progress Item at turn end",async t=>{
   const f=fixture(t),goalId="repair-unobserved";
   await f.call("register_chat_goal",{goalId,revision:1,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision:1,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const remediation={goalId,revision:1,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence"};
   assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
   assert.equal((await f.finishTurn())[0].state,"activity_unverified");
   assert.equal(f.item.status,"in_progress");
@@ -294,7 +294,7 @@ test("A late idle write does not overwrite a newer dispatch",async t => {
 for (const outcome of ["verified-reply","native-collection","ended-without-reply"]) test("The runtime reconciles a recovery assignment after "+outcome,async t => {
   const f=fixture(t);
   const goalId="repair-goal",revision=1,role="software_pm",skill="tdd";
-  const remediation={goalId,revision,role,skill,instructions:"Recover approved evidence."};
+  const remediation={goalId,revision,role,skill,criteria:["proof"],instructions:"Recover approved evidence."};
   const request={...noWake,remediation};
   f.item.status="planned";
   assert.equal((await f.call("advance_item",request)).reason,"repair_route_unverified");
@@ -600,7 +600,7 @@ test("A repair for a formal Item cannot use a different goal from the same BISEO
   assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("formal-item-goal")]})).state,"bound");
   const goalId="unrelated-goal";
   await f.call("register_chat_goal",{goalId,revision:1,objective:"Unrelated work",requiredTestIds:["proof"],chatId});
-  const result=await f.call("advance_item",{...noWake,remediation:{goalId,revision:1,role:"software_pm",skill:"tdd",instructions:"Recover evidence"}});
+  const result=await f.call("advance_item",{...noWake,remediation:{goalId,revision:1,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence"}});
   assert.equal(result.reason,"repair_wrong_formal_item");
   assert.equal(f.handoff(),undefined);
 });
@@ -608,7 +608,7 @@ test("A repair for a formal Item cannot use a different goal from the same BISEO
 test("An invalid repair title does not occupy the repair reservation",async t => {
   const f=fixture(t), goalId="repair-title",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence",taskTitle:"x".repeat(141)};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence",taskTitle:"x".repeat(141)};
   assert.equal((await f.call("advance_item",{...noWake,remediation})).reason,"invalid_repair");
   assert.equal(f.writes.length,0);
   remediation.taskTitle="Recover evidence";
@@ -618,7 +618,7 @@ test("An invalid repair title does not occupy the repair reservation",async t =>
 test("An unknown continuation can be removed and the same repair is assigned exactly once",async t => {
   const f=fixture(t),goalId="repair-unknown-predecessor",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover original evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence",continueFrom:"missing-predecessor"};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence",continueFrom:"missing-predecessor"};
   const invalid=await f.call("advance_item",{...noWake,remediation});
   assert.equal(invalid.reason,"repair_predecessor_unverified");
   assert.equal(f.writes.length,0);
@@ -633,7 +633,7 @@ test("An unknown continuation can be removed and the same repair is assigned exa
 test("Only an Item-bound repair may reuse the authenticated BISEO chat's existing run",async t => {
   const f=fixture(t),goalId="repair-original-run",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence"};
   f.nativeObjective="An earlier Item in the same chat";
   await assert.rejects(f.call("assign_role",{...remediation,assignmentId:"unbound"}),/different Run/);
   assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
@@ -647,7 +647,7 @@ test("Only an Item-bound repair may reuse the authenticated BISEO chat's existin
 test("A confirmed same-version repair clears the blocker and unsent diagnostic recovery",async t => {
   const f=fixture(t),goalId="repair-after-block",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence"};
   const advance=(extra={})=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,...extra});
   f.beforeRoleSend=()=>{throw Error("Temporary failure before sending");};
   const failed=await advance({remediation});
@@ -680,7 +680,7 @@ test("An in-flight scan cannot queue recovery after the same Item's blocker is c
     const advance=(extra={})=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,...extra});
     assert.equal((await advance()).state,"recovery_queued");
     await f.reconcile();
-    const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+    const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence"};
     f.beforeRoleSend=()=>{f.item.version++;f.item.lastEventId="e"+f.item.version;};
     assert.equal((await advance({remediation})).state,"repair_unconfirmed");
     f.beforeRoleSend=undefined;
@@ -706,7 +706,7 @@ test("An in-flight scan cannot queue recovery after the same Item's blocker is c
 test("A repair cannot hand off after the original Item changes during send preparation",async t => {
   const f=fixture(t),goalId="repair-fence",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence"};
   f.beforeRoleSend=()=>{f.item.status="needs_you";f.item.version++;};
   const held=await f.call("advance_item",{...noWake,remediation});
   assert.equal(held.state,"repair_unconfirmed");
@@ -721,7 +721,7 @@ test("A question opened during native task preparation blocks creation and hando
   const f=fixture(t),goalId="repair-question",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
   f.beforeTaskCreate=()=>{f.item.question={decisions:["pending"]};};
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Recover evidence"};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Recover evidence"};
   const result=await f.call("advance_item",{...noWake,remediation});
   assert.equal(result.state,"repair_unconfirmed");
   assert.equal(f.handoff(),undefined);
@@ -730,7 +730,7 @@ test("A question opened during native task preparation blocks creation and hando
 test("An unsent repair wakes its original chat and only a redesigned plan can create another assignment",async t => {
   const f=fixture(t),goalId="redesign",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Check the first source"};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Check the first source"};
   f.beforeTaskCreate=()=>{throw Error("source adapter unavailable");};
   const first=await f.call("advance_item",{...noWake,remediation});
   assert.equal(first.state,"repair_unconfirmed");
@@ -759,7 +759,7 @@ test("An unsent repair wakes its original chat and only a redesigned plan can cr
 test("A lost specialist handoff receipt permits original-ID diagnosis and never a duplicate assignment",async t => {
   const f=fixture(t),goalId="missing-receipt",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Check receipt"};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Check receipt"};
   f.loseRoleReceipt=true;
   const first=await f.call("advance_item",{...noWake,remediation});
   assert.equal(first.state,"repair_unconfirmed");
@@ -775,7 +775,7 @@ test("A lost specialist handoff receipt permits original-ID diagnosis and never 
 test("An unregistered operation has one repair across rewording and process restarts",async t => {
   const f=fixture(t),goalId="registration-proof",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Register settlement",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Install and verify the operation",
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Install and verify the operation",
     registerOperation:{requestId:"request-129",operationId:"settlement"}};
   const first=await f.call("advance_item",{...noWake,remediation});
   assert.equal(first.state,"repair_assigned");
@@ -815,7 +815,7 @@ test("A confirmed external blocker is visible without queuing another diagnostic
 test("A collected blocked repair wakes BISEO with the exact reason and remains redesignable",async t => {
   const f=fixture(t),goalId="blocked-report",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});
-  const remediation={goalId,revision,role:"software_pm",skill:"tdd",instructions:"Read evidence"};
+  const remediation={goalId,revision,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Read evidence"};
   const first=await f.call("advance_item",{...noWake,remediation});
   const handoff=f.handoff();
   f.mail.push({id:"msg_blocked",type:"status",run_id:nativeRun,from_handle:"orca_session_id:"+workerChat,

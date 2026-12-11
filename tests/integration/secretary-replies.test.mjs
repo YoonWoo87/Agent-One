@@ -71,7 +71,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
   };
   const rt=openRuntime(cfg,tmp.path,deps),call=(name,args)=>rt.execute("producer",name,args);
   const goal={goalId:"flow",revision:1,objective:"Deliver exact bytes",requiredTestIds:["exact-bytes"]};
-  const pm={goalId:"flow",revision:1,assignmentId:"pm",role:"software_pm",skill:"tdd",instructions:"Deliver report.txt",taskTitle:"인터뷰 진행률 수정"};
+  const pm={goalId:"flow",revision:1,assignmentId:"pm",role:"software_pm",skill:"tdd",criteria:["exact-bytes"],instructions:"Deliver report.txt",taskTitle:"인터뷰 진행률 수정"};
   try {
     await call("register_chat_goal",{...goal,chatId:origin});
     assert.equal((await call("assign_role",pm)).state,"unknown");

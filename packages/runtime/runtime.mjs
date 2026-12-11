@@ -84,7 +84,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
-    sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,observeRepair:assignments.observeRepair,
+    sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
     observeProtectedWait:nasDeployment.observeWait,
     canContinueRepair:assignments.canContinue,linkUndelivered:assignments.linkUndelivered,linkedBlockedOt:assignments.linkedBlockedOt,
     recoverSettledHandoff:assignments.recoverSettledHandoff,

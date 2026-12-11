@@ -133,7 +133,7 @@ export function createFormalWorkflowFixture(directory,projectId) {
     return mail.at(-1).id;
   }
   function job(goal,role,assignmentId=role) {
-    return {goalId:goal.goalId,revision:goal.revision,role,assignmentId,skill:skills[role],instructions:goal.objective};
+    return {goalId:goal.goalId,revision:goal.revision,role,assignmentId,skill:skills[role],criteria:[goal.requiredTestIds[0]],instructions:goal.objective};
   }
   async function sendItemRecovery({target,text,requestId,prepare,begin}) {
     if (target!=="orca_session_id:"+origin || !await prepare() || !begin()) return null;

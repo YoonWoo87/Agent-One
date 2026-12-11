@@ -43,7 +43,7 @@ function latestWorkResult(item) {
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
-  repairRoute,assignRepair,observeRepair,canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
+  repairRoute,assignRepair,checkPurpose,observeRepair,canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
   sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
@@ -718,6 +718,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
             ["이전 차단 이후 연결된 전문 작업 결과의 원본을 읽고 그 결과로 실행할 수 있는 다음 조치를 진행하세요."] : []),
           ...(job.checkpoint.startsWith(followupPrefix) ?
             ["실패한 후속 요청의 원래 ID와 직전 복구 요청의 결과를 대조하세요. 결과를 알 수 없으면 원래 요청부터 조회하세요. 실패 원인을 확인한 뒤 실행 방법이나 담당자를 바꿔 원래 목표를 이어가고, 조치와 근거를 Item에 기록하세요."] : []),
+          "막힌 단계가 목표의 완료 기준에 꼭 필요한지부터 판단하세요. 프로젝트 규칙이나 사용자 지시에 근거가 없는 조건이면 그 단계를 빼고 원래 목표로 돌아가세요.",
           "원래 목표·요청과 승인 범위를 대조하고, 막힌 단계의 원인 해결과 독립적으로 할 수 있는 일을 모두 확인하세요.",
           "별도로 해결할 수 있는 원인이면 이 대화의 등록 목표와 승인 역할로 advance_item의 remediation을 제출하세요. 같은 Item에 배정과 결과 확인이 연결됩니다. 독립 단계는 계속 진행하세요.",
           "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 사용자의 구체적인 승인만 필요하면 advance_item의 approvalQuestion으로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
@@ -1130,7 +1131,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (remediation !== undefined) {
       if (wakeId || item.status==="waiting" || !attempts.length || !text(missing) || !text(prerequisite))
         return rejected(item,"repair_requires_blocker");
-      const {goalId,revision,role,skill,instructions,taskTitle,continueFrom,supersedes,registerOperation}=remediation ?? {};
+      const {goalId,revision,role,skill,instructions,criteria,reassessment,taskTitle,continueFrom,supersedes,registerOperation}=remediation ?? {};
       if (![goalId,role,skill].every(text) || !Number.isSafeInteger(revision) || revision<1 ||
           typeof instructions!=="string" || !instructions.trim() || !instructions.isWellFormed() || instructions.length>4000)
         return rejected(item,"invalid_repair");
@@ -1142,7 +1143,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           ![registerOperation.requestId,registerOperation.operationId].every(value=>typeof value==="string" && safeId.test(value)) ||
           (registerOperation.changeRef!==undefined && (typeof registerOperation.changeRef!=="string" || !safeId.test(registerOperation.changeRef)))))
         return rejected(item,"invalid_operation_registration");
-      const plan={goalId,revision,role,skill,instructions,taskTitle,continueFrom,supersedes,registerOperation};
+      const plan={goalId,revision,role,skill,instructions,criteria,reassessment,taskTitle,continueFrom,supersedes,registerOperation};
       if (!repairRoute?.({...plan,chatId,botId})) return rejected(item,"repair_route_unverified");
       if (supersedes!==undefined && (!validArchiveReference(supersedes) || role!=="ot" || continueFrom!==undefined ||
           !canFollowLinkedOt(item,plan)))
@@ -1180,6 +1181,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const assignment={...plan,assignmentId:id,instructions:assignmentInput};
       try { validateAssignmentInput(assignment); } catch { return rejected(item,"invalid_repair"); }
       if (continueFrom!==undefined && !canContinueRepair?.(assignment)) return rejected(item,"repair_predecessor_unverified");
+      if (!prior || redesign) {
+        try { checkPurpose(assignment); }
+        catch (error) { return {...rejected(item,"repair_purpose_unverified"),detail:error.message}; }
+      }
       const details={attempts,missing,prerequisite,...(redesign ? {previousAssignment:prior.assignment} : {}),
         ...(supersedes!==undefined ? {noteOrigin:{event:item.lastEventId,version:item.version}} : {})};
       const inserted=transaction(()=>{

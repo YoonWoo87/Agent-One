@@ -10,10 +10,14 @@ const baseline={goalId:string,revision:integer,objective:string,requiredTestIds:
 const files={type:"array",items:object({path:string,base64:string})};
 const assignment={goalId:string,revision:integer,assignmentId:string};
 const item={itemNumber:integer,expectedVersion:integer};
+const purpose={
+  criteria:{type:"array",items:string,description:"This goal's requiredTestIds that the work serves. Required for specialist roles; a replacement assignment inherits them. Put work that serves none of them in a separate Item."},
+  reassessment:{type:"string",maxLength:1000,description:"Needed after two repairs of the same criterion without a pass: the source that requires the failing step, why earlier repairs failed and what is different now."},
+};
 const assignmentRequest=(properties,options={})=>({
   ...object(properties),
   properties:{...properties,taskTitle:{type:"string",maxLength:140,description:"Short user-facing task title, without credentials or private subject matter."},
-    separateChat:{type:"boolean",description:"Use a distinct session when worktree, permissions, or review independence requires isolation."},...options},
+    separateChat:{type:"boolean",description:"Use a distinct session when worktree, permissions, or review independence requires isolation."},...purpose,...options},
 });
 const progressFields={...item,nextActions:strings,attempts:strings,missing:string,prerequisite:string,wakeId:string};
 const tools={
@@ -26,7 +30,7 @@ const tools={
     resumeBlockedTask:{...object({...assignment,taskId:string}),
       properties:{...assignment,taskId:string,approvalEventId:{type:"string",description:"Owner's approval event for this exact stopped Task. Omit to read the required approval scope without writing."}}},
     remediation:{...object({goalId:string,revision:integer,role:string,skill:string,instructions:string}),
-      properties:{goalId:string,revision:integer,role:string,skill:string,instructions:string,taskTitle:string,continueFrom:string,
+      properties:{goalId:string,revision:integer,role:string,skill:string,instructions:string,...purpose,taskTitle:string,continueFrom:string,
         supersedes:{type:"string",description:"Exact collected, blocked OT linked by undeliveredLinks in this Item. Omit continueFrom."},
         registerOperation:{...object({requestId:string,operationId:string}),
           properties:{requestId:string,operationId:string,changeRef:{type:"string",description:"Existing evidence ID of a changed registration input or authority after the previous registration repair failed."}},

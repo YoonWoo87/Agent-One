@@ -68,7 +68,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     try {return await independent.execute("evaluator",name,args);} finally {independent.close();}
   };
   const goal={goalId:"ui-save",revision:1,objective:"Preserve the saved value after reopening",requiredTestIds:["save"]};
-  const job={goalId:goal.goalId,revision:1,assignmentId:"develop",role:"software_pm",skill:"tdd",instructions:"Test saving a synthetic value."};
+  const job={goalId:goal.goalId,revision:1,assignmentId:"develop",role:"software_pm",skill:"tdd",criteria:["save"],instructions:"Test saving a synthetic value."};
   const files=text=>[{path:"result.txt",base64:Buffer.from(text).toString("base64")}];
   const evidence=(who,candidate,testId,verdict)=>who("evidence",{...candidate,id:testId,testId,verdict,
     sourceRef:"result.txt",expected:"saved",observed:verdict==="PASS"?"saved":"lost"});

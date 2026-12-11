@@ -247,7 +247,8 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         !item.owner?.botId || item.assignee?.botId !== item.owner.botId) throw Error("Use the original authenticated Orca secretary chat");
     const config = await registration();
     const route = adapterFor(input.project) && Object.hasOwn(config,input.project) ? config[input.project] : undefined;
-    if (!route || route.chat !== nativeSession || route.bot !== item.owner.botId || !isAbsolute(route.readerRoot ?? "") ||
+    // The secretary's own project chat can change with its provider. The approved candidate stays bound to its Item.
+    if (!route || route.bot !== item.owner.botId || !isAbsolute(route.readerRoot ?? "") ||
         (route.python !== undefined && !absoluteExecutable(route.python)) ||
         (route.clientConfig !== undefined && (input.project !== "v3" || !isAbsolute(route.clientConfig))))
       return {item,reason:"deployment_not_registered"};
@@ -457,7 +458,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     return list.all(scope).flatMap(row => {
       const adapter = adapterFor(row.project);
       const route = Object.hasOwn(config,row.project) && config[row.project];
-      if (!adapter || !route || route.chat !== row.chat || route.bot !== row.bot || !isAbsolute(route.readerRoot ?? "") ||
+      if (!adapter || !route || route.bot !== row.bot || !isAbsolute(route.readerRoot ?? "") ||
             (route.python !== undefined && !absoluteExecutable(route.python))) return [];
       return [{...route,source:adapter.source,project:row.project,item:row.item,itemUid:row.item_uid,chat:row.chat,botId:row.bot,
         requestId:row.nas_request_id ?? row.request_id,candidate:row.candidate}];
