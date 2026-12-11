@@ -1,0 +1,3 @@
+# Agent-One 본체 체크섬의 허용 서명 신원. 각 키는 지정한 영역에만 유효하다.
+agent-one-release namespaces="agent-one-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHn7G4LeyRqhrfYVcSNIsShzpXHfVLkVTxHyILVQ7vXb
+agent-one-windows-release namespaces="agent-one-windows-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBbKPo1NtYbfulIfmhvA2d/DmPR8I/GLK4/SaR5/fCDr

@@ -61,7 +61,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ## 기존 설치 업데이트
 
-기존에 신뢰한 Agent-One 공개키로 정식판 체크섬 서명을 검증한 뒤 기존 설치 경로에 배포한다. 기존 설치의 개인 설정과 SQLite를 사용한다. 다음 비서 MCP 연결에서 현재 판본의 Orca 세션 정책을 갱신하고 Codex 최근 목록을 미리보기로 조회한다. 직접 적용하고 결과를 확인할 때는 기존 개인 설정으로 아래 진단을 실행한다.
+정식판 체크섬 서명을 검증한 뒤 기존 설치 경로에 배포한다. `agent-one-vX.Y.Z`는 기존에 신뢰한 Agent-One 공개키와 `agent-one-release` 신원으로, Windows만 게시한 `agent-one-windows-x64-vX.Y.Z`는 [`release/allowed_signers`](../../release/allowed_signers)의 `agent-one-windows-release` 신원으로 검증한다. 명령은 [Windows 본체 단독 게시](publication-intake.md#windows-본체-단독-게시)를 따른다. 기존 설치의 개인 설정과 SQLite를 사용한다. 다음 비서 MCP 연결에서 현재 판본의 Orca 세션 정책을 갱신하고 Codex 최근 목록을 미리보기로 조회한다. 직접 적용하고 결과를 확인할 때는 기존 개인 설정으로 아래 진단을 실행한다.
 
 ```powershell
 & $Manager -Action Operate @Runtime -Mode doctor -ConfigPath $Config
