@@ -55,6 +55,24 @@ test("a fixed preapproved candidate is submitted once, recovered after restart, 
     {state:"succeeded",terminal:true,reference:rid,requestId:rid,originalClientRequestId:rid,candidate});
 });
 
+test("the same secretary deploys an approved Item from a new chat, and another bot or Item cannot",async t=>{
+  const f=fixture(t);
+  f.item.chat={id:"chat-after-provider-change"};
+  const open=()=>f.open("chat-after-provider-change");
+  assert.equal((await open().preflight(input)).submissionEnabled,true);
+  f.item.uid="item-of-another-project";
+  assert.equal((await open().submit(input)).state,"candidate_not_registered");
+  f.item.uid="item-126";
+  f.item.owner={botId:"another-bot"};
+  f.item.assignee={botId:"another-bot"};
+  assert.equal((await open().submit(input)).state,"deployment_not_registered");
+  f.item.owner={botId:"biseo"};
+  f.item.assignee={botId:"biseo"};
+  assert.equal((await open().submit(input)).requestId,rid);
+  assert.equal((await open().replyRoutes())[0].chat,"chat-after-provider-change");
+  assert.equal(f.calls.filter(x=>x.action==="submit").length,1);
+});
+
 test("missing Python keeps legacy reads available but does not admit new deployment requests",async t=>{
   const f=fixture(t);
   f.write({v2:{...f.route,python:undefined}});
