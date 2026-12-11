@@ -427,6 +427,26 @@ test("An owner decision puts the original planned Item in Needs you exactly once
   assert.equal(f.deliveries.length,0);
 });
 
+test("A second owner question on one Item needs a reason why the earlier answers do not cover it",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  const ask=(approvalQuestion,approvalReview)=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,approvalQuestion,approvalReview});
+  const answered=()=>{ f.item.question=undefined; f.item.status="in_progress"; f.item.lastEventId="e"+ ++f.item.version; };
+  assert.equal((await ask("Deploy the release?")).state,"needs_you");
+  answered();
+  const refused=await ask("Deploy the corrected release?");
+  assert.equal(refused.reason,"approval_review_required");
+  assert.deepEqual(refused.previousQuestions,["Deploy the release?"]);
+  assert.equal((await ask("Deploy the corrected release?"," ")).reason,"invalid_approval_review");
+  assert.equal(f.writes.length,1);
+  const review="The first answer covered the application only. This step changes the database schema.";
+  assert.equal((await ask("Change the schema and deploy?",review)).state,"needs_you");
+  assert.ok(f.writes[1].body.includes(review));
+  answered();
+  assert.equal((await ask("Restart the service?",review)).reason,"approval_review_required");
+  assert.equal(f.writes.length,2);
+});
+
 test("A lost owner decision write is confirmed by its two native events without replay",async t => {
   const f=fixture(t);
   f.item.status="planned";
