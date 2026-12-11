@@ -1,9 +1,9 @@
 // 합성 검토 회신의 정확한 귀속과 동일 사건 재전달 차단을 검증한다.
 import assert from "node:assert/strict";
-import {mkdtempDisposableSync,readFileSync,writeFileSync} from "node:fs";
+import {mkdirSync,mkdtempDisposableSync,readdirSync,readFileSync,writeFileSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname,join} from "node:path";
 import {fileURLToPath} from "node:url";
 import test from "node:test";
 import {receiveReview} from "../../packages/runtime/receive-github-review.mjs";
@@ -38,6 +38,62 @@ test("the secretary cannot launch workers for a formal review or mark the Item d
   assert.match(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"collaboration.spawn_agent"}),/PM/);
 });
 
+test("Claude Code and Antigravity inputs reach the same secretary policy",()=>{
+  const claude=(tool_name,command)=>secretaryPolicy({hook_event_name:"PreToolUse",tool_name,tool_input:{command}});
+  const antigravity=(name,CommandLine)=>secretaryPolicy({hookEventName:"PreToolUse",toolCall:{name,args:{CommandLine}}});
+  for(const run of [command=>claude("Bash",command),command=>claude("PowerShell",command),command=>antigravity("run_command",command)]){
+    assert.match(run("orca bot item set 137 --status waiting"),/advance_item/);
+    assert.match(run("orca orchestration worker-start --item 69"),/assign_role/);
+    assert.match(run("orca bot item done 69"),/complete_formal_item/);
+    assert.equal(run("orca bot item show 69"),null);
+  }
+  for(const tool of ["Agent","Task"])assert.match(claude(tool),/PM/);
+  assert.match(antigravity("invoke_subagent"),/PM/);
+  assert.equal(claude("TaskList"),null);
+});
+
+test("the tool hook installs beside existing settings of each provider",()=>{
+  const source=fileURLToPath(new URL("../../packages/runtime/orca-wait-command-hook.mjs",import.meta.url));
+  const command="orca bot item set 137 --status waiting";
+  const own={type:"command",command:"user-hook",timeout:1};
+  const cases={
+    codex:{path:".codex/hooks.json",policy:".codex/agent-one-item-policy.mjs",
+      before:{hooks:{PreToolUse:[{hooks:[own]}]}},read:config=>config.hooks.PreToolUse,
+      input:{hook_event_name:"PreToolUse",tool_name:"exec_command",tool_input:{cmd:command}},
+      denied:out=>out.hookSpecificOutput.permissionDecision},
+    claude:{path:".claude/settings.json",policy:".claude/agent-one-item-policy.mjs",
+      before:{model:"user-choice",hooks:{PreToolUse:[{matcher:"Edit",hooks:[own]}]}},read:config=>config.hooks.PreToolUse,
+      input:{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command}},
+      denied:out=>out.hookSpecificOutput.permissionDecision},
+    antigravity:{path:".agents/hooks.json",policy:".agents/agent-one-role-policy.mjs",
+      before:{"agent-one-item-wait":{PreToolUse:[{matcher:"run_command",hooks:[own]}]}},
+      read:config=>[...config["agent-one-item-wait"].PreToolUse,...config["agent-one-role-policy"].PreToolUse],
+      input:{hookEventName:"PreToolUse",toolCall:{name:"run_command",args:{CommandLine:command}}},
+      denied:out=>out.decision},
+  };
+  for(const [provider,check] of Object.entries(cases)){
+    using workspace=mkdtempDisposableSync(join(tmpdir(),"agent-one 봇 "));
+    const config=join(workspace.path,check.path);
+    mkdirSync(dirname(config));
+    writeFileSync(config,JSON.stringify(check.before));
+    const install=()=>execFileSync(process.execPath,[source,"--install","--provider="+provider,workspace.path]);
+    install();
+    const first=readFileSync(config,"utf8");
+    install();
+    assert.equal(readFileSync(config,"utf8"),first,provider);
+    const saved=JSON.parse(first);
+    const entries=check.read(saved);
+    assert.equal(entries.length,2,provider);
+    assert.deepEqual(entries[0].hooks,[own],provider);
+    assert.equal(saved.model,check.before.model);
+    const out=execFileSync(process.execPath,[join(workspace.path,check.policy)],{input:JSON.stringify(check.input),encoding:"utf8"});
+    assert.equal(check.denied(JSON.parse(out)),"deny",provider);
+  }
+  using workspace=mkdtempDisposableSync(join(tmpdir(),"agent-one-hook-"));
+  assert.throws(()=>execFileSync(process.execPath,[source,"--install","--provider=gemini",workspace.path],{stdio:"pipe"}),/antigravity/);
+  assert.deepEqual(readdirSync(workspace.path),[]);
+});
+
 test("Secretary Stop calls the verified manager for the registered release and skips a rolled-back release",()=>{
   using workspace=mkdtempDisposableSync(join(tmpdir(),"agent-one-stop-"));
   const source=fileURLToPath(new URL("../../packages/runtime/orca-wait-command-hook.mjs",import.meta.url));
@@ -52,7 +108,7 @@ if ((Get-Content -LiteralPath (Join-Path $Root 'selected') -Raw) -ceq $ManifestS
   [IO.File]::WriteAllText($ConfigPath,$Mode)
 }`);
   else writeFileSync(manager,`import {readFileSync,writeFileSync} from "node:fs";
-import {join} from "node:path";
+import {dirname,join} from "node:path";
 const [action,root,config,mode,digest]=process.argv.slice(2);
 if(action==="run" && readFileSync(join(root,"selected"),"utf8")===digest) writeFileSync(config,mode);`);
   const args=[digest,manager,workspace.path,observed];
