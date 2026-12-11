@@ -7,6 +7,7 @@ import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
+import { handoffFile, handoffRule, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
@@ -60,6 +61,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return found[0];
   }
   const key = a => [scope,a.goalId,a.revision,a.assignmentId];
+  const followups=openAssignmentFollowups(db,scope);
   const purposeOf=openAssignmentPurpose({db,scope,producer});
   const checkPurpose=a=>purposeOf(a,baseline(a),true);
   const get = a => db.prepare("SELECT * FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key(a));
@@ -87,6 +89,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     // 첫 후보 전 이미 발송한 기준선 배정만 첫 후보와 함께 마칠 수 있다.
     const baselineStillCollectable = (!current || (row.sending && !previous)) && locked === sha256(Buffer.from(goal));
     if (!baselineStillCollectable && locked !== current?.hash) return false;
+    if (followups.successorOf(row)) return false;
     return !linkedPrior.get(scope,row.goal,row.revision,row.assignment) && !db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
       .get(scope,row.goal,row.revision,row.assignment);
   }
@@ -319,7 +322,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   async function predecessor(a) {
     const prior=get({...a,assignmentId:a.supersedes});
     if (!prior || prior.assignment===a.assignmentId || linkedPrior.get(scope,prior.goal,prior.revision,prior.assignment) ||
-        ((a.defect || prior.role==="ot") && prior.role!==a.role))
+        followups.successorOf(prior) || ((a.defect || prior.role==="ot") && prior.role!==a.role))
       throw Error("Invalid predecessor");
     const stale=!currentAssignment(prior,baseline(a));
     const priorOt=prior.role==="ot" ? stagedVerdict(prior) : undefined;
@@ -329,7 +332,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       const priorRoute=await inspectReportRoute(prior);
       if (!priorRoute.canSupersede) throw Error(priorRoute.reason);
     }
-    if (!a.defect && !stale && !legacyUnsent(prior) && !misrouted && !requiresResolution && (!prior.reply || reviewReply(prior,prior.reply).state==="present"))
+    if (!a.defect && !stale && !legacyUnsent(prior) && !misrouted && !requiresResolution && !(prior.role!=="ot" && neverSent(prior)) &&
+        (prior.reply ? reviewReply(prior,prior.reply).state==="present" : !await endedWithoutReply(prior)))
       throw Error("Collect a blocked or incomplete handoff before reassigning");
     if (db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
         .get(scope,a.goalId,a.revision,a.supersedes)) throw Error("Assignment already replaced");
@@ -489,6 +493,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         toolServer:"agent-one-ot",
       };
     }
+    requireCurrentInput();
+    const {runId,senderHandle}=await assignmentRoute(a);
+    const carried=await carryOver(a,{role:a.role,bot:b.botId,run:runId,sender:senderHandle,supersedes:a.supersedes ?? null},
+      {replyTo,anchor:candidateSha256,continueFrom:a.continueFrom},observed.provider);
     const jsonTransport=" Pass the UTF-8 JSON through Orca reply --body-file so shell quoting cannot alter it.";
     const returnFormat=(otEvaluation
       ? [
@@ -506,13 +514,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         "Use blocked or needs_owner with a reason when the correct endpoint or testing is unavailable.",
       ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
+    const handoff=formalPmRoles.includes(a.role) ? {handoffFile:handoffFile(a.assignmentId),handoffRule} : {};
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,
-      anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
+      anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
       ...(otEvaluation && {otManifest,otEvaluation}),profile:JSON.parse(snapshot),returnFormat});
     requireCurrentInput();
-    const {runId,senderHandle}=await assignmentRoute(a);
     const createTask=["orchestration","task-create","--environment","local",...senderArgs(senderHandle),
       "--run",runId,"--task-title",title,"--spec-file","-","--full","--json"];
     await call.prepare?.(createTask);
@@ -553,7 +561,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           .run(task.id,...key(a));
       }
     } catch { /* Reconcile by immutable title and spec before any handoff. */ }
+    if (a.supersedes) await retireUnsent(get({...a,assignmentId:a.supersedes}),a.assignmentId);
     return collect(a);
+  }
+  // A handoff that never left Agent-One must not stay ready in Orca after its replacement.
+  async function retireUnsent(row,successor) {
+    if (row.role!=="ot" && neverSent(row) && row.native_task)
+      await writeNativeStatus(row,"blocked","Agent-One: replaced before delivery by "+successor).catch(()=>{});
   }
   const earlierAssignment=db.prepare(`SELECT prior.* FROM runtime_assignment prior
     JOIN runtime_assignment current ON current.scope=prior.scope AND current.goal=prior.goal
@@ -565,6 +579,42 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       AND (prior.role!='audit_pm' OR json_extract(prior.body,'$.anchor')=json_extract(current.body,'$.anchor'))
     ORDER BY prior.rowid DESC LIMIT 1`);
 
+  const latestPeer=db.prepare(`SELECT * FROM runtime_assignment WHERE scope=? AND goal=? AND role=? AND bot=? AND run=? AND sender=?
+    AND json_extract(body,'$.separateChat') IS NOT 1 AND (revision=? OR sending=1) AND json_extract(body,'$.replyTo') IS ?
+    AND (role!='audit_pm' OR json_extract(body,'$.anchor')=?) ORDER BY rowid DESC LIMIT 1`);
+  async function endedWithoutReply(row) {
+    if (!row.sending || row.reply!==null) return false;
+    const chat=await findChat(row).catch(()=>undefined);
+    if (!chat || await mailboxReply(row,chat)) return false;
+    return await closedChat(row,chat) || Boolean((await readAssignmentTrace(row,chat))?.done);
+  }
+  async function closedChat(row,chat) {
+    const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]).catch(()=>undefined);
+    return list?.ok && Array.isArray(list.result?.chats) && list.result.chats.some(one=>one.id===chat && one.closed===true);
+  }
+  // A closed chat, a changed provider or an unanswered ending moves the work to a new chat with its handoff.
+  async function carryOver(a,row,spec,provider) {
+    if (a.role==="ot") return {};
+    const named=a.supersedes ?? a.continueFrom;
+    let prior=named ? get({...a,assignmentId:named}) : a.separateChat ? undefined :
+      latestPeer.get(scope,a.goalId,row.role,row.bot,row.run,row.sender,a.revision,spec.replyTo ?? null,spec.anchor);
+    if (a.supersedes && prior && prior.role!=="ot" && neverSent(prior)) {
+      // The replaced handoff left no chat, so continue from the last work that was delivered.
+      while (prior && neverSent(prior)) {
+        const earlier=prior.supersedes ?? JSON.parse(prior.body).continueFrom;
+        prior=earlier && get({...a,assignmentId:earlier});
+      }
+      return {newChat:"never_sent",...(prior && {previousWork:previousWork(prior)})};
+    }
+    if (!prior?.sending || prior.role==="ot") return {};
+    if (a.separateChat || (named && !continuationPredecessor(a,row,spec))) return {previousWork:previousWork(prior)};
+    const chat=await findChat(prior).catch(()=>undefined);
+    const before=JSON.parse(prior.snapshot).observed?.provider;
+    const newChat=chat && prior.reply!==null && await closedChat(prior,chat) ? "closed"
+      : prior.reply!==null && before && provider && before!==provider ? "provider_changed"
+      : a.supersedes && await endedWithoutReply(prior) ? "ended_without_reply" : undefined;
+    return newChat ? {newChat,previousWork:previousWork(prior)} : {};
+  }
   function continuationPredecessor(a,row,spec) {
     const previousAssignment=row.supersedes ?? spec.continueFrom;
     const prior=previousAssignment ? get({...a,assignmentId:previousAssignment}) : earlierAssignment.get(...key(a));
@@ -575,7 +625,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   async function continuationChat(a,row) {
     const spec=JSON.parse(row.body);
-    if (spec.separateChat || row.role==="ot") return {chat:null};
+    if (spec.separateChat || spec.newChat || row.role==="ot") return {chat:null};
     const prior=continuationPredecessor(a,row,spec);
     if (!prior) return {chat:null};
     if (!prior.sending) return row.supersedes && legacyUnsent(prior) ? {chat:null} : {state:"unknown"};
@@ -585,7 +635,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
     if (!list?.ok || !Array.isArray(list.result?.chats)) return {state:"unknown"};
     const original=list.result.chats.find(candidate=>candidate.id===chat);
-    if (!original || original.closed) return {state:"blocked",reason:"Reopen the original role chat or explicitly request a separate chat."};
+    if (!original || original.closed) return {state:"blocked",reason:"The original role chat closed before delivery. Use reassign_role with this assignment as supersedes to continue in a new chat."};
     if (prior.reply!==null) {
       if (!prior.task_settled) await response(prior,chat,prior.reply);
       return {chat};
@@ -1057,7 +1107,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   function list(goalId,revision) {
     return db.prepare(`SELECT a.assignment,a.role,a.native_task,a.message,a.chat,a.defect,a.supersedes,a.reply IS NOT NULL AS replied,
-      n.name AS chat_name,
+      n.name AS chat_name,json_extract(a.body,'$.tier') AS tier,
       CASE WHEN w.receipt IS NOT NULL THEN 'verified' WHEN w.rowid IS NOT NULL THEN 'unknown' END AS wake
       FROM runtime_assignment a LEFT JOIN runtime_assignment_wake w USING(scope,goal,revision,assignment)
       LEFT JOIN runtime_assignment_chat_name n USING(scope,goal,revision,assignment)
@@ -1111,12 +1161,53 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (matchesOtOutput(candidate.candidateSha256,fields,verdict))
       return {...replyProof(row),evidenceIds:verdict.evidenceIds,verdict:verdict.verdict};
   }
+  // Replies that already reached the mailbox count even when nobody called collect_role.
+  async function collectArrived(goalId,revision) {
+    const caller=nativeSession ? "orca_session_id:"+nativeSession : terminalHandle;
+    const collected=[];
+    for (const row of forGoal(goalId,revision)) {
+      if (!row.sending || row.reply!==null || row.sender!==caller) continue;
+      const a={goalId,revision,assignmentId:row.assignment};
+      try {
+        if (!currentAssignment(row,baseline(a))) continue;
+        const chat=await findChat(row);
+        if (chat && (await mailboxReply(row,chat))?.body) collected.push({a,result:await collect(a)});
+      } catch { /* The assignment stays unfinished and can be collected by its ID. */ }
+    }
+    return collected;
+  }
+  async function linkFollowup({goalId,revision,assignmentId,successorId,reason}) {
+    const a={goalId,revision,assignmentId};
+    if (nativeSession ? originFor(goalId,revision)?.chatId!==nativeSession : !terminalHandle) throw Error("Use the registered secretary chat");
+    const goal=baseline(a);
+    const result=transaction(()=>{
+      const prior=get(a), next=get({...a,assignmentId:successorId});
+      if (prior && next && !currentAssignment(next,goal)) throw Error("The successor was replaced or belongs to an earlier candidate");
+      if (prior && db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
+          .get(...key(a))) throw Error("Assignment already replaced");
+      return followups.link(prior,next,reason,row=>reviewReply(row,row.reply).state==="present");
+    });
+    await retireUnsent(get(a),successorId);
+    return result;
+  }
+  function unfinishedDetails(goal,revision) {
+    const open=new Set(unfinished(goal,revision));
+    return forGoal(goal,revision).filter(row=>open.has(row.assignment)).map(row=>{
+      const review=row.reply===null ? undefined : reviewReply(row,row.reply);
+      const replace=row.role==="ot" ? "Assign a retest with reassign_role and supersedes."
+        : "If a later assignment finished this work, record it with link_followup. Otherwise use reassign_role with supersedes.";
+      return {assignmentId:row.assignment,role:row.role,
+        ...(review ? {state:review.state,reason:review.reason,next:replace}
+          : neverSent(row) ? {state:"never_sent",next:replace}
+          : {state:"no_reply",next:"Use collect_role. If its chat ended without a reply, use reassign_role with supersedes."})};
+    });
+  }
   function unfinished(goal,revision) {
     const rows=forGoal(goal,revision);
     const replaced=new Set(rows.map(r=>r.supersedes).filter(Boolean));
     for (const row of db.prepare("SELECT assignment FROM runtime_undelivered_assignment_link WHERE scope=? AND goal=? AND revision=?")
       .all(scope,goal,revision)) replaced.add(row.assignment);
-    return rows.filter(r=>!replaced.has(r.assignment) && (!r.reply || reviewReply(r,r.reply).state!=="present"))
+    return rows.filter(r=>!replaced.has(r.assignment) && !followups.successorOf(r) && (!r.reply || reviewReply(r,r.reply).state!=="present"))
       .map(r=>r.assignment);
   }
   async function wait(a) {
@@ -1181,6 +1272,6 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,checkPurpose,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
+  return {assign,checkPurpose,collect,collectArrived,linkFollowup,wait,list,unfinished,unfinishedDetails,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
     isHistoricalStalePm:a=>historicalStalePm(get(a)),canContinue,verifyCoordinatorTerminal,linkUndelivered,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask};
 }

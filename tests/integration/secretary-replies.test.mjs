@@ -21,7 +21,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
   let requests=0;
   const origin="synthetic-secretary-chat";
   let reportText;
-  let stageWithoutSend=false;
+  let stageWithoutSend=false, closeBeforeDelivery=false;
   const deps={archive:createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:tmp.path},"owner"),
     environment:"macos-native",terminalHandle:"term_test",callOrca:async(args,body)=>{
       const arg=flag=>args[args.indexOf(flag)+1];
@@ -66,6 +66,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
       }
     }};
   deps.callOrca.prepare=async args=>{
+    if (closeBeforeDelivery && args[1]==="task-create") chats[0].closed=true;
     if (stageWithoutSend && args[1]==="send") throw Error("Stage fixture without sending the handoff");
     return args;
   };
@@ -137,13 +138,13 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     }
     const recovered=await completeHandoff({...pm,assignmentId:"pm-inline"},"synthetic PM evidence",{files:[file]});
     const nextStep={...pm,assignmentId:"pm-next",continueFrom:"pm-inline",instructions:"Verify the same work once more"};
-    chats[0].closed=true;
+    closeBeforeDelivery=true;
     const beforeClosed=requests;
     assert.equal((await call("assign_role",nextStep)).state,"blocked");
     assert.equal((await call("collect_role",nextStep)).state,"blocked");
     assert.equal(requests,beforeClosed);
     assert.equal(chats.length,1);
-    chats[0].closed=false;
+    closeBeforeDelivery=chats[0].closed=false;
     await call("assign_role",nextStep);
     assert.equal(mail.at(-1).to_handle,request.to_handle);
     await completeHandoff(nextStep,"A separate reply for the next step");

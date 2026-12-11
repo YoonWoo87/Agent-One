@@ -3,8 +3,8 @@ import type {DatabaseSync} from "node:sqlite";
 import {requiredTestResults} from "./assessment.mts";
 
 type Assignment={goalId:string;revision:number;assignmentId:string;role:string;criteria?:string[];reassessment?:string;
-  supersedes?:string;defect?:{testId:string}};
-type Purpose={criteria:string[];reassessment?:string;scopeRule:string};
+  tier?:string;tierReason?:string;supersedes?:string;defect?:{testId:string}};
+type Purpose={criteria:string[];reassessment?:string;scopeRule:string;tier:string;tierReason?:string};
 type Scope={db:DatabaseSync;scope:string;producer:{ownerId:string;projectId:string}};
 
 const exempt=new Set(["ot","wiki"]);
@@ -39,7 +39,10 @@ export function openAssignmentPurpose({db,scope,producer}:Scope) {
         !criteria.every(id=>requiredTestIds.includes(id) || id===a.defect?.testId || inherited?.includes(id)))
       throw Error("State in criteria which of this goal's requiredTestIds the work serves: "+requiredTestIds.join(", ")+
         ". Work that serves none of them belongs in a separate Item. A new requirement needs an owner-approved goal revision.");
-    const {reassessment}=a;
+    const {reassessment,tier="standard",tierReason}=a;
+    if (!["light","standard","deep"].includes(tier) || tierReason!==undefined && (typeof tierReason!=="string" ||
+        !tierReason.isWellFormed() || !tierReason.trim() || tierReason.length>300)) throw Error("Invalid assignment tier");
+    if (tier==="deep" && !tierReason) throw Error("State in tierReason the one question that needs deep reasoning and what the standard attempt found");
     if (reassessment!==undefined && (typeof reassessment!=="string" || !reassessment.isWellFormed() ||
         !reassessment.trim() || reassessment.length>1000)) throw Error("Invalid reassessment");
     if (isRepair) {
@@ -50,7 +53,7 @@ export function openAssignmentPurpose({db,scope,producer}:Scope) {
           "Drop it if no rule or owner statement requires it. Otherwise state in reassessment its source, why the earlier repairs failed and what is different now.");
       }
     }
-    return {criteria,reassessment,scopeRule:purposeText};
+    return {criteria,reassessment,scopeRule:purposeText,tier,tierReason};
   }
   return purposeOf;
 }

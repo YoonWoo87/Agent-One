@@ -487,6 +487,9 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (!bytes) return reject();
     return { state: "available", text: Buffer.from(bytes).toString("utf8"), url };
   }
+  async function collectArrived(goalId,revision) {
+    for (const {a,result} of await assignments.collectArrived(goalId,revision)) await items.noteRepairCollected(a,result);
+  }
   async function execute(role, action, input) {
     if (role==="producer") {
       if (action==="advance_item") return items.advance(input);
@@ -544,6 +547,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (evidence?.verdict!=="FAIL") throw Error("Rework requires a recorded failure");
       return assignments.assign({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}},evidence);
     }
+    if (action==="link_followup" && role==="producer") return assignments.linkFollowup(input);
     if (["wait_role","collect_role"].includes(action) && role==="producer") {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
       if (!assignments.isHistoricalStalePm(input)) await items.noteRepairCollected(input,result);
@@ -576,6 +580,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (action==="goal_status" && role==="producer") {
       const latest = latestGoal(input.goalId);
       if (!latest) throw new Error("Unknown goal");
+      await collectArrived(input.goalId,latest.revision);
       const active = row(input.goalId,latest.revision);
       const candidate = active && JSON.parse(active.request).manifest.candidateSha256;
       const history = db.prepare(`SELECT c.hash,e.value FROM core_candidate c JOIN core_evidence e ON c.sequence=e.candidate
@@ -592,7 +597,8 @@ export function openRuntime(config, directory, dependencies = {}) {
         history.filter(entry=>entry.candidate===candidate).map(entry=>entry.evidence),Boolean(decision)) : null;
       const proposal=input.proposedRevision===undefined ? {} : {
         revisionProposal:proposeRevision({...input.proposedRevision,goalId:input.goalId})};
-      return {goal, ...proposal, requiredTests, officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
+      return {goal, ...proposal, requiredTests, officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision),
+        unfinished:decision ? [] : assignments.unfinishedDetails(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
     }
     if (action==="replace_candidate" && role==="producer") {
       if (!/^[a-f0-9]{64}$/.test(input.previousCandidateSha256)) throw new Error("Expected prior candidate hash");
@@ -669,8 +675,10 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (nativeSession && originFor(goalId,revision)?.chatId!==nativeSession) throw Error("Use the registered secretary chat");
       const expectedPm=items.formalPMFor(goalId);
       if (!ledger.readReport(producer,candidate)) {
+        await collectArrived(goalId,revision);
         const unfinished=assignments.unfinished(goalId,revision);
-        if (unfinished.length) return {state:"blocked",reason:"role-outputs",assignments:unfinished,...recordFinishProgress(candidate,"role-outputs")};
+        if (unfinished.length) return {state:"blocked",reason:"role-outputs",assignments:unfinished,
+          details:assignments.unfinishedDetails(goalId,revision),...recordFinishProgress(candidate,"role-outputs")};
         if (!assignments.pmProof(candidate,expectedPm)) return {state:"blocked",reason:"formal-pm",...recordFinishProgress(candidate,"formal-pm")};
         ledger.recordDefectReview(producer,candidate,input.unresolved);
       }

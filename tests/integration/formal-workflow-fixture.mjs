@@ -31,9 +31,11 @@ export function createFormalWorkflowFixture(directory,projectId) {
   let historySequence=0;
   let continueSecretary;
   let interruptWake=false;
+  let provider;
   const callOrca=async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
     switch (args[1]) {
+      case "list":return {ok:true,result:{bots:provider ? roleProfiles.map(({botId})=>({id:botId,agent:provider})) : []}};
       case "chats":{
         const bot=arg("--bot");
         if (bot===botId("secretary")) return {ok:true,result:{chats:[{id:origin}]}};
@@ -190,6 +192,7 @@ export function createFormalWorkflowFixture(directory,projectId) {
     interruptBeforeNative:(operation,callback)=>{beforeNative={operation,callback};},
     ownerDecision,
     onWake:callback=>{continueSecretary=callback;},
+    provider:value=>{provider=value;},
     interruptNextWake:()=>{interruptWake=true;},
     recoveryDue:()=>{
       using db=new DatabaseSync(join(directory,"runtime.sqlite"));

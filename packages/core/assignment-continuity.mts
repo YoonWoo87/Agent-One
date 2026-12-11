@@ -1,0 +1,58 @@
+// 끊긴 배정을 다른 대화나 공급자가 이어받고, 뒤 배정이 끝낸 앞 배정을 정리한다.
+import type {DatabaseSync} from "node:sqlite";
+
+type Row={goal:string;revision:number;assignment:string;role:string;sending:number;message:string|null;chat:string|null;
+  reply:string|null;body:string;rowid?:number};
+
+export const handoffRule="Keep handoffFile in your bot home current after each finished step, and put the same text in the reply as handoff. "+
+  "Use at most 60 lines: goal and criteria, worktree and branch, finished work with evidence paths, decisions and why, remaining work, the next step and open questions. "+
+  "Another provider or chat continues from it alone. Never write credentials in it.";
+export const handoffFile=(assignment:string)=>"handoff/"+assignment.replace(/[^\p{L}\p{N}._-]/gu,"_")+".md";
+
+const clip=(value:string,max:number)=>value.length>max ? value.slice(0,max).toWellFormed()+" …(truncated)" : value;
+
+// What a new chat needs to continue the earlier assignment without its conversation.
+export function previousWork(row:Row) {
+  const {instructions}=JSON.parse(row.body) as {instructions?:string};
+  let reply:unknown;
+  try { reply=JSON.parse(row.reply ?? "null"); } catch { reply=row.reply; }
+  const fields=reply && typeof reply==="object" && !Array.isArray(reply) ? reply as Record<string,unknown> : undefined;
+  const {files,handoff,...rest}=fields ?? {};
+  const card=typeof handoff==="string" && handoff.trim() ? handoff : fields ? JSON.stringify(rest) : reply;
+  return {assignmentId:row.assignment,instructions:clip(instructions ?? "",1500),handoffFile:handoffFile(row.assignment),
+    disposition:fields?.disposition ?? "no_reply",handoff:typeof card==="string" ? clip(card,6000) : null};
+}
+
+export const neverSent=(row:Row)=>!row.sending && row.message===null && row.chat===null && row.reply===null;
+
+export function openAssignmentFollowups(db:DatabaseSync,scope:string) {
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment_followup(
+    scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,successor TEXT NOT NULL,reason TEXT NOT NULL,linked_at INTEGER NOT NULL,
+    PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);
+  const linked=db.prepare("SELECT successor FROM runtime_assignment_followup WHERE scope=? AND goal=? AND revision=? AND assignment=?");
+  const insert=db.prepare("INSERT INTO runtime_assignment_followup VALUES(?,?,?,?,?,?,?)");
+  const order=db.prepare("SELECT rowid FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?");
+  const successorOf=(row:Row)=>linked.get(scope,row.goal,row.revision,row.assignment)?.successor as string|undefined;
+
+  // The later assignment must have finished work that covers the earlier criteria.
+  function link(prior:Row|undefined,next:Row|undefined,reason:unknown,finished:(row:Row)=>boolean) {
+    if (!prior || !next || prior.assignment===next.assignment || prior.role==="ot" || next.role==="ot")
+      throw Error("Specify two specialist assignments of this goal. An independent OT result needs its own retest.");
+    if (typeof reason!=="string" || !reason.isWellFormed() || !reason.trim() || reason.length>500)
+      throw Error("State in reason how the later result covers the earlier assignment");
+    const existing=successorOf(prior);
+    if (existing===next.assignment) return {state:"linked",assignmentId:prior.assignment,successorId:existing};
+    if (existing) throw Error("Assignment already linked to "+existing);
+    const position=(row:Row)=>Number(order.get(scope,row.goal,row.revision,row.assignment)?.rowid);
+    if (position(next)<=position(prior)) throw Error("The successor must be a later assignment");
+    if (prior.sending && prior.reply===null) throw Error("Collect the earlier assignment first. Its specialist may still be working.");
+    if (prior.reply!==null && finished(prior)) throw Error("The earlier assignment already finished");
+    if (next.reply===null || !finished(next)) throw Error("Collect a finished result from the successor first");
+    const criteria=(row:Row)=>(JSON.parse(row.body) as {criteria?:string[]}).criteria;
+    const missing=criteria(prior)?.filter(id=>!criteria(next)?.includes(id)) ?? [];
+    if (missing.length) throw Error("The successor does not serve these criteria: "+missing.join(", "));
+    insert.run(scope,prior.goal,prior.revision,prior.assignment,next.assignment,reason.trim(),Date.now());
+    return {state:"linked",assignmentId:prior.assignment,successorId:next.assignment};
+  }
+  return {successorOf,link};
+}
