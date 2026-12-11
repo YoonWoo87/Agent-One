@@ -16,6 +16,8 @@ pwsh -NoProfile -File release/bundle-windows.ps1 -Commit $Commit -NodeVersion $N
 
 다운로드한 ZIP에서 `platform/windows/setup.ps1`을 실행하면 검증판 설치부터 기존 봇 확인, 누락된 봇의 생성 카드 요청, 역할 지침과 고정 스킬 배치, 전용 MCP 등록과 설정시험까지 이어집니다. 기존 BISEO가 있으면 그 봇의 Home으로 한 번만 생성 요청을 보냅니다. 다른 기존 봇에게 맡기려면 `-ProvisioningBot`에 그 봇의 이름을 지정합니다. 기존 봇이 전혀 없으면 Orca에서 `Agent-One BISEO`를 한 번 만든 뒤 설치 설정을 실행합니다. 누락된 봇은 Orca 카드에서 소유자가 승인합니다. 같은 표시명의 로컬 봇을 다시 만들지 않습니다. 표시 이름이 다른 경우 `-BotNames @{secretary='내 비서'}`처럼 명시할 수 있습니다.
 
+역할별 AI 공급자는 `-RoleProviders @{secretary='claude'; technical_research='antigravity'}`처럼 지정합니다. 값은 `codex`, `claude`, `antigravity`이고 생략한 역할의 새 봇은 Codex로 요청합니다. 이미 있는 봇의 에이전트가 지정한 값과 다르면 설정을 바꾸지 않고 멈추므로 Orca의 봇 설정에서 먼저 바꿉니다. Orca가 해당 CLI를 찾지 못해도 시작 전에 멈춥니다. 전환과 복귀 순서, 공급자별 확인 범위는 [공급자 호환표](../compat/providers.md)에 있습니다.
+
 ```powershell
 $Package = Join-Path $Distribution 'package'
 $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
@@ -158,9 +160,9 @@ Orca가 인증된 비서 채팅 신원을 전달하면 그 채팅이 소유한 R
 
 대기 전환 검증이 포함된 설치판에서 `item_progress`로 Item 버전을 읽고 `advance_item`을 호출합니다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건을 사용합니다. 사용자의 결정이 필요하면 원래 Item에 Needs you 질문을 올리고, 사용자가 답변하면 같은 대화가 재개됩니다. 현재 실행과 검증된 회신, 열린 질문이 모두 없으면 지원 상태인 예정으로 표시하고 차단 사유와 선행 조건을 Item 활동과 Agent-One 원장에 기록합니다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출합니다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정합니다.
 
-Codex 비서의 Windows 설치는 비서 전용 작업 폴더에 명령 검사 훅을 등록합니다. Codex에서 해당 프로젝트 훅의 신뢰를 확인하고 비서 대화에서 시험해야 합니다. 이 훅은 비서의 셸 도구가 직접 실행하는 `orca bot item set --status waiting`을 거부합니다. 검증된 대기는 `advance_item`을 거치며, 예정 Item에 진행 가능한 작업이나 활성 담당자가 있으면 진행 중으로 전환합니다.
+Windows 설치는 비서·독립 OT·도서관·기술조사 봇의 작업 폴더에 공급자에 맞는 명령 검사 훅을 등록합니다. Codex에서는 해당 프로젝트 훅의 신뢰를 확인합니다. 공급자와 관계없이 비서 대화에서 시험해야 합니다. 이 훅은 비서의 셸 도구가 직접 실행하는 `orca bot item set --status waiting`을 거부합니다. 검증된 대기는 `advance_item`을 거치며, 예정 Item에 진행 가능한 작업이나 활성 담당자가 있으면 진행 중으로 전환합니다.
 
-비서의 등록된 Codex Stop 훅은 턴이 끝날 때 원래 대화의 Item을 재조회합니다. 등록된 설치 관리자가 선택된 판본의 해시와 설치 파일을 확인한 뒤 실행합니다. 한 번에 최대 8개를 확인하며 다음 턴에 이전 페이지에 이어서 처리합니다. Stop 훅에 대한 프로젝트 신뢰와 같은 대화의 상태 전환을 설치 후 확인합니다. 설치판을 복귀한 경우 이전 런타임을 가리키도록 등록된 훅도 복귀해야 합니다.
+비서의 등록된 Stop 훅은 턴이 끝날 때 원래 대화의 Item을 재조회합니다. 등록된 설치 관리자가 선택된 판본의 해시와 설치 파일을 확인한 뒤 실행합니다. 한 번에 최대 8개를 확인하며 다음 턴에 이전 페이지에 이어서 처리합니다. Stop 훅에 대한 프로젝트 신뢰와 같은 대화의 상태 전환을 설치 후 확인합니다. 설치판을 복귀한 경우 이전 런타임을 가리키도록 등록된 훅도 복귀해야 합니다.
 
 [GitHub 검토 수신 도구와 등록 절차](github-review-receipt.md)를 따릅니다. 원래 비서 대화가 있는 Windows PC에서 동일한 등록과 영수증을 사용합니다.
 

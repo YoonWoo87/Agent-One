@@ -47,7 +47,7 @@ try {
     $package=& $packager @build | ConvertFrom-Json
     if($package.status -ne 'packaged'){throw 'Windows package creation failed'}
     $distributionFiles=@('platform/windows/manage.ps1','platform/windows/release-files.ps1',
-        'docs/operations/windows.md','docs/operations/github-review-receipt.md','docs/operations/registered-item-replies.md')
+        'docs/operations/windows.md','docs/operations/github-review-receipt.md','docs/operations/registered-item-replies.md','docs/compat/providers.md')
     $setupFiles=@('platform/windows/setup.ps1','platform/windows/stage-skills.mjs')
     $setupHelpers=@('platform/windows/setup-orca.ps1','platform/windows/setup-readiness.ps1')
     $setupScript=Join-Path $tree 'platform/windows/setup.ps1'
