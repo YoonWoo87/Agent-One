@@ -67,6 +67,8 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
     await execute("collect_role",repairTwo);
     const repairThree={...repairTwo,assignmentId:"repair-three",supersedes:repairTwo.assignmentId,
       instructions:"Replace the marker writer and test it before saving"};
+    await assert.rejects(execute("assign_rework",repairThree),/2 repairs already targeted marker/);
+    repairThree.reassessment="The goal itself requires the marker. Earlier repairs kept the faulty writer, which is now replaced.";
     assert.equal((await execute("assign_rework",repairThree)).state,"sent");
     fixture.reply(repairThree.assignmentId,{},undefined,"blocked");
     await execute("collect_role",repairThree);
@@ -80,7 +82,8 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
     await execute("evidence",{...failure,...replacement.candidate});
     await assert.rejects(execute("assign_rework",{...same,assignmentId:"repeat-stale"}),/stale/);
     const replacementRepair={...rework,assignmentId:"replacement-repair",
-      supersedes:repairThree.assignmentId,candidateSha256:replacement.candidate.candidateSha256};
+      supersedes:repairThree.assignmentId,candidateSha256:replacement.candidate.candidateSha256,
+      reassessment:"The goal requires the marker. The replacement candidate has different bytes."};
     assert.equal((await execute("assign_rework",replacementRepair)).state,"sent");
     fixture.reply(replacementRepair.assignmentId,{},undefined,"blocked");
     await execute("collect_role",replacementRepair);
@@ -91,7 +94,8 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
     assert.equal(fixture.handoffAttempts.length,5);
 
     fixture.handoff(replacementRepair.assignmentId).closed=true;
-    const closedRoute={...routeOnly,assignmentId:"closed-route",instructions:"Try the alternate marker reader"};
+    const closedRoute={...routeOnly,assignmentId:"closed-route",instructions:"Try the alternate marker reader",
+      reassessment:"The goal requires the marker. The writer is sound, so the reader is now checked."};
     assert.equal((await execute("assign_rework",closedRoute)).state,"blocked");
     assert.equal(fixture.handoffAttempts.length,5);
     const separateRoute={...closedRoute,assignmentId:"explicit-separate-route",supersedes:closedRoute.assignmentId,separateChat:true};
@@ -114,7 +118,8 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
     await execute("collect_role",separateRoute);
     fixture.handoff(separateRoute.assignmentId).closed=true;
     const candidateRace={...separateRoute,assignmentId:"candidate-race",supersedes:separateRoute.assignmentId,
-      instructions:"Read the marker directly",separateChat:false};
+      instructions:"Read the marker directly",separateChat:false,
+      reassessment:"The goal requires the marker. Both tools failed, so the bytes are read directly."};
     assert.equal((await execute("assign_rework",candidateRace)).state,"blocked");
     fixture.handoff(separateRoute.assignmentId).closed=false;
     fixture.onWorkerChats(async chats=>{

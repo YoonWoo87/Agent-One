@@ -6,6 +6,7 @@ import { sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
+import { openAssignmentPurpose } from "./assignment-purpose.mjs";
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
@@ -59,6 +60,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return found[0];
   }
   const key = a => [scope,a.goalId,a.revision,a.assignmentId];
+  const purposeOf=openAssignmentPurpose({db,scope,producer});
+  const checkPurpose=a=>purposeOf(a,baseline(a),true);
   const get = a => db.prepare("SELECT * FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key(a));
   const stoppedTask=db.prepare("SELECT * FROM runtime_stopped_repair_task WHERE scope=? AND goal=? AND revision=? AND assignment=?");
   const linkedPrior=db.prepare("SELECT 1 FROM runtime_undelivered_assignment_link WHERE scope=? AND goal=? AND revision=? AND assignment=?");
@@ -443,6 +446,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         throw error;
       }
     }
+    const purpose=purposeOf(a,goal,Boolean(a.supersedes || a.defect || a.assignmentId.startsWith("item-repair-")));
     if (!canContinue(a)) throw Error("Continue from a replied assignment for the same goal and role");
     const successor=a.role==="ot" && linkedOt.get(scope,a.goalId,a.revision,candidateSha256)?.successor;
     if (successor && (!a.supersedes || !await beforeAssignmentSend?.(a,{requireRepair:true})))
@@ -503,7 +507,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
-      projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,defect:a.defect,replyTo,stageRecord,sessionName,
+      projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,
       ...(otEvaluation && {otManifest,otEvaluation}),profile:JSON.parse(snapshot),returnFormat});
@@ -1177,6 +1181,6 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
+  return {assign,checkPurpose,collect,wait,list,unfinished,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
     isHistoricalStalePm:a=>historicalStalePm(get(a)),canContinue,verifyCoordinatorTerminal,linkUndelivered,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask};
 }

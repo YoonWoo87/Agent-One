@@ -41,7 +41,7 @@ test("recovers an unclaimed report-Run row only after original receipt checks in
   const deps={archive,callOrca,environment:"windows-native"};
   const rt=openRuntime(config,scratch.path,{...deps,nativeSession:chat}), noCaller=openRuntime(config,scratch.path,deps);
   const goal={goalId:"original",revision:1,objective:"Review project work",requiredTestIds:["checked"]};
-  const job={goalId:goal.goalId,revision:1,assignmentId:"old",role:"software_pm",skill:"tdd",instructions:"Review this version"};
+  const job={goalId:goal.goalId,revision:1,assignmentId:"old",role:"software_pm",skill:"tdd",criteria:["checked"],instructions:"Review this version"};
   const call=(name,input)=>rt.execute("producer",name,input);
   try {
     await assert.rejects(noCaller.execute("producer","register_chat_goal",{...goal,chatId:chat}),/authenticated original/);
@@ -110,7 +110,7 @@ test("records the provider a bot runs on and keeps assigning after its agent cha
     }});
     try {
       await rt.execute("producer","register_chat_goal",{goalId:"original",revision:1,objective:"Review",requiredTestIds:["checked"],chatId:chat});
-      await rt.execute("producer","assign_role",{goalId:"original",revision:1,assignmentId:"one",role:"software_pm",skill:"tdd",instructions:"Review this"});
+      await rt.execute("producer","assign_role",{goalId:"original",revision:1,assignmentId:"one",role:"software_pm",skill:"tdd",criteria:["checked"],instructions:"Review this"});
       assert.deepEqual([created,sent],[1,1]);
       using db=new DatabaseSync(join(scratch.path,"runtime.sqlite"),{readOnly:true});
       const {profile:saved}=JSON.parse(db.prepare("SELECT body FROM runtime_assignment").get().body);
@@ -222,7 +222,7 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     await assert.rejects(producer("record_project_progress",{...progress,revision:2}),/latest registered/);
     await producer("record_project_progress",progress);
     await producer("register_chat_goal",{...goal,chatId:chat});
-    const job = {goalId:goal.goalId,revision:1,assignmentId:"verify",role:"software_pm",skill:"tdd",
+    const job = {goalId:goal.goalId,revision:1,assignmentId:"verify",role:"software_pm",skill:"tdd",criteria:["signature"],
       instructions:"Read the release.\nRecord verifiable results."};
     assert.equal((await producer("assign_role",job)).state,"blocked_no_wake");
     assert.ok(body.indexOf('"projectBrief"') < body.indexOf('"instructions"'));

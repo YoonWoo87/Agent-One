@@ -9,7 +9,7 @@ import { createFilesystemArchivePort } from "../../packages/library/filesystem-a
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 
 const goal = {goalId:"graph",revision:1,objective:"마이폴리오 자산 그래프",requiredTestIds:["render"]};
-const job = {goalId:goal.goalId,revision:1,assignmentId:"first",role:"ui_ux_pm",skill:"web-design-guidelines",
+const job = {goalId:goal.goalId,revision:1,assignmentId:"first",role:"ui_ux_pm",skill:"web-design-guidelines",criteria:["render"],
   instructions:"마이폴리오 자산 그래프"};
 
 function fixture(directory) {
