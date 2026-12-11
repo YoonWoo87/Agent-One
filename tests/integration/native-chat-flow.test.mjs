@@ -77,6 +77,55 @@ test("recovers an unclaimed report-Run row only after original receipt checks in
   } finally {rt.close();noCaller.close();}
 });
 
+test("assigns work only while the bot still runs on the provider its profile was set up for", async () => {
+  for (const [provider,listing,expected] of [
+    ["codex",{ok:true,result:{bots:[{id:"native-software-bot",agent:"codex"}]}},"codex"],
+    ["claude",{ok:true,result:{bots:[{id:"native-software-bot",agent:"claude"}]}},"claude"],
+    ["antigravity",{ok:true,result:{bots:[{id:"native-software-bot",agent:"antigravity"}]}},"antigravity"],
+    ["codex",{ok:false},null],
+    ["codex",{ok:true,result:{bots:[{id:"native-software-bot",agent:"claude"}]}},Error],
+  ]) {
+    using scratch=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-provider-"));
+    const path=join(scratch.path,"skill.md"), bytes=Buffer.from("synthetic review"), chat="native-secretary-chat";
+    writeFileSync(path,bytes);
+    const profile={ownerId:"owner",roleId:"software_pm",botId:"native-software-bot",provider,model:"default",
+      effort:"default",displayName:"Software PM",memoryRef:"fixture",permissionRef:"fixture",projectRevision:"fixture",
+      skills:{tdd:{path,sha256:sha256(bytes)}}};
+    const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
+      origin:"https://example.invalid",report:{runId:"run_reports",senderHandle:"term_reports"},
+      roleProfiles:[profile,{...profile,roleId:"secretary",botId:"native-secretary-bot"}]};
+    const archive=createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:scratch.path},"owner");
+    let sent=0, created=0;
+    const rt=openRuntime(config,scratch.path,{archive,environment:"windows-native",nativeSession:chat,callOrca:async args=>{
+      switch(args.slice(0,2).join(" ")){
+        case "bot list":return listing;
+        case "orchestration run-current":return {ok:true,result:{run:{id:"run_item",objective:"Item",coordinator_handle:"orca_session_id:"+chat}}};
+        case "bot chats":return {ok:true,result:{chats:[{id:chat}]}};
+        case "orchestration task-create":created++;return {ok:true,result:{task:{id:"task_new",run_id:"run_item"}}};
+        case "orchestration send":sent++;return {ok:true,result:{messageId:"msg_new"}};
+        case "orchestration task-list":return {ok:true,result:{tasks:[]}};
+        case "orchestration inbox":return {ok:true,result:{messages:[]}};
+        default:throw Error("Unexpected fixture command "+args.join(" "));
+      }
+    }});
+    try {
+      await rt.execute("producer","register_chat_goal",{goalId:"original",revision:1,objective:"Review",requiredTestIds:["checked"],chatId:chat});
+      const assign=rt.execute("producer","assign_role",{goalId:"original",revision:1,assignmentId:"one",role:"software_pm",skill:"tdd",instructions:"Review this"});
+      if (expected===Error) {
+        await assert.rejects(assign,/now runs on claude.*set up for codex/);
+        assert.deepEqual([created,sent],[0,0]);
+        continue;
+      }
+      await assign;
+      assert.deepEqual([created,sent],[1,1]);
+      using db=new DatabaseSync(join(scratch.path,"runtime.sqlite"),{readOnly:true});
+      const {profile:saved}=JSON.parse(db.prepare("SELECT body FROM runtime_assignment").get().body);
+      assert.deepEqual(saved.observed,{provider:expected,model:null,effort:null});
+      assert.equal(saved.lock.requested?.provider ?? saved.lock.provider,provider);
+    } finally {rt.close();}
+  }
+});
+
 test("uses authenticated chat ownership, accepts correlated native replies, and verifies one assistant report", async () => {
   using scratch = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "agent-one-chat-"));
   const chat = "native-secretary-chat";

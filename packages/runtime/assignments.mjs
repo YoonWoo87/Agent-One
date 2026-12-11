@@ -9,6 +9,8 @@ import { formatRoleSubject, formatSessionName, readProjectBrief } from "./projec
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
+const botProviders=new Set(["codex","claude","antigravity"]);
+
 export function validateAssignmentInput(a) {
   const instructions=a.instructions;
   if (!validArchiveReference(a.assignmentId) || typeof instructions!=="string" || !instructions.trim()
@@ -369,6 +371,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         normalizeInstructions(instructions)===normalizeInstructions(a.instructions);
     });
   }
+  // Skills and command hooks are installed per provider, so a switched bot needs setup before new work.
+  async function observedProvider(b) {
+    const listed=await call(["bot","list","--environment","local","--json"]).catch(()=>undefined);
+    const agent=listed?.ok && listed.result?.bots?.find(bot=>bot.id===b.botId)?.agent;
+    if (!agent) return null;
+    if (botProviders.has(b.provider) && agent!==b.provider)
+      throw Error(`The ${b.roleId} bot now runs on ${agent}, but its Agent-One profile is set up for ${b.provider}. Run Agent-One setup again before assigning work.`);
+    return agent;
+  }
   async function unavailableReworkChat(a,row) {
     if (a.separateChat!==true || a.supersedes!==row.assignment || row.sending || !row.native_task ||
         row.role==="ot" || stoppedTask.get(...key({...a,assignmentId:row.assignment}))) return false;
@@ -449,7 +460,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       new Set(Object.keys(b.skills)));
     const memories=await ports.experiences.listVerified(producer,identity);
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
-    const snapshot=JSON.stringify({lock,experiences:memories.value});
+    // Orca reports the bot's provider here. The model and effort are unproven until a native receipt.
+    const observed={provider:await observedProvider(b),model:null,effort:null};
+    const snapshot=JSON.stringify({lock,observed,experiences:memories.value});
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
     const projectRef=projectRefFor(a.goalId);
