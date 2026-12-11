@@ -159,6 +159,7 @@ macOS 설치판은 스킬을 배치하지 않는다. Codex 봇의 `.agents/skill
 ```sh
 cd "$BOT_WORKSPACE" && mkdir -p .claude/skills
 for skill in .agents/skills/*/; do
+  [ -d "$skill" ] || continue
   name=$(basename "$skill")
   [ -e ".claude/skills/$name" ] || [ -L ".claude/skills/$name" ] || ln -s "../../.agents/skills/$name" ".claude/skills/$name"
 done

@@ -22,6 +22,7 @@ Agent-One의 각 역할은 연결된 Orca 봇의 에이전트로 실행됩니다
 | 실제 CLI의 합성 스킬 발견 | PASS | PASS | PASS |
 | 실제 CLI의 금지 명령 차단 | PASS, 훅 신뢰 필요 | PASS | PASS |
 | 실제 CLI의 허용 명령 실행(훅 설치 상태) | NOT_RUN | NOT_RUN | PASS |
+| 실제 CLI의 턴 종료(Stop) 훅 실행 | NOT_RUN | NOT_RUN | NOT_RUN |
 | 실제 Orca 봇의 배정·회신·실패·재개 | NOT_RUN | NOT_RUN | NOT_RUN |
 | 실제 Orca 봇의 독립 OT | NOT_RUN | NOT_RUN | NOT_RUN |
 | macOS 실제 실행 | NOT_RUN | NOT_RUN | NOT_RUN |

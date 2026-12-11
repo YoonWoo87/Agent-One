@@ -427,7 +427,7 @@ $results=foreach($role in $names.Keys){
             $own=$policy.providers | Where-Object provider -CEQ $bot.agent
             if($own){$waitPolicy=$own.state}
         }
-        if($waitPolicy -ne 'installed'){throw 'Agent-One secretary waiting policy could not be installed'}
+        if($waitPolicy -ne 'installed'){throw ('Agent-One secretary waiting policy could not be installed. '+($unprepared -join '; '))}
     }
 
     $tool=$toolBindings[$role].name
