@@ -501,7 +501,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         "If no test IDs are listed, choose an independent scenario, for example evidence.testId=ot:reopen and evidence.id=observation-reopen-1.",
         "Set ot.evidenceIds to the actual recorded observation IDs.",
         "The target and test IDs in otEvaluation take precedence over field names and IDs in coordinator instructions.",
-        "Answer the original Orca handoff with one JSON object containing disposition and requiredOutputs.",
+        "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner) and requiredOutputs.",
+        "Use ready for a finished evaluation whatever its verdict.",
         "In requiredOutputs set candidate_id to the exact candidate hash, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs.",
         "Use blocked or needs_owner with a reason when the correct endpoint or testing is unavailable.",
       ].join(" ")
@@ -787,7 +788,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const wrapper=outputs?.requiredOutputs;
     const fields=wrapper && typeof wrapper==="object" && !Array.isArray(wrapper) ? wrapper : (outputs ?? {});
     // Older bots reported the outcome inside role-specific output documents.
-    const disposition = outputs?.disposition;
+    // Bots also report a finished result as completed.
+    const disposition = outputs?.disposition === "completed" ? "ready" : outputs?.disposition;
     const blocker = disposition !== undefined && disposition !== "ready" ? (disposition === "blocked" || disposition === "needs_owner" ? disposition : "Invalid disposition")
       : [fields.subsystem_str?.status,fields.capture_status?.status].find(value=>typeof value==="string"
         && ["blocked","needs_owner","fail","failed","unproven","not_run"].includes(value.trim().toLowerCase()));
@@ -933,7 +935,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       if (!isReplyFor(row,request,m)) return false;
       try {
         const out=JSON.parse(m.body);
-        return ["ready","blocked","needs_owner"].includes(out.disposition)
+        return ["ready","completed","blocked","needs_owner"].includes(out.disposition)
           || required.some(name=>Object.hasOwn(out.requiredOutputs ?? out,name));
       } catch { return false; }
     });
