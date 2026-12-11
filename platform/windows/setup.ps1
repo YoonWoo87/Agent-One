@@ -410,12 +410,10 @@ $results=foreach($role in $names.Keys){
     $soulState=Set-SetupSoul $soul $role $text $sessionPolicy
     $waitPolicy=$null
     $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
-    if($role -in @('secretary','ot','wiki','technical_research') -and $bot.agent -cin $roleAgents.Keys -and (Test-Path -LiteralPath $hook -PathType Leaf)){
+    if($role -in @('secretary','ot','wiki','technical_research') -and (Test-Path -LiteralPath $hook -PathType Leaf)){
         $hookArgs=@('--install')
-        if($bot.agent -cne 'codex'){
-            if(![IO.File]::ReadAllText($hook).Contains('--provider=')){throw "Install a release that protects $($bot.agent) bots before using one for $role"}
-            $hookArgs+='--provider='+$bot.agent
-        }
+        if([IO.File]::ReadAllText($hook).Contains('--provider=all')){$hookArgs+='--provider=all'}
+        elseif($bot.agent -cne 'codex'){throw "Install a release that protects $($bot.agent) bots before using one for $role"}
         $hookArgs+=$botHome
         if($role -eq 'secretary'){
             $hookArgs+=@($installed.active,$Manager,$Root,$ConfigPath,$OrcaPath,$pwsh)
@@ -455,17 +453,19 @@ $results=foreach($role in $names.Keys){
             $to=Resolve-PackageFile $destination $file -CreateParent
             Set-VerifiedFile $to ([IO.File]::ReadAllBytes((Join-Path $source $file)))
         }
-        $agentFolder=if($roleAgents[$bot.agent]){$roleAgents[$bot.agent]}else{'.agents/skills'}
-        $discovery=Join-Path $botHome $agentFolder
-        Confirm-PlainTree $discovery -Create
-        $link=Join-Path $discovery $id
-        if(!(Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue)){
-            $null=New-Item -Path $link -ItemType Junction -Target $destination
-        }
-        $linkInfo=Get-Item -LiteralPath $link -Force
-        if($linkInfo.LinkType -ne 'Junction' -or $linkInfo.Target -ine $destination -or
-            (Hash-File (Join-Path $link 'SKILL.md')) -cne $pin.files['SKILL.md']){
-            throw "The Orca discovery path for $id points elsewhere"
+        # Prepare every provider so that changing the bot's agent in Orca needs no new setup.
+        foreach($agentFolder in @($roleAgents.Values | Sort-Object -Unique)){
+            $discovery=Join-Path $botHome $agentFolder
+            Confirm-PlainTree $discovery -Create
+            $link=Join-Path $discovery $id
+            if(!(Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue)){
+                $null=New-Item -Path $link -ItemType Junction -Target $destination
+            }
+            $linkInfo=Get-Item -LiteralPath $link -Force
+            if($linkInfo.LinkType -ne 'Junction' -or $linkInfo.Target -ine $destination -or
+                (Hash-File (Join-Path $link 'SKILL.md')) -cne $pin.files['SKILL.md']){
+                throw "The Orca discovery path for $id points elsewhere"
+            }
         }
         $available.Add($id)
     }

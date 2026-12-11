@@ -133,10 +133,13 @@ function validateStopArgs(args) {
       !paths.every(isAbsolute)) throw Error("Use the registered digest, manager, installation root and private configuration");
 }
 
+// --provider=all prepares every provider, so changing a bot's agent in Orca needs no new setup.
 if (import.meta.main && process.argv[2]==="--install") {
   const args=process.argv.slice(3);
   const provider=args[0]?.startsWith("--provider=") ? args.shift().slice("--provider=".length) : "codex";
-  console.log(JSON.stringify(install(args[0],args.slice(1),provider)));
+  console.log(JSON.stringify(provider==="all"
+    ? {state:"installed",providers:Object.keys(providers).map(name=>install(args[0],args.slice(1),name))}
+    : install(args[0],args.slice(1),provider)));
 } else if (import.meta.main) {
   try {
     const input = JSON.parse(readFileSync(0,"utf8"));

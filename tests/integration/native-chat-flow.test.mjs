@@ -77,13 +77,13 @@ test("recovers an unclaimed report-Run row only after original receipt checks in
   } finally {rt.close();noCaller.close();}
 });
 
-test("assigns work only while the bot still runs on the provider its profile was set up for", async () => {
+test("records the provider a bot runs on and keeps assigning after its agent changes", async () => {
   for (const [provider,listing,expected] of [
     ["codex",{ok:true,result:{bots:[{id:"native-software-bot",agent:"codex"}]}},"codex"],
     ["claude",{ok:true,result:{bots:[{id:"native-software-bot",agent:"claude"}]}},"claude"],
     ["antigravity",{ok:true,result:{bots:[{id:"native-software-bot",agent:"antigravity"}]}},"antigravity"],
     ["codex",{ok:false},null],
-    ["codex",{ok:true,result:{bots:[{id:"native-software-bot",agent:"claude"}]}},Error],
+    ["codex",{ok:true,result:{bots:[{id:"native-software-bot",agent:"claude"}]}},"claude"],
   ]) {
     using scratch=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-provider-"));
     const path=join(scratch.path,"skill.md"), bytes=Buffer.from("synthetic review"), chat="native-secretary-chat";
@@ -110,13 +110,7 @@ test("assigns work only while the bot still runs on the provider its profile was
     }});
     try {
       await rt.execute("producer","register_chat_goal",{goalId:"original",revision:1,objective:"Review",requiredTestIds:["checked"],chatId:chat});
-      const assign=rt.execute("producer","assign_role",{goalId:"original",revision:1,assignmentId:"one",role:"software_pm",skill:"tdd",instructions:"Review this"});
-      if (expected===Error) {
-        await assert.rejects(assign,/now runs on claude.*set up for codex/);
-        assert.deepEqual([created,sent],[0,0]);
-        continue;
-      }
-      await assign;
+      await rt.execute("producer","assign_role",{goalId:"original",revision:1,assignmentId:"one",role:"software_pm",skill:"tdd",instructions:"Review this"});
       assert.deepEqual([created,sent],[1,1]);
       using db=new DatabaseSync(join(scratch.path,"runtime.sqlite"),{readOnly:true});
       const {profile:saved}=JSON.parse(db.prepare("SELECT body FROM runtime_assignment").get().body);

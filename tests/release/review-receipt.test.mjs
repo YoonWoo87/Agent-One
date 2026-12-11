@@ -92,6 +92,13 @@ test("the tool hook installs beside existing settings of each provider",()=>{
   using workspace=mkdtempDisposableSync(join(tmpdir(),"agent-one-hook-"));
   assert.throws(()=>execFileSync(process.execPath,[source,"--install","--provider=gemini",workspace.path],{stdio:"pipe"}),/antigravity/);
   assert.deepEqual(readdirSync(workspace.path),[]);
+  const all=JSON.parse(execFileSync(process.execPath,[source,"--install","--provider=all",workspace.path],{encoding:"utf8"}));
+  assert.equal(all.state,"installed");
+  assert.deepEqual(all.providers.map(({provider})=>provider),Object.keys(cases));
+  for(const check of Object.values(cases)){
+    const out=execFileSync(process.execPath,[join(workspace.path,check.policy)],{input:JSON.stringify(check.input),encoding:"utf8"});
+    assert.equal(check.denied(JSON.parse(out)),"deny");
+  }
 });
 
 test("Secretary Stop calls the verified manager for the registered release and skips a rolled-back release",()=>{

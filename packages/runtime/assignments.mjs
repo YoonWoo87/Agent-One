@@ -9,8 +9,6 @@ import { formatRoleSubject, formatSessionName, readProjectBrief } from "./projec
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
-const botProviders=new Set(["codex","claude","antigravity"]);
-
 export function validateAssignmentInput(a) {
   const instructions=a.instructions;
   if (!validArchiveReference(a.assignmentId) || typeof instructions!=="string" || !instructions.trim()
@@ -371,14 +369,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         normalizeInstructions(instructions)===normalizeInstructions(a.instructions);
     });
   }
-  // Skills and command hooks are installed per provider, so a switched bot needs setup before new work.
+  // The owner can change a bot's agent in Orca at any time, so record what it runs on now.
   async function observedProvider(b) {
     const listed=await call(["bot","list","--environment","local","--json"]).catch(()=>undefined);
-    const agent=listed?.ok && listed.result?.bots?.find(bot=>bot.id===b.botId)?.agent;
-    if (!agent) return null;
-    if (botProviders.has(b.provider) && agent!==b.provider)
-      throw Error(`The ${b.roleId} bot now runs on ${agent}, but its Agent-One profile is set up for ${b.provider}. Run Agent-One setup again before assigning work.`);
-    return agent;
+    return (listed?.ok && listed.result?.bots?.find(bot=>bot.id===b.botId)?.agent) || null;
   }
   async function unavailableReworkChat(a,row) {
     if (a.separateChat!==true || a.supersedes!==row.assignment || row.sending || !row.native_task ||

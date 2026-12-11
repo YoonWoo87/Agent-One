@@ -225,10 +225,10 @@ exit 0
     }
     $profileOf={param($Role) (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).roleProfiles | Where-Object roleId -CEQ $Role}
     if((& $profileOf 'technical_research').provider -cne 'claude' -or (& $profileOf 'secretary').provider -cne 'codex' -or
-        !(Test-Path -LiteralPath (Join-Path $bots 'technical_research/.claude/skills/tdd/SKILL.md')) -or
-        !(Test-Path -LiteralPath (Join-Path $bots 'technical_research/.claude/agent-one-item-policy.mjs')) -or
-        !(Test-Path -LiteralPath (Join-Path $bots 'secretary/.codex/agent-one-item-policy.mjs'))){
-        throw 'A role was not installed for its own provider'
+        @(foreach($role in 'technical_research','secretary'){foreach($file in '.claude/skills/tdd/SKILL.md','.agents/skills/tdd/SKILL.md',
+            '.claude/agent-one-item-policy.mjs','.codex/agent-one-item-policy.mjs','.agents/agent-one-role-policy.mjs'){
+            Test-Path -LiteralPath (Join-Path $bots ($role+'/'+$file))}}) -contains $false){
+        throw 'A role was not prepared for every provider'
     }
     # 잘못된 공급자 선택은 개인 설정과 봇 폴더를 바꾸기 전에 거부한다.
     $beforeProviders=(Get-FileHash $config).Hash
@@ -242,8 +242,7 @@ exit 0
         $refused=$false
         try {$null=& $setup @options -RoleProviders $case.choice} catch {$refused=$_.Exception.Message -like $case.message}
         finally {Remove-Item Env:AGENT_ONE_FIXTURE_HIDE_ANTIGRAVITY}
-        if(!$refused -or (Get-FileHash $config).Hash -cne $beforeProviders -or
-            (Test-Path -LiteralPath (Join-Path $bots 'quant_pm/.claude'))){throw "Provider choice was not refused cleanly: $($case.message)"}
+        if(!$refused -or (Get-FileHash $config).Hash -cne $beforeProviders){throw "Provider choice was not refused cleanly: $($case.message)"}
     }
     # 소유자가 Orca에서 비서와 PM의 에이전트를 바꾼 뒤 다시 설정한다.
     ($botList | Where-Object {$_.id -eq 'bot_secretary'}).agent='claude'
