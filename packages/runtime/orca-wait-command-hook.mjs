@@ -1,6 +1,7 @@
 // Agent-One 비서가 셸에서 직접 Orca 대기 상태를 쓰는 호출을 차단한다.
 import {lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
-import {isAbsolute,join} from "node:path";
+import {dirname,isAbsolute,join,relative,resolve} from "node:path";
+import {tmpdir} from "node:os";
 import {randomUUID} from "node:crypto";
 import {fileURLToPath} from "node:url";
 import {spawnSync} from "node:child_process";
@@ -20,12 +21,30 @@ export function deniesDirectItemWait(command) {
   });
 }
 
+// Claude Code adds agent_id to a tool call made inside a sub-agent. The helpers are installed for the secretary only.
+const helpers=["biseo-lookup","biseo-helper"];
+const inside=(folder,path)=>{
+  const route=relative(folder,path);
+  return route!=="" && !isAbsolute(route) && !/^\.\.(?:[\\/]|$)/u.test(route);
+};
+function helperPolicy(input,tool,home) {
+  if(!home || !lstatSync(join(home,".claude","agents",helpers[0]+".md"),{throwIfNoEntry:false})?.isFile())return undefined;
+  if(/^(?:Agent|Task)$/u.test(tool) && !input.agent_id && helpers.includes(input.tool_input?.subagent_type))return null;
+  if(!/^(?:Edit|MultiEdit|Write|NotebookEdit)$/u.test(tool) || input.agent_id)return undefined;
+  const path=input.tool_input?.file_path ?? input.tool_input?.notebook_path;
+  const target=typeof path==="string" && resolve(input.cwd ?? home,path);
+  if(target && [home,tmpdir()].some(folder=>inside(folder,target)))return null;
+  return "비서의 본 대화는 프로젝트 파일을 직접 고치지 않습니다. 단순 작업은 biseo-helper에게, 제품 업무는 assign_role로 담당 PM에게 맡기세요.";
+}
+
 // Install in managed non-PM workspaces. PMs can delegate from their own workspaces.
-export function secretaryPolicy(input) {
+export function secretaryPolicy(input,home) {
   // Antigravity names the same event and tool input differently from Codex and Claude Code.
   const event=input?.hook_event_name ?? input?.hookEventName;
   if(event!=="PreToolUse")return null;
   const tool=String(input.tool_name ?? input.toolCall?.name ?? "");
+  const helper=helperPolicy(input,tool,home);
+  if(helper!==undefined)return helper;
   if(/(?:^|[._/])(?:spawn_agent|invoke_subagent)$|^(?:Agent|Task|Workflow)$/iu.test(tool))
     return "정식 업무는 운영비서가 assign_role로 등록된 PM에게 배정합니다. 보조 워커는 담당 PM에게 요청하세요.";
   const command=input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
@@ -164,7 +183,7 @@ if (import.meta.main && process.argv[2]==="--install") {
       const result=spawnSync(command,argv,{windowsHide:true,timeout:55000,stdio:["ignore","ignore","inherit"]});
       if(result.status!==0) process.exitCode=1;
     }
-    const reason=secretaryPolicy(input);
+    const reason=secretaryPolicy(input,dirname(import.meta.dirname));
     if (reason) {
       process.stdout.write(JSON.stringify(input.toolCall ? {decision:"deny",reason} :
         {hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:reason}}));

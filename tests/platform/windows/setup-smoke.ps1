@@ -46,7 +46,7 @@ const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const mode = process.argv[3];
 const names = {
     producer: ["submit","replay_archive","search","evidence","finish","register_goal","register_chat_goal","goal_status",
-        "assign_role","assign_rework","reassign_role","wait_role","collect_role","replace_candidate","propose_experience","withdraw_experience",
+        "assign_role","assign_rework","reassign_role","link_followup","wait_role","collect_role","replace_candidate","propose_experience","withdraw_experience",
         "advance_item","item_progress","resume_item_wait","bind_formal_item","complete_formal_item","read_project_progress","record_project_progress"],
     evaluator: ["inspect","evidence","ot","verify_experience","read_project_progress"],
     librarian: ["search","read_original"],
@@ -65,8 +65,9 @@ if (mode === "doctor") {
     Write-Text (Join-Path $source 'packages/library/checkpoints.mjs') '// 이 배포 시험의 체크포인트 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/assignments.mjs') '// 이 배포 시험의 역할 배정 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/item-progress.mjs') '// 이 배포 시험의 Item 전환 지원 표식이다.'
-    Write-Text (Join-Path $source 'packages/runtime/mcp.mjs') "const tools = {`n  reassign_role: true,`n  bind_formal_item: true,`n  read_project_progress: true,`n};"
+    Write-Text (Join-Path $source 'packages/runtime/mcp.mjs') "const tools = {`n  reassign_role: true,`n  link_followup: true,`n  bind_formal_item: true,`n  read_project_progress: true,`n};"
     Copy-Item -LiteralPath (Join-Path $repo 'packages/runtime/orca-wait-command-hook.mjs') -Destination (Join-Path $source 'packages/runtime')
+    Write-Text (Join-Path $source 'packages/profile-binding/team-agents.mts') ([IO.File]::ReadAllText((Join-Path $repo 'packages/profile-binding/team-agents.mts')))
     $catalog=@{tdd=@{revision=('a'*40)}}
     Write-Text (Join-Path $source 'skills/catalog/sources.json') ($catalog | ConvertTo-Json -Depth 4)
     $roles=[ordered]@{}
@@ -212,7 +213,18 @@ exit 0
     if([IO.File]::ReadAllText($ownSkill) -cne '소유자의 스킬' -or @($kept).Count -ne 1 -or $kept[0] -cnotlike '.claude/skills/tdd:*'){
         throw "The owner's skill for another provider was not kept and reported"
     }
+    # 소유자가 고친 팀원 파일은 유지하고, 비서 봇의 등급표가 바뀌면 나머지를 갱신한다.
+    $builder=Join-Path $bots 'software_pm/.claude/agents/dev-builder.md'
+    $scout=Join-Path $bots 'software_pm/.claude/agents/dev-scout.md'
+    if(![IO.File]::ReadAllText($builder).Contains('model: sonnet') -or
+        !(Test-Path -LiteralPath (Join-Path $bots 'secretary/.codex/agents/biseo-lookup.toml')) -or
+        (Test-Path -LiteralPath (Join-Path $bots 'ot/.claude/agents'))){throw 'The team agents were not prepared for their roles'}
+    [IO.File]::AppendAllText($builder,'소유자의 메모')
+    Write-Text (Join-Path $bots 'secretary/guides/providers.json') '{"providers":{"claude":{"light":{"model":"fixture-light","effort":"low"}}}}'
     $second=& $setup @options -VerifyViewer -EnableLibraryCheckpoints | ConvertFrom-Json
+    $team=($second.roles | Where-Object role -CEQ 'software_pm').team
+    if(![IO.File]::ReadAllText($builder).EndsWith('소유자의 메모') -or ![IO.File]::ReadAllText($scout).Contains('model: fixture-light') -or
+        @($team | Where-Object state -CEQ 'preserved').Count -ne 1){throw 'An edited team agent was replaced or a tier change was not applied'}
     $third=& $setup @options -VerifyViewer | ConvertFrom-Json
     if($second.codexRecents.state -ne 'preview' -or $second.codexRecents.unclassifiedArchives -ne 2 -or $second.codexRecents.idleSystemCandidates -ne 3 -or $third.status -ne 'ready'){throw 'Repeat setup did not complete'}
     foreach($role in $names.Keys){
