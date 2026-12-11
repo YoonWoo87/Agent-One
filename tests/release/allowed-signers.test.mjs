@@ -12,9 +12,15 @@ const registered=readFileSync(new URL("../../release/allowed_signers",import.met
 
 test("each release key is registered once and only for its own namespace",()=>{
   const entries=registered.trim().split("\n").filter(line=>!line.startsWith("#")).map(line=>line.split(" "));
-  assert.deepEqual(entries.map(([identity,namespace,type])=>[identity,namespace,type]),
-    identities.map(identity=>[identity,`namespaces="${identity}"`,"ssh-ed25519"]));
-  assert.notEqual(entries[0][3],entries[1][3]);
+  assert.ok(entries.length>0);
+  for (const [identity,namespace,type] of entries) {
+    assert.ok(identities.includes(identity),identity);
+    assert.equal(namespace,`namespaces="${identity}"`);
+    assert.equal(type,"ssh-ed25519");
+  }
+  // 폐기한 키의 줄은 없어도 되지만, 신원과 키는 겹치지 않아야 한다.
+  assert.equal(new Set(entries.map(([identity])=>identity)).size,entries.length);
+  assert.equal(new Set(entries.map(entry=>entry[3])).size,entries.length);
 });
 
 test("the Windows key cannot sign a joint release and the joint key cannot sign a Windows release",t=>{
@@ -35,7 +41,7 @@ test("the Windows key cannot sign a joint release and the joint key cannot sign 
     writeFileSync(sums+".sig",signature);
     for (const identity of identities) {
       const result=spawnSync(ssh,["-Y","verify","-f",signers,"-I",identity,"-n",namespace,"-s",sums+".sig"],{input:readFileSync(sums)});
-      assert.equal(result.status===0,signer===namespace && identity===signer,`${signer} / ${namespace} / ${identity}`);
+      assert.equal(result.status===0,registered.includes(`\n${identity} `) && signer===namespace && identity===signer,`${signer} / ${namespace} / ${identity}`);
     }
   }
 });

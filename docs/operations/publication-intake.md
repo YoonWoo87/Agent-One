@@ -26,7 +26,7 @@ Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 �
 
 ## Windows 본체 단독 게시
 
-Windows 담당자 `snetdori`는 Mac 패키지의 서명이나 설치를 기다리지 않고 Windows x64 본체만 게시할 수 있다. 독립 검수, 양 OS 필수 CI, 일반 병합은 위 절차와 같다. `YoonWoo87`은 [#107](https://github.com/YoonWoo87/Agent-One/issues/107)에서 이 권한을 승인했다.
+Windows 담당자 `snetdori`는 Mac 패키지의 서명이나 설치를 기다리지 않고 Windows x64 본체만 게시할 수 있다. 독립 검수, 양 OS 필수 CI, 일반 병합은 위 절차와 같다. 위의 신규 설치와 인플레이스 업데이트 검증은 게시하는 Windows에서 하고, Mac은 다음 공동 정식판에서 한다. `YoonWoo87`은 [#107](https://github.com/YoonWoo87/Agent-One/issues/107)에서 이 권한을 승인했다.
 
 | | 공동 정식판 | Windows 단독 정식판 |
 |---|---|---|
@@ -43,8 +43,9 @@ Windows 담당자 `snetdori`는 Mac 패키지의 서명이나 설치를 기다�
    ssh-keygen -Y sign -f <Windows 공개키 파일> -n agent-one-windows-release SHA256SUMS-<커밋 7자리>.txt
    ```
 3. 패키지, 체크섬, `.sig`를 초안에 올리고, 다시 내려받은 파일로 검증한 뒤 게시한다.
-   ```text
-   ssh-keygen -Y verify -f release/allowed_signers -I agent-one-windows-release -n agent-one-windows-release -s SHA256SUMS-<커밋 7자리>.txt.sig < SHA256SUMS-<커밋 7자리>.txt
+   ```powershell
+   # Windows PowerShell에는 입력 리디렉션(<)이 없어 cmd를 거친다.
+   cmd /c "ssh-keygen -Y verify -f release/allowed_signers -I agent-one-windows-release -n agent-one-windows-release -s SHA256SUMS-<커밋 7자리>.txt.sig < SHA256SUMS-<커밋 7자리>.txt"
    ```
 4. 게시할 때 `--latest=false`를 사용해 공동 정식판을 최신 표시로 유지한다. 태그, 대상 커밋, 해시와 서명 결과를 원래 요청에 기록한다.
 
