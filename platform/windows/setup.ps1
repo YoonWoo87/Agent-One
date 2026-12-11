@@ -12,6 +12,7 @@ param(
     [string]$OrcaBots=(Join-Path $HOME '.orca/bots'),
     [string]$Manager=(Join-Path $PSScriptRoot 'manage.ps1'),
     [hashtable]$BotNames=@{},
+    [hashtable]$RoleProviders=@{},
     [string]$OwnerSettings,
     [string]$ReportWorkspace,
     [string]$ProvisioningBot,
@@ -204,7 +205,10 @@ if(@($names.Values | Sort-Object -Unique).Count -ne $names.Count -or
     @($names.Values | Where-Object {$_ -isnot [string] -or !$_ -or $_.Length -gt 80 -or $_ -match '[\x00-\x1f]'}).Count){
     throw 'Use one distinct local bot name per role'
 }
+# Where each provider discovers project skills in the bot home.
+$roleAgents=@{codex='.agents/skills';claude='.claude/skills';antigravity='.agents/skills'}
 $selected=Get-SetupBots
+Confirm-RoleProviders $RoleProviders $selected
 if(@($selected.Values.id | Where-Object {$_} | Sort-Object -Unique).Count -ne $selected.Count){
     throw 'Each role needs a different local bot'
 }
@@ -289,6 +293,7 @@ if($missing.Count){
     }
 }
 if(@($selected.Values.id | Sort-Object -Unique).Count -ne $names.Count){throw 'Each role needs a different local bot'}
+Confirm-RoleProviders $RoleProviders $selected
 if(!(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){
     if(!$OwnerSettings){
         [pscustomobject]@{status='waiting_for_private_config'} | ConvertTo-Json -Compress
@@ -405,8 +410,13 @@ $results=foreach($role in $names.Keys){
     $soulState=Set-SetupSoul $soul $role $text $sessionPolicy
     $waitPolicy=$null
     $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
-    if($role -in @('secretary','ot','wiki','technical_research') -and $bot.agent -eq 'codex' -and (Test-Path -LiteralPath $hook -PathType Leaf)){
-        $hookArgs=@('--install',$botHome)
+    if($role -in @('secretary','ot','wiki','technical_research') -and $bot.agent -cin $roleAgents.Keys -and (Test-Path -LiteralPath $hook -PathType Leaf)){
+        $hookArgs=@('--install')
+        if($bot.agent -cne 'codex'){
+            if(![IO.File]::ReadAllText($hook).Contains('--provider=')){throw "Install a release that protects $($bot.agent) bots before using one for $role"}
+            $hookArgs+='--provider='+$bot.agent
+        }
+        $hookArgs+=$botHome
         if($role -eq 'secretary'){
             $hookArgs+=@($installed.active,$Manager,$Root,$ConfigPath,$OrcaPath,$pwsh)
         }
@@ -445,7 +455,7 @@ $results=foreach($role in $names.Keys){
             $to=Resolve-PackageFile $destination $file -CreateParent
             Set-VerifiedFile $to ([IO.File]::ReadAllBytes((Join-Path $source $file)))
         }
-        $agentFolder=if($bot.agent -eq 'claude'){'.claude/skills'}else{'.agents/skills'}
+        $agentFolder=if($roleAgents[$bot.agent]){$roleAgents[$bot.agent]}else{'.agents/skills'}
         $discovery=Join-Path $botHome $agentFolder
         Confirm-PlainTree $discovery -Create
         $link=Join-Path $discovery $id
@@ -459,7 +469,7 @@ $results=foreach($role in $names.Keys){
         }
         $available.Add($id)
     }
-    [pscustomobject]@{role=$role;bot=$bot.name;instructions=$soulState.instructions;ownTool=$tool;waitPolicy=$waitPolicy;
+    [pscustomobject]@{role=$role;bot=$bot.name;provider=$bot.agent;instructions=$soulState.instructions;ownTool=$tool;waitPolicy=$waitPolicy;
         sessionPolicy=$soulState.sessionPolicy;
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
 }
@@ -499,6 +509,16 @@ if(!$results.unavailableSkills){
                 }
             })
             Write-PrivateConfig $config $true
+        } else {
+            # A bot's agent is changed in Orca. Follow it only after its skills and hooks are installed above.
+            $switched=@($config.roleProfiles | Where-Object {
+                $selected[$_.roleId].agent -cin $roleAgents.Keys -and $_.provider -cne $selected[$_.roleId].agent})
+            foreach($entry in $switched){
+                $entry.provider=$selected[$entry.roleId].agent
+                $entry.model='default'
+                $entry.effort='default'
+            }
+            if($switched.Count){Write-PrivateConfig $config $true}
         }
     }
     if($libraryUpgrade -and $config.checkpointCapture -eq $true){$producerTools+=@('checkpoint','replay_checkpoint')}
