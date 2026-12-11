@@ -867,6 +867,17 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const moved=await move(item,"waiting","--note-file",pending.note);
       return moved.error ?? {state:"waiting",...summary(moved.item)};
     }
+    if (!waiting) {
+      // A wake that will still return to this chat keeps the Item in progress.
+      let wakeUnknown=false;
+      for (const {kind,ref,active} of item.links) {
+        if (kind!=="automation" || active!==true) continue;
+        const {wake,reason}=await verifyWake(item,ref,{allowTimed:true}).catch(()=>({reason:"wake_lookup_failed"}));
+        if (wake) return {state:item.status,wakeId:ref,...summary(item)};
+        if (reason==="wake_lookup_failed") wakeUnknown=true;
+      }
+      if (wakeUnknown) return {state:"activity_unverified",...summary(item)};
+    }
     const recovery=getRecovery.get(scope,item.uid,checkpoint(item));
     const saved=getBlock.get(scope,item.uid);
     const followup=latestFollowup.get(scope,item.uid,item.version,followupPrefix);
@@ -940,7 +951,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return reply.result.runs;
   }
 
-  async function verifyWake(item,id) {
+  async function verifyWake(item,id,{allowTimed=false}={}) {
     const link = linked(item,id);
     if (!link) return {reason:"wake_not_linked"};
     if (link.active !== true) return {reason:"wake_inactive"};
@@ -949,7 +960,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (reply?.error?.code === "not_found") return {reason:"wake_inactive"};
     if (wake?.id !== id) return {reason:"wake_lookup_failed"};
     const expiresAt = wake.once?.by ?? wake.createdAt + defaultWaitLifetime;
-    if (wake.enabled !== true || !wake.once || !Array.isArray(wake.on) || !wake.on.length ||
+    const triggered = Array.isArray(wake.on) && wake.on.length > 0;
+    if (wake.enabled !== true || !wake.once || !(triggered || allowTimed && Number.isFinite(wake.once.by)) ||
         !Number.isFinite(expiresAt) || expiresAt <= Date.now())
       return {reason:"wake_inactive"};
     if (wake.bot?.botId !== item.owner.botId || wake.bot.runsIn !== "chat" || wake.bot.chat?.sessionId !== nativeSession)
@@ -1348,7 +1360,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const followup=latestFollowup.get(scope,item.uid,item.version,followupPrefix);
         if (followup) return {...followupState(followup),...current};
       }
-      if (!isWorking(current.state) || current.activeWorkers?.length) return current;
+      if (!isWorking(current.state) || current.activeWorkers?.length || current.wakeId) return current;
     }
     if (isWorking(item.status)) {
       const repairs=repairAssignments(item);
