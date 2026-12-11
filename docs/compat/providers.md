@@ -27,6 +27,8 @@ Agent-One의 각 역할은 연결된 Orca 봇의 에이전트로 실행됩니다
 | 실제 Orca 봇의 독립 OT | NOT_RUN | NOT_RUN | NOT_RUN |
 | macOS 실제 실행 | NOT_RUN | NOT_RUN | NOT_RUN |
 
+2026-12-11 추가 확인 시도: Linux 클라우드 컨테이너에는 Claude Code 2.1.345만 있고 인증 정보가 없어 실제 모델 턴을 실행할 수 없습니다. Antigravity CLI와 Gemini CLI는 설치돼 있지 않습니다. 따라서 위 표의 `NOT_RUN` 칸은 하나도 바꾸지 않았고, 특히 Claude와 Gemini(Antigravity)의 턴 종료(Stop) 훅 실제 동작은 여전히 미검증입니다. 이 칸은 인증된 Windows 또는 Mac 환경에서 직접 실행해야 채울 수 있습니다.
+
 ## 모델과 effort
 
 모델과 effort는 Orca의 봇 설정을 따릅니다. 배정 원장의 `profile.lock`은 요청한 값이고 `profile.observed`는 배정 직전에 Orca가 알려준 값입니다. Orca의 봇 목록은 에이전트만 제공하므로 `observed.model`과 `observed.effort`는 `null`로 남습니다. 이 값이 `null`인 배정을 특정 모델로 실행했다고 기록하지 않습니다.

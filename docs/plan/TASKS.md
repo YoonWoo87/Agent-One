@@ -1,6 +1,6 @@
 # 구현 계획과 작업 목록
 
-2026년 12월 5일 확인. 최초 v1.1 설계의 담당과 작업 ID를 아래에 유지한다. 현재 공유 기준은 본체 [v1.1.3](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.3) 소스 `9fb0aef`다. 배포판과 각 사용자의 실제 설치·운영 근거는 [프로젝트 상태](../../STATUS.md)에서 확인한다.
+2026년 12월 11일 확인. 최초 v1.1 설계의 담당과 작업 ID를 아래에 유지한다. 현재 게시된 공유 기준은 본체 [v1.1.14](https://github.com/YoonWoo87/Agent-One/releases/tag/agent-one-v1.1.14) 소스 `5229751`이고, main `3e74ccb`(PR #104)의 v1.1.15는 서명 대기 중이다([#105](https://github.com/YoonWoo87/Agent-One/issues/105)). 아래 표의 일부 근거는 12월 5일 v1.1.3 시점 기록이다. 배포판과 각 사용자의 실제 설치·운영 근거는 [프로젝트 상태](../../STATUS.md)에서 확인한다.
 
 ## 구현하면서 바뀐 결정
 
