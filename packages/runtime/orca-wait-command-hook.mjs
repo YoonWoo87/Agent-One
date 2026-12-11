@@ -26,7 +26,7 @@ export function secretaryPolicy(input) {
   const event=input?.hook_event_name ?? input?.hookEventName;
   if(event!=="PreToolUse")return null;
   const tool=String(input.tool_name ?? input.toolCall?.name ?? "");
-  if(/(?:^|[._/])(?:spawn_agent|invoke_subagent)$|^(?:Agent|Task)$/iu.test(tool))
+  if(/(?:^|[._/])(?:spawn_agent|invoke_subagent)$|^(?:Agent|Task|Workflow)$/iu.test(tool))
     return "정식 업무는 운영비서가 assign_role로 등록된 PM에게 배정합니다. 보조 워커는 담당 PM에게 요청하세요.";
   const command=input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
   if(typeof command!=="string")return null;
@@ -52,7 +52,8 @@ export function secretaryPolicy(input) {
 
 // Each provider reads project hooks from its own file and starts the command in its own way.
 const windows=process.platform==="win32";
-const quote=arg=>"'"+arg.replaceAll("'",windows?"''":"'\\''")+"'";
+// Options stay unquoted to match the Stop command that releases through v1.1.14 registered.
+const quote=arg=>/^--[a-z-]+$/u.test(arg) ? arg : "'"+arg.replaceAll("'",windows?"''":"'\\''")+"'";
 const shellCommand=args=>({command:(windows?"& ":"")+args.map(quote).join(" ")});
 function cmdCommand(args) {
   // cmd.exe expands percent signs even inside quotes.
@@ -83,7 +84,7 @@ function install(workspace,stopArgs,provider) {
     return readFileSync(path,"utf8");
   };
   const existing=readLocal(configPath);
-  const config=existing?JSON.parse(existing):{};
+  const config=existing?JSON.parse(existing.replace(/^\uFEFF/u,"")):{};
   const isObject=value=>value&&typeof value==="object"&&!Array.isArray(value);
   if(!isObject(config))throw Error("Invalid hook settings");
   const hooks=config[section??"hooks"]??={};
@@ -134,12 +135,21 @@ function validateStopArgs(args) {
 }
 
 // --provider=all prepares every provider, so changing a bot's agent in Orca needs no new setup.
+// Settings that conflict for one provider do not stop the others.
+function installAll(workspace,stopArgs) {
+  const results=Object.keys(providers).map(provider=>{
+    try { return install(workspace,stopArgs,provider); }
+    catch (error) { return {state:"conflict",provider,reason:error.message}; }
+  });
+  return {state:results.every(({state})=>state==="installed") ? "installed" : "conflict",providers:results};
+}
+
 if (import.meta.main && process.argv[2]==="--install") {
   const args=process.argv.slice(3);
   const provider=args[0]?.startsWith("--provider=") ? args.shift().slice("--provider=".length) : "codex";
-  console.log(JSON.stringify(provider==="all"
-    ? {state:"installed",providers:Object.keys(providers).map(name=>install(args[0],args.slice(1),name))}
-    : install(args[0],args.slice(1),provider)));
+  const result=(provider==="all" ? installAll : install)(args[0],args.slice(1),provider);
+  console.log(JSON.stringify(result));
+  if(result.state!=="installed")process.exitCode=1;
 } else if (import.meta.main) {
   try {
     const input = JSON.parse(readFileSync(0,"utf8"));

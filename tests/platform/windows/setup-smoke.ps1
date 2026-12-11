@@ -192,6 +192,13 @@ exit 0
     Write-Text $listFile (ConvertTo-Json -InputObject $botList -Depth 4)
     $waiting=& $setup @options | ConvertFrom-Json
     if($waiting.status -ne 'waiting_for_private_config'){throw 'Missing private configuration was not reported'}
+    # 다른 공급자용 개인 스킬과 이전 판본이 등록한 Stop 훅이 있는 기존 설치를 재현한다.
+    $ownSkill=Join-Path $bots 'software_pm/.claude/skills/tdd/SKILL.md'
+    Write-Text $ownSkill '소유자의 스킬'
+    $oldPolicy=Join-Path $bots 'secretary/.codex/agent-one-item-policy.mjs'
+    $oldStop="& '"+$NodePath+"' '"+$oldPolicy+"' --turn-end '"+('a'*64)+"' 'C:\old\manage.ps1'"
+    Write-Text (Join-Path $bots 'secretary/.codex/hooks.json') (
+        @{hooks=@{Stop=@(@{hooks=@(@{type='command';command=$oldStop;timeout=60})})}} | ConvertTo-Json -Depth 6)
     $first=& $setup @options -OwnerSettings $ownerInputs -ReportWorkspace $scratch.FullName | ConvertFrom-Json
     $secretarySoul=Join-Path $bots 'secretary/SOUL.md'
     [IO.File]::AppendAllText($secretarySoul,"`r`n사용자가 추가한 메모")
@@ -199,6 +206,12 @@ exit 0
     $legacySoul=Join-Path $bots 'wiki/SOUL.md'
     $legacyText=[IO.File]::ReadAllText($legacySoul) -replace '(?m)^<!-- (?:end )?Agent-One role wiki [^\n]*-->\r?\n',''
     Write-Text $legacySoul ($legacyText+"`r`n기존 설치 메모")
+    $stopHooks=@((Get-Content -LiteralPath (Join-Path $bots 'secretary/.codex/hooks.json') -Raw | ConvertFrom-Json).hooks.Stop.hooks)
+    if($stopHooks.Count -ne 1 -or $stopHooks[0].command.Contains('a'*64)){throw 'The Stop hook of an earlier release was not upgraded'}
+    $kept=($first.roles | Where-Object role -CEQ 'software_pm').unpreparedProviders
+    if([IO.File]::ReadAllText($ownSkill) -cne '소유자의 스킬' -or @($kept).Count -ne 1 -or $kept[0] -cnotlike '.claude/skills/tdd:*'){
+        throw "The owner's skill for another provider was not kept and reported"
+    }
     $second=& $setup @options -VerifyViewer -EnableLibraryCheckpoints | ConvertFrom-Json
     $third=& $setup @options -VerifyViewer | ConvertFrom-Json
     if($second.codexRecents.state -ne 'preview' -or $second.codexRecents.unclassifiedArchives -ne 2 -or $second.codexRecents.idleSystemCandidates -ne 3 -or $third.status -ne 'ready'){throw 'Repeat setup did not complete'}
@@ -406,7 +419,7 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
         $role=$skillHome.Split('/')[0]
         $junction=Join-Path $bots ($skillHome+'/skills/tdd')
         $link=Get-Item -LiteralPath $junction -Force -ErrorAction SilentlyContinue
-        if($link){
+        if($link.LinkType){
             if($link.LinkType -ne 'Junction' -or $link.Target -ine (Join-Path $bots ($role+'/skills/tdd'))){
                 throw 'Unexpected junction in the setup fixture'
             }

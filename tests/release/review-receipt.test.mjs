@@ -1,7 +1,7 @@
 // 합성 검토 회신의 정확한 귀속과 동일 사건 재전달 차단을 검증한다.
 import assert from "node:assert/strict";
-import {mkdirSync,mkdtempDisposableSync,readdirSync,readFileSync,writeFileSync} from "node:fs";
-import {execFileSync} from "node:child_process";
+import {mkdirSync,mkdtempDisposableSync,readdirSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {execFileSync,spawnSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import {dirname,join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -47,7 +47,7 @@ test("Claude Code and Antigravity inputs reach the same secretary policy",()=>{
     assert.match(run("orca bot item done 69"),/complete_formal_item/);
     assert.equal(run("orca bot item show 69"),null);
   }
-  for(const tool of ["Agent","Task"])assert.match(claude(tool),/PM/);
+  for(const tool of ["Agent","Task","Workflow"])assert.match(claude(tool),/PM/);
   assert.match(antigravity("invoke_subagent"),/PM/);
   assert.equal(claude("TaskList"),null);
 });
@@ -99,6 +99,35 @@ test("the tool hook installs beside existing settings of each provider",()=>{
     const out=execFileSync(process.execPath,[join(workspace.path,check.policy)],{input:JSON.stringify(check.input),encoding:"utf8"});
     assert.equal(check.denied(JSON.parse(out)),"deny");
   }
+});
+
+test("the tool hook upgrades the Stop command of earlier releases and keeps conflicting settings of one provider",()=>{
+  const source=fileURLToPath(new URL("../../packages/runtime/orca-wait-command-hook.mjs",import.meta.url));
+  const windows=process.platform==="win32";
+  using workspace=mkdtempDisposableSync(join(tmpdir(),"agent-one-hook-"));
+  const paths=["manager","root","config",...(windows?["orca","pwsh"]:[])].map(name=>join(workspace.path,name));
+  const policy=join(workspace.path,".codex","agent-one-item-policy.mjs");
+  const quote=arg=>"'"+arg.replaceAll("'",windows?"''":"'\\''")+"'";
+  // This is the command text that v1.1.10 through v1.1.14 wrote.
+  const released=digest=>(windows?"& ":"")+[process.execPath,policy].map(quote).join(" ")+" --turn-end "+[digest,...paths].map(quote).join(" ");
+  const hooks=join(workspace.path,".codex","hooks.json");
+  mkdirSync(dirname(hooks));
+  writeFileSync(hooks,JSON.stringify({hooks:{Stop:[{hooks:[{type:"command",command:released("a".repeat(64)),timeout:60}]}]}}));
+  const claude=join(workspace.path,".claude","settings.json");
+  mkdirSync(dirname(claude));
+  writeFileSync(claude,"\uFEFF"+JSON.stringify({model:"user-choice"}));
+  const run=()=>spawnSync(process.execPath,[source,"--install","--provider=all",workspace.path,"b".repeat(64),...paths],{encoding:"utf8"});
+  const upgraded=run();
+  assert.equal(upgraded.status,0,upgraded.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(hooks,"utf8")).hooks.Stop,[{hooks:[{type:"command",command:released("b".repeat(64)),timeout:60}]}]);
+  assert.equal(JSON.parse(readFileSync(claude,"utf8")).model,"user-choice");
+  const manual=JSON.stringify({hooks:{PreToolUse:[{hooks:[{type:"command",command:"node agent-one-item-policy.mjs"}]}]}});
+  writeFileSync(claude,manual);
+  rmSync(join(workspace.path,".agents"),{recursive:true});
+  const conflict=run();
+  assert.equal(conflict.status,1);
+  assert.deepEqual(JSON.parse(conflict.stdout).providers.map(({state})=>state),["installed","conflict","installed"]);
+  assert.equal(readFileSync(claude,"utf8"),manual);
 });
 
 test("Secretary Stop calls the verified manager for the registered release and skips a rolled-back release",()=>{

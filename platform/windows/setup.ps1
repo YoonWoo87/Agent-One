@@ -409,6 +409,7 @@ $results=foreach($role in $names.Keys){
     $soul=Join-Path $botHome 'SOUL.md'
     $soulState=Set-SetupSoul $soul $role $text $sessionPolicy
     $waitPolicy=$null
+    $unprepared=[Collections.Generic.List[string]]::new()
     $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
     if($role -in @('secretary','ot','wiki','technical_research') -and (Test-Path -LiteralPath $hook -PathType Leaf)){
         $hookArgs=@('--install')
@@ -418,8 +419,15 @@ $results=foreach($role in $names.Keys){
         if($role -eq 'secretary'){
             $hookArgs+=@($installed.active,$Manager,$Root,$ConfigPath,$OrcaPath,$pwsh)
         }
-        $waitPolicy=(& $NodePath $hook @hookArgs | ConvertFrom-Json).state
-        if($LASTEXITCODE -ne 0 -or $waitPolicy -ne 'installed'){throw 'Agent-One secretary waiting policy could not be installed'}
+        $policy=& $NodePath $hook @hookArgs | ConvertFrom-Json
+        $waitPolicy=$policy.state
+        if($policy.providers){
+            # Only the provider this bot runs on now must be ready. Report the others.
+            foreach($entry in $policy.providers){if($entry.state -cne 'installed'){$unprepared.Add($entry.provider+' hook: '+$entry.reason)}}
+            $own=$policy.providers | Where-Object provider -CEQ $bot.agent
+            if($own){$waitPolicy=$own.state}
+        }
+        if($waitPolicy -ne 'installed'){throw 'Agent-One secretary waiting policy could not be installed'}
     }
 
     $tool=$toolBindings[$role].name
@@ -454,24 +462,32 @@ $results=foreach($role in $names.Keys){
             Set-VerifiedFile $to ([IO.File]::ReadAllBytes((Join-Path $source $file)))
         }
         # Prepare every provider so that changing the bot's agent in Orca needs no new setup.
+        $ownFolder=if($roleAgents[$bot.agent]){$roleAgents[$bot.agent]}else{'.agents/skills'}
         foreach($agentFolder in @($roleAgents.Values | Sort-Object -Unique)){
-            $discovery=Join-Path $botHome $agentFolder
-            Confirm-PlainTree $discovery -Create
-            $link=Join-Path $discovery $id
-            if(!(Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue)){
-                $null=New-Item -Path $link -ItemType Junction -Target $destination
-            }
-            $linkInfo=Get-Item -LiteralPath $link -Force
-            if($linkInfo.LinkType -ne 'Junction' -or $linkInfo.Target -ine $destination -or
-                (Hash-File (Join-Path $link 'SKILL.md')) -cne $pin.files['SKILL.md']){
-                throw "The Orca discovery path for $id points elsewhere"
+            try {
+                $discovery=Join-Path $botHome $agentFolder
+                Confirm-PlainTree $discovery -Create
+                $link=Join-Path $discovery $id
+                if(!(Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue)){
+                    $null=New-Item -Path $link -ItemType Junction -Target $destination
+                }
+                $linkInfo=Get-Item -LiteralPath $link -Force
+                if($linkInfo.LinkType -ne 'Junction' -or $linkInfo.Target -ine $destination -or
+                    (Hash-File (Join-Path $link 'SKILL.md')) -cne $pin.files['SKILL.md']){
+                    throw "The Orca discovery path for $id points elsewhere"
+                }
+            } catch {
+                # The owner's files for a provider this bot does not run on are kept and reported.
+                if($agentFolder -ceq $ownFolder){throw}
+                $unprepared.Add($agentFolder+'/'+$id+': '+$_.Exception.Message)
             }
         }
         $available.Add($id)
     }
     [pscustomobject]@{role=$role;bot=$bot.name;provider=$bot.agent;instructions=$soulState.instructions;ownTool=$tool;waitPolicy=$waitPolicy;
         sessionPolicy=$soulState.sessionPolicy;
-        skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()}
+        skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()
+        unpreparedProviders=$unprepared.ToArray()}
 }
 $readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; librarianMcp='disabled'; viewer='pending'}
 $status='skills_pending'
