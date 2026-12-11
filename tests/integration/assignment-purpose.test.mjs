@@ -1,13 +1,13 @@
 // 여행 129번처럼 완료 기준에 없는 일과 같은 단계의 반복 수정이 배정되지 않는지 확인한다.
 import assert from "node:assert/strict";
-import {mkdtempDisposableSync} from "node:fs";
+import {mkdtempDisposableSync,realpathSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import {createFormalWorkflowFixture} from "./formal-workflow-fixture.mjs";
 
 async function open(t) {
-  const directory=mkdtempDisposableSync(join(tmpdir(),"assignment-purpose-"));
+  const directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"assignment-purpose-"));
   const fixture=createFormalWorkflowFixture(directory.path,"synthetic purpose");
   const runtime=fixture.open(fixture.origin);
   t.after(()=>{runtime.close(); directory.remove();});
