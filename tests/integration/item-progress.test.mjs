@@ -10,6 +10,7 @@ import { sha256 } from "../../contracts/archive-v1.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { receiveRegisteredItemReply } from "../../packages/runtime/registered-item-replies.mjs";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
+import { openItemProgress } from "../../packages/runtime/item-progress.mjs";
 
 const itemNumber = 127, wakeId = "synthetic-deploy-001", chatId = "synthetic-secretary-chat";
 const botId = "synthetic-secretary-bot";
@@ -142,6 +143,8 @@ function fixture(t,legacyItemCompletions) {
   let runtime = openRuntime(config,root.path,deps);
   t.after(() => { runtime.close(); root.remove(); });
   return Object.assign(state,{
+    callOrca,
+    openDatabase:() => new DatabaseSync(join(root.path,"runtime.sqlite")),
     call:(action,input) => runtime.execute("producer",action,input),
     revoke:(goal,revision) => runtime.revoke(goal,revision),
     reconcile:() => runtime.reconcileWakes(),
@@ -245,14 +248,52 @@ test("An ending turn preserves a current worker and an open question",async t =>
   assert.deepEqual(f.writes,[]);
 });
 
-test("An ending turn keeps an in-progress Item that Orca will wake",async t => {
+test("An ending turn keeps an in-progress Item that a timed or event wake will resume",async t => {
+  for (const on of [undefined,[{source:"github",event:"workflow_run.completed"}]]) {
+    const f=fixture(t);
+    f.link();
+    f.automation.on=on;
+    assert.deepEqual(await f.finishTurn(),[{state:"in_progress",wakeId,itemNumber,version:8}]);
+    f.turn="done";
+    assert.equal((await f.call("item_progress",{itemNumber})).wakeId,wakeId);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+for (const [name,change] of Object.entries({
+  inactive:f=>{ f.item.links[0].active=false; },
+  disabled:f=>{ f.automation.enabled=false; },
+  recurring:f=>{ f.automation.once=undefined; },
+  expired:f=>{ f.automation.once.by=Date.now()-1; },
+  "for another chat":f=>{ f.automation.bot.chat.sessionId="another-chat"; },
+  "for another bot":f=>{ f.automation.bot.botId="another-bot"; },
+  "already used":f=>{ f.runs=[{automationId:wakeId,trigger:"schedule",status:"completed"}]; }
+})) test("An ending turn parks an Item whose linked wake is "+name,async t => {
   const f=fixture(t);
   f.link();
-  assert.equal((await f.finishTurn())[0].state,"in_progress");
-  assert.deepEqual(f.writes,[]);
-  f.item.links[0].active=false;
+  delete f.automation.on;
+  change(f);
   assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
   assert.equal(f.item.status,"planned");
+});
+
+test("An ending turn leaves the Item unchanged when its wake cannot be read",async t => {
+  const f=fixture(t);
+  f.link();
+  f.readError=true;
+  assert.equal((await f.finishTurn())[0].state,"activity_unverified");
+  assert.deepEqual(f.writes,[]);
+});
+
+test("A pending protected deployment still moves an Item with a linked wake to waiting",async t => {
+  const f=fixture(t);
+  using db=f.openDatabase();
+  f.link();
+  const note="Agent-One [v2-local-direct:request] pending";
+  const items=openItemProgress({db,scope:"synthetic",call:f.callOrca,nativeSession:chatId,secretary:()=>({botId}),
+    transaction:change=>change(),observeProtectedWait:async()=>({note})});
+  assert.equal((await items.reconcileTurn())[0].state,"waiting");
+  assert.deepEqual(f.writes,[{status:"waiting",body:note}]);
 });
 
 test("A new Stop process resumes a bounded Item page and wraps after the last page",async t=>{
@@ -340,6 +381,14 @@ for (const outcome of ["verified-reply","native-collection","ended-without-reply
   if (outcome==="ended-without-reply") {
     assert.match(f.deliveries[0].text,/"outcome":"ended"/);
     assert.equal((await f.call("collect_role",assignment)).state,"blocked_no_wake");
+    f.link();
+    f.turn="done";
+    const held=await f.call("item_progress",{itemNumber});
+    assert.equal(held.state,"in_progress");
+    assert.equal(held.wakeId,wakeId);
+    assert.equal(held.activeWorkers,undefined);
+    f.item.links.pop();
+    f.turn="working";
     f.restart();
     await f.reconcile();
     assert.equal(f.deliveries.length,1);
