@@ -2,7 +2,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
+import { bindWindowsOwnerArchive } from "./bind-owner-nas.mts";
+import { windowsServeGate } from "./serve-gate.mjs";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
 import { compatibleOrca, probeOrcaReportRoute, resolveOrcaCaller } from "../../packages/orca-adapter/cli.mts";
@@ -11,7 +12,6 @@ import { createViewerProof, installedViewerRelease } from "../../packages/runtim
 
 const viewerMount = "/agent-one-i02";
 const viewerModeHeader = "x-agent-one-viewer";
-const viewerMode = "windows-tailscale-owner-v1";
 const ownerReady = "/__agent_one_viewer_owner";
 
 function publicOriginal(href) {
@@ -28,8 +28,9 @@ function viewerIdentity(config) {
     : null;
 }
 
-export function createWindowsViewerServer(config, runtime, proof) {
+export function createWindowsViewerServer(config, runtime, proof, acceptsSocket) {
   const authenticate = viewerIdentity(config);
+  const viewerMode = config.localArchive ? "windows-tailscale-local-owner-v1" : "windows-tailscale-owner-v1";
   const view = runtime.viewer(authenticate);
   return createServer(async (request, response) => {
     try {
@@ -40,6 +41,10 @@ export function createWindowsViewerServer(config, runtime, proof) {
       }
       if (!request.url?.startsWith("/")) {
         response.writeHead(404, { "cache-control": "no-store" }).end();
+        return;
+      }
+      if (config.localArchive && !await acceptsSocket?.(request.socket)) {
+        response.writeHead(401, { "cache-control": "no-store" }).end();
         return;
       }
       const path = request.url.startsWith(viewerMount + "/") ? request.url.slice(viewerMount.length) : request.url;
@@ -64,7 +69,7 @@ export function createWindowsViewerServer(config, runtime, proof) {
 async function runViewer(config, runtime, port, directory) {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("A registered viewer port is required");
   const proof=createViewerProof(directory,port,installedViewerRelease(resolve(import.meta.dirname,"../..")));
-  const server = createWindowsViewerServer(config, runtime, proof);
+  const server = createWindowsViewerServer(config, runtime, proof, config.localArchive && windowsServeGate(port));
   let stopWakes;
   const stop = () => server.close();
   process.once("SIGINT", stop);
@@ -93,8 +98,8 @@ async function operate(configPath, mode, orcaExecutable, extra) {
   const policy = new URL("../../profiles/orca-session-policy.md", import.meta.url);
   const updateSettings = () => updateLocalSettings({ configPath, config, policy,
     roles: new URL("../../profiles/roles.json", import.meta.url), installPath: import.meta.dirname });
-  const archive = bindWindowsOwnerNas({ ownerId: config.ownerId, libraryId: config.libraryId }, config.nas);
-  if (archive.kind !== "ok") throw new Error("Windows owner NAS binding unavailable");
+  const archive = bindWindowsOwnerArchive(config, config);
+  if (archive.kind !== "ok") throw new Error(`Windows owner archive binding unavailable: ${archive.reason}`);
   const runtime = openRuntime(config, dirname(configPath), {
     archive: archive.value, environment: "windows-native", publicOriginal,
     ...(["producer","evaluator"].includes(mode) && await resolveOrcaCaller(compatibleOrca(orcaExecutable))),
@@ -111,10 +116,13 @@ async function operate(configPath, mode, orcaExecutable, extra) {
       await runViewer(config, runtime, Number(extra[0]), dirname(configPath));
     } else if (mode === "doctor") {
       viewerIdentity(config);
-      if ((await archive.value.probe()).state !== "ready") throw new Error("Windows owner SMB connection could not be verified");
+      const storage = await archive.value.probe();
+      if (storage.state !== "ready") throw new Error(storage.reason);
       await probeOrcaReportRoute(compatibleOrca(orcaExecutable), config.report.runId);
       const localSettings = existsSync(policy) ? await updateSettings().catch(() => ({ state: "unconfirmed" })) : undefined;
-      console.log(JSON.stringify({ orca: "reachable", smb: "matched", reportInbox: "readable", database: "open", viewerConfig: "valid", localSettings }));
+      const kind = archive.value.sink.kind;
+      console.log(JSON.stringify({ orca: "reachable", archive: kind, ...(kind === "owner-nas" && { smb: "matched" }),
+        reportInbox: "readable", database: "open", viewerConfig: "valid", localSettings }));
     } else if (mode === "revoke") {
       const [goal, revision] = extra;
       console.log(JSON.stringify({ revoked: runtime.revoke(goal, Number(revision)) }));

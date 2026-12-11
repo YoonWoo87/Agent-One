@@ -17,7 +17,7 @@ $files=@(
     'packages/viewer/original-viewer.mts',
     'packages/viewer/workspace','platform/macos/bind-owner-nas.mts','platform/macos/work-chat-metadata.mjs',
     'platform/macos/work-intake.mjs','platform/macos/work-reader.mts','platform/macos/work-space.mjs',
-    'platform/macos/work-viewer.mjs','platform/windows/bind-owner-nas.mts','platform/windows/dashboard-context.mjs'
+    'platform/macos/work-viewer.mjs','platform/windows/bind-owner-nas.mts','platform/windows/dashboard-context.mjs','platform/windows/serve-gate.mjs'
 )
 $versionFiles=@('platform/macos/work-core-version.mjs','platform/macos/work-versions.mjs','packages/runtime/viewer-proof.mjs',
     'platform/windows/Start-Dashboard.ps1','platform/windows/dashboard-supervisor.mjs','platform/windows/Run-DashboardTask.vbs')

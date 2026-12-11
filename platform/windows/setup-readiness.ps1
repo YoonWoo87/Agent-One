@@ -20,6 +20,11 @@ function Test-SetupMcp([string]$Mode,[string[]]$Expected){
     }
 }
 
+function Get-SetupViewerMode($Config){
+    if($Config.localArchive){return 'windows-tailscale-local-owner-v1'}
+    'windows-tailscale-owner-v1'
+}
+
 function Test-SetupViewer($Config){
     $origin=[uri]$Config.origin
     if(!$origin.IsAbsoluteUri -or $origin.Scheme -cne 'https' -or $origin.UserInfo -or $origin.PathAndQuery -ne '/' -or $origin.Fragment){
@@ -30,30 +35,32 @@ function Test-SetupViewer($Config){
     if($response.StatusCode -eq 401){
         throw 'The private viewer did not accept the current Tailscale owner without a password'
     }
-    if($response.StatusCode -ne 204 -or ($response.Headers['X-Agent-One-Viewer'] -join '') -cne 'windows-tailscale-owner-v1' -or
+    if($response.StatusCode -ne 204 -or ($response.Headers['X-Agent-One-Viewer'] -join '') -cne (Get-SetupViewerMode $Config) -or
         $response.Headers['WWW-Authenticate']){
         throw 'The updated Windows viewer did not answer at the approved Serve path. Stop the old Agent-One viewer if it is still running, start the selected viewer, and retry verification'
     }
 }
 
-function Get-SetupViewerHealth([string]$Address,[int]$Timeout){
+function Get-SetupViewerHealth([string]$Address,[int]$Timeout,[string]$Mode){
     try {
         $response=Invoke-WebRequest -Uri $Address -TimeoutSec $Timeout -MaximumRedirection 0 -ErrorAction Stop
         $body=$response.Content
         if($body -is [byte[]]){$body=[Text.Encoding]::UTF8.GetString($body)}
         if($response.StatusCode -ne 200 -or $body -cne 'ready'){return 'unknown'}
-        if(($response.Headers['X-Agent-One-Viewer'] -join '') -ceq 'windows-tailscale-owner-v1'){return 'current'}
-        if(!$response.Headers['X-Agent-One-Viewer']){return 'legacy'}
+        $marker=($response.Headers['X-Agent-One-Viewer'] -join '')
+        if($marker -ceq $Mode){return 'current'}
+        if(!$marker -or $marker -in @('windows-tailscale-owner-v1','windows-tailscale-local-owner-v1')){return 'legacy'}
         return 'unknown'
     } catch {return 'unavailable'}
 }
 
-function Start-SetupViewer([string]$Resolver){
+function Start-SetupViewer([string]$Resolver,$Config){
     if(![IO.Path]::IsPathFullyQualified($Resolver)){throw 'Use the registered viewer port resolver'}
     . ((Confirm-PlainPath $Resolver $false).FullName)
     $port=Get-ProjectPort -Project agent-one -Profile i02-windows -Service viewer
     $health="http://127.0.0.1:$port/__agent_one_local_health"
-    $existing=Get-SetupViewerHealth $health 2
+    $mode=Get-SetupViewerMode $Config
+    $existing=Get-SetupViewerHealth $health 2 $mode
     if($existing -eq 'current'){return $port}
     if($existing -eq 'legacy'){
         throw 'The older Agent-One viewer still occupies the registered port. Stop only that viewer and rerun setup with the same PortResolver to start the selected release'
@@ -70,7 +77,7 @@ function Start-SetupViewer([string]$Resolver){
     try {
         for($attempt=0;$attempt -lt 8 -and !$process.HasExited;$attempt++){
             Start-Sleep -Milliseconds 400
-            if((Get-SetupViewerHealth $health 1) -eq 'current'){return $port}
+            if((Get-SetupViewerHealth $health 1 $mode) -eq 'current'){return $port}
         }
         if(!$process.HasExited){$process.Kill($true)}
         throw 'The registered private viewer did not start'

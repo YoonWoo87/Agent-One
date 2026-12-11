@@ -1,4 +1,4 @@
-// Windows의 소유자·라이브러리와 현재 SMB 자격 증명을 확인해 개인 보관 포트를 연결한다.
+// Windows의 소유자와 라이브러리에 승인된 NAS 또는 로컬 보관 경로를 연결한다.
 import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
 import { win32 } from "node:path";
@@ -15,6 +15,7 @@ export type WindowsOwnerNasBinding = LibraryScope & {
   credentialRef: string;
   smbAccount: string;
 };
+type WindowsOwnerLocalBinding = LibraryScope & { sinkId: string; root: string };
 type ConnectionFailure = { state: "unknown" | "denied"; reason: string };
 type WindowsOwnerArchivePort = FilesystemArchivePort & {
   probe(): Promise<{ state: "ready" } | ConnectionFailure>;
@@ -28,15 +29,47 @@ const smbQuery = [
   "ConvertTo-Json -Compress -InputObject @($connections | Select-Object -ExpandProperty Credential)",
 ].join("; ");
 
+function validDirectoryPart(part: string): boolean {
+  return Boolean(part) && !/[<>:"/|?*\u0000-\u001f\u007f]|^[ ]|[. ]$/u.test(part)
+    && !/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/iu.test(part.split(".", 1)[0].trimEnd());
+}
+
 function uncParts(root: string): string[] | undefined {
   if (typeof root !== "string" || !root.startsWith("\\\\") || !root.isWellFormed()) return undefined;
   const parts = root.slice(2).split("\\");
   if (parts.length < 3 || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/iu.test(parts[0])) return undefined;
-  if (parts.slice(1).some((part) => !part || /[<>:"/|?*\u0000-\u001f\u007f]|^[ ]|[. ]$/u.test(part)
-      || /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/iu.test(part.split(".", 1)[0].trimEnd()))) {
-    return undefined;
+  return parts.slice(1).every(validDirectoryPart) ? parts : undefined;
+}
+
+export function bindWindowsOwnerArchive(caller: LibraryScope, config: Readonly<{
+  nas?: WindowsOwnerNasBinding; localArchive?: WindowsOwnerLocalBinding;
+}>): BoundaryResult<WindowsOwnerArchivePort> {
+  const { nas, localArchive } = config;
+  if (localArchive === undefined) return bindWindowsOwnerNas(caller, nas);
+  if (nas !== undefined || !localArchive || ![caller.ownerId, caller.libraryId, localArchive.sinkId].every(validArchiveReference)
+    || caller.ownerId !== localArchive.ownerId || caller.libraryId !== localArchive.libraryId) {
+    return { kind: "denied", reason: "Select one approved Windows archive for this owner and library" };
   }
-  return parts;
+  const { root, sinkId } = localArchive;
+  if (typeof root !== "string" || !root.isWellFormed() || !/^[a-z]:\\/iu.test(root)
+    || !root.slice(3).split("\\").every(validDirectoryPart)) {
+    return { kind: "denied", reason: "An explicit local Windows archive directory is required" };
+  }
+  if (process.platform !== "win32") return { kind: "unsupported", reason: "Windows local archive is required" };
+  // The Windows launcher verifies fixed-drive ownership and ACLs before opening this port.
+  const archive = createFilesystemArchivePort({ ownerId: caller.ownerId, sinkId, root, kind: "owner-local" }, caller.ownerId);
+  async function probe(): Promise<{ state: "ready" } | ConnectionFailure> {
+    try {
+      const entry = await lstat(root);
+      if (entry.isDirectory() && !entry.isSymbolicLink() && (await realpath(root)).toLowerCase() === root.toLowerCase()) {
+        return { state: "ready" };
+      }
+      return { state: "denied", reason: "The Windows local archive differs from the configured directory" };
+    } catch {
+      return { state: "unknown", reason: "Windows local archive could not be verified" };
+    }
+  }
+  return { kind: "ok", value: { ...archive, probe } };
 }
 
 // Select the binding from trusted local settings after authenticating the owner and authorizing their library.

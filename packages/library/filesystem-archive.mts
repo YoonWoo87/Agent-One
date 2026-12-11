@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, toNamespacedPath } from "node:path";
 import {
-  archiveFilesMatch, archiveManifestMatches, archiveReceiptMatches, sha256,
+  archiveFilesMatch, archiveManifestMatches, archiveReceiptMatches, isOwnerArchiveSink, sha256,
   validArchiveReference, type ArchiveManifest, type ArchivePort, type ArchiveReceipt,
   type ArchiveRequest, type ArchiveResult, type ArchiveSink,
 } from "../../contracts/archive-v1.mts";
@@ -159,7 +159,7 @@ export function createFilesystemArchivePort(
 ): FilesystemArchivePort {
   if (binding.ownerId !== authorizedOwnerId
     || !validArchiveReference(binding.ownerId) || !validArchiveReference(binding.sinkId)
-    || (binding.kind !== "synthetic" && binding.kind !== "owner-nas") || !isAbsolute(binding.root)) {
+    || (binding.kind !== "synthetic" && !isOwnerArchiveSink(binding.kind)) || !isAbsolute(binding.root)) {
     throw new Error("Invalid or unauthorized archive binding");
   }
   const sink = Object.freeze({ ownerId: binding.ownerId, kind: binding.kind, sinkId: binding.sinkId });

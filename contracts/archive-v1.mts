@@ -13,7 +13,7 @@ export type ArchiveManifest = ArchiveManifestInput & {
   manifestSha256: Sha256;
 };
 export type ArchiveRequest = { manifest: ArchiveManifest; requestRef: string };
-export type ArchiveSink = { ownerId: OwnerId; kind: "owner-nas" | "synthetic"; sinkId: string };
+export type ArchiveSink = { ownerId: OwnerId; kind: "owner-nas" | "owner-local" | "synthetic"; sinkId: string };
 export type ArchiveReceipt = Omit<Candidate, "ownerId"> & {
   version: typeof archiveVersion;
   idempotencyKey: string;
@@ -32,6 +32,10 @@ export interface ArchivePort {
   readonly sink: ArchiveSink;
   capture(request: ArchiveRequest, files: ReadonlyMap<string, Uint8Array>): Promise<ArchiveResult>;
   lookup(request: ArchiveRequest): Promise<ArchiveResult>;
+}
+
+export function isOwnerArchiveSink(kind: ArchiveSink["kind"]): boolean {
+  return kind === "owner-nas" || kind === "owner-local";
 }
 
 export function sha256(bytes: Uint8Array): Sha256 {
@@ -132,7 +136,7 @@ export function archiveReceiptMatches(request: ArchiveRequest, sink: ArchiveSink
 export async function confirmOwnerArchive(
   port: ArchivePort, request: ArchiveRequest, receipt: ArchiveReceipt,
 ): Promise<boolean> {
-  if (port.sink.kind !== "owner-nas" || !archiveReceiptMatches(request, port.sink, receipt)) return false;
+  if (!isOwnerArchiveSink(port.sink.kind) || !archiveReceiptMatches(request, port.sink, receipt)) return false;
   const observed = await port.lookup(request);
   return observed.state === "verified" && archiveReceiptMatches(request, port.sink, observed.receipt)
     && observed.receipt.receiptRef === receipt.receiptRef;

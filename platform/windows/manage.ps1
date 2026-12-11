@@ -169,6 +169,8 @@ switch($Action){
             throw 'Select an operational release and an explicit runtime mode'
         }
         $privateConfig=Resolve-PrivateConfig $ConfigPath $rootPath
+        $settings=[IO.File]::ReadAllText($privateConfig) | ConvertFrom-Json -AsHashtable
+        if($settings.Contains('localArchive')){Confirm-LocalArchiveDirectory $settings.localArchive.root -InstallRoot $rootPath}
         $runtimeArgs=@($privateConfig,$Mode,$OrcaPath)
         if($Mode -eq 'viewer'){
             if(!$PortResolver -or -not [IO.Path]::IsPathFullyQualified($PortResolver)){

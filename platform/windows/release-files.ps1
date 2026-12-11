@@ -32,6 +32,65 @@ function Resolve-PackageFile([string]$Directory,[string]$Relative,[switch]$Creat
     $file
 }
 
+function Confirm-OwnerPrivateAcl([string]$Path,[switch]$RequireOwner,[switch]$InheritToChildren){
+    $account=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $trusted=@($account,'S-1-5-18','S-1-5-32-544')
+    $acl=Get-Acl -LiteralPath $Path
+    $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+    $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if($owner -notin $trusted -or ($RequireOwner -and $owner -ne $account) -or
+        @($rules | Where-Object {$_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $trusted}).Count){
+        throw 'Configuration, database and local archive ACLs must be private to the Windows owner'
+    }
+    if($InheritToChildren -and !@($rules | Where-Object {$_.IdentityReference.Value -eq $account -and
+        $_.AccessControlType -eq 'Allow' -and $_.PropagationFlags -eq 'None' -and
+        $_.InheritanceFlags -eq 'ContainerInherit, ObjectInherit' -and
+        ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl}).Count){
+        throw 'Local archive ACLs must propagate private access to folders and files'
+    }
+}
+
+function Initialize-OwnerPrivateDirectory([string]$Path){
+    Confirm-PlainTree (Split-Path -Parent $Path)
+    if(!(Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue)){
+        $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl=[Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetOwner($owner)
+        $acl.SetAccessRuleProtection($true,$false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+        [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($Path),$acl)
+    }
+    $null=Confirm-PlainPath $Path $true
+    Confirm-OwnerPrivateAcl $Path -RequireOwner
+}
+
+function Confirm-LocalArchiveDirectory([string]$Path,[string]$InstallRoot,[switch]$Create){
+    if($Path -notmatch '^[A-Za-z]:\\.+' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
+        $Path.EndsWith('\') -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)).DriveType -ne 'Fixed'){
+        throw 'Use a dedicated archive directory on a local fixed drive'
+    }
+    if($InstallRoot){
+        $install=[IO.Path]::TrimEndingDirectorySeparator($InstallRoot)
+        if($Path -ieq $install -or $Path.StartsWith($install+'\',[StringComparison]::OrdinalIgnoreCase)){
+            throw 'Keep the local archive outside the release installation'
+        }
+    }
+    if($Create){Initialize-OwnerPrivateDirectory $Path}
+    else {Confirm-PlainTree $Path}
+    Confirm-OwnerPrivateAcl $Path -RequireOwner -InheritToChildren
+    $store=Join-Path $Path '.agent-one-archive-v1'
+    if(Get-Item -LiteralPath $store -Force -ErrorAction SilentlyContinue){
+        $null=Confirm-PlainPath $store $true
+        Confirm-OwnerPrivateAcl $store -InheritToChildren
+        if($Create){
+            Get-ChildItem -LiteralPath $store -Force -Recurse | ForEach-Object {
+                if($_.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected reparse point in the local archive'}
+                Confirm-OwnerPrivateAcl $_.FullName -InheritToChildren:$_.PSIsContainer
+            }
+        }
+    }
+}
+
 function Resolve-PrivateConfig([string]$Path,[string]$InstallRoot){
     if(-not $Path -or -not [IO.Path]::IsPathFullyQualified($Path)){throw 'Use an absolute local configuration path'}
     $full=[IO.Path]::GetFullPath($Path)
@@ -46,8 +105,6 @@ function Resolve-PrivateConfig([string]$Path,[string]$InstallRoot){
     }
     Confirm-PlainTree $configDirectory
     $null=Confirm-PlainPath $full $false
-    $account=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $trusted=@($account,'S-1-5-18','S-1-5-32-544')
     $paths=@($configDirectory,$full)
     foreach($name in 'runtime.sqlite','runtime.sqlite-wal','runtime.sqlite-shm','runtime.sqlite-journal'){
         $database=Join-Path $configDirectory $name
@@ -57,13 +114,7 @@ function Resolve-PrivateConfig([string]$Path,[string]$InstallRoot){
         }
     }
     foreach($private in $paths){
-        $acl=Get-Acl -LiteralPath $private
-        $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
-        $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if($owner -notin $trusted -or ($private -in @($configDirectory,$full) -and $owner -ne $account) -or
-            @($rules|Where-Object {$_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $trusted}).Count){
-            throw 'Configuration and database ACLs must be private to the Windows owner'
-        }
+        Confirm-OwnerPrivateAcl $private -RequireOwner:($private -in @($configDirectory,$full))
     }
     return $full
 }

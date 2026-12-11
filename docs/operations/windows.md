@@ -35,6 +35,25 @@ $Setup = @{
 
 각 봇의 **봇 설정 → 스킬**에는 역할별 스킬이 표시됩니다. **봇 설정 → 도구**에서 BISEO에는 생산자용 `agent-one`, 독립 OT에는 평가자용 `agent-one-ot`가 표시됩니다. 조회 전용 도서관을 지원하는 설치판은 도서관 봇에 `agent-one-library`를 등록하고 `search` 및 `read_original` 응답을 확인합니다. 그 외 전문 역할은 역할별 스킬과 승인된 Orca 공용 도구를 사용합니다. 설정시험은 실제 사용자 목표의 수락, 보고 발신과 휴대폰 열람을 검증하는 I02 실사용 시험과 별개입니다.
 
+### NAS 없이 Windows 로컬 보관
+
+로컬 보관을 지원하는 빌드의 소유자 입력 JSON에서 `nas` 대신 `localArchive`를 지정합니다. `ownerId`와 `libraryId`는 상위 설정과 같아야 합니다. `root`는 이 PC 고정 드라이브의 전용 폴더 절대 경로입니다.
+
+```json
+{
+  "localArchive": {
+    "ownerId": "owner:local",
+    "libraryId": "library:projects",
+    "sinkId": "local:projects",
+    "root": "D:\\Projects\\AgentMaster\\archive"
+  }
+}
+```
+
+`setup.ps1`은 상위 폴더 아래 새 보관 폴더를 소유자 전용으로 생성할 수 있습니다. 기존 폴더와 보관 자료의 권한을 검사합니다. 보관 폴더와 상위 폴더는 신뢰할 수 있는 Windows 계정으로 관리합니다. 자동 보관 원본은 전용 폴더의 `.agent-one-archive-v1` 아래에 저장됩니다. `doctor`의 `archive`는 `owner-local`을 표시합니다. 사설 원문 뷰어는 Tailscale Serve 프로세스의 연결과 로그인한 소유자를 함께 확인합니다.
+
+기존 NAS 설치에서 전환하려면 별도의 개인 설정과 원장으로 로컬 보관을 준비합니다. 기존 NAS 영수증은 해당 보관 위치와 저장소 종류를 계속 참조합니다.
+
 ### 승인된 프로젝트의 중간 보관
 
 이 기능이 포함된 설치판에서 `-EnableLibraryCheckpoints`를 지정하면 선택된 프로젝트에 중간 보관을 연결합니다. 새 사용자는 소유자 입력 JSON에 `"checkpointCapture": true`를 지정할 수 있습니다. 기존 설정은 현재 도서관 봇 식별자와 중간 보관 동의를 추가합니다.

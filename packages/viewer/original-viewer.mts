@@ -1,6 +1,6 @@
 // 인증된 사용자가 허용된 고정판 원문만 HTTPS 요청에서 읽도록 연결한다.
 import { isSha256, type OwnerId, type PrincipalId, type Sha256 } from "../../contracts/draft.mts";
-import type { ArchiveReceipt, ArchiveRequest } from "../../contracts/archive-v1.mts";
+import { isOwnerArchiveSink, type ArchiveReceipt, type ArchiveRequest } from "../../contracts/archive-v1.mts";
 import type { FilesystemArchivePort } from "../library/filesystem-archive.mts";
 
 export type ViewerCaller = { ownerId: OwnerId; principalId: PrincipalId; projectId: string };
@@ -59,7 +59,7 @@ export function createOriginalViewer(ports: ViewerPorts) {
         || edition.request.manifest.manifestSha256 !== manifestSha256
         || !await ports.allowsRead(caller, edition)) return error(404);
       const archive = ports.sourceArchive(caller);
-      if (archive.sink.kind !== "owner-nas" || archive.sink.ownerId !== caller.ownerId) return error(404);
+      if (!isOwnerArchiveSink(archive.sink.kind) || archive.sink.ownerId !== caller.ownerId) return error(404);
       const verified = await archive.readOriginal(edition.request, edition.receipt, file);
       if (!verified || !await ports.allowsRead(caller, edition)) return error(404);
       const filename = file.split("/").at(-1)!;

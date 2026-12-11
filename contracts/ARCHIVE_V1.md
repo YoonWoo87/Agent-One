@@ -14,7 +14,7 @@ W02와 Mac Core가 공유할 호출 형태는 `archive-v1.mts`에 있다. 실제
 - 동일 owner에서 같은 키·명세·요청 참조 및 원본으로 호출하면 기존 결과를 반환한다. 키가 같고 요청 참조 또는 명세·원본이 다르면 `conflict`를 반환하고 기존 판본은 보존한다. 서로 다른 owner의 키는 별도 범위다.
 - 수신 확인을 잃으면 새 키로 전송하기 전에 동일한 요청으로 `lookup`한다. `pending`과 `unknown`에는 원래 `requestRef`가 있다. 저장소 오류, 결과 부재, 타임아웃만으로 효과가 없었다고 판단할 수 없으면 `unknown`을 유지한다.
 - W02는 의도한 위치에 확정된 원본·첨부를 각각 재조회해 바이트 크기와 SHA-256을 확인한 후 영수증을 발행한다. 파일 잠금이나 SMB 오류 한 건은 성공 또는 미실행의 증거가 아니다. 기존 최종 판본에 대한 덮어쓰기 없이 결과를 대조한다.
-- `archiveReceiptMatches`는 필드 결합만 검사한다. 정식 수락에서 `confirmOwnerArchive`는 인증된 owner의 구성된 `owner-nas` 포트를 사용하고, 같은 요청 조회가 같은 영수증 참조를 뒷받침하는지 확인한다. 실제 인증과 destination 조회는 W02 구현의 책임이다.
+- `archiveReceiptMatches`는 필드 결합만 검사한다. 정식 수락에서 `confirmOwnerArchive`는 인증된 소유자의 `owner-nas` 또는 `owner-local` 포트를 통해 같은 영수증을 다시 확인한다. 저장소 종류도 영수증에 묶인다. `owner-local`은 Windows의 승인된 전용 폴더를 가리킨다.
 
 ## 공유 예시
 

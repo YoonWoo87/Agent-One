@@ -80,8 +80,12 @@ function Confirm-PrivateBindings($Config,$Bindings){
 }
 function Initialize-PrivateConfig($Bindings,$Report){
     $inputs=Read-JsonFile $OwnerSettings
+    $useLocal=$inputs.Contains('localArchive')
     if(!$inputs.ownerId -or !$inputs.projectId -or !$inputs.libraryId -or !$inputs.origin -or
-        !$inputs.nas -or !$Report -or !$inputs.viewer){throw 'The owner setup inputs are incomplete'}
+        !$Report -or !$inputs.viewer -or $useLocal -eq $inputs.Contains('nas') -or
+        ($useLocal -and !$inputs.localArchive) -or (!$useLocal -and !$inputs.nas)){
+        throw 'The owner setup inputs require exactly one NAS or local archive binding'
+    }
     if($inputs.viewer.login -isnot [string] -or [string]::IsNullOrWhiteSpace($inputs.viewer.login)){
         throw 'Provide the Tailscale owner login'
     }
@@ -94,28 +98,21 @@ function Initialize-PrivateConfig($Bindings,$Report){
         $folder -ieq $installation -or $folder.StartsWith($installation+'\',[StringComparison]::OrdinalIgnoreCase)){
         throw 'Choose a new local private directory outside the installation'
     }
-    Confirm-PlainTree (Split-Path -Parent $folder)
-    $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User
-    if(!(Get-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue)){
-        $acl=[Security.AccessControl.DirectorySecurity]::new()
-        $acl.SetOwner($owner)
-        $acl.SetAccessRuleProtection($true,$false)
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-        [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($folder),$acl)
-    }
-    $null=Confirm-PlainPath $folder $true
-    $acl=Get-Acl -LiteralPath $folder
-    $allowed=@($owner.Value,'S-1-5-18','S-1-5-32-544')
-    $untrusted=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) |
-        Where-Object {$_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $allowed})
-    if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $owner.Value -or $untrusted.Count){
-        throw 'Choose a private configuration directory owned by the current user'
-    }
+    Initialize-OwnerPrivateDirectory $folder
     $written=[ordered]@{
         ownerId=$inputs.ownerId; projectId=$inputs.projectId; libraryId=$inputs.libraryId; origin=$inputs.origin
         producerId=$Bindings.secretary.id; evaluatorId=$Bindings.ot.id
-        report=$Report; nas=$inputs.nas; viewer=$inputs.viewer
+        report=$Report; viewer=$inputs.viewer
     }
+    if($useLocal){
+        $local=$inputs.localArchive
+        if($local.ownerId -cne $inputs.ownerId -or $local.libraryId -cne $inputs.libraryId -or
+            $local.sinkId -isnot [string] -or [string]::IsNullOrWhiteSpace($local.sinkId)){
+            throw 'The local archive must bind the configured owner and library'
+        }
+        Confirm-LocalArchiveDirectory $local.root -InstallRoot $Root -Create
+        $written.localArchive=$local
+    } else {$written.nas=$inputs.nas}
     if($libraryUpgrade){
         $written.librarianId=$Bindings.wiki.id
         $written.checkpointCapture=[bool]$EnableLibraryCheckpoints -or ($inputs.checkpointCapture -is [bool] -and $inputs.checkpointCapture)
@@ -370,6 +367,10 @@ $results=foreach($role in $names.Keys){
     $template=Join-Path $release ('profiles/roles/'+$role+'/SOUL.template.md')
     $text=[IO.File]::ReadAllText((Confirm-PlainPath $template $false).FullName)
     $text=$text -replace '(?m)^# [^\r\n]+',('# '+$bot.name) -replace '(?m)^역할 ID: [^\r\n]+',('Agent-One 역할 ID: '+$role)
+    if($config.localArchive){
+        $text=$text.Replace('필수 NAS 기록','필수 보관 기록').Replace('본인 NAS의','소유자 전용 보관 폴더의')
+        $text+=[Environment]::NewLine+'보관 대상은 소유자 전용 Windows 폴더 '+$config.localArchive.root+' 이다. 고정 원본은 이 폴더를 직접 편집하는 대신 역할에 할당된 MCP 도구로 저장하거나 조회하고, 반환된 원문 링크로 전달한다.'+[Environment]::NewLine
+    }
     $text+=[Environment]::NewLine+'## Agent-One 역할 스킬 실행 조건'+[Environment]::NewLine+
         '아래 목록의 고정 카탈로그 스킬은 해당 조건과 권한이 모두 충족된 경우에만 사용한다. 연결·라이선스·런타임이 필요한 외부 기능은 준비 여부를 확인한다. 이 지침과 스킬 원전이 충돌하면 프로젝트의 승인·독립성·자료 범위를 우선한다.'+[Environment]::NewLine
     foreach($skill in $roles[$role].skills){
@@ -513,7 +514,7 @@ if(!$results.unavailableSkills){
     $status='waiting_for_viewer_verification'
     if($PortResolver -or $VerifyViewer -or $ViewerPassword){
         if($PortResolver){
-            $port=Start-SetupViewer $PortResolver
+            $port=Start-SetupViewer $PortResolver $config
             Confirm-SetupServe $config $port
         }
         Test-SetupViewer $config
