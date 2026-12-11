@@ -502,9 +502,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         "Set ot.evidenceIds to the actual recorded observation IDs.",
         "The target and test IDs in otEvaluation take precedence over field names and IDs in coordinator instructions.",
         "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner) and requiredOutputs.",
-        "Use ready for a finished evaluation whatever its verdict.",
+        "Use ready once the evaluation verdict is registered, whatever the verdict, including UNPROVEN.",
         "In requiredOutputs set candidate_id to the exact candidate hash, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs.",
-        "Use blocked or needs_owner with a reason when the correct endpoint or testing is unavailable.",
+        "Use blocked or needs_owner with a reason when no verdict could be registered because the correct endpoint or testing is unavailable.",
       ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
