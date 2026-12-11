@@ -148,7 +148,7 @@ function fixture(t,legacyItemCompletions) {
     call:(action,input) => runtime.execute("producer",action,input),
     revoke:(goal,revision) => runtime.revoke(goal,revision),
     reconcile:() => runtime.reconcileWakes(),
-    finishTurn:() => runtime.reconcileItemTurn(),
+    finishTurn:options => runtime.reconcileItemTurn(options),
     recoveryDue:() => {
       using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
       db.exec("UPDATE runtime_item_recovery SET checked_at=0");
@@ -296,20 +296,36 @@ test("A pending protected deployment still moves an Item with a linked wake to w
   assert.deepEqual(f.writes,[{status:"waiting",body:note}]);
 });
 
-test("A new Stop process resumes a bounded Item page and wraps after the last page",async t=>{
+test("A Stop process that runs out of time resumes at the next Item page and wraps after the last",async t=>{
   const f=fixture(t);
   const visited=[];
   f.page=args=>{
-    assert.equal(args[args.indexOf("--limit")+1],"8");
+    assert.equal(args[args.indexOf("--limit")+1],"2");
     const cursor=args.includes("--cursor") ? args[args.indexOf("--cursor")+1] : null;
     visited.push(cursor);
     return cursor ? {items:[{number:itemNumber}]} : {items:[],nextCursor:"older"};
   };
-  await f.finishTurn();
+  await f.finishTurn({budget:0});
+  assert.deepEqual(visited,[null]);
   f.restart();
-  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
-  await f.finishTurn();
+  assert.equal((await f.finishTurn({budget:0}))[0].state,"blocked_no_wake");
+  await f.finishTurn({budget:0});
   assert.deepEqual(visited,[null,"older",null]);
+});
+
+test("A Stop process with time left checks at most four Item pages and saves the next one",async t=>{
+  const f=fixture(t);
+  const visited=[];
+  f.page=args=>{
+    const cursor=args.includes("--cursor") ? Number(args[args.indexOf("--cursor")+1]) : 0;
+    visited.push(cursor);
+    return {items:[],nextCursor:String(cursor+1)};
+  };
+  await f.finishTurn();
+  assert.deepEqual(visited,[0,1,2,3]);
+  f.restart();
+  await f.finishTurn({budget:0});
+  assert.deepEqual(visited,[0,1,2,3,4]);
 });
 
 test("An unconfirmed repair observation preserves its in-progress Item at turn end",async t=>{
