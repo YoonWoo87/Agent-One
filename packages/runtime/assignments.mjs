@@ -6,7 +6,7 @@ import { sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
-import { openAssignmentPurpose } from "./assignment-purpose.mjs";
+import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
