@@ -14,39 +14,41 @@ const purposeText="Do not add tests, environments, tools or prerequisites that t
 
 export function openAssignmentPurpose({db,scope,producer}:Scope) {
   const prior=db.prepare("SELECT body FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?");
-  const repairs=db.prepare(`SELECT body FROM runtime_assignment WHERE scope=? AND goal=? AND sending=1
+  const repairs=db.prepare(`SELECT revision,body FROM runtime_assignment WHERE scope=? AND goal=? AND sending=1
     AND (supersedes IS NOT NULL OR defect IS NOT NULL OR assignment LIKE 'item-repair-%')`);
-  const latestCandidate=db.prepare("SELECT sequence FROM core_candidate WHERE owner=? AND project=? AND goal=? AND revision=? ORDER BY sequence DESC LIMIT 1");
+  const candidates=db.prepare("SELECT sequence,revision,hash FROM core_candidate WHERE owner=? AND project=? AND goal=? ORDER BY sequence");
   const evidenceFor=db.prepare("SELECT value FROM core_evidence WHERE candidate=? ORDER BY rowid");
 
-  function passed(a:Assignment,required:string[]) {
-    const candidate=latestCandidate.get(producer.ownerId,producer.projectId,a.goalId,a.revision);
-    if (!candidate) return new Set<string>();
-    const evidence=evidenceFor.all(candidate.sequence).map(({value})=>JSON.parse(String(value)));
-    return new Set(requiredTestResults(required,evidence).filter(({status})=>status==="PASS").map(({testId})=>testId));
+  // Repairs that came before the criterion last passed belong to a solved problem.
+  function repairsSincePass(a:Assignment,criterion:string) {
+    const rows=candidates.all(producer.ownerId,producer.projectId,a.goalId);
+    const lastPass=rows.findLast(({sequence})=>requiredTestResults([criterion],
+      evidenceFor.all(sequence).map(({value})=>JSON.parse(String(value))))[0]?.status==="PASS");
+    return repairs.all(scope,a.goalId).map(row=>({revision:row.revision,...JSON.parse(String(row.body)) as Partial<Purpose> & {anchor?:string}}))
+      .filter(repair=>repair.criteria?.includes(criterion) && (!lastPass ||
+        Number(rows.find(row=>row.revision===repair.revision && row.hash===repair.anchor)?.sequence ?? 0)>Number(lastPass.sequence)));
   }
 
   // Returns what the assignment body records, or throws the reason the work must not start.
   function purposeOf(a:Assignment,goal:string,isRepair:boolean):Purpose|Record<string,never> {
     if (exempt.has(a.role)) return {};
     const {requiredTestIds}=JSON.parse(goal) as {requiredTestIds:string[]};
-    const inherited=a.supersedes ? JSON.parse(String(prior.get(scope,a.goalId,a.revision,a.supersedes)?.body ?? "{}")).criteria : undefined;
+    const inherited:string[]|undefined=a.supersedes ? JSON.parse(String(prior.get(scope,a.goalId,a.revision,a.supersedes)?.body ?? "{}")).criteria : undefined;
     const criteria:string[]|undefined=a.criteria ?? (a.defect ? [a.defect.testId] : inherited);
     if (!Array.isArray(criteria) || !criteria.length || new Set(criteria).size!==criteria.length ||
-        !criteria.every(id=>requiredTestIds.includes(id) || a.criteria===undefined && id===a.defect?.testId))
+        !criteria.every(id=>requiredTestIds.includes(id) || id===a.defect?.testId || inherited?.includes(id)))
       throw Error("State in criteria which of this goal's requiredTestIds the work serves: "+requiredTestIds.join(", ")+
         ". Work that serves none of them belongs in a separate Item. A new requirement needs an owner-approved goal revision.");
     const {reassessment}=a;
     if (reassessment!==undefined && (typeof reassessment!=="string" || !reassessment.isWellFormed() ||
         !reassessment.trim() || reassessment.length>1000)) throw Error("Invalid reassessment");
     if (isRepair) {
-      const done=passed(a,requiredTestIds), open=criteria.filter(id=>!done.has(id));
-      const earlier=repairs.all(scope,a.goalId).map(({body})=>JSON.parse(String(body)) as Partial<Purpose>)
-        .filter(body=>body.criteria?.some(id=>open.includes(id)));
-      if (earlier.length>=repeatLimit && (!reassessment ||
-          earlier.some(body=>body.reassessment && normalize(body.reassessment)===normalize(reassessment))))
-        throw Error(`${earlier.length} repairs already targeted ${open.join(", ")} without a pass. Before another one, decide whether the failing step is required at all. `+
+      for (const criterion of criteria) {
+        const earlier=repairsSincePass(a,criterion);
+        if (earlier.length<repeatLimit || reassessment && !earlier.some(repair=>repair.reassessment && normalize(repair.reassessment)===normalize(reassessment))) continue;
+        throw Error(`${earlier.length} repairs already targeted ${criterion} without a pass. Before another one, decide whether the failing step is required at all. `+
           "Drop it if no rule or owner statement requires it. Otherwise state in reassessment its source, why the earlier repairs failed and what is different now.");
+      }
     }
     return {criteria,reassessment,scopeRule:purposeText};
   }

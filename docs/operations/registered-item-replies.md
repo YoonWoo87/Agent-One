@@ -67,7 +67,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 읽기 전용 전환에서는 `approved`를 생략하고 `anchoredSubmit`을 false로 둡니다. 배포 코드는 `readerRoot`의 검토된 도구에서 불러오며 작업 폴더인 `checkout`에서 정확 후보 Git 객체를 준비합니다. 도구의 관리자 설정은 담당자가 관리하고, 비서나 후보 소스에는 수정 권한을 주지 않습니다.
 
-승인된 후보는 `approved`의 `itemUid`에 적힌 Item을 소유한 비서만 그 Item의 대화에서 접수할 수 있습니다. 비서의 모델이나 대화를 바꿔도 프로젝트 등록은 그대로 사용합니다.
+승인된 후보는 `approved`의 `itemUid`에 적힌 Item을 소유한 비서만 그 Item의 대화에서 접수할 수 있습니다. 비서의 모델이나 대화를 바꿔도 프로젝트 등록은 그대로 사용합니다. 이미 접수한 요청이 있는 Item은 그 요청을 접수한 대화에서 이어갑니다.
 
 원래 대화에서 `nas_deploy_preflight`를 호출해 연결과 NAS 기준판을 확인합니다. 확인된 후보는 `nas_deploy_submit`으로 접수합니다. 접수 뒤에는 Agent-One이 원래 ID의 상태를 추적합니다. 연결이 끊겨도 이 도구는 기존 요청의 조회만 실행합니다. `submission_unconfirmed`가 반환되면 기존 보호 원장과 공식 복구 경로에서 원래 ID를 대조합니다. 요청이 없음을 확인하기 전에는 새 접수가 필요하다고 판단하지 않습니다.
 

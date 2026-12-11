@@ -78,3 +78,29 @@ test("a third repair of the same criterion needs a new judgment about the failin
   await assert.rejects(call("reassign_role",{...follow("fourth","third"),reassessment}),/3 repairs already targeted/);
   assert.equal(fixture.tasks.length,3);
 });
+
+test("a pass starts a new repair count and a failure outside the required tests stays with its rework",async t=>{
+  const {fixture,call,goal,finish}=await open(t);
+  const testId=goal.requiredTestIds[0];
+  const evidence=(candidate,id,fields)=>call("evidence",{...candidate,id,testId,sourceRef:"result.txt",expected:"works",observed:"works",verdict:"PASS",...fields});
+  const files=text=>[{path:"result.txt",base64:Buffer.from(text).toString("base64")}];
+  let {candidate}=await call("submit",{...goal,files:files("0")});
+  let previous="review-0";
+  await call("assign_role",fixture.job(goal,"software_pm",previous));
+  await finish(previous);
+  for (const n of [1,2,3,4]) {
+    await evidence(candidate,"pass-"+n,{});
+    ({candidate}=await call("replace_candidate",{...goal,previousCandidateSha256:candidate.candidateSha256,files:files(String(n))}));
+    const next={...fixture.job(goal,"software_pm","review-"+n),supersedes:previous,separateChat:true};
+    assert.equal((await call("reassign_role",next)).state,"sent");
+    await finish(previous=next.assignmentId);
+  }
+  await evidence(candidate,"outside",{testId:"reviewer-scenario",observed:"broken",verdict:"FAIL"});
+  const rework={...fixture.job(goal,"software_pm","rework"),criteria:undefined,supersedes:previous,separateChat:true,
+    candidateSha256:candidate.candidateSha256,evidenceId:"outside"};
+  assert.equal((await call("assign_rework",rework)).state,"sent");
+  assert.deepEqual(fixture.handoff("rework").spec.criteria,["reviewer-scenario"]);
+  await finish("rework");
+  assert.equal((await call("reassign_role",{...fixture.job(goal,"software_pm","rework-next"),criteria:undefined,supersedes:"rework",separateChat:true})).state,"sent");
+  assert.deepEqual(fixture.handoff("rework-next").spec.criteria,["reviewer-scenario"]);
+});
