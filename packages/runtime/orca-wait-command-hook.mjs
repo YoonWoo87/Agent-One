@@ -20,13 +20,15 @@ export function deniesDirectItemWait(command) {
   });
 }
 
-// Install in managed non-PM Codex workspaces. PMs can delegate from their own workspaces.
+// Install in managed non-PM workspaces. PMs can delegate from their own workspaces.
 export function secretaryPolicy(input) {
-  if(input?.hook_event_name!=="PreToolUse")return null;
-  const tool=String(input.tool_name ?? "");
-  if(/(?:^|[._/])spawn_agent$/iu.test(tool))
+  // Antigravity names the same event and tool input differently from Codex and Claude Code.
+  const event=input?.hook_event_name ?? input?.hookEventName;
+  if(event!=="PreToolUse")return null;
+  const tool=String(input.tool_name ?? input.toolCall?.name ?? "");
+  if(/(?:^|[._/])(?:spawn_agent|invoke_subagent)$|^(?:Agent|Task|Workflow)$/iu.test(tool))
     return "정식 업무는 운영비서가 assign_role로 등록된 PM에게 배정합니다. 보조 워커는 담당 PM에게 요청하세요.";
-  const command=input.tool_input?.command ?? input.tool_input?.cmd;
+  const command=input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
   if(typeof command!=="string")return null;
   if(deniesDirectItemWait(command))return "Agent-One handles Item waiting through advance_item after checking a registered wake event.";
   // Recognize direct Orca, the published named-worker wrapper and the configured CLI spelling.
@@ -48,79 +50,110 @@ export function secretaryPolicy(input) {
   return null;
 }
 
-function install(workspace,stopArgs) {
+// Each provider reads project hooks from its own file and starts the command in its own way.
+const windows=process.platform==="win32";
+// Options stay unquoted to match the Stop command that releases through v1.1.14 registered.
+const quote=arg=>/^--[a-z-]+$/u.test(arg) ? arg : "'"+arg.replaceAll("'",windows?"''":"'\\''")+"'";
+const shellCommand=args=>({command:(windows?"& ":"")+args.map(quote).join(" ")});
+function cmdCommand(args) {
+  // cmd.exe expands percent signs even inside quotes.
+  if(args.some(arg=>/["%\r\n]/u.test(arg)))throw Error("Unsupported character in an Antigravity hook path");
+  return {command:args.map(arg=>'"'+arg+'"').join(" ")};
+}
+const providers={
+  codex:{folder:".codex",file:"hooks.json",policy:"agent-one-item-policy.mjs",launch:shellCommand},
+  claude:{folder:".claude",file:"settings.json",policy:"agent-one-item-policy.mjs",
+    launch:([command,...args])=>({command,args})},
+  antigravity:{folder:".agents",file:"hooks.json",policy:"agent-one-role-policy.mjs",section:"agent-one-role-policy",
+    matcher:"run_command|invoke_subagent",launch:windows?cmdCommand:shellCommand},
+};
+
+function install(workspace,stopArgs,provider) {
+  if(!Object.hasOwn(providers,provider))throw Error("Agent-One hooks support codex, claude and antigravity");
+  const {folder,file,policy,section,matcher,launch}=providers[provider];
   if(!isAbsolute(workspace??"")||!lstatSync(workspace).isDirectory())throw Error("Use the real Agent-One secretary workspace path");
-  const dir=join(workspace,".codex");
+  const dir=join(workspace,folder);
   mkdirSync(dir,{recursive:true});
-  if(!lstatSync(dir).isDirectory())throw Error("Codex settings must be a local directory");
-  const configPath=join(dir,"hooks.json");
-  const policyPath=join(dir,"agent-one-item-policy.mjs");
+  if(!lstatSync(dir).isDirectory())throw Error("Hook settings must be in a local directory");
+  const configPath=join(dir,file);
+  const policyPath=join(dir,policy);
   const readLocal=path=>{
     const stat=lstatSync(path,{throwIfNoEntry:false});
     if(!stat)return null;
-    if(!stat.isFile())throw Error("Codex hook settings and policy must be ordinary files");
+    if(!stat.isFile())throw Error("Hook settings and policy must be ordinary files");
     return readFileSync(path,"utf8");
   };
   const existing=readLocal(configPath);
-  const config=existing?JSON.parse(existing):{hooks:{}};
-  if(!config.hooks||Array.isArray(config.hooks)||typeof config.hooks!=="object")throw Error("Invalid Codex hook settings");
-  const groups=config.hooks.PreToolUse??=[];
-  if(!Array.isArray(groups))throw Error("Invalid Codex PreToolUse settings");
-  const marker="agent-one-item-policy.mjs";
+  const config=existing?JSON.parse(existing.replace(/^\uFEFF/u,"")):{};
+  const isObject=value=>value&&typeof value==="object"&&!Array.isArray(value);
+  if(!isObject(config))throw Error("Invalid hook settings");
+  const hooks=config[section??"hooks"]??={};
+  if(!isObject(hooks))throw Error("Invalid hook settings");
   const currentPolicy=readLocal(policyPath);
   const source=readFileSync(fileURLToPath(import.meta.url),"utf8");
   if(currentPolicy!==null&&!currentPolicy.startsWith("// Agent-One 비서가 셸에서 직접 Orca 대기 상태를 쓰는 호출을 차단한다."))
     throw Error("A different file is installed at the Agent-One policy path");
-  const quote=arg=>"'"+arg.replaceAll("'",process.platform==="win32"?"''":"'\\''")+"'";
-  const command=(process.platform==="win32"?"& ":"")+quote(process.execPath)+" "+quote(policyPath);
-  const managed=groups.flatMap(group=>group.hooks??[]).filter(hook=>hook.command?.includes(marker));
-  if(managed.length>1||managed.some(hook=>hook.command!==command||hook.type!=="command"))
-    throw Error("An Agent-One hook was registered with a different command");
   const atomic=(path,bytes)=>{
     const temporary=path+"."+randomUUID();
     writeFileSync(temporary,bytes,{flag:"wx",mode:0o600});
     renameSync(temporary,path);
   };
+  const base=[process.execPath,policyPath];
+  const text=hook=>JSON.stringify([hook.command,...(hook.args??[])]);
   let changed=false;
-  if(!managed.length){
-    groups.push({hooks:[{type:"command",command,timeout:5}]});
+  // Antigravity lists Stop handlers directly; the other events use matcher groups.
+  function register(event,args,timeout) {
+    const groups=hooks[event]??=[];
+    if(!Array.isArray(groups))throw Error(`Invalid ${event} hook settings`);
+    const flat=section&&event==="Stop";
+    const next={type:"command",...launch([...base,...args]),timeout};
+    const entries=(flat?groups:groups.flatMap(group=>group.hooks??[])).filter(hook=>text(hook).includes(policy));
+    const prefix=text(launch([...base,...args.slice(0,1)])).replace(/"?\]$/u,"");
+    if(entries.length>1||entries.some(hook=>hook.type!=="command"||!text(hook).startsWith(prefix)))
+      throw Error(`An Agent-One ${event} hook was registered with a different command`);
+    if(!entries.length)groups.push(flat?next:{...(matcher&&{matcher}),hooks:[next]});
+    else if(text(entries[0])===text(next))return;
+    else if(event==="Stop")Object.assign(entries[0],launch([...base,...args]));
+    else throw Error(`An Agent-One ${event} hook was registered with a different command`);
     changed=true;
   }
+  register("PreToolUse",[],5);
   if(stopArgs.length) {
     validateStopArgs(stopArgs);
-    const stop=config.hooks.Stop??=[];
-    if(!Array.isArray(stop)) throw Error("Invalid Codex Stop settings");
-    const stopCommand=command+" --turn-end "+stopArgs.map(quote).join(" ");
-    const entries=stop.flatMap(group=>group.hooks??[]).filter(hook=>hook.command?.includes(marker));
-    if(entries.length>1 || entries.some(hook=>hook.type!=="command" || !hook.command.startsWith(command+" --turn-end ")))
-      throw Error("An Agent-One Stop hook was registered with a different command");
-    if(!entries.length) {
-      stop.push({hooks:[{type:"command",command:stopCommand,timeout:60}]});
-      changed=true;
-    } else if(entries[0].command!==stopCommand) {
-      entries[0].command=stopCommand;
-      changed=true;
-    }
+    register("Stop",["--turn-end",...stopArgs],60);
   }
   if(source!==currentPolicy)atomic(policyPath,source);
   if(changed)atomic(configPath,JSON.stringify(config,null,2)+"\n");
-  return {state:"installed",configPath,command};
+  return {state:"installed",provider,configPath,command:shellCommand(base).command};
 }
 
 // The manager verifies the selected release and pins that selection for this invocation.
 function validateStopArgs(args) {
-  const windows=process.platform==="win32";
   const [digest,...paths]=args;
   if (!/^[a-f0-9]{64}$/u.test(digest ?? "") || paths.length!==(windows ? 5 : 3) ||
       !paths.every(isAbsolute)) throw Error("Use the registered digest, manager, installation root and private configuration");
 }
 
+// --provider=all prepares every provider, so changing a bot's agent in Orca needs no new setup.
+// Settings that conflict for one provider do not stop the others.
+function installAll(workspace,stopArgs) {
+  const results=Object.keys(providers).map(provider=>{
+    try { return install(workspace,stopArgs,provider); }
+    catch (error) { return {state:"conflict",provider,reason:error.message}; }
+  });
+  return {state:results.every(({state})=>state==="installed") ? "installed" : "conflict",providers:results};
+}
+
 if (import.meta.main && process.argv[2]==="--install") {
-  console.log(JSON.stringify(install(process.argv[3],process.argv.slice(4))));
+  const args=process.argv.slice(3);
+  const provider=args[0]?.startsWith("--provider=") ? args.shift().slice("--provider=".length) : "codex";
+  const result=(provider==="all" ? installAll : install)(args[0],args.slice(1),provider);
+  console.log(JSON.stringify(result));
+  if(result.state!=="installed")process.exitCode=1;
 } else if (import.meta.main) {
   try {
     const input = JSON.parse(readFileSync(0,"utf8"));
-    if (process.argv[2]==="--turn-end" && input.hook_event_name==="Stop" && process.env.ORCA_AGENT_SESSION_ID) {
+    if (process.argv[2]==="--turn-end" && (input.hook_event_name ?? input.hookEventName)==="Stop" && process.env.ORCA_AGENT_SESSION_ID) {
       const args=process.argv.slice(3);
       validateStopArgs(args);
       const [digest,manager,root,config,orca,pwsh]=args;
@@ -133,9 +166,8 @@ if (import.meta.main && process.argv[2]==="--install") {
     }
     const reason=secretaryPolicy(input);
     if (reason) {
-      process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",
-        permissionDecision:"deny",
-        permissionDecisionReason:reason}}));
+      process.stdout.write(JSON.stringify(input.toolCall ? {decision:"deny",reason} :
+        {hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:reason}}));
     }
   } catch {
     process.stderr.write("Agent-One could not read the tool policy input.\n");

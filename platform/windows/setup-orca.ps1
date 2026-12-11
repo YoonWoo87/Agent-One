@@ -14,6 +14,29 @@ function Get-SetupBots {
     return $result
 }
 
+# Orca는 만들어진 봇의 에이전트를 CLI로 바꾸지 않으므로 선택과 실제 봇을 대조만 한다.
+function Confirm-RoleProviders($Choices,$Bindings){
+    foreach($role in $Choices.Keys){
+        if(!$names.Contains($role)){throw 'Unknown Agent-One role in the provider mapping'}
+        if($Choices[$role] -ceq 'gemini'){
+            throw 'Gemini roles run on the Orca agent antigravity. Gemini CLI has no verified Orca worker or model support'
+        }
+        if($Choices[$role] -cnotin $roleAgents.Keys){throw "Choose codex, claude or antigravity for $role"}
+    }
+    $used=@(@($Choices.Values)+@($Bindings.Values.agent) | Where-Object {$_ -cin $roleAgents.Keys -and $_ -cne 'codex'} | Sort-Object -Unique)
+    if($used.Count){
+        $installed=@((Invoke-Orca @('agent','installed')).agents.id)
+        foreach($agent in $used){
+            if($agent -cnotin $installed){throw "Orca does not find the $agent CLI on this PC"}
+        }
+    }
+    foreach($role in $Choices.Keys){
+        if($Bindings[$role] -and $Bindings[$role].agent -cne $Choices[$role]){
+            throw "The existing $role bot runs on $($Bindings[$role].agent). Change its agent to $($Choices[$role]) in Orca bot settings, then run setup again"
+        }
+    }
+}
+
 function Confirm-SetupReport($Report){
     if($Report.runId -cnotmatch '^run_[a-zA-Z0-9]+$' -or $Report.senderHandle -cnotmatch '^term_[a-zA-Z0-9_-]+$'){
         throw 'Use a local Orca report Run and its sender'
@@ -67,10 +90,11 @@ function Request-SetupBots($Report,$Bot,[string[]]$Missing){
         $claim.Write($bytes)
         $claim.Flush($true)
     } finally {$claim.Dispose()}
-    $planNames=@($Missing | ForEach-Object { [ordered]@{name=$names[$_];role=$_;purpose=$roles[$_].displayName} })
+    $planNames=@($Missing | ForEach-Object {
+        [ordered]@{name=$names[$_];role=$_;purpose=$roles[$_].displayName;agent=if($RoleProviders[$_]){$RoleProviders[$_]}else{'codex'}} })
     $body='Agent-One 소유자가 실행한 첫 설정입니다. 현재 로컬 봇 목록을 먼저 확인하세요. '+
         '아래 이름 중 없는 봇에만 공식 orca bot create --offer 승인 카드를 한 장씩 올리세요. '+
-        '카드의 이름과 목적은 주어진 값을 사용하고 agent는 codex로 지정하세요. 이름이 이미 있거나 카드가 대기 중이면 재생성하지 마세요. '+
+        '카드의 이름, 목적, agent는 각 항목에 주어진 값을 사용하세요. 이름이 이미 있거나 카드가 대기 중이면 재생성하지 마세요. '+
         '카드 생성 외의 작업과 도구·스킬 설정은 설치 프로그램이 이어갑니다.'+[Environment]::NewLine+
         (ConvertTo-Json -InputObject $planNames -Compress)
     $bodyFile=Join-Path $Root ('.agent-one-offer-'+[guid]::NewGuid().ToString('N')+'.txt')

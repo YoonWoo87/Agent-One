@@ -28,7 +28,7 @@ Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve�
 
 ## 처음 설치하는 순서
 
-1. **준비합니다.** Orca와 사용할 AI 에이전트(예: Codex), 본인의 NAS 공유 폴더와 Tailscale 연결을 준비합니다. 지원되는 도구 버전은 운영서와 함께 확인합니다. [호환 기록](release/compatibility.json)
+1. **준비합니다.** Orca와 사용할 AI 에이전트(Codex, Claude 또는 Gemini용 Antigravity), 본인의 NAS 공유 폴더와 Tailscale 연결을 준비합니다. 지원되는 도구 버전은 운영서와 함께 확인합니다. [호환 기록](release/compatibility.json)과 [공급자별 확인 범위](docs/compat/providers.md)를 참고합니다.
 2. **운영체제에 맞는 파일을 받습니다.** Agent-One 본체 정식판에서 Windows x64는 ZIP, Apple Silicon Mac(arm64)은 `.tar.gz`를 받습니다. 같은 페이지의 안내에 따라 서명과 파일 해시를 확인한 뒤 압축을 풉니다. [공동 정식판](https://github.com/YoonWoo87/Agent-One/releases)
 3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다.
 4. **작은 일부터 맡겨 봅니다.** 위의 준비물 목록처럼 확인할 조건이 분명한 요청을 비서에게 보냅니다. Orca 채팅에 결과가 돌아오는지 보고, 파일 링크까지 직접 열어 봅니다.
@@ -50,7 +50,7 @@ Windows 뷰어 인증 변경 후보는 사설 원문 인증을 Tailscale Serve�
 
 현재 실행과 검증된 회신 경로, 열린 사용자 질문이 모두 없으면 비서는 차단 사유와 재개 조건을 Item에 남깁니다. Orca 화면에서는 예정으로 표시합니다.
 
-Codex 비서를 쓰는 Agent-One은 비서 작업 폴더의 명령 검사로 직접 대기 설정을 차단할 수 있습니다. 정식 검토와 연결된 GitHub 댓글은 등록한 검토 수신 도구에서 원래 Item 대화로 전달할 수 있습니다. 연결과 검증 방법은 [Windows 운영 가이드](docs/operations/windows.md)와 [macOS 운영 가이드](docs/operations/macos.md)에 있습니다.
+비서 작업 폴더의 명령 검사는 직접 대기 설정을 차단합니다. Codex, Claude, Antigravity 비서에 설치할 수 있으며 실제로 확인한 범위는 [공급자 호환표](docs/compat/providers.md)에 있습니다. 정식 검토와 연결된 GitHub 댓글은 등록한 검토 수신 도구에서 원래 Item 대화로 전달할 수 있습니다. 연결과 검증 방법은 [Windows 운영 가이드](docs/operations/windows.md)와 [macOS 운영 가이드](docs/operations/macos.md)에 있습니다.
 
 ## 보관과 찾기
 

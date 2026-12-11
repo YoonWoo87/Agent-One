@@ -369,6 +369,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         normalizeInstructions(instructions)===normalizeInstructions(a.instructions);
     });
   }
+  // The owner can change a bot's agent in Orca at any time, so record what it runs on now.
+  async function observedProvider(b) {
+    const listed=await call(["bot","list","--environment","local","--json"]).catch(()=>undefined);
+    return (listed?.ok && listed.result?.bots?.find(bot=>bot.id===b.botId)?.agent) || null;
+  }
   async function unavailableReworkChat(a,row) {
     if (a.separateChat!==true || a.supersedes!==row.assignment || row.sending || !row.native_task ||
         row.role==="ot" || stoppedTask.get(...key({...a,assignmentId:row.assignment}))) return false;
@@ -449,7 +454,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       new Set(Object.keys(b.skills)));
     const memories=await ports.experiences.listVerified(producer,identity);
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
-    const snapshot=JSON.stringify({lock,experiences:memories.value});
+    // Orca reports the bot's provider here. The model and effort are unproven until a native receipt.
+    const observed={provider:await observedProvider(b),model:null,effort:null};
+    const snapshot=JSON.stringify({lock,observed,experiences:memories.value});
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
     const projectRef=projectRefFor(a.goalId);

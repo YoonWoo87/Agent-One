@@ -66,13 +66,15 @@ if (mode === "doctor") {
     Write-Text (Join-Path $source 'packages/runtime/assignments.mjs') '// 이 배포 시험의 역할 배정 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/item-progress.mjs') '// 이 배포 시험의 Item 전환 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/mcp.mjs') "const tools = {`n  reassign_role: true,`n  bind_formal_item: true,`n  read_project_progress: true,`n};"
+    Copy-Item -LiteralPath (Join-Path $repo 'packages/runtime/orca-wait-command-hook.mjs') -Destination (Join-Path $source 'packages/runtime')
     $catalog=@{tdd=@{revision=('a'*40)}}
     Write-Text (Join-Path $source 'skills/catalog/sources.json') ($catalog | ConvertTo-Json -Depth 4)
     $roles=[ordered]@{}
     $botList=@()
     foreach($role in $names.Keys){
         $roles[$role]=@{skills=@(@{source='tdd';when='합성 설정 시험'})}
-        $botList+=@{id='bot_'+$role;name=$names[$role];agent='codex';paused=$false}
+        $agent=if($role -eq 'technical_research'){'claude'}else{'codex'}
+        $botList+=@{id='bot_'+$role;name=$names[$role];agent=$agent;paused=$false}
         Write-Text (Join-Path $source ('profiles/roles/'+$role+'/SOUL.template.md')) '# 합성 지침'
         Write-Text (Join-Path $bots ($role+'/bot.json')) ($botList[-1] | ConvertTo-Json)
         if($role -ne 'ot'){Write-Text (Join-Path $bots ($role+'/SOUL.md')) '# 이전 지침'}
@@ -102,6 +104,12 @@ if($args[0] -eq '--version'){'1.0.0';exit 0}
 $list=Get-Content (Join-Path $PSScriptRoot 'bot-list.json') -Raw | ConvertFrom-Json -AsHashtable
 if(($args[0..1] -join ' ') -eq 'bot list'){
     @{ok=$true;result=@{bots=$list}} | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+}
+if(($args[0..1] -join ' ') -eq 'agent installed'){
+    $agents=@(@{id='codex'},@{id='claude'})
+    if(!$env:AGENT_ONE_FIXTURE_HIDE_ANTIGRAVITY){$agents+=@{id='antigravity'}}
+    @{ok=$true;result=@{agents=$agents}} | ConvertTo-Json -Depth 4 -Compress
     exit 0
 }
 $terminalFile=Join-Path $PSScriptRoot 'terminal.json'
@@ -174,16 +182,23 @@ exit 0
     Write-Text $listFile (ConvertTo-Json -InputObject $botList[0..6] -Depth 4)
     $waiting=& $setup @options | ConvertFrom-Json
     if($waiting.status -ne 'waiting_for_report_route'){throw 'Missing report route was not reported'}
-    $firstOffer=& $setup @options -ReportWorkspace $scratch.FullName | ConvertFrom-Json
-    $retryOffer=& $setup @options -ReportWorkspace $scratch.FullName | ConvertFrom-Json
+    $firstOffer=& $setup @options -ReportWorkspace $scratch.FullName -RoleProviders @{technical_research='claude'} | ConvertFrom-Json
+    $retryOffer=& $setup @options -ReportWorkspace $scratch.FullName -RoleProviders @{technical_research='claude'} | ConvertFrom-Json
     $sent=Get-Content -LiteralPath (Join-Path $scratch.FullName 'sent.txt') -Raw
     if($firstOffer.status -ne 'waiting_for_bot_approval' -or $retryOffer.status -ne $firstOffer.status -or
-        $retryOffer.roles[0] -ne 'technical_research' -or $sent -notmatch 'technical_research' -or $sent -match 'software_pm'){
+        $retryOffer.roles[0] -ne 'technical_research' -or $sent -notmatch 'technical_research' -or $sent -match 'software_pm' -or $sent -notmatch '"agent":"claude"'){
         throw 'The missing bot offer did not safely resume'
     }
     Write-Text $listFile (ConvertTo-Json -InputObject $botList -Depth 4)
     $waiting=& $setup @options | ConvertFrom-Json
     if($waiting.status -ne 'waiting_for_private_config'){throw 'Missing private configuration was not reported'}
+    # 다른 공급자용 개인 스킬과 이전 판본이 등록한 Stop 훅이 있는 기존 설치를 재현한다.
+    $ownSkill=Join-Path $bots 'software_pm/.claude/skills/tdd/SKILL.md'
+    Write-Text $ownSkill '소유자의 스킬'
+    $oldPolicy=Join-Path $bots 'secretary/.codex/agent-one-item-policy.mjs'
+    $oldStop="& '"+$NodePath+"' '"+$oldPolicy+"' --turn-end '"+('a'*64)+"' 'C:\old\manage.ps1'"
+    Write-Text (Join-Path $bots 'secretary/.codex/hooks.json') (
+        @{hooks=@{Stop=@(@{hooks=@(@{type='command';command=$oldStop;timeout=60})})}} | ConvertTo-Json -Depth 6)
     $first=& $setup @options -OwnerSettings $ownerInputs -ReportWorkspace $scratch.FullName | ConvertFrom-Json
     $secretarySoul=Join-Path $bots 'secretary/SOUL.md'
     [IO.File]::AppendAllText($secretarySoul,"`r`n사용자가 추가한 메모")
@@ -191,6 +206,12 @@ exit 0
     $legacySoul=Join-Path $bots 'wiki/SOUL.md'
     $legacyText=[IO.File]::ReadAllText($legacySoul) -replace '(?m)^<!-- (?:end )?Agent-One role wiki [^\n]*-->\r?\n',''
     Write-Text $legacySoul ($legacyText+"`r`n기존 설치 메모")
+    $stopHooks=@((Get-Content -LiteralPath (Join-Path $bots 'secretary/.codex/hooks.json') -Raw | ConvertFrom-Json).hooks.Stop.hooks)
+    if($stopHooks.Count -ne 1 -or $stopHooks[0].command.Contains('a'*64)){throw 'The Stop hook of an earlier release was not upgraded'}
+    $kept=($first.roles | Where-Object role -CEQ 'software_pm').unpreparedProviders
+    if([IO.File]::ReadAllText($ownSkill) -cne '소유자의 스킬' -or @($kept).Count -ne 1 -or $kept[0] -cnotlike '.claude/skills/tdd:*'){
+        throw "The owner's skill for another provider was not kept and reported"
+    }
     $second=& $setup @options -VerifyViewer -EnableLibraryCheckpoints | ConvertFrom-Json
     $third=& $setup @options -VerifyViewer | ConvertFrom-Json
     if($second.codexRecents.state -ne 'preview' -or $second.codexRecents.unclassifiedArchives -ne 2 -or $second.codexRecents.idleSystemCandidates -ne 3 -or $third.status -ne 'ready'){throw 'Repeat setup did not complete'}
@@ -214,6 +235,41 @@ exit 0
             throw 'The owner note or updated checkpoint setting was lost'
         }
         if([regex]::Matches($body,'## Agent-One 역할 스킬 실행 조건').Count -ne 1){throw "Duplicate role instructions for $role"}
+    }
+    $profileOf={param($Role) (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).roleProfiles | Where-Object roleId -CEQ $Role}
+    if((& $profileOf 'technical_research').provider -cne 'claude' -or (& $profileOf 'secretary').provider -cne 'codex' -or
+        @(foreach($role in 'technical_research','secretary'){foreach($file in '.claude/skills/tdd/SKILL.md','.agents/skills/tdd/SKILL.md',
+            '.claude/agent-one-item-policy.mjs','.codex/agent-one-item-policy.mjs','.agents/agent-one-role-policy.mjs'){
+            Test-Path -LiteralPath (Join-Path $bots ($role+'/'+$file))}}) -contains $false){
+        throw 'A role was not prepared for every provider'
+    }
+    # 잘못된 공급자 선택은 개인 설정과 봇 폴더를 바꾸기 전에 거부한다.
+    $beforeProviders=(Get-FileHash $config).Hash
+    foreach($case in @(
+        @{choice=@{quant_pm='gemini'};message='*Orca agent antigravity*'},
+        @{choice=@{quant_pm='grok'};message='*codex, claude or antigravity*'},
+        @{choice=@{unknown_role='claude'};message='*Unknown Agent-One role*'},
+        @{choice=@{quant_pm='claude'};message='*quant_pm bot runs on codex*Orca bot settings*'},
+        @{choice=@{quant_pm='antigravity'};message='*does not find the antigravity CLI*'})){
+        $env:AGENT_ONE_FIXTURE_HIDE_ANTIGRAVITY='1'
+        $refused=$false
+        try {$null=& $setup @options -RoleProviders $case.choice} catch {$refused=$_.Exception.Message -like $case.message}
+        finally {Remove-Item Env:AGENT_ONE_FIXTURE_HIDE_ANTIGRAVITY}
+        if(!$refused -or (Get-FileHash $config).Hash -cne $beforeProviders){throw "Provider choice was not refused cleanly: $($case.message)"}
+    }
+    # 소유자가 Orca에서 비서와 PM의 에이전트를 바꾼 뒤 다시 설정한다.
+    ($botList | Where-Object {$_.id -eq 'bot_secretary'}).agent='claude'
+    ($botList | Where-Object {$_.id -eq 'bot_quant_pm'}).agent='antigravity'
+    ($botList | Where-Object {$_.id -eq 'bot_wiki'}).agent='antigravity'
+    Write-Text $listFile (ConvertTo-Json -InputObject $botList -Depth 4)
+    $switched=& $setup @options -VerifyViewer -RoleProviders @{secretary='claude';quant_pm='antigravity'} | ConvertFrom-Json
+    $claudeSettings=Get-Content -LiteralPath (Join-Path $bots 'secretary/.claude/settings.json') -Raw | ConvertFrom-Json
+    if($switched.status -cne 'ready' -or (& $profileOf 'secretary').provider -cne 'claude' -or
+        (& $profileOf 'quant_pm').provider -cne 'antigravity' -or (& $profileOf 'software_pm').provider -cne 'codex' -or
+        !(Test-Path -LiteralPath (Join-Path $bots 'secretary/.claude/skills/tdd/SKILL.md')) -or
+        $claudeSettings.hooks.PreToolUse.Count -ne 1 -or $claudeSettings.hooks.Stop.Count -ne 1 -or
+        !(Test-Path -LiteralPath (Join-Path $bots 'wiki/.agents/agent-one-role-policy.mjs'))){
+        throw 'Setup did not follow the providers selected in Orca'
     }
     $registered=Join-Path $scratch.FullName 'bot_secretary.json'
     $installedBinding=[IO.File]::ReadAllText($registered)
@@ -359,10 +415,11 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     if($resolved -ne $scratch.FullName -or (Split-Path -Parent $resolved) -ne ([IO.Path]::GetTempPath().TrimEnd('\'))){
         throw 'Refusing to remove files outside the dedicated setup fixture'
     }
-    foreach($role in $names.Keys){
-        $junction=Join-Path $bots ($role+'/.agents/skills/tdd')
+    foreach($skillHome in @($names.Keys | ForEach-Object {$role=$_; '.agents','.claude' | ForEach-Object {"$role/$_"}})){
+        $role=$skillHome.Split('/')[0]
+        $junction=Join-Path $bots ($skillHome+'/skills/tdd')
         $link=Get-Item -LiteralPath $junction -Force -ErrorAction SilentlyContinue
-        if($link){
+        if($link.LinkType){
             if($link.LinkType -ne 'Junction' -or $link.Target -ine (Join-Path $bots ($role+'/skills/tdd'))){
                 throw 'Unexpected junction in the setup fixture'
             }
@@ -372,4 +429,4 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     $scratch.Delete($true)
 }
 [pscustomobject]@{roles=8;tools=3;offerDeduplicated=$true;reportCreated=$true;viewerOwnerRequired=$true;viewerPasswordless=$true;legacyViewerDetected=$true;wrongRouteRejected=$true;mcpFailureRejected=$true;
-    repeat=$true;tamperRejected=$true;ownerConfigGenerated=$true;fixtureReclaimed=$true} | ConvertTo-Json -Compress
+    repeat=$true;providerChoice=$true;tamperRejected=$true;ownerConfigGenerated=$true;fixtureReclaimed=$true} | ConvertTo-Json -Compress

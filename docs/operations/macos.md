@@ -144,11 +144,28 @@ FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지
 
 대기 전환 검증이 포함된 설치판에서 비서는 원래 Item 대화의 `item_progress`와 `advance_item`을 사용한다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건 또는 검증된 보호 요청 회신을 사용한다. 사용자의 결정이 필요하면 원래 Item에 Needs you 질문을 올리고, 사용자가 답변하면 같은 대화가 재개된다. 현재 실행과 검증된 회신, 열린 질문이 모두 없으면 예정 상태와 차단 사유를 Item 활동과 Agent-One 원장에 기록한다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출한다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정한다.
 
-Codex 비서·검수·위키·조사 봇의 워커 실행 제한을 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 각 봇 작업 폴더의 절대 경로를 전달해 Node로 실행한다. 비서의 턴 종료 검사도 등록하려면 비서 작업 폴더 인수 뒤에 검증한 판본 해시, 배포본의 관리 명령, 설치 루트, 개인 설정 파일을 차례로 지정한다. 예를 들어 배포 디렉터리에서 다음 명령을 실행한다.
+비서·검수·위키·조사 봇의 워커 실행 제한을 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 각 봇 작업 폴더의 절대 경로를 전달해 Node로 실행한다. 비서의 턴 종료 검사도 등록하려면 비서 작업 폴더 인수 뒤에 검증한 판본 해시, 배포본의 관리 명령, 설치 루트, 개인 설정 파일을 차례로 지정한다. 예를 들어 배포 디렉터리에서 다음 명령을 실행한다.
 
 ```sh
-node "$INSTALL/releases/$TRUSTED_MANIFEST_SHA256/packages/runtime/orca-wait-command-hook.mjs" --install "$SECRETARY_WORKSPACE" "$TRUSTED_MANIFEST_SHA256" "$PWD/platform/macos/manage.mjs" "$INSTALL" "$CONFIG"
+node "$INSTALL/releases/$TRUSTED_MANIFEST_SHA256/packages/runtime/orca-wait-command-hook.mjs" --install --provider=all "$SECRETARY_WORKSPACE" "$TRUSTED_MANIFEST_SHA256" "$PWD/platform/macos/manage.mjs" "$INSTALL" "$CONFIG"
 ```
+
+`--install` 바로 뒤에 `--provider=all`을 넣으면 Codex, Claude, Antigravity용 훅을 함께 등록하므로 나중에 봇의 에이전트를 바꿔도 다시 등록하지 않는다. 한 공급자만 쓰려면 `--provider=claude`처럼 지정하고, 생략하면 Codex용만 등록한다. `roleProfiles`의 `provider`는 요청값이며 배정에는 Orca에서 확인한 실제 에이전트를 따로 기록한다. macOS에서 Claude와 Antigravity 훅은 아직 실제로 실행하지 않았다. 확인 범위는 [공급자 호환표](../compat/providers.md)에 있다.
+
+한 공급자의 기존 설정과 충돌하면 나머지 공급자의 훅은 설치하고 결과의 `state`에 `conflict`, 해당 공급자의 `reason`에 이유를 표시하며 종료 코드 1을 반환한다. 손으로 등록한 Agent-One 훅이 있으면 그 항목을 제거한 뒤 다시 실행한다.
+
+macOS 설치판은 스킬을 배치하지 않는다. Codex 봇의 `.agents/skills`에 이미 배치한 스킬을 Claude에서도 쓰려면 각 봇 작업 폴더에 같은 이름의 링크를 만든다. 이미 있는 항목은 그대로 둔다.
+
+```sh
+cd "$BOT_WORKSPACE" && mkdir -p .claude/skills
+for skill in .agents/skills/*/; do
+  [ -d "$skill" ] || continue
+  name=$(basename "$skill")
+  [ -e ".claude/skills/$name" ] || [ -L ".claude/skills/$name" ] || ln -s "../../.agents/skills/$name" ".claude/skills/$name"
+done
+```
+
+Claude 봇의 기본 모델과 추론 강도를 고정하려면 봇 작업 폴더의 `.claude/settings.json`에 `"model": "sonnet"`과 `"effortLevel": "medium"`을 추가한다. 이미 있는 훅과 다른 설정은 유지한다.
 
 한 턴에 최대 8개를 확인하고 다음 턴에는 이전 페이지에 이어서 처리한다. 판본 전환 시 비서 훅을 새 해시로 다시 등록한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
 
