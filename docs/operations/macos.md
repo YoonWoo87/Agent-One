@@ -130,7 +130,7 @@ PM이 보조 작업을 분리할 필요가 있을 때 새 Orca 워커는 설치 
 
 개인 config.json의 `roleProfiles`는 소유자가 승인한 native 봇 ID와 역할의 배열이다. 각 항목에 ownerId, roleId, botId, displayName, provider, model, effort, memoryRef, projectRevision, permissionRef와 skills를 둔다. skills는 스킬 이름을 키로 하고 승인된 원전의 로컬 절대 경로 path와 SHA-256 sha256을 값으로 둔다. 모델·effort 필드는 요청 설정이다. 실제 적용값은 native 증거에서 확인한다. 개인 원전과 바인딩은 로컬에 보관한다. 기존 제출·검색만 쓰는 설치는 roleProfiles 없이 동작한다.
 
-사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
+사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 기술조사·도서관을 포함한 소유자 승인 역할에 같은 배정 ID로 실행·재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 총괄 비서가 모든 역할의 배정과 결과 통합을 책임진다.
 
 인증된 Orca 비서 채팅에서 실행하면 그 채팅의 Run으로 배정합니다. 채팅에서 등록한 목표의 공식 보고는 원래 비서 대화로 연결합니다. `finish`가 `report.chatReply`를 반환하면 비서가 그 문구를 그대로 답합니다. 기존 뷰어가 읽기 전용으로 완전한 비서 응답 한 건을 확인하면 영수증을 기록합니다. 같은 후보로 `finish`를 다시 호출해도 영수증을 확인할 수 있습니다.
 

@@ -394,7 +394,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   async function assign(a, evidence) {
     validateAssignmentInput(a);
-    if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
+    if (a.role==="secretary") throw Error("The coordinator role cannot be assigned to itself");
     const b=binding(a.role), goal=baseline(a);
     const inputValues=[a.role,a.instructions,a.skill,a.defect ?? null,a.supersedes ?? null];
     if (a.taskTitle!==undefined || a.separateChat===true || a.continueFrom!==undefined)

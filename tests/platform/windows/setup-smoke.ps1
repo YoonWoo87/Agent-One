@@ -342,7 +342,8 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
         $configured.librarianId -ne 'bot_wiki' -or !$configured.checkpointCapture -or
         $configured.viewer.PSObject.Properties['passwordSha256'] -or $configured.report.runId -ne 'run_fixture'){throw 'Private role or report bindings differ'}
     $software=$configured.roleProfiles | Where-Object roleId -CEQ 'software_pm'
-    if($configured.roleProfiles.Count -ne 8 -or $software.botId -cne 'bot_software_pm' -or
+    if($configured.roleProfiles.Count -ne 8 -or $configured.roleProfiles.Where({$_.model -cne 'gpt-6-luna'}).Count -gt 0 -or
+        $software.botId -cne 'bot_software_pm' -or
         $software.skills.tdd.sha256 -cne $fingerprint -or
         ![IO.Path]::IsPathFullyQualified($software.skills.tdd.path)){throw 'The role assignment pins differ'}
     $env:AGENT_ONE_FIXTURE_DENY_MCP='1'

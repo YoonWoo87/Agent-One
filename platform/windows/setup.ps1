@@ -495,7 +495,7 @@ if(!$results.unavailableSkills){
                 }
                 @{
                     ownerId=$config.ownerId;roleId=$result.role;botId=$bot.id;displayName=$bot.name
-                    provider=$bot.agent;model='default';effort='default';memoryRef=('native:'+ $bot.id)
+                    provider=$bot.agent;model='gpt-6-luna';effort='default';memoryRef=('native:'+ $bot.id)
                     projectRevision=$installed.handoff.coreCommit;permissionRef=$config.projectId;skills=$skills
                 }
             })

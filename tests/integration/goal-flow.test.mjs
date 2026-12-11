@@ -19,6 +19,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
   const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",librarianId:"wiki",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,
       {...profile,roleId:"secretary",botId:"synthetic-secretary-01"},
+      {...profile,roleId:"technical_research",botId:"synthetic-research-01",skills:{"research-brief":profile.skills.tdd}},
       {...profile,roleId:"ot",botId:"synthetic-independent-ot",skills:{"product-acceptance":profile.skills.tdd}}]};
   const chats=[],handoffs=[],reports=[];
   const replies=new Map();
@@ -34,10 +35,11 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     if(args[1]==="send" && arg("--type")==="handoff"){
       const route=arg("--chat");
       const id=route==="new" ? "synthetic-chat-"+chats.length : route;
-      const handoff={id,title:arg("--subject"),body:Buffer.from(bytes).toString()};
+      const handoff={id,title:arg("--subject"),to:arg("--to"),body:Buffer.from(bytes).toString()};
       if (route==="new") chats.push(handoff);
       handoffs.push(handoff);
       if (arg("--to")==="bot:synthetic-independent-ot") return {ok:true,result:{messageId:"msg_ot"+handoffs.length}};
+      if (arg("--to")==="bot:synthetic-research-01") return {ok:true,result:{messageId:"msg_research"+handoffs.length}};
       throw Error("Lost send receipt");
     }
     if(args[1]==="chats" && arg("--bot")==="synthetic-secretary-01")return {ok:true,result:{chats:[{id:"synthetic-origin-chat"}]}};
@@ -87,7 +89,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     await producer("register_goal",goal);
     const testResults=async()=>(await producer("goal_status",goal)).requiredTests;
     assert.equal(await testResults(),null);
-    await assert.rejects(producer("assign_role",{...job,role:"technical_research"}),/direct owner/);
+    await assert.rejects(producer("assign_role",{...job,role:"secretary"}),/coordinator role/);
     assert.equal((await producer("assign_role",job)).state,"unknown");
     rt.close(); rt=openRuntime(config,scratch.path,deps);
     visible=true;
@@ -110,7 +112,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(reports.length,0);
     assert.equal((await producer("collect_role",job)).outputReview.state,"missing");
     await producer("assign_rework",{...job,assignmentId:"repair",supersedes:"develop",candidateSha256:a.candidate.candidateSha256,evidenceId:"ot:reopen",instructions:"Retest the reopen failure against this build."});
-    assert.equal(handoffs.at(-1).id,handoffs[0].id);
+    const originalDevelopmentChat=handoffs.find(h=>JSON.parse(h.body).assignment==="develop");
+    assert.equal(handoffs.at(-1).id,originalDevelopmentChat.id);
     const input={...goal,previousCandidateSha256:a.candidate.candidateSha256,files:files("saved")};
     const b=await producer("replace_candidate",input);
     assert.deepEqual(await producer("replace_candidate",input),b);
@@ -251,6 +254,15 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
       assert.deepEqual(await producer("collect_role",review),{state:"stale"});
       const status=await producer("goal_status",baseline);
       assert.equal(status.assignments.find(entry=>entry.assignment===review.assignmentId).replied,0);
+    });
+
+    await t.test("coordinator routes a technical research assignment to its registered bot", async () => {
+      const baseline={...goal,goalId:"research-dispatch"};
+      const researchJob={...job,goalId:baseline.goalId,assignmentId:"research",role:"technical_research",skill:"research-brief"};
+      await producer("register_goal",baseline);
+      assert.equal((await producer("assign_role",researchJob)).state,"replied");
+      assert.equal(JSON.parse(handoffs.at(-1).body).assignment,researchJob.assignmentId);
+      assert.equal(handoffs.at(-1).to,"bot:synthetic-research-01");
     });
   } finally {rt.close();}
 });
