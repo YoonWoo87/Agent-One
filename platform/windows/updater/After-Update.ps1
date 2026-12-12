@@ -1,0 +1,113 @@
+# 설치된 판본이 업데이트 뒤 할 일을 맡는다. 훅, 팀원과 SOUL 팀 구간, 업데이트 스크립트를 판본에 맞추고 판본과 다른 로컬 파일을 기록한다.
+param([Parameter(Mandatory)][string]$UpdaterRoot)
+$ErrorActionPreference='Stop'
+$settings=Get-Content -LiteralPath (Join-Path $UpdaterRoot 'settings.json') -Raw | ConvertFrom-Json
+$active=(Get-Content -LiteralPath (Join-Path $settings.installRoot 'installation.json') -Raw | ConvertFrom-Json).active
+if($active -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid active Agent-One manifest'}
+$release=Join-Path $settings.installRoot "releases\$active"
+$bots=Join-Path $env:USERPROFILE '.orca\bots'
+$failures=[Collections.Generic.List[string]]::new()
+function Write-Receipt([string]$name,$data){$data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $UpdaterRoot $name) -Encoding utf8}
+function Read-Receipt([string]$name){
+    $path=Join-Path $UpdaterRoot $name
+    if(Test-Path -LiteralPath $path -PathType Leaf){Get-Content -LiteralPath $path -Raw | ConvertFrom-Json}
+}
+
+# 1. 명령 검사 훅. PowerShell 7 경로는 Codex 런타임 판본마다 달라지므로 바뀌면 차례 종료 훅도 다시 맞춘다.
+try {
+    $pwsh=Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime*' | Sort-Object Version -Descending |
+        ForEach-Object {Join-Path $_.InstallLocation 'dependencies\native\powershell\pwsh.exe'} |
+        Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+    $saved=Read-Receipt 'hooks-refreshed.json'
+    $hook=Join-Path $release 'packages/runtime/orca-wait-command-hook.mjs'
+    if(($active -cne $saved.active -or $pwsh -ne $saved.pwsh) -and (Test-Path -LiteralPath $hook -PathType Leaf)){
+        $results=@()
+        if([IO.File]::ReadAllText($hook).Contains('--provider=all')){
+            foreach($policy in Get-ChildItem "$bots\*\.claude\agent-one-item-policy.mjs" -Force){
+                $botHome=$policy.Directory.Parent.FullName
+                $raw=& $settings.node $hook --install --provider=all $botHome
+                $results+=[pscustomobject]@{bot=$policy.Directory.Parent.Name;result=($raw | ConvertFrom-Json)}
+            }
+            # 공급자 하나의 설정이 충돌해도 나머지는 갱신된다. 충돌은 기록으로 남긴다.
+            $claude=@($results | Where-Object {($_.result.providers | Where-Object provider -EQ 'claude').state -ne 'installed'})
+            if(!$results.Count -or $claude.Count){throw 'Claude hook refresh failed'}
+            # 비서는 할 일이 남은 채 차례를 끝내지 않도록 설치된 판본의 종료 확인을 붙인다.
+            if(!$pwsh){throw 'PowerShell 7 is unavailable for the turn-end hook'}
+            $manager=Join-Path (Split-Path -Parent $settings.installRoot) "Distribution\managers\$active\manage.ps1"
+            if(!(Test-Path -LiteralPath $manager)){
+                $source=Get-ChildItem (Join-Path $UpdaterRoot 'releases\*\.install-*\Agent-One\manifest.sha256') -Force |
+                    Where-Object {(Get-Content -LiteralPath $_.FullName -Raw).Trim().StartsWith($active)} | Select-Object -First 1
+                if(!$source){throw 'Manager for the active release is unavailable'}
+                $folder=Split-Path -Parent $manager
+                $null=New-Item -ItemType Directory -Path $folder -Force
+                Copy-Item -Path (Join-Path $source.Directory.FullName 'platform\windows\*.ps1') -Destination $folder
+            }
+            $raw=& $settings.node $hook --install --provider=claude "$bots\biseo" $active $manager $settings.installRoot $settings.privateConfig $settings.orca $pwsh
+            if($LASTEXITCODE -ne 0){throw 'Turn-end hook registration failed'}
+            $results+=[pscustomobject]@{bot='biseo';hook='turn-end';result=($raw | ConvertFrom-Json)}
+        }
+        Write-Receipt 'hooks-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;bots=$results})
+        Write-Receipt 'hooks-refreshed.json' ([pscustomobject]@{active=$active;pwsh=$pwsh})
+    }
+} catch {$failures.Add('hooks: '+$_.Exception.Message)}
+
+# 2. 팀원 파일과 SOUL 팀 구간. 직전에 맞춘 판본을 기준으로 바뀐 문단을 넣고, 소유자가 고친 부분은 유지한다.
+try {
+    $team=Read-Receipt 'team-result.json'
+    $sync=Join-Path $release 'packages\profile-binding\team-sync.mts'
+    if($team.active -cne $active -and (Test-Path -LiteralPath $sync -PathType Leaf)){
+        $pairs=@(); $secretary=$null
+        foreach($botDir in Get-ChildItem -LiteralPath $bots -Directory){
+            $soul=Join-Path $botDir.FullName 'SOUL.md'
+            if(!(Test-Path -LiteralPath $soul -PathType Leaf)){continue}
+            if([IO.File]::ReadAllText($soul) -notmatch '(?m)^Agent-One 역할 ID: ([a-z_]+)'){continue}
+            $pairs+=$botDir.FullName+'='+$Matches[1]
+            if($Matches[1] -ceq 'secretary'){$secretary=$botDir.FullName}
+        }
+        $options=@('--backups='+(Join-Path (Split-Path -Parent $settings.privateConfig) 'soul-backups'))
+        if($team.active -cmatch '^[a-f0-9]{64}$' -and (Test-Path -LiteralPath (Join-Path $settings.installRoot "releases\$($team.active)"))){
+            $options+='--baseline='+(Join-Path $settings.installRoot "releases\$($team.active)")
+        }
+        if($secretary -and (Test-Path -LiteralPath (Join-Path $secretary 'guides\providers.json'))){$options+='--tiers='+(Join-Path $secretary 'guides\providers.json')}
+        if($pairs.Count){
+            $raw=& $settings.node $sync @options $release @pairs
+            if($LASTEXITCODE -ne 0){throw 'Team sync failed'}
+            Write-Receipt 'team-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;bots=($raw | ConvertFrom-Json).bots})
+        }
+    }
+} catch {$failures.Add('team: '+$_.Exception.Message)}
+
+# 3. 업데이트 스크립트는 서명된 판본의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 기록한다.
+$shipped=Join-Path $release 'platform\windows\updater'
+$drift=[ordered]@{at=(Get-Date).ToString('o');active=$active;replaced=@();localOnly=@();failed=@()}
+foreach($file in Get-ChildItem -LiteralPath $shipped -File){
+    $target=Join-Path $UpdaterRoot $file.Name
+    if($file.Name -ceq 'After-Update.ps1'){continue}
+    if((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash){continue}
+    try {
+        $temporary=$target+'.'+[guid]::NewGuid().ToString('N')
+        Copy-Item -LiteralPath $file.FullName -Destination $temporary
+        Move-Item -LiteralPath $temporary -Destination $target -Force
+        $drift.replaced+=$file.Name
+    } catch {$drift.failed+=$file.Name}
+}
+foreach($file in Get-ChildItem -LiteralPath $UpdaterRoot -File | Where-Object {$_.Extension -in @('.ps1','.psm1','.mjs','.js','.vbs','.cmd','.bat')}){
+    if(!(Test-Path -LiteralPath (Join-Path $shipped $file.Name))){$drift.localOnly+=$file.Name}
+}
+Write-Receipt 'drift-result.json' ([pscustomobject]$drift)
+if($drift.failed.Count){$failures.Add('updater files: '+($drift.failed -join ', '))}
+
+# 4. 이전 판본으로 실행 중인 뷰어만 닫고 설치된 판본으로 다시 켠다.
+try {
+    $task='Agent-One viewer'
+    if(Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue){
+        $stale=@(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object {
+            $_.CommandLine -match '(?i)operate\.mjs.*\sviewer(?:\s|$)' -and $_.CommandLine.Contains((Join-Path $settings.installRoot 'releases')) -and !$_.CommandLine.Contains($active)})
+        if($stale.Count){
+            $stale | ForEach-Object {Stop-Process -Id $_.ProcessId -Force}
+            Start-Sleep -Seconds 5
+            Start-ScheduledTask -TaskName $task
+        }
+    }
+} catch {$failures.Add('viewer: '+$_.Exception.Message)}
+if($failures.Count){throw ($failures -join '; ')}

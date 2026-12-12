@@ -3,3 +3,4 @@
 *.cmd text eol=crlf
 
 packages/viewer/workspace/version.json export-subst
+platform/windows/updater/*.vbs binary
