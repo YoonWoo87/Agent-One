@@ -34,8 +34,9 @@ try {
     tar.exe -xf $frozen -C $tree
     if($LASTEXITCODE -ne 0){throw 'Could not unpack the approved Git tree'}
     $entrypoint='platform/windows/operate.mjs'
-    $files=@(git ls-tree -r --name-only $Commit -- contracts packages platform/windows profiles skills |
-        Where-Object {$_ -match '^(contracts/[^/]+\.mts|packages/.+\.m?ts|packages/.+\.mjs|platform/windows/(bind-owner-nas\.mts|operate\.mjs|updater/[A-Za-z-]+\.(?:ps1|vbs))|profiles/(roles\.json|orca-session-policy\.md)|profiles/roles/[a-z_]+/SOUL\.template\.md|skills/catalog/sources\.json)$'})
+    $packagePattern='^(contracts/[^/]+\.mts|packages/.+\.m?ts|packages/.+\.mjs|platform/windows/(bind-owner-nas\.mts|operate\.mjs|updater/[A-Za-z-]+\.(?:ps1|vbs))|profiles/(roles\.json|orca-session-policy\.md)|profiles/roles/[a-z_]+/SOUL\.template\.md|skills/catalog/sources\.json|release/autopilot-publish-windows\.ps1)$'
+    $files=@(git ls-tree -r --name-only $Commit -- contracts packages platform/windows profiles skills release/autopilot-publish-windows.ps1 |
+        Where-Object {$_ -match $packagePattern})
     if($LASTEXITCODE -ne 0 -or $entrypoint -cnotin $files){throw 'Commit does not contain the Windows operational entrypoint'}
     foreach($required in 'packages/runtime/runtime.mjs','packages/runtime/mcp.mjs','packages/runtime/assignments.mjs'){
         if($required -cnotin $files){throw 'The reviewed common operational runtime must be included before packaging'}
