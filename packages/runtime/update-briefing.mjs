@@ -135,12 +135,42 @@ export function deliverBriefing({statePath,toTag,botId,orca,gh,run,platform="win
   return {state:"requested",tag:toTag,home:home.id,versions};
 }
 
+// 업데이트 폴더에 판본에 없는 스크립트가 있으면, 같은 목록에 한 번만 비서에게 사용자 승인 뒤 삭제를 부탁한다.
+export function requestCleanup({statePath,folder,files,botId,orca,run}) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(botId||"")) throw new Error("Invalid secretary bot ID");
+  const names=[...new Set(files)].filter(name=>/^[A-Za-z0-9._-]+$/u.test(name)).sort();
+  const state=existsSync(statePath) ? JSON.parse(readFileSync(statePath,"utf8").replace(/^\uFEFF/u,"")) : {};
+  const key=names.join("\n");
+  if (!names.length) {
+    if (state.cleanupAsked) save(statePath,{...state,cleanupAsked:null});
+    return {state:"clean"};
+  }
+  if (state.cleanupAsked===key) return {state:"already_requested",files:names};
+  // 결과를 모르는 브리핑 전송이 있으면, 그 확인이 대화의 마지막 요청에 달려 있으므로 끝날 때까지 기다린다.
+  if (state.pending) return {state:"waiting_for_briefing",files:names};
+  const news=findChat(json(run(orca,["bot","chats","--bot",botId,"--json"])).chats,state.chat);
+  if (!news) return {state:"waiting_for_news_chat",files:names};
+  run(orca,["agent","send",`orca_session_id:${news.id}`,[
+    "[cleanup] 업데이트 폴더에 설치된 판본에 없는 스크립트가 있습니다. 이 PC에서만 고친 파일이거나 더는 쓰지 않는 파일입니다.",
+    `폴더: ${folder}`,...names.map(name=>`- ${name}`),
+    "사용자에게 이 목록을 보여 주고 삭제해도 되는지 물으세요. 승인받은 파일만 지우고, 필요한 수정이면 저장소에 먼저 옮겨야 한다고 알려 주세요. 다른 업무는 시작하지 마세요."
+  ].join("\n"),"--json"]);
+  save(statePath,{...state,chat:news.id,cleanupAsked:key});
+  return {state:"requested",files:names,chat:news.id};
+}
+
 if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSync(process.argv[1])) {
   // 사용법: node update-briefing.mjs <상태 파일> <설치한 태그> <비서 봇 ID> <orca 실행 파일> <gh 실행 파일> [windows|mac]
-  const [statePath,toTag,botId,orca,gh,platform="windows"]=process.argv.slice(2);
-  try {
+  //        node update-briefing.mjs --cleanup <상태 파일> <업데이트 폴더> <비서 봇 ID> <orca 실행 파일> [파일 이름...]
+  const run=(file,args)=>execFileSync(file,args,{encoding:"utf8",timeout:60000});
+  if (process.argv[2]==="--cleanup") {
+    const [statePath,folder,botId,orca,...files]=process.argv.slice(3);
+    try { process.stdout.write(JSON.stringify(requestCleanup({statePath,folder,files,botId,orca,run}))); }
+    catch (error) { process.stderr.write(error.message); process.exitCode=1; }
+  } else try {
+    const [statePath,toTag,botId,orca,gh,platform="windows"]=process.argv.slice(2);
     if ([statePath,toTag,botId,orca,gh].some(value=>!value)) throw new Error("Usage: update-briefing.mjs <state> <tag> <bot id> <orca> <gh>");
-    const result=deliverBriefing({statePath,toTag,botId,orca,gh,platform,run:(file,args)=>execFileSync(file,args,{encoding:"utf8",timeout:60000})});
+    const result=deliverBriefing({statePath,toTag,botId,orca,gh,platform,run});
     process.stdout.write(JSON.stringify(result));
   } catch (error) { process.stderr.write(error.message); process.exitCode=1; }
 }

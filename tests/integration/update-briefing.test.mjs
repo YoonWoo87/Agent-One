@@ -4,7 +4,7 @@ import {mkdtempDisposableSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {SUBJECT,briefingBody,deliverBriefing,findChat,pickReleases,tagForCommit,userNotes} from "../../packages/runtime/update-briefing.mjs";
+import {SUBJECT,briefingBody,deliverBriefing,findChat,pickReleases,requestCleanup,tagForCommit,userNotes} from "../../packages/runtime/update-briefing.mjs";
 
 const BOT="318f3493-5863-4ee8-b259-bb107e736b98";
 const tags=["agent-one-windows-x64-v1.1.20","agent-one-windows-x64-v1.1.19","agent-one-v1.1.16","agent-one-v1.1.9","dashboard-v0.1.9","agent-one-intake-74"];
@@ -123,4 +123,23 @@ test("a Mac install finds the joint release tag of its installed commit",()=>{
   assert.ok(!calls.some(args=>args[1]?.includes("windows-x64")));
   assert.throws(()=>tagForCommit({commit:"c".repeat(40),gh:"gh",run}),/No published release/u);
   assert.throws(()=>tagForCommit({commit:"short",gh:"gh",run}),/unknown/u);
+});
+
+test("scripts the release does not ship are put to the owner once per list, through the secretary",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"cleanup-"));
+  const statePath=join(dir.path,"briefing.json");
+  const orca=fake({chats:[{id:"home",title:"Home",home:true,lastActivityAt:0}]});
+  const ask=files=>requestCleanup({statePath,folder:"C:\\Updater",files,botId:BOT,orca:"orca",run:orca.run});
+  assert.equal(ask(["old.ps1"]).state,"waiting_for_news_chat");
+  orca.chats.push({id:"news",title:SUBJECT,lastActivityAt:1});
+  assert.equal(ask(["old.ps1","b.mjs","old.ps1"]).state,"requested");
+  assert.match(orca.chats[1].lastAsked,/^\[cleanup\][\s\S]*- b\.mjs\n- old\.ps1\n[\s\S]*삭제해도 되는지/u);
+  const sent=orca.calls.length;
+  assert.equal(ask(["b.mjs","old.ps1"]).state,"already_requested");
+  assert.equal(orca.calls.length,sent);
+  assert.equal(ask([]).state,"clean");
+  assert.equal(ask(["old.ps1"]).state,"requested");
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).chat,"news");
+  writeFileSync(statePath,JSON.stringify({chat:"news",pending:"agent-one-windows-x64-v1.1.20"}));
+  assert.equal(ask(["old.ps1"]).state,"waiting_for_briefing");
 });
