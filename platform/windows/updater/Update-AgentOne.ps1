@@ -74,6 +74,8 @@ function Get-AgentOneProcesses {
 
 # 설치는 새 판본 폴더를 추가하고 포인터만 바꾼다. 뷰어는 설치 뒤 다시 켜므로 제외하고, Orca가 켜져 있으면 일하는 봇이 없을 때만 조용한 때로 본다.
 function Test-InUse {
+    # 일하던 Agent-One 대화를 멈추게 했으면(비우기 완료 또는 유예 시간 초과) 더 기다리지 않는다. 새 배정은 런타임이 보류한다.
+    if ($script:drainReady) { return $false }
     if (@(Get-Process -Name Orca -ErrorAction SilentlyContinue).Count -eq 0) {
         return @(Get-AgentOneProcesses | Where-Object { $_.CommandLine -notmatch '(?i)\sviewer(?:\s|$)' }).Count -gt 0
     }
@@ -84,8 +86,38 @@ function Test-InUse {
     !$reply.ok -or $null -eq $reply.result.agents -or @($reply.result.agents).Count -gt 0
 }
 
+# 새 판본은 결함 수정이므로 진행 중인 일보다 먼저 설치한다. 활성판의 update-drain.mjs가 Agent-One 대화에 체크포인트 뒤 멈춤을 요청한다.
+# 그 모듈이 없는 예전 판본에서는 예전처럼 조용할 때를 기다린다.
+$script:drainReady = $false
+$script:drainModule = $null
+$script:installAttempted = $false
+function Invoke-UpdateDrain([string]$tag, [string]$commit, $current) {
+    $module = $script:drainModule
+    if (!$module) {
+        Write-Result 'verified_waiting_for_quiet_window' @{ tag = $tag; commit = $commit; current = $current.commit } | Out-Host
+        return $false
+    }
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $raw = & $settings.node $module drain (Split-Path -Parent $settings.privateConfig) $tag $commit $settings.orca (Join-Path $env:USERPROFILE '.orca\bots')
+    $drain = try { ($raw | Select-Object -Last 1) | ConvertFrom-Json } catch { $null }
+    if ($drain.state -ceq 'ready') {
+        $script:drainReady = $true
+        return $true
+    }
+    $status = if ($drain.state -in @('draining', 'held_for_nas')) { 'verified_draining_running_work' } else { 'verified_waiting_for_quiet_window' }
+    Write-Result $status @{ tag = $tag; commit = $commit; current = $current.commit; drain = $drain } | Out-Host
+    return $false
+}
+# 앞선 실행에서 멈추게 한 대화가 있으면 이어서 하라고 알린다. 멈춘 대화가 없으면 아무것도 보내지 않는다.
+function Complete-UpdateDrain([string]$outcome) {
+    if (!$script:drainModule) { return }
+    try { $null = & $settings.node $script:drainModule finish (Split-Path -Parent $settings.privateConfig) $settings.orca $outcome } catch {}
+}
+
 try {
     $current = Read-Install
+    $module = Join-Path $install "releases\$($current.digest)\packages\runtime\update-drain.mjs"
+    if (!$StageOnly -and $settings.orca -and (Test-Path -LiteralPath $module -PathType Leaf)) { $script:drainModule = $module }
     $tagPattern = '^agent-one(?:-windows-x64)?-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
     $list = & $settings.gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
     if ($LASTEXITCODE -ne 0) { throw 'GitHub release listing failed' }
@@ -188,10 +220,7 @@ if (r.status !== 0) process.exit(1);
     if ($entry.Count -ne 1 -or (Get-FileHash -LiteralPath $archive).Hash -ne $entry[0].Groups[1].Value) {
         throw 'Windows asset checksum rejected'
     }
-    if (!$StageOnly -and (Test-InUse)) {
-        Write-Result 'verified_waiting_for_quiet_window' @{ tag = $tag; commit = $commit; current = $current.commit; stageOnly = [bool]$StageOnly }
-        return
-    }
+    if (!$StageOnly -and (Test-InUse) -and !(Invoke-UpdateDrain $tag $commit $current)) { return }
 
     $expanded = Join-Path $cache ('.install-' + [guid]::NewGuid().ToString('N'))
     Expand-Archive -LiteralPath $archive -DestinationPath $expanded
@@ -204,6 +233,7 @@ if (r.status !== 0) process.exit(1);
     $manifest = Get-Content -LiteralPath (Join-Path $package 'windows-release.json') -Raw | ConvertFrom-Json
     if ($manifest.handoff.coreCommit -cne $commit) { throw 'Windows package manifest is not bound to the signed release' }
     if (!$current.contractRef -or $manifest.handoff.contractRef -cne $current.contractRef) {
+        Complete-UpdateDrain 'failed'
         Write-Result 'held_for_contract_change' @{ tag = $tag; commit = $commit; current = $current.commit }
         return
     }
@@ -239,6 +269,7 @@ const [from, to] = process.argv.slice(1);
         Write-Result 'verified_waiting_for_quiet_window' @{ tag = $tag; commit = $commit; current = $current.commit }
         return
     }
+    $script:installAttempted = $true
     Write-Json $attemptPath @{ tag = $tag; commit = $commit; previous = $current.commit }
     try {
         $null = Invoke-Manager Install $install @{ Package = $package; ManifestSha256 = $digest }
@@ -251,8 +282,10 @@ const [from, to] = process.argv.slice(1);
         throw
     }
     Write-Json $statePath @{tag = $tag; commit = $commit}
+    Complete-UpdateDrain 'installed'
     Write-Result 'installed_next_connection_expected' @{ tag = $tag; commit = $commit; previous = $current.commit }
 } catch {
+    if ($script:installAttempted) { Complete-UpdateDrain 'failed' }
     Write-Result 'failed' @{ error = $_.Exception.Message }
     throw
 } finally {

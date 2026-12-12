@@ -21,7 +21,7 @@ function fixture(t) {
     state.sent.push({target,text});
     return {ok:true,result:{receipt:{orcaSessionId:target.slice("orca_session_id:".length),requestId}}};
   };
-  const capacity=openWorkCapacity({db,orca,send,now:()=>state.clock});
+  const capacity=openWorkCapacity({db,orca,send,now:()=>state.clock,paused:()=>state.update});
   const request=(assignmentId,tier)=>({scope:"s",goalId:"g",revision:1,assignmentId,tier,chat:"secretary"});
   return {db,state,assign,capacity,request};
 }
@@ -108,4 +108,20 @@ test("one free slot wakes only the first waiter until it resends or its turn lap
   // Another waiter cannot take the slot reserved for the woken one.
   assert.equal((await f.capacity.admit(f.request("w2"))).state,"capacity_full");
   assert.equal(await f.capacity.admit(f.request("w1")),undefined);
+});
+
+test("while an update waits to be installed, new assignments are held and nobody is woken until it is done",async t=>{
+  const f=fixture(t);
+  f.state.update={tag:"agent-one-v1.2.0"};
+  const held=await f.capacity.admit(f.request("a1"));
+  assert.equal(held.state,"update_pending");
+  assert.equal(held.update,"agent-one-v1.2.0");
+  assert.match(held.next,/체크포인트/u);
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,0);
+  f.state.update=undefined;
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,1);
+  assert.match(f.state.sent[0].text,/a1/);
+  assert.equal(await f.capacity.admit(f.request("a1")),undefined);
 });
