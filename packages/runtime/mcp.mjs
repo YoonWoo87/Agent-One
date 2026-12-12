@@ -45,7 +45,7 @@ const tools={
   resume_item_wait:["producer","In the original Item chat, resume a guarded wait only when Orca confirms its exact event and run. On item_changed, read the Item again.",object(item)],
   bind_formal_item:["producer","In the original Item chat at intake, record the full approved set of unused goal IDs, their project references and each responsible PM role before registering any goal. The binding is fixed inside this Agent-One installation.",object({...item,goals:{type:"array",minItems:1,items:object({goalId:string,projectRef:string,pmRole:{enum:formalPmRoles}})}})],
   complete_formal_item:["producer","In the original Item chat, mark the Item done only after every bound goal has current formal PM and independent OT proof, its NAS receipt and a verified official report in this chat. Use the current Item version.",object(item)],
-  complete_existing_item:["producer","Close an unbound existing Item from its original chat after the operator records approval for that exact Item version in the private deployment configuration. Bound formal Items always use complete_formal_item.",object(item)],
+  complete_existing_item:["producer","Close an unbound existing Item from its original chat when the owner's latest action on the Item is a close answer such as 닫기, or the operator recorded approval for that exact Item version in the private deployment configuration. Bound formal Items always use complete_formal_item.",object(item)],
   assign_role:["producer","Dispatch a registered assignment to its approved native role with the pinned primary skill. Assign a formal specialist PM for each goal and independent OT for the archived candidate. PMs may delegate optional workers within their own role.",assignmentRequest({...assignment,role:string,skill:string,instructions:string},{
     continueFrom:{type:"string",description:"Existing replied assignment ID for a new step in the same goal and role."},
   })],
@@ -80,7 +80,7 @@ const tools={
   replay_checkpoint:["producer","Resume an approved checkpoint after the NAS becomes available.",object(checkpoint)],
   inspect:["evaluator","Read one exact archived original for independent testing.",
     object({goalId:string,revision:integer,file:string})],
-  evidence:["both","Record observed evidence. Use an ot: test ID in the current candidate's assigned OT chat for independent evidence.",
+  evidence:["both","Record observed evidence. In the current candidate's assigned OT chat, every testId must start with ot:; record a goal criterion such as V3-169-01 as ot:V3-169-01.",
     object({...candidate,id:string,testId:string,expected:string,observed:string,sourceRef:string,verdict})],
   ot:["evaluator","Register a verdict in the assigned OT chat citing its own evidence IDs. Reply to the original handoff with the same candidate, verdict and evidence IDs.",
     object({...candidate,verdict,evidenceIds:strings})],

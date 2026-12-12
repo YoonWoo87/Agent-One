@@ -58,6 +58,7 @@ test("each project requires its own verified formal PM and independent OT",async
       await recordPrimary();
       assert.equal((await finish()).reason,"independent-ot");
       await assert.rejects(runtime.execute("evaluator","evidence",{...observation(),testId:"ot:actual-use",id:"unassigned"}),/formal OT/);
+      await assert.rejects(runtime.execute("evaluator","evidence",{...observation(),testId:"actual-use",id:"plain"}),/starting with ot:\. Record this check as ot:actual-use/);
 
       const initialOt=fixture.job(baseline,"ot","ot-first");
       await produce("assign_role",initialOt);

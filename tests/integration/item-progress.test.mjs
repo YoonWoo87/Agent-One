@@ -1410,6 +1410,27 @@ test("Only an operator-approved existing Item can close without a formal binding
   assert.equal(existing.writes.length,1);
 });
 
+test("The owner's own close answer on the Item closes an existing Item, and only as the owner's latest action",async t => {
+  const owner=(id,text,answers="e1")=>({id,kind:"commented",actor:{kind:"owner"},data:{text,answers},at:Date.now()});
+  const answered=id=>({id,kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+  const bot=(id,text,ask)=>({id,kind:"commented",actor:{kind:"bot",botId,chatId},data:{text,...(ask && {ask:{questions:[{prompt:text}]}})},at:Date.now()});
+  const question=bot("e1","이 Item을 완료로 닫을까요?",true);
+  for (const [events,closes] of [
+    [[question,owner("e2","닫기"),answered("e3"),bot("e4","확인했습니다.")],true],
+    [[question,owner("e2","닫기 "),answered("e3"),owner("e4","열어 두기")],false],
+    [[question,owner("e2","닫기",null)],false],
+    [[bot("e1","메모"),owner("e2","닫기")],false],
+    [[question,bot("e2","닫기")],false],
+    [[question,owner("e2","닫기는 나중에"),answered("e3")],false],
+  ]) {
+    const f=fixture(t);
+    f.events.push(...events);
+    const result=await f.call("complete_existing_item",{itemNumber,expectedVersion:8});
+    assert.equal(closes ? result.state : result.reason,closes ? "completed" : "legacy_completion_not_approved");
+    assert.equal(f.writes.length,closes ? 1 : 0);
+  }
+});
+
 test("Formal Item reconciles the exact lost completion receipt and rejects outside done transitions",async t => {
   for (const source of ["outside","lost","wrong actor"]) await t.test(source,async t=>{
     const f=fixture(t);

@@ -126,7 +126,7 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 3. 비서는 확인한 미해결 결함 수와 candidate로 finish를 호출한다. 수락된 후보에 report.chatReply가 반환되면 원래 대화에서 그 본문 전체를 한 번 답한다. 같은 후보의 실제 응답을 확인하면 report.delivery가 verified로 바뀐다. 이미 확인한 본문은 다시 보내지 않는다.
 4. 권한 회수 시 `"$LAUNCHERS/revoke" "$GOAL_ID" "$REVISION"`을 사용한다. 다음 열람에서 해당 판본을 차단한다.
 
-업그레이드 전에 이미 접수했거나 운영자가 확인한 비정식 Item은 운영자가 실제 완료 근거를 확인한 뒤 비공개 `config.json`의 `legacyItemCompletions` 배열에 등록한다. 각 항목에 `itemUid`, `itemNumber`, `version`, `botId`, `chatId`를 Orca 조회 결과와 같게 적는다. 비서는 원래 대화에서 해당 버전으로 `complete_existing_item`을 호출한다. 버전이 바뀌면 운영자가 다시 확인한다. 정식 업무로 묶인 Item은 `complete_formal_item`의 PM·독립 OT·원본 보관·보고 검증을 거친다.
+업그레이드 전에 이미 접수했거나 운영자가 확인한 비정식 Item은 운영자가 실제 완료 근거를 확인한 뒤 비공개 `config.json`의 `legacyItemCompletions` 배열에 등록한다. 각 항목에 `itemUid`, `itemNumber`, `version`, `botId`, `chatId`를 Orca 조회 결과와 같게 적는다. 비서는 원래 대화에서 해당 버전으로 `complete_existing_item`을 호출한다. 버전이 바뀌면 운영자가 다시 확인한다. 소유자가 Item에서 직접 "닫기"라고 답했고 그것이 소유자의 마지막 행동이면, 설정 등록 없이 같은 승인으로 본다. 정식 업무로 묶인 Item은 `complete_formal_item`의 PM·독립 OT·원본 보관·보고 검증을 거친다.
 
 ## 중지와 복구
 
