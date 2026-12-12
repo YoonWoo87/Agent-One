@@ -69,6 +69,7 @@ if (mode === "doctor") {
     Copy-Item -LiteralPath (Join-Path $repo 'packages/runtime/orca-wait-command-hook.mjs') -Destination (Join-Path $source 'packages/runtime')
     Write-Text (Join-Path $source 'packages/profile-binding/team-agents.mts') ([IO.File]::ReadAllText((Join-Path $repo 'packages/profile-binding/team-agents.mts')))
     Write-Text (Join-Path $source 'packages/profile-binding/team-sync.mts') ([IO.File]::ReadAllText((Join-Path $repo 'packages/profile-binding/team-sync.mts')))
+    Write-Text (Join-Path $source 'packages/profile-binding/skill-sync.mts') ([IO.File]::ReadAllText((Join-Path $repo 'packages/profile-binding/skill-sync.mts')))
     $catalog=@{tdd=@{revision=('a'*40)}}
     Write-Text (Join-Path $source 'skills/catalog/sources.json') ($catalog | ConvertTo-Json -Depth 4)
     $roles=[ordered]@{}

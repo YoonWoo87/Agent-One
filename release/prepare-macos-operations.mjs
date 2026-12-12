@@ -202,6 +202,20 @@ async function prepare() {
       team = { state: "unconfirmed", reason: error.message };
     }
   }
+  // 새 판본이 역할에 더한 스킬을 봇에 넣고 개인 설정의 스킬 목록에 더한다. 실패해도 선택한 판본은 유지한다.
+  let skills;
+  if (upgrade && roleHomes && previous && previous !== digest && has("packages/profile-binding/skill-sync.mts")) {
+    try {
+      const { syncRoleSkills } = await import(pathToFileURL(join(staged, "packages/profile-binding/skill-sync.mts")));
+      skills = [];
+      for (const [role, home] of Object.entries(roleHomes)) {
+        try { skills.push(await syncRoleSkills({ home, role, release: staged, baseline: join(installRoot, "releases", previous), config: configFile })); }
+        catch (error) { skills.push({ role, state: "unconfirmed", reason: error.message }); }
+      }
+    } catch (error) {
+      skills = { state: "unconfirmed", reason: error.message };
+    }
+  }
   // 업그레이드로 새 판본을 고르면 비서의 "Agent-One 업데이트 소식" 대화에 바뀐 점 브리핑을 맡긴다. 실패해도 판본은 유지한다.
   let briefing;
   if (upgrade && previous !== digest && roleHomes?.secretary && has("packages/runtime/update-briefing.mjs")) {
@@ -216,7 +230,7 @@ async function prepare() {
       briefing = { state: "unconfirmed", reason: error.message };
     }
   }
-  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team,briefing}));
+  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team,skills,briefing}));
 }
 
 function replaceLauncher(path, text, mode = 0o700) {

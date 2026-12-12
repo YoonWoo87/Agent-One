@@ -74,7 +74,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 자동 업데이트 스크립트는 [`platform/windows/updater`](../../platform/windows/updater)에 있고 서명판에 들어간다. 예약 작업은 설치 PC의 업데이트 폴더에서 `Update-AgentOne-Auto.ps1`을 실행한다. 이 스크립트는 서명을 검증해 새 판을 설치한 뒤, 활성판 안의 `After-Update.ps1`을 실행한다. `After-Update.ps1`이 하는 일은 다음과 같다.
 
 - 명령 검사 훅과 비서의 차례 종료 훅을 맞춘다.
-- [`team-sync.mts`](../../packages/profile-binding/team-sync.mts)로 역할 봇의 팀원 파일과 SOUL 팀 구간을 맞춘다. 직전에 맞춘 판을 기준으로 바뀐 문단을 넣는다.
+- [`team-sync.mts`](../../packages/profile-binding/team-sync.mts)로 역할 봇의 팀원 파일과 SOUL 팀 구간을 맞춘다. 직전에 맞춘 판을 기준으로 바뀐 문단을 넣는다. 새 판이 역할에 더한 스킬은 고정 판본을 받아 봇의 `skills/`와 `.agents/skills`·`.claude/skills` 연결에 넣고, 개인 설정의 그 봇 역할 항목에 더한다([`skill-sync.mts`](../../packages/profile-binding/skill-sync.mts)). 이미 있는 스킬 폴더와 직전 판에도 있던 스킬은 건드리지 않는다.
 - 업데이트 폴더의 스크립트를 활성판의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 `drift-result.json`의 `localOnly`에 적는다.
 - 이전 판으로 실행 중인 뷰어를 새 판으로 다시 켠다.
 - `Agent-One signed Windows update` 예약 작업을 10분마다 실행하게 바꾼다. 새 판은 진행 중인 일보다 먼저 설치한다. [업데이트 우선 설치](update-priority.md)

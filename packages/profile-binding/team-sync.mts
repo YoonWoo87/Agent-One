@@ -3,6 +3,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {isAbsolute,join} from "node:path";
 import {installTeam,readTiers} from "./team-agents.mts";
+import {syncRoleSkills} from "./skill-sync.mts";
 
 const sections=["총괄과 배정","팀원 활용","인계 카드"];
 const hash=(text:string)=>createHash("sha256").update(text.replace(/\r\n/gu,"\n")).digest("hex");
@@ -75,12 +76,18 @@ if (import.meta.main) {
     const index=args.findIndex(arg=>arg.startsWith(`--${name}=`));
     return index<0 ? undefined : args.splice(index,1)[0].slice(name.length+3);
   };
-  const tiers=option("tiers"), baseline=option("baseline"), backups=option("backups");
+  const tiers=option("tiers"), baseline=option("baseline"), backups=option("backups"), config=option("config");
   const [release,...pairs]=args;
   if (!release || !pairs.length || pairs.some(pair=>!/^.+=[a-z_]+$/u.test(pair)))
-    throw Error("Usage: team-sync [--tiers=<file>] [--baseline=<release>] [--backups=<dir>] <release> <bot home>=<role>...");
-  console.log(JSON.stringify({bots:pairs.map(pair=>{
-    const at=pair.lastIndexOf("=");
-    return {home:pair.slice(0,at),...syncRoleTeam({home:pair.slice(0,at),role:pair.slice(at+1),release,baseline,backups,tiers})};
-  })}));
+    throw Error("Usage: team-sync [--tiers=<file>] [--baseline=<release>] [--backups=<dir>] [--config=<private config>] <release> <bot home>=<role>...");
+  const bots=[];
+  for (const pair of pairs) {
+    const at=pair.lastIndexOf("="), home=pair.slice(0,at), role=pair.slice(at+1);
+    const result:Record<string,unknown>={home,...syncRoleTeam({home,role,release,baseline,backups,tiers})};
+    // 새 판본이 역할에 더한 스킬도 넣는다. 실패해도 팀 동기화 결과는 그대로 알린다.
+    try { result.skills=await syncRoleSkills({home,role,release,baseline,config}); }
+    catch (error) { result.skills={role,state:"unconfirmed",reason:(error as Error).message}; }
+    bots.push(result);
+  }
+  console.log(JSON.stringify({bots}));
 }
