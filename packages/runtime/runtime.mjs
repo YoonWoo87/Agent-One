@@ -2,6 +2,7 @@
 import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
 import { openNasDeployment } from "./nas-deployment.mjs";
+import { openWorkCapacity } from "./work-capacity.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
@@ -82,6 +83,10 @@ export function openRuntime(config, directory, dependencies = {}) {
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
     nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
+  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake});
+  // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
+  const admitAssignment = input => capacity.admit({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
+    tier:input.tier,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
@@ -539,6 +544,10 @@ export function openRuntime(config, directory, dependencies = {}) {
         return {state:"recorded",goalId,revision,brief:writeProgress({goalId,revision,summary,next,evidence})};
       });
     }
+    if (["assign_role","reassign_role","assign_rework"].includes(action) && role==="producer") {
+      const held=await admitAssignment(input);
+      if (held) return held;
+    }
     if (action==="assign_role" && role==="producer") return assignments.assign({...input,defect:undefined,supersedes:undefined});
     if (action==="reassign_role" && role==="producer") {
       if (!validArchiveReference(input.supersedes)) throw Error("Specify the blocked assignment");
@@ -731,6 +740,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (report?.delivery==="verified") recordFinishProgress(candidate);
     }
     await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
+    await capacity.reconcile().catch(() => console.error("Assignment capacity waits could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:items.reconcileTurn,
