@@ -87,7 +87,7 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 ## 자동 업데이트
 
-자동 업데이트를 켜면 10분마다 새 공동 정식판(`agent-one-v…`)을 확인한다. Windows 전용 정식판은 받지 않는다. 체크섬 서명을 고정된 `agent-one-release` 키로 확인하고, Mac 배포 파일 해시와 패키지 매니페스트 해시·커밋을 대조한다. 일하는 Agent-One 대화를 체크포인트에서 멈추게 한 뒤([업데이트 우선 설치](update-priority.md)) 위의 `--upgrade` 명령을 그 판본의 준비 스크립트로 실행하며, 끝나면 비서가 업데이트 브리핑을 한다. 같은 판본의 업그레이드가 실패하면 다시 시도하지 않는다. 사용자가 이전 판본으로 되돌리면 그 판본에 머문다.
+자동 업데이트를 켜면 10분마다 새 Mac 전용판(`agent-one-macos-arm64-v…`)과 예전 공동 정식판(`agent-one-v…`)을 확인한다. Windows 전용 정식판은 받지 않는다. 체크섬 서명을 고정된 `agent-one-release` 키로 확인하고, Mac 배포 파일 해시와 패키지 매니페스트 해시·커밋을 대조한다. 일하는 Agent-One 대화를 체크포인트에서 멈추게 한 뒤([업데이트 우선 설치](update-priority.md)) 위의 `--upgrade` 명령을 그 판본의 준비 스크립트로 실행하며, 끝나면 비서가 업데이트 브리핑을 한다. 같은 판본의 업그레이드가 실패하면 다시 시도하지 않는다. 사용자가 이전 판본으로 되돌리면 그 판본에 머문다.
 
 자동 업데이트가 들어 있는 판본을 위 절차로 한 번 설치한 뒤, 프로젝트의 개인 설정마다 한 번 실행한다. `gh`는 로그인되어 있어야 하며, PATH에 없으면 개인 설정의 `githubExecutable`에 절대 경로를 적는다.
 
@@ -95,7 +95,19 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 node "$INSTALL/releases/$(cat "$INSTALL/selected")/platform/macos/auto-update.mjs" setup "$INSTALL" "$CONFIG" "$LAUNCHERS"
 ```
 
-켤 때 지금 설치된 커밋의 공동 정식판 태그를 시작점(`updater/last-applied.json`)으로 적는다. 정식판이 아닌 빌드를 쓰고 있으면 자동으로 바꾸지 않고 `held_untagged_install`로 머문다. 정식판을 위 절차로 설치한 뒤 다시 `setup`하면 이어서 동작한다. 같은 설치 폴더를 여러 프로젝트가 함께 쓰면, 먼저 업그레이드한 프로젝트가 판본을 바꾼 뒤 다른 프로젝트도 자기 설정으로 같은 판본의 `--upgrade`를 실행한다. Orca가 꺼져 있으면 뷰어가 아닌 Agent-One 실행이 없을 때를 조용한 때로 본다. 개인 설정 폴더의 `updater`에 설정과 실행 파일이 생기고, `~/Library/LaunchAgents`에 `com.agent-one.updater.…` 로그인 항목이 등록된다. 실행할 때마다 지금 고른 판본의 업데이트 도구를 쓰므로 도구도 새 판본과 함께 바뀐다. 결과는 `updater/result.json`, 기록은 `updater/update.log`에 남는다. 끄려면 `auto-update.mjs remove "$CONFIG"`를 실행한다. 자동 업데이트가 없는 이전 판본으로 되돌리면 실행 파일이 10분마다 실패만 남기므로, 그때는 먼저 끈다. SQLite 백업과 격리 설치 시험은 Windows와 달리 하지 않으며, 수동 `--upgrade`와 같다.
+켤 때 지금 설치된 커밋의 Mac 정식판 태그를 시작점(`updater/last-applied.json`)으로 적는다. 정식판이 아닌 빌드를 쓰고 있으면 자동으로 바꾸지 않고 `held_untagged_install`로 머문다. 정식판을 위 절차로 설치한 뒤 다시 `setup`하면 이어서 동작한다. 같은 설치 폴더를 여러 프로젝트가 함께 쓰면, 먼저 업그레이드한 프로젝트가 판본을 바꾼 뒤 다른 프로젝트도 자기 설정으로 같은 판본의 `--upgrade`를 실행한다. Orca가 꺼져 있으면 뷰어가 아닌 Agent-One 실행이 없을 때를 조용한 때로 본다. 개인 설정 폴더의 `updater`에 설정과 실행 파일이 생기고, `~/Library/LaunchAgents`에 `com.agent-one.updater.…` 로그인 항목이 등록된다. 실행할 때마다 지금 고른 판본의 업데이트 도구를 쓰므로 도구도 새 판본과 함께 바뀐다. 결과는 `updater/result.json`, 기록은 `updater/update.log`에 남는다. 끄려면 `auto-update.mjs remove "$CONFIG"`를 실행한다. 자동 업데이트가 없는 이전 판본으로 되돌리면 실행 파일이 10분마다 실패만 남기므로, 그때는 먼저 끈다. SQLite 백업과 격리 설치 시험은 Windows와 달리 하지 않으며, 수동 `--upgrade`와 같다.
+
+### GitHub 자동 처리와 Mac 전용판 게시
+
+자동 업데이트가 한 번 돌면 `com.agent-one.autopilot.…` 로그인 항목도 만든다. 이 항목은 1분마다 지금 고른 판본의 `github-autopilot.mjs`를 `mac`으로 실행해 PR 병합, 이슈 전달, Mac 전용판 게시를 한다. 상태는 `updater/autopilot.json`, 기록은 `updater/autopilot.log`에 남는다. 끄려면 `updater/settings.json`에 `"autopilot": "off"`를 넣는다. 작업 저장소 경로를 비서에게 알리려면 `agentOneRepo`를 넣는다.
+
+Mac 전용판을 암호 입력 없이 서명하려면 Mac 키를 키체인의 ssh-agent에 올리고, 공개키 파일 경로를 `updater/settings.json`의 `macReleaseKey`에 적는다.
+
+```sh
+ssh-add --apple-use-keychain ~/.ssh/<Mac 릴리스 키>
+```
+
+`macReleaseKey`가 없거나 서명이 실패하면 게시하지 않고 멈춘 뒤 비서에게 이유를 알린다. 이 설정은 `setup`을 다시 실행해도 남는다.
 
 ## 운영 활성화
 

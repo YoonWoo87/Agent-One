@@ -14,7 +14,7 @@ node release/submit-publication.mjs <checkout> <inbox> <refs/heads/work/branch> 
 
 변경을 작성·구현하지 않았고 해당 변경의 요구사항과 시험 근거를 검증할 역량이 있는 사람 또는 별도 독립 검수 에이전트가 후보를 검수한다. 검수 결과에는 확인한 커밋 SHA, 검증한 항목과 결과, 남은 문제를 담고, 병합 또는 게시 담당자가 그 결과를 PR이나 등록 이슈에 연결한다. 정확한 PR 후보에 대해 macOS와 Windows의 필수 CI가 모두 통과해야 한다. 후보가 바뀌면 새 커밋의 검수와 CI 결과를 확인한다.
 
-Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 게시를 막는 문제가 해결되면 결과를 수락한다. Mac 담당자가 부재해도 자격을 갖춘 독립 검수로 진행하며, 위임 범위에서 소유자의 검토나 재승인을 받지 않는다. 서명 담당자의 역할은 검증한 산출물을 보호된 키로 서명하는 것이다.
+Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 게시를 막는 문제가 해결되면 결과를 수락한다. Mac 담당자가 부재해도 자격을 갖춘 독립 검수로 진행하며, 위임 범위에서 소유자의 검토나 재승인을 받지 않는다. 본체 정식판은 서명한 담당자가 대조와 게시까지 직접 끝낸다. 상대 담당자에게 게시를 요청하지 않고, 게시한 결과만 알린다.
 
 ## 병합과 본체 게시
 
@@ -24,22 +24,25 @@ Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 �
 
 ### 변경 기록과 출시 노트
 
-출시할 변경이 모두 병합되면 출시 PR에서 `node release/changelog.mjs release X.Y.Z --notes <파일>`을 실행한다. Windows 단독 정식판에는 `--scope "Windows 전용"`을 붙인다. 이 명령은 [CHANGELOG.md](../../CHANGELOG.md)의 `다음 버전`을 새 버전 절로 옮기고 README의 최근 업데이트를 다시 쓰며, 출시 노트의 `바뀐 점` 본문을 파일로 만든다. 출시 PR을 병합한 커밋에서 패키지를 만들고, 만든 본문 아래에 커밋, 검수, CI, 서명 확인을 붙여 릴리스 본문으로 쓴다. 이미 낸 버전의 본문은 `node release/changelog.mjs notes X.Y.Z`로 다시 만든다.
+출시할 변경이 모두 병합되면 출시 PR에서 `node release/changelog.mjs release X.Y.Z --notes <파일>`을 실행한다. 두 OS가 같은 번호로 각자 게시하므로 `--scope`는 붙이지 않는다. 이 명령은 [CHANGELOG.md](../../CHANGELOG.md)의 `다음 버전`을 새 버전 절로 옮기고 README의 최근 업데이트를 다시 쓰며, 출시 노트의 `바뀐 점` 본문을 파일로 만든다. 출시 PR을 병합한 커밋에서 패키지를 만들고, 만든 본문 아래에 커밋, 검수, CI, 서명 확인을 붙여 릴리스 본문으로 쓴다. 이미 낸 버전의 본문은 `node release/changelog.mjs notes X.Y.Z`로 다시 만든다.
 
 이 위임은 [저장소 작업 규칙](../../AGENTS.md)에 따른다. 각 PC의 설치 전환, 운영 설정 및 서명 권한 변경은 해당 작업의 승인 절차를 따른다. 서명은 기존에 허용된 키 또는 서명 서비스에서 수행한다.
 
-## Windows 본체 단독 게시
+## OS별 단독 게시
 
-Windows 담당자 `snetdori`는 Mac 패키지의 서명이나 설치를 기다리지 않고 Windows x64 본체만 게시할 수 있다. 두 담당자의 일상 변경은 [GitHub 자동 처리](github-autopilot.md)가 아래 절차를 그대로 실행해 게시한다. 독립 검수, 양 OS 필수 CI, 일반 병합은 위 절차와 같다. 위의 신규 설치와 인플레이스 업데이트 검증은 게시하는 Windows에서 하고, Mac은 다음 공동 정식판에서 한다. `YoonWoo87`은 [#107](https://github.com/YoonWoo87/Agent-One/issues/107)에서 이 권한을 승인했다.
+두 OS는 서로를 기다리지 않는다. 출시 PR이 병합되면 Windows는 Windows x64 전용판을, Mac은 같은 번호의 macOS arm64 전용판을 그 병합 커밋으로 각자 만들어 자기 키로 서명하고 직접 게시한다. 두 담당자의 일상 변경은 [GitHub 자동 처리](github-autopilot.md)가 이 절차를 그대로 실행한다. 독립 검수, 양 OS 필수 CI, 일반 병합은 위 절차와 같다. 신규 설치와 인플레이스 업데이트 검증은 각 OS가 자기 판에서 한다. `YoonWoo87`은 [#107](https://github.com/YoonWoo87/Agent-One/issues/107)에서 Windows 단독 게시를 승인했다. 공동 정식판(`agent-one-vX.Y.Z`)은 v1.1.23까지만 쓰고 새로 만들지 않는다.
 
-| | 공동 정식판 | Windows 단독 정식판 |
+| | Windows 전용판 | Mac 전용판 |
 |---|---|---|
-| 태그 | `agent-one-vX.Y.Z` | `agent-one-windows-x64-vX.Y.Z` |
-| 패키지 | Mac과 Windows | Windows만 |
-| 서명 신원과 영역 | `agent-one-release` | `agent-one-windows-release` |
-| 비밀키 보관 | 기존 서명 담당자 | Windows 담당자 |
+| 태그 | `agent-one-windows-x64-vX.Y.Z` | `agent-one-macos-arm64-vX.Y.Z` |
+| 패키지 | Windows만 | Mac만 |
+| 서명 신원과 영역 | `agent-one-windows-release` | `agent-one-release` |
+| 비밀키 보관 | Windows 담당자 | Mac 담당자 |
+| 자동 게시 | [`autopilot-publish-windows.ps1`](../../release/autopilot-publish-windows.ps1) | [`autopilot-publish-macos.mjs`](../../release/autopilot-publish-macos.mjs) |
 
-허용된 공개키는 [`release/allowed_signers`](../../release/allowed_signers)에 있다. 각 키는 자기 영역에만 유효하므로 Windows 키로 만든 서명은 Mac 패키지나 공동 정식판의 검증을 통과하지 못한다. 두 종류의 태그는 같은 버전 번호를 나눠 쓰지 않고, 새 정식판은 앞선 모든 본체 정식판보다 높은 번호를 사용한다.
+허용된 공개키는 [`release/allowed_signers`](../../release/allowed_signers)에 있다. 각 키는 자기 영역에만 유효하므로 Windows 키로 만든 서명은 Mac 패키지의 검증을 통과하지 못한다. 같은 번호의 두 OS 전용판은 같은 출시 PR 병합 커밋과 같은 변경 기록을 쓴다. 새 번호는 앞선 모든 본체 정식판보다 높다.
+
+아래는 Windows의 절차다. Mac도 같은 순서로 하되, 격리 설치 대신 패키지 매니페스트의 해시와 커밋을 대조하고 `agent-one-release`로 서명한다.
 
 1. 병합된 정확한 커밋의 CI 산출물에서 Windows 패키지를 받아 매니페스트와 해시를 대조하고, 격리 폴더에서 직전 정식판의 업데이트와 되돌리기를 확인한다.
 2. Windows 패키지 한 줄만 담은 `SHA256SUMS-<커밋 7자리>.txt`에 서명한다.
@@ -51,7 +54,7 @@ Windows 담당자 `snetdori`는 Mac 패키지의 서명이나 설치를 기다�
    # Windows PowerShell에는 입력 리디렉션(<)이 없어 cmd를 거친다.
    cmd /c "ssh-keygen -Y verify -f release/allowed_signers -I agent-one-windows-release -n agent-one-windows-release -s SHA256SUMS-<커밋 7자리>.txt.sig < SHA256SUMS-<커밋 7자리>.txt"
    ```
-4. 게시할 때 `--latest=false`를 사용해 공동 정식판을 최신 표시로 유지한다. 태그, 대상 커밋, 해시와 서명 결과를 원래 요청에 기록한다.
+4. 게시할 때 `--latest=false`를 사용한다. 태그, 대상 커밋, 해시와 서명 결과를 원래 요청에 기록한다.
 
 비밀키와 암호는 저장소, 이슈, 채팅에 올리지 않는다. 키를 잃거나 노출이 의심되면 `release/allowed_signers`에서 해당 줄을 제거하는 PR을 먼저 병합하고 새 키를 등록한다.
 
