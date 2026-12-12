@@ -1,4 +1,4 @@
-# 설치된 판본이 업데이트 뒤 할 일을 맡는다. 훅, 팀원과 SOUL 팀 구간, 업데이트 스크립트를 판본에 맞추고 판본과 다른 로컬 파일을 기록한다.
+﻿# 설치된 판본이 업데이트 뒤 할 일을 맡는다. 훅, 팀원과 SOUL 팀 구간, 업데이트 스크립트를 판본에 맞추고 판본과 다른 로컬 파일을 기록한다.
 param([Parameter(Mandatory)][string]$UpdaterRoot)
 $ErrorActionPreference='Stop'
 $settings=Get-Content -LiteralPath (Join-Path $UpdaterRoot 'settings.json') -Raw | ConvertFrom-Json
@@ -79,17 +79,24 @@ try {
 
 # 3. 업데이트 스크립트는 서명된 판본의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 기록한다.
 $shipped=Join-Path $release 'platform\windows\updater'
-$drift=[ordered]@{at=(Get-Date).ToString('o');active=$active;replaced=@();localOnly=@();failed=@()}
-foreach($file in Get-ChildItem -LiteralPath $shipped -File){
+$drift=[ordered]@{at=(Get-Date).ToString('o');active=$active;replaced=@();localOnly=@();failed=@();skipped=$null}
+# 되돌린 판본은 더 오래된 신뢰 키를 가질 수 있으므로, 업데이트로 설치한 판본일 때만 스크립트를 바꾼다.
+$applied=Read-Receipt 'last-applied.json'
+$commit=(Get-Content -LiteralPath (Join-Path $release 'windows-release.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).handoff.coreCommit
+$files=@(Get-ChildItem -LiteralPath $shipped -File)
+if(!$applied -or !$commit -or $applied.commit -cne $commit){$drift.skipped='active release was not installed by the updater';$files=@()}
+foreach($file in $files){
     $target=Join-Path $UpdaterRoot $file.Name
     if($file.Name -ceq 'After-Update.ps1'){continue}
     if((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash){continue}
+    $temporary=$target+'.'+[guid]::NewGuid().ToString('N')
     try {
-        $temporary=$target+'.'+[guid]::NewGuid().ToString('N')
         Copy-Item -LiteralPath $file.FullName -Destination $temporary
-        Move-Item -LiteralPath $temporary -Destination $target -Force
+        # Replace swaps the file in one step, so a failure never leaves the script missing.
+        if(Test-Path -LiteralPath $target){[IO.File]::Replace($temporary,$target,[NullString]::Value)}else{[IO.File]::Move($temporary,$target)}
         $drift.replaced+=$file.Name
     } catch {$drift.failed+=$file.Name}
+    finally {if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
 }
 foreach($file in Get-ChildItem -LiteralPath $UpdaterRoot -File | Where-Object {$_.Extension -in @('.ps1','.psm1','.mjs','.js','.vbs','.cmd','.bat')}){
     if(!(Test-Path -LiteralPath (Join-Path $shipped $file.Name))){$drift.localOnly+=$file.Name}

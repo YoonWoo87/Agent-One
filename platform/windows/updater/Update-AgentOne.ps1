@@ -1,4 +1,4 @@
-# 서명된 Agent-One 정식 릴리스를 확인하고 Win32 실행이 종료된 뒤 설치판을 갱신한다.
+﻿# 서명된 Agent-One 정식 릴리스를 확인하고 Win32 실행이 종료된 뒤 설치판을 갱신한다.
 param([switch]$StageOnly, [string]$TestRoot)
 
 $ErrorActionPreference = 'Stop'

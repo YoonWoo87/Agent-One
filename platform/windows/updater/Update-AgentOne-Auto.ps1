@@ -1,4 +1,4 @@
-# 예약 작업이 실행한다. 서명된 새 정식판을 Orca가 조용할 때 설치하고, 설치된 판본의 업데이트 뒤 단계를 실행한다.
+﻿# 예약 작업이 실행한다. 서명된 새 정식판을 Orca가 조용할 때 설치하고, 설치된 판본의 업데이트 뒤 단계를 실행한다.
 $ErrorActionPreference='Stop'
 $updateError=$null
 & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File (Join-Path $PSScriptRoot 'Update-AgentOne.ps1')
@@ -10,5 +10,5 @@ if($active -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid active Agent-One manifest
 $after=Join-Path $settings.installRoot "releases\$active\platform\windows\updater\After-Update.ps1"
 if(Test-Path -LiteralPath $after -PathType Leaf){
     try { & $after -UpdaterRoot $PSScriptRoot } catch { if(!$updateError){$updateError=1} }
-} elseif(!$updateError){$updateError=1}
+}
 if($updateError){exit $updateError}

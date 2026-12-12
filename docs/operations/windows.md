@@ -78,6 +78,10 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 - 업데이트 폴더의 스크립트를 활성판의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 `drift-result.json`의 `localOnly`에 적는다.
 - 이전 판으로 실행 중인 뷰어를 새 판으로 다시 켠다.
 
+스크립트 교체는 업데이트로 설치한 판에서만 한다. 되돌린 판은 더 오래된 신뢰 키를 가질 수 있으므로 `drift-result.json`에 `skipped`로 남기고 바꾸지 않는다.
+
+처음 전환할 때는 순서를 지킨다. 먼저 이 절이 들어간 판이 기존 업데이트로 설치될 때까지 기다린다. 그다음 업데이트 폴더의 `Update-AgentOne-Auto.ps1`을 활성판의 `platform/windows/updater/Update-AgentOne-Auto.ps1`로 한 번 바꾼다. 그 전에 바꾸면 업데이트 뒤 단계가 실행되지 않는다. 다음 실행부터는 `After-Update.ps1`이 나머지 스크립트를 맞춘다.
+
 설치된 PC의 스크립트를 직접 고치는 것은 긴급할 때만 하고, 같은 날 저장소 PR로 옮긴다. `localOnly`가 비어 있지 않으면 그 파일을 저장소로 옮기거나 지운다.
 
 ## 선택 설치 대시보드
