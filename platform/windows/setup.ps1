@@ -371,6 +371,8 @@ foreach($earlier in Get-ChildItem -LiteralPath (Split-Path -Parent $SkillStage) 
     if(!(Test-Path -LiteralPath $earlierManifest -PathType Leaf)){continue}
     $earlierLock=[IO.File]::ReadAllText($earlierManifest) | ConvertFrom-Json -AsHashtable
     foreach($skillId in $earlierLock.Keys){
+        # 받지 못한 스킬의 항목에는 파일 목록이 없다.
+        if($earlierLock[$skillId].files -isnot [Collections.IDictionary]){continue}
         foreach($entry in @($earlierLock[$skillId].files.GetEnumerator())){
             if(!$delivered.Contains("$skillId/$($entry.Key)")){$delivered["$skillId/$($entry.Key)"]=[Collections.Generic.List[string]]::new()}
             $delivered["$skillId/$($entry.Key)"].Add($entry.Value)
