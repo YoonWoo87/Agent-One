@@ -41,9 +41,14 @@ test("After-Update installs the release's updater, reports local-only scripts an
   assert.equal(read("team-result.json").active, active);
   assert.match(readFileSync(join(bot, "SOUL.md"), "utf8"), /^# 내 봇\n\nAgent-One 역할 ID: software_pm\n\n<!-- Agent-One team role software_pm [a-f0-9]{64} -->\n[\s\S]*## 인계 카드/u);
   assert.ok(readFileSync(join(bot, ".claude", "agents", "dev-builder.md"), "utf8").includes("dev-builder"));
+  // 판본에 브리핑 도구가 없거나 비서 봇이 없으면 브리핑을 건너뛰고 이유를 남긴다.
+  assert.deepEqual([read("briefing-result.json").state, read("briefing-result.json").reason], ["skipped", "release has no briefing"]);
 
+  mkdirSync(join(release, "packages", "runtime"));
+  copyFileSync(join(repo, "packages", "runtime", "update-briefing.mjs"), join(release, "packages", "runtime", "update-briefing.mjs"));
   run();
   assert.deepEqual([read("drift-result.json").replaced].flat(), []);
+  assert.equal(read("briefing-result.json").reason, "secretary bot is not found");
   // A rolled-back release keeps the current scripts, because it may carry older trust keys.
   writeFileSync(join(updater, "last-applied.json"), JSON.stringify({ tag: "agent-one-windows-x64-v9.9.9", commit: "e".repeat(40) }));
   writeFileSync(join(updater, "Update-AgentOne.ps1"), "# 현재 판\n");

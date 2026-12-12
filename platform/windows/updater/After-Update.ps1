@@ -1,4 +1,4 @@
-﻿# 설치된 판본이 업데이트 뒤 할 일을 맡는다. 훅, 팀원과 SOUL 팀 구간, 업데이트 스크립트를 판본에 맞추고 판본과 다른 로컬 파일을 기록한다.
+﻿# 설치된 판본이 업데이트 뒤 할 일을 맡는다. 훅, 팀원과 SOUL 팀 구간, 업데이트 스크립트를 판본에 맞추고 판본과 다른 로컬 파일을 기록하며, 비서에게 바뀐 점 브리핑을 맡긴다.
 param([Parameter(Mandatory)][string]$UpdaterRoot)
 $ErrorActionPreference='Stop'
 $settings=Get-Content -LiteralPath (Join-Path $UpdaterRoot 'settings.json') -Raw | ConvertFrom-Json
@@ -117,4 +117,27 @@ try {
         }
     }
 } catch {$failures.Add('viewer: '+$_.Exception.Message)}
+# 5. 업데이트로 새 판본이 설치되면 비서의 "Agent-One 업데이트 소식" 대화에 바뀐 점 브리핑을 판본마다 한 번 맡긴다.
+try {
+    $brief=Join-Path $release 'packages\runtime\update-briefing.mjs'
+    $secretary=Get-ChildItem -LiteralPath $bots -Directory | Where-Object {
+        $soul=Join-Path $_.FullName 'SOUL.md'
+        (Test-Path -LiteralPath $soul -PathType Leaf) -and [IO.File]::ReadAllText($soul) -cmatch '(?m)^Agent-One 역할 ID: secretary\s*$'
+    } | Select-Object -First 1
+    $botId=if($secretary -and (Test-Path -LiteralPath (Join-Path $secretary.FullName 'bot.json'))){(Get-Content -LiteralPath (Join-Path $secretary.FullName 'bot.json') -Raw | ConvertFrom-Json).id}
+    $reason=$null
+    if(!(Test-Path -LiteralPath $brief -PathType Leaf)){$reason='release has no briefing'}
+    elseif(!$applied -or !$commit -or $applied.commit -cne $commit){$reason='active release was not installed by the updater'}
+    elseif(!$botId){$reason='secretary bot is not found'}
+    elseif(!$settings.orca -or !$settings.gh){$reason='orca or gh is not configured'}
+    if($reason){Write-Receipt 'briefing-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state='skipped';reason=$reason})}
+    else {
+        $raw=& $settings.node $brief (Join-Path $UpdaterRoot 'briefing.json') $applied.tag $botId $settings.orca $settings.gh
+        if($LASTEXITCODE -ne 0){throw 'Update briefing failed'}
+        Write-Receipt 'briefing-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;result=($raw | ConvertFrom-Json)})
+    }
+} catch {
+    # 브리핑은 매시간 다시 시도되므로, 실패를 업데이트 실패로 올리지 않고 결과 파일에만 남긴다.
+    Write-Receipt 'briefing-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state='failed';reason=$_.Exception.Message})
+}
 if($failures.Count){throw ($failures -join '; ')}

@@ -202,7 +202,21 @@ async function prepare() {
       team = { state: "unconfirmed", reason: error.message };
     }
   }
-  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team}));
+  // 업그레이드로 새 판본을 고르면 비서의 "Agent-One 업데이트 소식" 대화에 바뀐 점 브리핑을 맡긴다. 실패해도 판본은 유지한다.
+  let briefing;
+  if (upgrade && previous !== digest && roleHomes?.secretary && has("packages/runtime/update-briefing.mjs")) {
+    try {
+      const { deliverBriefing, tagForCommit } = await import(pathToFileURL(join(staged, "packages/runtime/update-briefing.mjs")));
+      const botId = JSON.parse(readFileSync(join(roleHomes.secretary, "bot.json"), "utf8")).id;
+      const gh = config.githubExecutable || "gh";
+      const run = (file, args) => execFileSync(file, args, { encoding: "utf8", timeout: 60000 });
+      const toTag = tagForCommit({ commit: manifest.commit, gh, run });
+      briefing = deliverBriefing({ statePath: join(dirname(configFile), "briefing.json"), toTag, botId, orca: config.orcaExecutable, gh, run, platform: "mac" });
+    } catch (error) {
+      briefing = { state: "unconfirmed", reason: error.message };
+    }
+  }
+  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team,briefing}));
 }
 
 function replaceLauncher(path, text, mode = 0o700) {
