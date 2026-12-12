@@ -1,8 +1,8 @@
-// 배정 대화의 실제 토큰 사용량과 걸린 시간을 Claude·Codex 대화 기록에서 모델 호출 없이 읽어 배정별로 남긴다.
+// 배정 대화의 실제 토큰 사용량과 걸린 시간을 Claude·Codex 대화 기록에서 모델 호출 없이 읽어 대화 단위로 남긴다.
 import { createReadStream, readdirSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const hour = 3600_000;
 // 첫 측정 뒤 이 시간 동안은 이어진 대화를 반영해 다시 잰다. 그 뒤에는 고정한다.
@@ -24,13 +24,27 @@ function walk(directory, depth, keep, out = []) {
   return out;
 }
 
+function subdirectories(directory) {
+  try { return readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join(directory, entry.name)); } catch { return []; }
+}
+
 // Orca 봇 대화로 실행된 Claude Code와 Codex의 최근 기록 파일만 고른다.
 export function transcriptFiles(home = homedir(), now = Date.now()) {
   const fresh = (path) => {
     try { const info = statSync(path); return now - info.mtimeMs <= recentFiles && info.size <= maxFileBytes; } catch { return false; }
   };
-  const claude = walk(join(home, ".claude", "projects"), 1, (path, name) =>
-    name.endsWith(".jsonl") && /orca-bots/i.test(path) && fresh(path)).map((path) => ({ provider: "claude", path }));
+  // Claude는 orca-bots 프로젝트 폴더의 세션 기록과, 그 세션이 부른 하위 에이전트(<세션>/subagents) 기록을 읽는다.
+  const claude = [];
+  const root = join(home, ".claude", "projects");
+  for (const project of subdirectories(root)) {
+    if (!/orca-bots/i.test(project)) continue;
+    for (const path of walk(project, 0, (file, name) => name.endsWith(".jsonl") && fresh(file))) claude.push({ provider: "claude", path });
+    for (const session of subdirectories(project)) {
+      const parent = join(project, basename(session) + ".jsonl");
+      for (const path of walk(join(session, "subagents"), 0, (file, name) => name.endsWith(".jsonl") && fresh(file)))
+        claude.push({ provider: "claude", path, parent });
+    }
+  }
   const codex = walk(join(home, ".codex", "sessions"), 3, (path, name) =>
     name.startsWith("rollout-") && name.endsWith(".jsonl") && fresh(path)).map((path) => ({ provider: "codex", path }));
   return [...claude, ...codex];
@@ -115,10 +129,15 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     const byChat = new Map();
     const listed = files();
     for (const path of cache.keys()) if (!listed.some((file) => file.path === path)) cache.delete(path);
+    const reads = new Map();
     for (const file of listed) {
       const read = await cached(file);
-      if (!read) continue;
-      for (const chat of read.chats) if (wanted.has(chat)) (byChat.get(chat) ?? byChat.set(chat, []).get(chat)).push(read);
+      if (read) reads.set(file.path, { file, read });
+    }
+    for (const { file, read } of reads.values()) {
+      // 하위 에이전트 기록에는 회신 주소가 없으므로 부모 세션 기록이 알려 주는 대화에 붙인다.
+      const chats = file.parent ? reads.get(file.parent)?.read.chats ?? [] : read.chats;
+      for (const chat of chats) if (wanted.has(chat)) (byChat.get(chat) ?? byChat.set(chat, []).get(chat)).push(read);
     }
     let measured = 0;
     for (const row of rows) {
@@ -151,24 +170,35 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     return { state: "measured", measured, unmeasured: rows.length - measured };
   }
 
-  // 목표 판본별 합계. 측정하지 못한 배정은 0이 아니라 따로 센다.
+  // 목표 판본별 합계. 측정은 대화 단위다. 한 대화를 여러 배정이 다시 쓰면 그 대화를 한 번만 센다.
+  // 측정하지 못한 대화는 0이 아니라 따로 센다.
   function summary(goal, revision) {
-    const rows = db.prepare(`SELECT a.role, u.provider, u.input, u.output, u.cache_read, u.cache_write, u.started_at, u.ended_at
+    const rows = db.prepare(`SELECT a.role, a.chat, u.provider, u.input, u.output, u.cache_read, u.cache_write, u.started_at, u.ended_at
       FROM runtime_assignment a LEFT JOIN runtime_assignment_usage u USING(scope,goal,revision,assignment)
       WHERE a.scope=? AND a.goal=? AND a.revision=? AND a.chat IS NOT NULL`).all(scope, goal, revision);
-    const total = { measured: 0, unmeasured: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, minutes: 0 };
-    const byRole = {};
+    const size = (row) => (row.input ?? 0) + (row.output ?? 0) + (row.cache_read ?? 0) + (row.cache_write ?? 0);
+    const measuredRow = (row) => row.input !== null && row.provider !== null;
+    // 대화마다 측정된 행 중 가장 많이 읽은 행 하나만 쓴다. 측정된 행이 없으면 측정 못 함이다.
+    const byChat = new Map();
     for (const row of rows) {
-      const role = byRole[row.role] ??= { measured: 0, unmeasured: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, minutes: 0 };
+      const best = byChat.get(row.chat);
+      if (!best || (measuredRow(row) && (!measuredRow(best) || size(row) > size(best)))) byChat.set(row.chat, row);
+    }
+    const blank = () => ({ measured: 0, unmeasured: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, minutes: 0 });
+    const total = blank();
+    const byRole = {};
+    for (const row of byChat.values()) {
+      const role = byRole[row.role] ??= blank();
       for (const bucket of [total, role]) {
-        if (row.input === null || row.provider === null) { bucket.unmeasured++; continue; }
+        if (!measuredRow(row)) { bucket.unmeasured++; continue; }
         bucket.measured++;
         bucket.input += row.input; bucket.output += row.output;
         bucket.cacheRead += row.cache_read; bucket.cacheWrite += row.cache_write;
         if (row.started_at !== null && row.ended_at !== null) bucket.minutes += Math.round((row.ended_at - row.started_at) / 60_000);
       }
     }
-    return { ...total, byRole, note: "unmeasured는 Gemini·Antigravity 대화이거나 기록 파일을 찾지 못한 배정이다." };
+    return { unit: "conversation", assignments: rows.length, ...total, byRole,
+      note: "측정은 배정이 아니라 대화 단위다. 같은 대화를 쓴 배정은 한 번만 세고, 대화 안의 다른 일의 토큰도 포함한다. Claude 하위 에이전트(팀원) 기록은 같은 대화에 더한다. unmeasured는 Gemini·Antigravity 대화이거나 기록 파일을 찾지 못한 대화다." };
   }
   return { measure, summary };
 }

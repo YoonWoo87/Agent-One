@@ -28,7 +28,7 @@ function fixture() {
   return { home, claudeDir, codexDir, db, assign };
 }
 
-test("Claude and Codex chats are measured per assignment, Gemini stays unmeasured, and goal totals add up", async () => {
+test("Claude and Codex chats are measured per conversation, Gemini stays unmeasured, and goal totals add up", async () => {
   const { home, claudeDir, codexDir, db, assign } = fixture();
   const now = Date.parse("2026-12-12T12:00:00Z");
   const claudeFile = join(claudeDir, "a.jsonl");
@@ -70,4 +70,67 @@ test("old or unrelated transcript folders are not read", () => {
   writeFileSync(join(claudeDir, "new.jsonl"), "");
   utimesSync(join(claudeDir, "new.jsonl"), now / 1000, now / 1000);
   assert.deepEqual(transcriptFiles(home, now).map((file) => file.path), [join(claudeDir, "new.jsonl")]);
+});
+
+test("assignments that reuse one chat count that conversation once in goal and role totals", async () => {
+  const { home, claudeDir, db, assign } = fixture();
+  const now = Date.parse("2026-12-12T12:00:00Z");
+  writeFileSync(join(claudeDir, "a.jsonl"), reply(chat(1))
+    + claudeTurn("m1", "2026-12-12T10:00:00.000Z", { input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }));
+  for (const file of transcriptFiles(home, now)) utimesSync(file.path, now / 1000, now / 1000);
+  assign("original", "software_pm", chat(1));
+  assign("rework", "software_pm", chat(1));
+  const meter = openUsageMeter({ db, scope: "s", files: () => transcriptFiles(home, now) });
+  await meter.measure(now);
+  const summary = meter.summary("g1", 1);
+  assert.equal(summary.unit, "conversation");
+  assert.equal(summary.assignments, 2);
+  assert.equal(summary.measured, 1);
+  assert.equal(summary.output, 100);
+  assert.equal(summary.byRole.software_pm.measured, 1);
+  assert.equal(summary.byRole.software_pm.output, 100);
+});
+
+test("a chat that later got an unanswered assignment is still measured, not unmeasured", async () => {
+  const { home, claudeDir, db, assign } = fixture();
+  const now = Date.parse("2026-12-12T12:00:00Z");
+  writeFileSync(join(claudeDir, "a.jsonl"), reply(chat(1))
+    + claudeTurn("m1", "2026-12-12T10:00:00.000Z", { input_tokens: 1, output_tokens: 7, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }));
+  for (const file of transcriptFiles(home, now)) utimesSync(file.path, now / 1000, now / 1000);
+  assign("first", "software_pm", chat(1));
+  assign("second", "software_pm", chat(1), false);
+  const meter = openUsageMeter({ db, scope: "s", files: () => transcriptFiles(home, now) });
+  await meter.measure(now);
+  const summary = meter.summary("g1", 1);
+  assert.equal(summary.measured, 1);
+  assert.equal(summary.unmeasured, 0);
+  assert.equal(summary.output, 7);
+});
+
+test("subagent transcripts of an Orca bot session are added to that session's usage", async () => {
+  const { home, claudeDir, db, assign } = fixture();
+  const now = Date.parse("2026-12-12T12:00:00Z");
+  const session = "920a1674-0384-48eb-a4e8-7793458eea6b";
+  writeFileSync(join(claudeDir, `${session}.jsonl`), reply(chat(1))
+    + claudeTurn("m1", "2026-12-12T10:00:00.000Z", { input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }));
+  const subagents = join(claudeDir, session, "subagents");
+  mkdirSync(subagents, { recursive: true });
+  // 하위 에이전트 기록에는 회신 주소가 없다. 부모 세션 기록으로 대화를 알아낸다.
+  writeFileSync(join(subagents, "agent-a1.jsonl"),
+    claudeTurn("s1", "2026-12-12T10:10:00.000Z", { input_tokens: 20, output_tokens: 5000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }));
+  // 같은 메시지가 부모 기록에도 나오면 한 번만 센다.
+  appendFileSync(join(claudeDir, `${session}.jsonl`),
+    claudeTurn("s1", "2026-12-12T10:10:00.000Z", { input_tokens: 20, output_tokens: 5000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }));
+  // 다른 프로젝트 폴더의 하위 에이전트와 부모 없는 기록은 읽지 않는다.
+  const other = join(home, ".claude", "projects", "C--Users-x-Desktop-project", session, "subagents");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, "agent-b.jsonl"), "");
+  for (const file of transcriptFiles(home, now)) utimesSync(file.path, now / 1000, now / 1000);
+  assert.deepEqual(transcriptFiles(home, now).map((file) => file.path).sort(),
+    [join(claudeDir, `${session}.jsonl`), join(subagents, "agent-a1.jsonl")].sort());
+  assign("pm", "software_pm", chat(1));
+  const meter = openUsageMeter({ db, scope: "s", files: () => transcriptFiles(home, now) });
+  await meter.measure(now);
+  assert.equal(meter.summary("g1", 1).output, 5100);
+  assert.equal(meter.summary("g1", 1).input, 30);
 });
