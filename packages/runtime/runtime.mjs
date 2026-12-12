@@ -513,6 +513,18 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (!bytes) return reject();
     return { state: "available", text: Buffer.from(bytes).toString("utf8"), url };
   }
+  // After acceptance the secretary hands the archived edition to the librarian once to curate the wiki.
+  function libraryPromotion(goalId,revision) {
+    if (!librarian || !archive.wiki) return {};
+    let skill;
+    try { skill=Object.keys(assignments.binding("wiki").skills ?? {})[0]; } catch { return {}; }
+    if (!skill) return {};
+    return {libraryPromotion:{goalId,revision,assignmentId:"wiki-promote-r"+revision,role:"wiki",skill,
+      taskTitle:"도서관 위키 정리",
+      instructions:"PROMOTE: 이 목표의 보관 판본과 아직 위키에 반영하지 않은 체크포인트를 read_original로 읽고 SCHEMA.md의 Save Filter를 적용한다. "
+        +"통과한 결정·실패·개념은 wiki_write로 기존 노트를 먼저 고치고, 없으면 새로 만든 뒤 컬렉션 index.md와 overview.md를 갱신한다. "
+        +"컬렉션 log.md에 7일 안의 lint 기록이 없으면 LINT도 하고 결과를 회신한다. 회신에는 쓴 노트 경로와 건너뛴 판본·이유를 적는다."}};
+  }
   async function collectArrived(goalId,revision) {
     for (const {a,result} of await assignments.collectArrived(goalId,revision)) await items.noteRepairCollected(a,result);
   }
@@ -738,7 +750,8 @@ export function openRuntime(config, directory, dependencies = {}) {
         ? await recoverNativeChatReport(ledger,producer,candidate,origin.chatId,callOrca)
         : await recoverReportMail(ledger,producer,candidate,{...config.report,ownerId,projectId},callOrca);
       const progress=report.delivery==="verified" ? recordFinishProgress(candidate) : {};
-      return {decision,report,links:links(current.request),formalProof:formalProofFor(candidate),...progress};
+      return {decision,report,links:links(current.request),formalProof:formalProofFor(candidate),...progress,
+        ...libraryPromotion(goalId,revision)};
     }
     throw new Error("Action unavailable to this role");
   }

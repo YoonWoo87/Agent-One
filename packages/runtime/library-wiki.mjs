@@ -144,7 +144,8 @@ export function openLibraryWiki({ wiki, ownerId, projectId, libraryId, origin, v
 
   async function write(input) {
     const store = authorized(input?.libraryId);
-    const { type, name, title, status, tags, sources, supersedes, body, summary, expectedSha256 } = input;
+    const { type, name, title, status, tags, sources, supersedes, body, summary, expectedSha256, operation = "promote" } = input;
+    if (operation !== "promote" && operation !== "lint") throw new Error("operation is promote or lint");
     const { path } = pathFor(type, name);
     if (!statuses.has(status) || !oneLine(title, 200) || !oneLine(summary, 200)) throw new Error("Invalid note heading");
     if (!Array.isArray(tags) || tags.length > 20 || !tags.every((tag) => oneLine(tag, 40) && !/[\s,]/.test(tag))) throw new Error("Invalid tags");
@@ -166,7 +167,7 @@ export function openLibraryWiki({ wiki, ownerId, projectId, libraryId, origin, v
     ].join("\n");
     const result = await store.write(path, text, expectedSha256 || null);
     if (result.state !== "written") return { state: "conflict", path, currentSha256: result.currentSha256 };
-    await appendLine(store, collection + "/log.md", `${day} ${time} | promote | ${summary} | [[${path.slice(0, -3)}]]`, "");
+    await appendLine(store, collection + "/log.md", `${day} ${time} | ${operation} | ${summary} | [[${path.slice(0, -3)}]]`, "");
     return { state: "written", path, sha256: result.sha256 };
   }
 

@@ -54,7 +54,7 @@ const tools={
   link_followup:["producer","Record that a later finished assignment already covered an earlier specialist assignment that was blocked or never delivered, so the earlier one no longer holds the goal open. The goal and revision must match and the successor must serve the same criteria. An assignment for an earlier candidate is settled by the same role's finished assignment on the current candidate, OT included. Other independent OT results need a retest instead.",
     object({...assignment,successorId:string,reason:string})],
   wait_role:["producer","Wait briefly for the assigned bot in its original Orca chat. If it finished without a verified reply, act on blocked_no_wake. Use the original assignment ID if a verified reply later arrives.",object(assignment)],
-  collect_role:["producer","On a native reply wake, collect by original assignment ID. Read the blocker and choose supported rework, redistribution or an owner decision. Review inline files; submit only verified originals, then dispatch independent OT on the archived edition. Ask wiki only when editions or sources must be compared.",object(assignment)],
+  collect_role:["producer","On a native reply wake, collect by original assignment ID. Read the blocker and choose supported rework, redistribution or an owner decision. Review inline files; submit only verified originals, then dispatch independent OT on the archived edition. Ask wiki for past decisions, failures and project history, and when editions or sources must be compared.",object(assignment)],
   propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],
   verify_experience:["evaluator","Verify a scoped lesson against accepted evidence.",object({role:string,id:string,evidenceId:string})],
   withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
@@ -86,7 +86,8 @@ const tools={
       sources:{type:"array",items:{type:"object",properties:{sourceId:string,revision:integer,manifestSha256:string,file:string,locator:string},
         required:["sourceId","revision","manifestSha256","file"],additionalProperties:false}},
       supersedes:strings,body:{type:"string",description:"Markdown body after the title, ending with a ## Links section of full-path [[links]]."},
-      summary:{type:"string",description:"One-line log entry."},expectedSha256:string})],
+      summary:{type:"string",description:"One-line log entry."},expectedSha256:string,
+      operation:{enum:["promote","lint"],description:"Logged command; use lint when the write records a LINT pass."}})],
   checkpoint:["producer","Preserve approved milestone files before final submission. Keep the same checkpoint ID on retries.",
     object({...checkpoint,files:{type:"array",items:object({path:string,base64:string})}})],
   replay_checkpoint:["producer","Resume an approved checkpoint after the NAS becomes available.",object(checkpoint)],
@@ -96,7 +97,7 @@ const tools={
     object({...candidate,id:string,testId:string,expected:string,observed:string,sourceRef:string,verdict})],
   ot:["evaluator","Register a verdict in the assigned OT chat citing its own evidence IDs. Reply to the original handoff with the same candidate, verdict and evidence IDs.",
     object({...candidate,verdict,evidenceIds:strings})],
-  finish:["producer","Check the formal PM reply, current independent OT reply and evidence, and NAS receipt. For one goal report reply with report.chatReply once. For several goals in one Orca chat, paste each report.chatReplyBlock once in the same assistant response, including its two marker lines, and recheck receipts before closing the Item.",
+  finish:["producer","Check the formal PM reply, current independent OT reply and evidence, and NAS receipt. For one goal report reply with report.chatReply once. For several goals in one Orca chat, paste each report.chatReplyBlock once in the same assistant response, including its two marker lines, and recheck receipts before closing the Item. If the result has libraryPromotion, dispatch it once with assign_role using its fields after the report.",
     object({...candidate,unresolved:integer})],
 };
 
