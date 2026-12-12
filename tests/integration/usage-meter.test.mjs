@@ -134,3 +134,31 @@ test("subagent transcripts of an Orca bot session are added to that session's us
   assert.equal(meter.summary("g1", 1).output, 5100);
   assert.equal(meter.summary("g1", 1).input, 30);
 });
+
+test("a stale parent session is still read for a fresh subagent, and partly overlapping messages count once", async () => {
+  const { home, claudeDir, db, assign } = fixture();
+  const now = Date.parse("2026-12-12T12:00:00Z");
+  const session = "920a1674-0384-48eb-a4e8-7793458eea6b";
+  const usage = (output) => ({ input_tokens: 1, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+  const parent = join(claudeDir, `${session}.jsonl`);
+  writeFileSync(parent, reply(chat(1)) + claudeTurn("m1", "2026-12-12T10:00:00.000Z", usage(100)) + claudeTurn("s1", "2026-12-12T10:05:00.000Z", usage(10)));
+  const old = (now - 30 * 86400_000) / 1000;
+  utimesSync(parent, old, old);
+  const subagents = join(claudeDir, session, "subagents");
+  mkdirSync(subagents, { recursive: true });
+  writeFileSync(join(subagents, "agent-a1.jsonl"), claudeTurn("s1", "2026-12-12T10:05:00.000Z", usage(10)) + claudeTurn("s2", "2026-12-12T10:06:00.000Z", usage(1000)));
+  utimesSync(join(subagents, "agent-a1.jsonl"), now / 1000, now / 1000);
+  assign("pm", "software_pm", chat(1));
+  const meter = openUsageMeter({ db, scope: "s", files: () => transcriptFiles(home, now) });
+  await meter.measure(now);
+  assert.equal(meter.summary("g1", 1).output, 1110);
+});
+
+test("only the project folder name decides whether a Claude folder belongs to an Orca bot", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-one-orca-bots-home-"));
+  const now = Date.now();
+  const other = join(home, ".claude", "projects", "C--Users-x-Desktop-project");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, "b.jsonl"), "");
+  assert.deepEqual(transcriptFiles(home, now), []);
+});

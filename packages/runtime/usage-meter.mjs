@@ -37,12 +37,16 @@ export function transcriptFiles(home = homedir(), now = Date.now()) {
   const claude = [];
   const root = join(home, ".claude", "projects");
   for (const project of subdirectories(root)) {
-    if (!/orca-bots/i.test(project)) continue;
+    if (!/orca-bots/i.test(basename(project))) continue;
     for (const path of walk(project, 0, (file, name) => name.endsWith(".jsonl") && fresh(file))) claude.push({ provider: "claude", path });
     for (const session of subdirectories(project)) {
       const parent = join(project, basename(session) + ".jsonl");
-      for (const path of walk(join(session, "subagents"), 0, (file, name) => name.endsWith(".jsonl") && fresh(file)))
-        claude.push({ provider: "claude", path, parent });
+      const children = walk(join(session, "subagents"), 0, (file, name) => name.endsWith(".jsonl") && fresh(file));
+      for (const path of children) claude.push({ provider: "claude", path, parent });
+      // 오래된 부모 기록도 최근 하위 기록이 어느 대화 것인지 알려 주므로 크기만 보고 함께 읽는다.
+      if (children.length && !claude.some((file) => file.path === parent)) {
+        try { if (statSync(parent).size <= maxFileBytes) claude.push({ provider: "claude", path: parent }); } catch { /* 부모 기록 없음 */ }
+      }
     }
   }
   const codex = walk(join(home, ".codex", "sessions"), 3, (path, name) =>
@@ -68,19 +72,16 @@ export async function readTranscript({ provider, path }) {
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
     if (provider === "claude" && entry.type === "assistant" && entry.message?.id && entry.message.usage) {
-      messages.set(entry.message.id, entry.message.usage);
+      const value = entry.message.usage;
+      messages.set(entry.message.id, { input: value.input_tokens ?? 0, output: value.output_tokens ?? 0,
+        cacheRead: value.cache_read_input_tokens ?? 0, cacheWrite: value.cache_creation_input_tokens ?? 0 });
     } else if (provider === "codex" && entry.payload?.type === "token_count" && entry.payload.info?.total_token_usage) {
       codexTotal = entry.payload.info.total_token_usage;
     }
   }
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   if (provider === "claude") {
-    for (const value of messages.values()) {
-      usage.input += value.input_tokens ?? 0;
-      usage.output += value.output_tokens ?? 0;
-      usage.cacheRead += value.cache_read_input_tokens ?? 0;
-      usage.cacheWrite += value.cache_creation_input_tokens ?? 0;
-    }
+    for (const value of messages.values()) for (const key of Object.keys(usage)) usage[key] += value[key];
   } else if (codexTotal) {
     // Codex의 input_tokens는 캐시에서 읽은 양을 포함한다. 캐시 밖 입력만 input으로 둔다.
     usage.cacheRead = codexTotal.cached_input_tokens ?? 0;
@@ -88,7 +89,7 @@ export async function readTranscript({ provider, path }) {
     usage.cacheWrite = codexTotal.cache_write_input_tokens ?? 0;
     usage.output = codexTotal.output_tokens ?? 0;
   }
-  return { chats, provider, usage, messageIds: [...messages.keys()], first, last };
+  return { chats, provider, usage, messages, first, last };
 }
 
 export function openUsageMeter({ db, scope, files = () => transcriptFiles(), interval = hour }) {
@@ -153,13 +154,11 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
         if (provider === "codex") Object.assign(usage, reads.reduce((best, read) =>
           read.usage.input + read.usage.cacheRead >= best.input + best.cacheRead ? read.usage : best, reads[0].usage));
         else {
-          const seen = new Set();
+          // 세션 기록과 하위 에이전트 기록에 같은 메시지가 일부만 겹쳐도 메시지 ID마다 한 번만 센다.
+          const merged = new Map();
+          for (const read of reads) for (const [id, value] of read.messages) merged.set(id, value);
           Object.assign(usage, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-          for (const read of reads) {
-            if (read.messageIds.every((id) => seen.has(id))) continue;
-            read.messageIds.forEach((id) => seen.add(id));
-            for (const key of Object.keys(usage)) usage[key] += read.usage[key];
-          }
+          for (const value of merged.values()) for (const key of Object.keys(usage)) usage[key] += value[key];
         }
         measured++;
       }
