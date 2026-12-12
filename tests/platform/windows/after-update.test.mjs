@@ -28,7 +28,7 @@ function fixture(dir) {
   return { active, install, release, updater, home, bot };
 }
 // The scheduled task runs Windows PowerShell 5.1, which needs a BOM to read the Korean pattern.
-const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const shell = windows ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "";
 const runAfterUpdate = ({ release, updater, home }, extra = {}) => execFileSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(release, "platform", "windows", "updater", "After-Update.ps1"),
   "-UpdaterRoot", updater], { env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath")), USERPROFILE: home, ...extra }, encoding: "utf8", stdio: "pipe" });
 const readReceipt = ({ updater }, name) => JSON.parse(readFileSync(join(updater, name), "utf8").replace(/^﻿/u, ""));
@@ -76,8 +76,8 @@ test("After-Update does not record a reconcile with pending skills as done and r
   writeFileSync(join(managers, "setup.ps1"), `param($Root,$ConfigPath,$NodePath,$OrcaPath,$Manager,[switch]$Reconcile)
 Add-Content -LiteralPath (Join-Path $PSScriptRoot 'calls.txt') -Value 'run'
 $mode=(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'mode.txt') -Raw).Trim()
-$unavailable=if($mode -eq 'skills_pending'){@('tdd')}else{@()}
-[pscustomobject]@{status=$mode;roles=@([pscustomobject]@{role='software_pm';unavailableSkills=$unavailable});kept=@()} | ConvertTo-Json -Depth 5 -Compress
+$names=if($mode -eq 'skills_pending'){'"tdd"'}else{''}
+Write-Output ('{"status":"'+$mode+'","roles":[{"role":"software_pm","unavailableSkills":['+$names+']}],"kept":[]}')
 `);
   // After-Update는 PATH의 pwsh.exe를 쓴다. 이 PC의 Windows PowerShell 5.1을 같은 이름으로 복사해 둔다.
   const bin = join(dir.path, "bin");
