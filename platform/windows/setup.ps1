@@ -156,6 +156,12 @@ function Get-ToolBinding($Bot,[string]$Tool){
     $current=Invoke-Orca @('bot','tools','--bot',$Bot.id)
     @($current.own | Where-Object name -CEQ $Tool)
 }
+# 저장소 밖에서 손으로 만든 예전 실행기(~/.orca/agent-one-launchers/operate.cjs)인지 본다.
+# 이 실행기는 버전 고정 없는 PowerShell을 찾으려고 만든 것이며, 지금은 start-mcp.ps1이 같은 일을 한다.
+function Test-LegacyLauncher($Binding,[string]$Mode){
+    @($Binding).Count -eq 1 -and !$Binding.remote -and
+        $Binding.detail -cmatch ('^\S+[\\/]node\.exe \S+[\\/]\.orca[\\/]agent-one-launchers[\\/]operate\.cjs '+$Mode+'$')
+}
 function Confirm-ToolBinding($Binding,[string]$Mode,[string]$BotId){
     $suffix=' -Action Operate -Root '+$Root+
         ' -NodePath '+$NodePath+' -OrcaPath '+$OrcaPath+' -ConfigPath '+$ConfigPath+' -Mode '+$Mode
@@ -211,6 +217,7 @@ if(@($names.Values | Sort-Object -Unique).Count -ne $names.Count -or
 $roleAgents=@{codex='.agents/skills';claude='.claude/skills';antigravity='.agents/skills'}
 $selected=Get-SetupBots
 $kept=[Collections.Generic.List[string]]::new()
+$migrated=[Collections.Generic.List[string]]::new()
 if($Reconcile){
     # 아직 봇이 없는 역할은 이번 맞춤에서 빼고 기록한다. 새 봇은 소유자가 설치 때 승인한다.
     foreach($role in @($names.Keys | Where-Object {!$selected.ContainsKey($_)})){
@@ -235,6 +242,7 @@ foreach($role in $selected.Keys){
     }
     foreach($binding in $owned){
         if($binding.name -cin $registeredModes.Keys){
+            if(Test-LegacyLauncher $binding $registeredModes[$binding.name]){continue}
             try {Confirm-ToolBinding $binding $registeredModes[$binding.name] $bot.id}
             catch {if(!$Reconcile){throw}; $kept.Add('tool '+$binding.name+': '+$_.Exception.Message)}
         }
@@ -380,6 +388,12 @@ foreach($role in $names.Keys){
     if(!$tool){continue}
     $mode=$toolBindings[$role].mode
     $binding=$own
+    if($binding -and (Test-LegacyLauncher $binding $mode)){
+        # 예전 실행기를 지우고 아래에서 설치판의 표준 연결로 다시 등록한다. 등록이 실패하면 예전 연결을 되돌린다.
+        $null=Invoke-Orca @('bot','tools','rm',$tool,'--bot',$selected[$role].id)
+        $legacy=$binding.detail
+        $binding=$null
+    } else {$legacy=$null}
     if($binding){
         try {Confirm-ToolBinding $binding $mode $selected[$role].id}
         catch {if(!$Reconcile){throw}; $kept.Add('tool '+$tool+': '+$_.Exception.Message)}
@@ -391,8 +405,16 @@ foreach($role in $names.Keys){
         $managerArgs=if($bootstrapLaunch){'"'+$bootstrap+'" -Manager "'+$Manager+'"'}else{'"'+$Manager+'"'}
         $command='"'+$shellPath+'" -NoProfile -NonInteractive -File '+$managerArgs+' -Action Operate -Root "'+$Root+
             '" -NodePath "'+$NodePath+'" -OrcaPath "'+$OrcaPath+'" -ConfigPath "'+$ConfigPath+'" -Mode '+$mode
-        $null=Invoke-Orca @('bot','tools','add',$command,'--name',$tool,'--bot',$selected[$role].id)
-        Confirm-ToolBinding (Get-ToolBinding $selected[$role] $tool) $mode $selected[$role].id
+        try {
+            $null=Invoke-Orca @('bot','tools','add',$command,'--name',$tool,'--bot',$selected[$role].id)
+            Confirm-ToolBinding (Get-ToolBinding $selected[$role] $tool) $mode $selected[$role].id
+        } catch {
+            if($legacy -and !(Get-ToolBinding $selected[$role] $tool)){
+                $null=Invoke-Orca @('bot','tools','add',$legacy,'--name',$tool,'--bot',$selected[$role].id)
+            }
+            throw
+        }
+        if($legacy){$migrated.Add('tool '+$tool+': replaced the local launcher with the installed binding')}
     }
 }
 
@@ -672,4 +694,4 @@ console.log(JSON.stringify(result));
     } catch {$codexRecents=@{state='unconfirmed'}}
 }
 if($results.instructions -ccontains 'preserved_custom'){$status='waiting_for_role_instructions_review'}
-[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results);codexRecents=$codexRecents;kept=@($kept)} | ConvertTo-Json -Depth 8 -Compress
+[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results);codexRecents=$codexRecents;kept=@($kept);migrated=@($migrated)} | ConvertTo-Json -Depth 8 -Compress

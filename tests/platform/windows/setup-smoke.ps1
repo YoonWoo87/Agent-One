@@ -159,6 +159,7 @@ switch($args[0..1] -join ' '){
 }
 $selector=$args[[array]::IndexOf($args,'--bot')+1]
 $path=Join-Path $PSScriptRoot ($selector+'.json')
+if($args[2] -eq 'rm'){Remove-Item -LiteralPath $path}
 if($args[2] -eq 'add'){
     if(Test-Path $path){throw 'Duplicate tool registration'}
     @{name=$args[5];detail=$args[3].Replace('"','');remote=$false} | ConvertTo-Json -Compress | Set-Content $path
@@ -430,7 +431,14 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     $refused=$false
     try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*different bytes*'}
     if(!$refused){throw 'A first-time setup overwrote an owner edited skill'}
+    # 저장소 밖에서 만든 예전 실행기 연결은 설치판의 표준 연결로 바뀐다.
+    $legacy=[pscustomobject]@{name='agent-one';detail=($NodePath.Replace('\','/')+' C:/Users/owner/.orca/agent-one-launchers/operate.cjs producer');remote=$false}
+    Write-Text $registered ($legacy | ConvertTo-Json -Compress)
     $reconciled=& $setup @options -Reconcile | ConvertFrom-Json
+    if(([IO.File]::ReadAllText($registered) | ConvertFrom-Json).detail -cne ($installedBinding | ConvertFrom-Json).detail -or
+        @($reconciled.migrated).Count -ne 1){
+        throw 'Reconcile did not replace the local launcher with the installed binding'
+    }
     if((Get-FileHash $quantSkill).Hash.ToLowerInvariant() -cne $fingerprint -or [IO.File]::ReadAllText($auditSkill) -cne '소유자가 고친 스킬' -or
         @($reconciled.kept | Where-Object {$_ -like 'skill tdd on audit_pm*'}).Count -ne 1 -or @($reconciled.roles).Count -ne 8){
         throw 'Reconcile did not update the delivered skill or did not keep the owner edit'
