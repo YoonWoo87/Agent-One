@@ -170,9 +170,9 @@
   "library-wiki": {
     "kind": "skill",
     "repository": "YoonWoo87/Agent-One",
-    "revision": "50531ba21d740da1132d02a13042afe442d3fa10",
+    "revision": "51cbd3e5e339f7c9cae607b84293e829fb4f22e3",
     "path": "skills/library-wiki/SKILL.md",
-    "source_url": "https://github.com/YoonWoo87/Agent-One/blob/50531ba21d740da1132d02a13042afe442d3fa10/skills/library-wiki/SKILL.md"
+    "source_url": "https://github.com/YoonWoo87/Agent-One/blob/51cbd3e5e339f7c9cae607b84293e829fb4f22e3/skills/library-wiki/SKILL.md"
   },
   "obsidian-markdown": {
     "kind": "skill",
