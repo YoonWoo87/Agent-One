@@ -27,7 +27,7 @@ Mac 계정만 접근 가능한 새 디렉터리(0700)에 config.json(0600)을 �
 }
 ```
 
-도서관 저장 위치는 설치할 때 고른다. 위 예시처럼 `nas`에 SMB 마운트를 쓰면 NAS를 사용하며 기존 설정은 그대로 동작한다. NAS가 없으면 `nas`를 `{"location":"local","ownerId":"owner:local","libraryId":"library:projects","sinkId":"local:projects","localRoot":"/Users/me/Agent-One-Library"}`처럼 바꿔 이 Mac의 폴더를 지정한다. `localRoot`는 실제 경로의 절대 경로(심볼릭 링크 아님)이고, 현재 계정 소유이며 그룹·다른 사용자 쓰기 권한이 없는 기존 폴더여야 한다(`mkdir -m 700`). 보관 형식과 정식 수락 조건은 NAS와 같고, doctor 결과에 `"library":"local"`, `"smb":"not_used"`가 표시된다. 로컬 폴더는 Mac 고장 시 함께 잃으므로 Time Machine 등 별도 백업을 권장한다. 저장 위치를 바꾸면 새 위치에 새 보관소가 생기며 기존 보관본은 원래 위치에 남는다.
+도서관 저장 위치는 설치할 때 고른다. 위 예시처럼 `nas`에 SMB 마운트를 쓰면 NAS를 사용하며 기존 설정은 그대로 동작한다. NAS가 없으면 `nas`를 `{"location":"local","ownerId":"owner:local","libraryId":"library:projects","sinkId":"local:projects","localRoot":"/Users/me/Agent-One-Library"}`처럼 바꿔 이 Mac의 폴더를 지정한다. `localRoot`는 실제 경로의 절대 경로(심볼릭 링크 아님)이고, 현재 계정 소유이며 그룹·다른 사용자 쓰기 권한이 없는 기존 폴더여야 한다(`mkdir -m 700`). SMB로 연결한 NAS 폴더를 `localRoot`로 쓰지 않는다. NAS는 위의 SMB 설정으로 지정해야 호스트·공유·계정 확인을 거친다. 보관 형식과 정식 수락 조건은 NAS와 같고, doctor 결과에 `"library":"local"`, `"smb":"not_used"`가 표시된다. 로컬 폴더는 Mac 고장 시 함께 잃으므로 Time Machine 등 별도 백업을 권장한다. 저장 위치를 바꾸면 새 위치에 새 보관소가 생기며 기존 보관본은 원래 위치에 남는다.
 
 report에는 전용 Orca 보고용 Run ID와 그 코디네이터의 핸들을 넣는다. 대화 재사용 설정은 `roleProfiles`에 연결한 로컬 봇에 적용한다. 이 배열을 사용하지 않으면 `producerId`, `evaluatorId`와 선택한 `librarianId`에 `orca bot list`가 반환한 로컬 봇 ID를 지정한다. NAS 설정은 실제 SMB 마운트에 기록된 호스트·공유·계정과 일치해야 한다. viewer.login은 실제 개인 Tailscale 로그인이다. 강한 임의 비밀번호는 사용자에게만 전달하고 설정에는 해당 UTF-8 비밀번호의 SHA-256만 입력한다. NAS 계정의 암호는 운영체제 마운트가 관리한다.
 
