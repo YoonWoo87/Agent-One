@@ -13,7 +13,7 @@ if (!(Test-Path -LiteralPath (Split-Path -Parent $Output) -PathType Container) -
 }
 $files=@(
     'contracts/archive-v1.mts','contracts/draft.mts','docs/optional/dashboard.md',
-    'packages/library/filesystem-archive.mts','packages/orca-adapter/cli.mts','packages/runtime/project-session.mjs',
+    'packages/library/filesystem-archive.mts','packages/library/wiki-store.mts','packages/orca-adapter/cli.mts','packages/runtime/project-session.mjs',
     'packages/viewer/original-viewer.mts',
     'packages/viewer/workspace','platform/macos/bind-owner-nas.mts','platform/macos/work-chat-metadata.mjs',
     'platform/macos/work-intake.mjs','platform/macos/work-reader.mts','platform/macos/work-space.mjs',

@@ -7,6 +7,7 @@ import { validArchiveReference } from "../../contracts/archive-v1.mts";
 import type { ArchiveRequest, ArchiveResult } from "../../contracts/archive-v1.mts";
 import type { BoundaryResult, OwnerId } from "../../contracts/draft.mts";
 import { createFilesystemArchivePort, type FilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
+import type { WikiStore } from "../../packages/library/wiki-store.mts";
 
 type LibraryScope = { ownerId: OwnerId; libraryId: string };
 export type WindowsOwnerNasBinding = LibraryScope & {
@@ -167,5 +168,19 @@ function guardedPort(
       if (await check(snapshot)) return undefined;
       return archive.readOriginal(snapshot, originalReceipt, path);
     },
+    wiki: guardedWiki(archive.wiki, async () => (await probe()).state === "ready"),
+  };
+}
+
+// Wiki notes use the same confirmed library location as the archive.
+export function guardedWiki(wiki: WikiStore, ready: () => Promise<boolean>): WikiStore {
+  const confirmed = async <T>(use: () => Promise<T>): Promise<T> => {
+    if (!await ready()) throw new Error("Library location could not be confirmed");
+    return use();
+  };
+  return {
+    read: (path) => confirmed(() => wiki.read(path)),
+    list: (collection) => confirmed(() => wiki.list(collection)),
+    write: (path, text, expected) => confirmed(() => wiki.write(path, text, expected)),
   };
 }

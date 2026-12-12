@@ -26,6 +26,7 @@ if (!paths.includes("platform/macos/manage.mjs") || !paths.includes("packages/co
 const sharedModules = [
   "packages/library/archive-intake.mts", "packages/library/archive-query.mts",
   "packages/library/filesystem-archive.mts", "packages/viewer/original-viewer.mts",
+  ...(git(["show",sharedCommit+":packages/library/filesystem-archive.mts"]).includes("./wiki-store.mts") ? ["packages/library/wiki-store.mts"] : []),
   "packages/profile-binding/profile-ports.mts", "packages/profile-binding/role-run.mts",
   "profiles/roles.json", "skills/catalog/sources.json",
 ];
@@ -34,6 +35,7 @@ if (paths.includes("platform/macos/runtime.mjs")) {
   const runtimeSource = git(["show",sharedCommit+":packages/runtime/runtime.mjs"]);
   if (runtimeSource.includes("./project-session.mjs")) sharedModules.push("packages/runtime/project-session.mjs");
   if (runtimeSource.includes("./nas-deployment.mjs")) sharedModules.push("packages/runtime/nas-deployment.mjs");
+  if (runtimeSource.includes("./library-wiki.mjs")) sharedModules.push("packages/runtime/library-wiki.mjs");
 }
 const sessionModules = ["profiles/orca-session-policy.md", "packages/orca-adapter/setup-orca-session.mjs", "packages/orca-adapter/codex-recents.mjs"];
 const optionalModules = [...sessionModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs",

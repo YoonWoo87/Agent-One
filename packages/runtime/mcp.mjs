@@ -75,6 +75,18 @@ const tools={
     object({libraryId:string,text:string})],
   read_original:["librarian","Read a verified pinned small text original for comparison. Other formats return a private link.",
     object({libraryId:string,sourceId:string,revision:integer,manifestSha256:string,file:string})],
+  wiki_list:["librarian","List this project's wiki collection under the library's wiki folder. Creates the collection skeleton on first use.",
+    object({libraryId:string})],
+  wiki_read:["librarian","Read a wiki file in this project's collection, or SCHEMA.md, index.md and projects/index.md. Returns its sha256 for a later write.",
+    object({libraryId:string,path:string})],
+  wiki_write:["librarian","PROMOTE: create or update one note in this project's wiki collection after the Save Filter in SCHEMA.md passes. Decision, error and source notes cite at least one current archived edition. Pass the file's current sha256, or an empty string for a new note; a conflict means read it again. Every write is logged.",
+    object({libraryId:string,type:{enum:["index","project","decision","error","concept","source","design","dev-task","handoff"]},
+      name:{type:"string",description:"kebab-case file name without .md; decisions and handoffs start with YYYY-MM-DD-. Ignored for index and project."},
+      title:string,status:{enum:["draft","active","superseded","contested"]},tags:strings,
+      sources:{type:"array",items:{type:"object",properties:{sourceId:string,revision:integer,manifestSha256:string,file:string,locator:string},
+        required:["sourceId","revision","manifestSha256","file"],additionalProperties:false}},
+      supersedes:strings,body:{type:"string",description:"Markdown body after the title, ending with a ## Links section of full-path [[links]]."},
+      summary:{type:"string",description:"One-line log entry."},expectedSha256:string})],
   checkpoint:["producer","Preserve approved milestone files before final submission. Keep the same checkpoint ID on retries.",
     object({...checkpoint,files:{type:"array",items:object({path:string,base64:string})}})],
   replay_checkpoint:["producer","Resume an approved checkpoint after the NAS becomes available.",object(checkpoint)],
@@ -91,7 +103,7 @@ const tools={
 export async function serveTools(runtime,role) {
   if (role === "librarian" && !runtime.hasLibrarian) throw new Error("No read-only librarian binding");
   const available=Object.entries(tools).filter(([name,t])=>{
-    if (role === "librarian") return name === "search" || name === "read_original";
+    if (role === "librarian") return t[0] === "librarian" || name === "search";
     if (name === "checkpoint" || name === "replay_checkpoint") return role === "producer" && runtime.checkpointCapture;
     return t[0]===role || t[0]==="both";
   });
