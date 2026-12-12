@@ -178,15 +178,17 @@ export function decideRelease(snapshot,state,{side,now}) {
   const current=state.release;
   if (current?.stage==="pr") {
     const merged=snapshot.merged.find(pr=>pr.number===current.pr);
-    if (merged?.commit) return [{type:"release_publish",version:current.version,commit:merged.commit,pr:current.pr}];
+    if (merged?.commit) return [{type:"release_publish",version:current.version,commit:merged.commit,pr:current.pr,main:snapshot.main}];
     if (!snapshot.pulls.some(pr=>pr.number===current.pr)) return [{type:"release_abandon",reason:`출시 PR #${current.pr}가 병합되지 않고 닫혔습니다`}];
     return [];
   }
-  if (current?.stage==="publish") return [{type:"release_publish",version:current.version,commit:current.commit,pr:current.pr}];
-  // 실패한 출시는 main이 바뀌면 같은 번호로 다시 시도한다.
+  if (current?.stage==="publish") return [{type:"release_publish",version:current.version,commit:current.commit,pr:current.pr,main:snapshot.main}];
+  // 같은 번호는 두 OS 모두 같은 커밋이어야 한다. 실패한 출시는 main이 바뀌면(환경이나 키를 고쳤을 수 있으므로) 같은 커밋으로 한 번 더 시도하고,
+  // 또 실패하면 그 번호를 건너뛴다. 코드 수정은 다음 출시 PR의 새 번호로 두 OS가 함께 낸다.
   if (current?.stage==="failed") {
-    if (current.commit===snapshot.main) return [];
-    return [{type:"release_publish",version:current.version,commit:snapshot.main,pr:current.pr,retry:true}];
+    if ((current.main ?? current.commit)===snapshot.main) return [];
+    if (current.retried) return [{type:"release_skip",version:current.version,pr:current.pr}];
+    return [{type:"release_publish",version:current.version,commit:current.commit,pr:current.pr,retry:true,main:snapshot.main}];
   }
   // 앞선 확인이 출시 PR을 만들고 기록하기 전에 끊겼으면 그 PR을 이어받아 중복을 만들지 않는다.
   const open=snapshot.pulls.find(pr=>allowed(pr.author) && RELEASE_TITLE.test(pr.title));
@@ -197,8 +199,8 @@ export function decideRelease(snapshot,state,{side,now}) {
   if (follow) {
     const version=follow.title.match(RELEASE_TITLE)[1];
     const newer=!last || compare(versionOf(`agent-one-v${version}`),versionOf(last.tag))>0;
-    if (newer && !snapshot.releases.some(r=>r.tag===tagFor(side,version) && !r.draft))
-      return [{type:"release_publish",version,commit:follow.commit,pr:follow.number}];
+    if (newer && !(state.skipped||[]).includes(version) && !snapshot.releases.some(r=>r.tag===tagFor(side,version) && !r.draft))
+      return [{type:"release_publish",version,commit:follow.commit,pr:follow.number,main:snapshot.main}];
   }
   if (!last) return [];
   // 태그 커밋보다 뒤에 병합된 PR만 새 변경이다. 게시 시각으로 세면 늦게 게시한 판이 그 사이 병합을 가린다.
@@ -342,6 +344,10 @@ export function apply(plan,state,ctx) {
         if (prepared.state==="pr") next.release={stage:"pr",version:action.version,pr:prepared.pr,notes:prepared.notes,urgent:action.urgent,at:now};
       } else if (action.type==="release_adopt") {
         next.release={stage:"pr",version:action.version,pr:action.pr,urgent:[],at:now};
+      } else if (action.type==="release_skip") {
+        next.skipped=[...(state.skipped||[]),action.version].slice(-20);
+        next.release=null;
+        next.queue.push({kind:"release_failed",target:action.pr||0,text:`v${action.version}을 같은 커밋으로 다시 시도했지만 또 실패해 이 번호는 건너뜁니다. 고친 내용은 다음 출시 PR의 새 번호로 두 OS가 함께 냅니다.`});
       } else if (action.type==="release_abandon") {
         next.queue.push({kind:"release_failed",target:state.release.pr,text:`${action.reason}. 다음 출시 시점에 새 출시 PR을 만듭니다.`});
         next.release=null;
@@ -365,8 +371,8 @@ export function apply(plan,state,ctx) {
         next.queue.push({kind:"release_failed",target:0,text:`v${action.version} 출시 PR을 만들지 못했습니다: ${reason}\n다음 출시 시점에 다시 시도합니다.`});
       } else if (action.type==="release_publish") {
         const reason=String(error?.stderr||error?.message||error).slice(0,500);
-        next.release={...(state.release||{}),stage:"failed",version:action.version,commit:action.commit||state.release?.commit,reason,at:now};
-        next.queue.push({kind:"release_failed",target:action.pr||0,text:`v${action.version} 자동 출시가 멈췄습니다: ${reason}\n원인을 고치는 PR이 병합되면 같은 번호로 다시 시도합니다. 실패를 무시하고 게시하지 마세요.`});
+        next.release={...(state.release||{}),stage:"failed",version:action.version,commit:action.commit||state.release?.commit,pr:action.pr,main:action.main,retried:!!action.retry,reason,at:now};
+        next.queue.push({kind:"release_failed",target:action.pr||0,text:`v${action.version} 자동 출시가 멈췄습니다: ${reason}\n${action.retry ? "다시 시도해도 실패했으므로 main이 바뀌면 이 번호를 건너뛰고, 고친 내용은 다음 번호로 냅니다." : "main이 바뀌면 같은 커밋으로 한 번 더 시도합니다. 코드를 고쳐야 하면 고친 PR이 다음 번호로 두 OS에 함께 나갑니다."} 실패를 무시하고 게시하지 마세요.`});
       }
       fail(action,error);
     }

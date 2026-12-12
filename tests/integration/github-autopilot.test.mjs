@@ -118,11 +118,19 @@ test("the release follows its PR through merge, publish and retry after a failur
   const release={stage:"pr",version:"1.1.22",pr:31};
   assert.deepEqual(decideRelease(snap({pulls:[pr({number:31})]}),{...state,release},{side:"windows",now:NOW}),[]);
   assert.deepEqual(decideRelease(snap({merged:[{number:31,mergedAt:NOW,labels:[LABELS.release],commit:"e".repeat(40)}]}),{...state,release},{side:"windows",now:NOW}),
-    [{type:"release_publish",version:"1.1.22",commit:"e".repeat(40),pr:31}]);
+    [{type:"release_publish",version:"1.1.22",commit:"e".repeat(40),pr:31,main:"m".repeat(40)}]);
   assert.equal(decideRelease(snap(),{...state,release},{side:"windows",now:NOW})[0].type,"release_abandon");
-  const failed={stage:"failed",version:"1.1.22",commit:"m".repeat(40),pr:31};
+  const failed={stage:"failed",version:"1.1.22",commit:"e".repeat(40),pr:31,main:"m".repeat(40)};
   assert.deepEqual(decideRelease(snap(),{...state,release:failed},{side:"windows",now:NOW}),[]);
-  assert.equal(decideRelease(snap({main:"f".repeat(40)}),{...state,release:failed},{side:"windows",now:NOW})[0].commit,"f".repeat(40));
+  // 같은 번호는 원래 커밋으로만 다시 시도하고, 두 번째 실패 뒤에는 건너뛴다.
+  const retry=decideRelease(snap({main:"f".repeat(40)}),{...state,release:failed},{side:"windows",now:NOW})[0];
+  assert.equal(retry.commit,"e".repeat(40));
+  assert.equal(retry.retry,true);
+  assert.deepEqual(decideRelease(snap({main:"g".repeat(40)}),{...state,release:{...failed,main:"f".repeat(40),retried:true}},{side:"windows",now:NOW}),
+    [{type:"release_skip",version:"1.1.22",pr:31}]);
+  const skipped=apply({actions:[{type:"release_skip",version:"1.1.22",pr:31}]},{...initialState(NOW),release:failed},{gh:"gh",run:()=>"",now:NOW});
+  assert.deepEqual(skipped.state.skipped,["1.1.22"]);
+  assert.equal(skipped.state.release,null);
 });
 
 test("apply merges with the exact head, records wakes and stops a failed release",()=>{
@@ -212,7 +220,8 @@ test("each OS publishes its own package from the same merged release PR without 
   const releasePr={number:40,title:"v1.1.24 변경 기록 확정",mergedAt:NOW-60_000,author:"snetdori",labels:[LABELS.release],commit:"e".repeat(40)};
   const releases=[{tag:"agent-one-v1.1.23",draft:false,publishedAt:NOW-3600_000,commit:"c".repeat(40)},{tag:"agent-one-windows-x64-v1.1.24",draft:false,publishedAt:NOW-1000,commit:"e".repeat(40)}];
   assert.deepEqual(decideRelease(snap({merged:[releasePr],releases}),initialState(NOW),{side:"mac",now:NOW}),
-    [{type:"release_publish",version:"1.1.24",commit:"e".repeat(40),pr:40}]);
+    [{type:"release_publish",version:"1.1.24",commit:"e".repeat(40),pr:40,main:"m".repeat(40)}]);
+  assert.deepEqual(decideRelease(snap({merged:[releasePr],releases}),{...initialState(NOW),skipped:["1.1.24"]},{side:"mac",now:NOW}),[]);
   assert.deepEqual(decideRelease(snap({merged:[releasePr],releases}),initialState(NOW),{side:"windows",now:NOW}),[]);
   const done=[...releases,{tag:"agent-one-macos-arm64-v1.1.24",draft:false,publishedAt:NOW,commit:"e".repeat(40)}];
   assert.deepEqual(decideRelease(snap({merged:[releasePr],releases:done}),initialState(NOW),{side:"mac",now:NOW}),[]);
