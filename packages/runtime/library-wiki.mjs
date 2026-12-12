@@ -30,6 +30,15 @@ const schema = `# 도서관 위키 규약
 
 이 폴더는 Agent-One 도서관의 가공 지식층이다. 원본은 옆의 \`.agent-one-archive-v1/\` 보관소에 판본·영수증과 함께 있고, 이 위키는 그 판본을 가리키기만 한다. 전체 설계는 Agent-One 저장소의 \`docs/plan/library-wiki.md\`에 있다. 이 파일은 없을 때만 만들어지며, 고친 내용은 덮어쓰지 않는다.
 
+## 함께 쓰는 도서관
+
+이 도서관은 소유자의 개인 도서관 전체의 일부이며, Agent-One 말고 다른 도구도 같은 \`wiki/\`를 읽고 쓴다. 도서관 전체 구조는 \`library-structure.md\`를 따른다.
+
+- \`.agent-one-archive-v1/\`은 Agent-One만 쓴다. 다른 도구는 읽기만 하고, 파일을 고치거나 옮기거나 지우지 않는다.
+- \`projects/\`는 Agent-One 도서관봇이 쓴다. 다른 도구는 읽고 링크만 한다.
+- 다른 영역(예: 개인·회사 업무)은 그 영역을 맡은 도구가 쓰고, Agent-One은 건드리지 않는다.
+- 공용 파일(\`SCHEMA.md\`, \`index.md\`, \`log.md\`, \`library-structure.md\`)을 고칠 때는 쓰기 직전에 다시 읽어, 그 사이 바뀐 내용을 지우지 않는다.
+
 ## 컬렉션
 
 - Agent-One 프로젝트 하나가 컬렉션 하나다(\`projects/<프로젝트>\`). Agent-One은 그 밖의 폴더를 만들거나 고치지 않는다.

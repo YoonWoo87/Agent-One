@@ -108,7 +108,7 @@ supersedes: []          # 이 노트가 대체한 노트 경로
 
 ## 규약 `SCHEMA.md`
 
-`wiki/SCHEMA.md`는 소유자의 Obsidian vault `CLAUDE.md`에서 다음을 옮겨 온다. raw 큐레이션 기준 3개, Save Filter 5개, 분류, 파일 이름 규칙, 상호 링크, index·log 규칙, 민감정보 금지. 다른 점은 위의 컬렉션·출처·링크 규칙과 "raw는 Agent-One 보관소"라는 한 가지다. 런타임은 `SCHEMA.md`가 없을 때만 기본본을 만든다. 소유자가 고친 `SCHEMA.md`는 덮어쓰지 않는다.
+`wiki/SCHEMA.md`는 소유자의 Obsidian vault `CLAUDE.md`에서 다음을 옮겨 온다. raw 큐레이션 기준 3개, Save Filter 5개, 분류, 파일 이름 규칙, 상호 링크, index·log 규칙, 민감정보 금지. 다른 점은 위의 컬렉션·출처·링크 규칙과 "raw는 Agent-One 보관소"라는 한 가지다. 기본본에는 이 도서관이 소유자 개인 도서관 전체의 일부라는 공용 규칙(보관소는 Agent-One만 쓴다, `projects/`는 도서관봇이 쓴다, 다른 영역은 건드리지 않는다, 공용 파일은 쓰기 직전에 다시 읽는다)과 도서관 전체 구조 문서 `wiki/library-structure.md`를 따른다는 문장을 넣는다. 도서관 전체 구조는 별도 프로젝트가 관리한다. 런타임은 `SCHEMA.md`가 없을 때만 기본본을 만든다. 소유자가 고친 `SCHEMA.md`는 덮어쓰지 않는다.
 
 ## 도서관봇 동작
 
