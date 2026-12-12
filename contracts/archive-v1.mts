@@ -13,7 +13,12 @@ export type ArchiveManifest = ArchiveManifestInput & {
   manifestSha256: Sha256;
 };
 export type ArchiveRequest = { manifest: ArchiveManifest; requestRef: string };
-export type ArchiveSink = { ownerId: OwnerId; kind: "owner-nas" | "synthetic"; sinkId: string };
+export type ArchiveSink = { ownerId: OwnerId; kind: "owner-nas" | "owner-local" | "synthetic"; sinkId: string };
+
+// The owner chose this library location at installation: their NAS or a folder on this PC.
+export function isOwnerArchiveKind(kind: unknown): kind is "owner-nas" | "owner-local" {
+  return kind === "owner-nas" || kind === "owner-local";
+}
 export type ArchiveReceipt = Omit<Candidate, "ownerId"> & {
   version: typeof archiveVersion;
   idempotencyKey: string;
@@ -132,7 +137,7 @@ export function archiveReceiptMatches(request: ArchiveRequest, sink: ArchiveSink
 export async function confirmOwnerArchive(
   port: ArchivePort, request: ArchiveRequest, receipt: ArchiveReceipt,
 ): Promise<boolean> {
-  if (port.sink.kind !== "owner-nas" || !archiveReceiptMatches(request, port.sink, receipt)) return false;
+  if (!isOwnerArchiveKind(port.sink.kind) || !archiveReceiptMatches(request, port.sink, receipt)) return false;
   const observed = await port.lookup(request);
   return observed.state === "verified" && archiveReceiptMatches(request, port.sink, observed.receipt)
     && observed.receipt.receiptRef === receipt.receiptRef;

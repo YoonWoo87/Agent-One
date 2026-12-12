@@ -98,3 +98,38 @@ test("disconnect and same-volume folder replacement do not expose a verified rec
     syncBuiltinESMExports();
   }
 });
+
+test("a Mac local library needs an explicit owner-only folder and keeps verified receipts there", async () => {
+  const { mkdtemp, mkdir, rm, chmod } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createFilesystemArchivePort } = await import("../../../packages/library/filesystem-archive.mts");
+  const { confirmOwnerArchive } = await import("../../../contracts/archive-v1.mts");
+  const { confirmMacLibrary } = await import("../../../platform/macos/bind-owner-nas.mts");
+  const local = { ...scope, location: "local" as const, sinkId: "fixture:local", localRoot: "/Users/fixture/Library" };
+  for (const localRoot of ["Library", "/", "/Users/fixture/Library/", "/Users/fixture/../Library"]) {
+    assert.equal(bindMacOwnerNas(scope, { ...local, localRoot }, createFilesystemArchivePort).kind, "denied", localRoot);
+  }
+  assert.equal(bindMacOwnerNas({ ...scope, libraryId: "other" }, local, createFilesystemArchivePort).kind, "denied");
+  assert.equal(bindMacOwnerNas(scope, { ...binding, location: "cloud" } as never, createFilesystemArchivePort).kind, "denied");
+  if (process.platform !== "darwin") {
+    assert.equal(bindMacOwnerNas(scope, local, createFilesystemArchivePort).kind, "unsupported");
+    return;
+  }
+  const folder = await mkdtemp(join(tmpdir(), "agent-one-local-library-"));
+  try {
+    const localRoot = join(await fs.realpath(folder), "Library");
+    await mkdir(localRoot, { mode: 0o700 });
+    const bound = bindMacOwnerNas(scope, { ...local, localRoot }, createFilesystemArchivePort);
+    assert.ok(bound.kind === "ok");
+    assert.equal(bound.value.sink.kind, "owner-local");
+    const saved = await bound.value.capture(request, originals);
+    assert.ok(saved.state === "verified");
+    assert.equal(await confirmOwnerArchive(bound.value, request, saved.receipt), true);
+    assert.equal(await confirmMacLibrary({ ...local, localRoot }), "local");
+    await chmod(localRoot, 0o777);
+    assert.equal((await bound.value.lookup(request)).state, "unknown", "a shared-writable folder is refused");
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

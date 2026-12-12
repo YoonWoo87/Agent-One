@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { validArchiveReference, type ArchivePort, type ArchiveReceipt, type ArchiveRequest, type ArchiveResult } from "../../contracts/archive-v1.mts";
 import type { BoundaryResult, OwnerId } from "../../contracts/draft.mts";
 
@@ -13,6 +13,8 @@ type MacMount = {
   account: string;
 };
 export type MacOwnerNasBinding = LibraryScope & MacMount & { sinkId: string; project: string };
+// A library kept in a folder on this Mac instead of a NAS, chosen at installation.
+export type MacOwnerLocalBinding = LibraryScope & { location: "local"; sinkId: string; localRoot: string };
 type ReadableArchive = ArchivePort & {
   readOriginal(request: ArchiveRequest, receipt: ArchiveReceipt, path: string): Promise<Uint8Array | undefined>;
 };
@@ -68,11 +70,67 @@ export async function withMacSmbMount<T>(configuration: MacMount, use: (device: 
   }
 }
 
+function validLocalRoot(root: unknown): root is string {
+  return typeof root === "string" && root.isWellFormed() && posix.isAbsolute(root) && root.length > 1
+    && posix.normalize(root) === root && !root.endsWith("/") && !/[\u0000-\u001f\u007f]/u.test(root);
+}
+
+// Pin the owner's private local library directory while it is used.
+async function withMacLocalLibrary<T>(root: string, use: () => Promise<T>): Promise<T> {
+  if (process.platform !== "darwin" || !validLocalRoot(root)) throw new MountUnavailable();
+  const folder = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const pinned = await folder.stat();
+    const check = async () => {
+      const entry = await lstat(root);
+      if (!entry.isDirectory() || entry.dev !== pinned.dev || entry.ino !== pinned.ino
+        || entry.uid !== process.getuid!() || (entry.mode & 0o022) || await realpath(root) !== root) {
+        throw new MountUnavailable();
+      }
+    };
+    await check();
+    const output = await use();
+    await check();
+    return output;
+  } finally {
+    await folder.close();
+  }
+}
+
+// Confirm the configured library location for the doctor report.
+export async function confirmMacLibrary(configured: MacOwnerNasBinding | MacOwnerLocalBinding): Promise<"nas" | "local"> {
+  if ("location" in configured && configured.location === "local") {
+    await withMacLocalLibrary(configured.localRoot, async () => true);
+    return "local";
+  }
+  await withMacSmbMount(configured as MacOwnerNasBinding, async () => true);
+  return "nas";
+}
+
+function bindMacOwnerLocal(
+  caller: LibraryScope, configured: MacOwnerLocalBinding, create: ArchiveFactory,
+): BoundaryResult<ReadableArchive> {
+  const binding = structuredClone(configured);
+  if (![caller.ownerId, caller.libraryId, binding.sinkId].every(validArchiveReference)
+    || binding.ownerId !== caller.ownerId || binding.libraryId !== caller.libraryId || !validLocalRoot(binding.localRoot)) {
+    return { kind: "denied", reason: "The Mac local library is outside the authorized scope" };
+  }
+  if (process.platform !== "darwin") return { kind: "unsupported", reason: "Mac local library verification required" };
+  const root = binding.localRoot;
+  const port = create({ ownerId: caller.ownerId, sinkId: binding.sinkId, kind: "owner-local", root }, caller.ownerId);
+  return { kind: "ok", value: guardedPort(binding.ownerId, port, (use) => withMacLocalLibrary(root, use),
+    "Approved Mac local library could not be confirmed") };
+}
+
 export function bindMacOwnerNas(
-  caller: LibraryScope, configured: MacOwnerNasBinding | undefined, create: ArchiveFactory,
+  caller: LibraryScope, configured: MacOwnerNasBinding | MacOwnerLocalBinding | undefined, create: ArchiveFactory,
 ): BoundaryResult<ReadableArchive> {
   if (!configured) return { kind: "unknown", reason: "No approved Mac SMB destination configured" };
-  const binding = structuredClone(configured);
+  if ("location" in configured && configured.location === "local") return bindMacOwnerLocal(caller, configured, create);
+  if ("location" in configured && configured.location !== "nas") {
+    return { kind: "denied", reason: "Choose nas or local as the library location" };
+  }
+  const binding = structuredClone(configured) as MacOwnerNasBinding;
   if (![caller.ownerId, caller.libraryId, binding.sinkId].every(validArchiveReference)
     || binding.ownerId !== caller.ownerId || binding.libraryId !== caller.libraryId
     || !validMount(binding) || !/^[a-z0-9][a-z0-9_-]*$/i.test(binding.project)) {
@@ -100,18 +158,25 @@ export function bindMacOwnerNas(
       }
     });
   }
+  return { kind: "ok", value: guardedPort(binding.ownerId, port, observe, "Approved Mac SMB destination could not be confirmed") };
+}
+
+// Every storage access first confirms the owner and pins the configured location.
+function guardedPort(
+  ownerId: OwnerId, port: ReadableArchive, observe: <T>(use: () => Promise<T>) => Promise<T>, failure: string,
+): ReadableArchive {
   async function access(request: ArchiveRequest, use: (snapshot: ArchiveRequest) => Promise<ArchiveResult>): Promise<ArchiveResult> {
-    if (request.manifest.ownerId !== binding.ownerId || !validArchiveReference(request.requestRef)) {
+    if (request.manifest.ownerId !== ownerId || !validArchiveReference(request.requestRef)) {
       return { state: "denied", reason: "Archive request does not match its owner binding" };
     }
     const snapshot = structuredClone(request);
     try {
       return await observe(() => use(snapshot));
     } catch {
-      return { state: "unknown", requestRef: snapshot.requestRef, reason: "Approved Mac SMB destination could not be confirmed" };
+      return { state: "unknown", requestRef: snapshot.requestRef, reason: failure };
     }
   }
-  return { kind: "ok", value: {
+  return {
     sink: port.sink,
     lookup(request) { return access(request, (snapshot) => port.lookup(snapshot)); },
     capture(request, files) {
@@ -119,7 +184,7 @@ export function bindMacOwnerNas(
       return access(request, (snapshot) => port.capture(snapshot, originals));
     },
     async readOriginal(request, receipt, path) {
-      if (request.manifest.ownerId !== binding.ownerId) return;
+      if (request.manifest.ownerId !== ownerId) return;
       const snapshot = structuredClone(request);
       const issued = structuredClone(receipt);
       try {
@@ -128,5 +193,5 @@ export function bindMacOwnerNas(
         return undefined;
       }
     },
-  } };
+  };
 }

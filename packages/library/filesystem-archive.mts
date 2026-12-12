@@ -159,7 +159,7 @@ export function createFilesystemArchivePort(
 ): FilesystemArchivePort {
   if (binding.ownerId !== authorizedOwnerId
     || !validArchiveReference(binding.ownerId) || !validArchiveReference(binding.sinkId)
-    || (binding.kind !== "synthetic" && binding.kind !== "owner-nas") || !isAbsolute(binding.root)) {
+    || (binding.kind !== "synthetic" && binding.kind !== "owner-nas" && binding.kind !== "owner-local") || !isAbsolute(binding.root)) {
     throw new Error("Invalid or unauthorized archive binding");
   }
   const sink = Object.freeze({ ownerId: binding.ownerId, kind: binding.kind, sinkId: binding.sinkId });

@@ -111,10 +111,13 @@ async function operate(configPath, mode, orcaExecutable, extra) {
       await runViewer(config, runtime, Number(extra[0]), dirname(configPath));
     } else if (mode === "doctor") {
       viewerIdentity(config);
-      if ((await archive.value.probe()).state !== "ready") throw new Error("Windows owner SMB connection could not be verified");
+      const library = archive.value.sink.kind === "owner-local" ? "local" : "nas";
+      if ((await archive.value.probe()).state !== "ready") {
+        throw new Error(library === "local" ? "Windows local library could not be verified" : "Windows owner SMB connection could not be verified");
+      }
       await probeOrcaReportRoute(compatibleOrca(orcaExecutable), config.report.runId);
       const localSettings = existsSync(policy) ? await updateSettings().catch(() => ({ state: "unconfirmed" })) : undefined;
-      console.log(JSON.stringify({ orca: "reachable", smb: "matched", reportInbox: "readable", database: "open", viewerConfig: "valid", localSettings }));
+      console.log(JSON.stringify({ orca: "reachable", library, smb: library === "nas" ? "matched" : "not_used", reportInbox: "readable", database: "open", viewerConfig: "valid", localSettings }));
     } else if (mode === "revoke") {
       const [goal, revision] = extra;
       console.log(JSON.stringify({ revoked: runtime.revoke(goal, Number(revision)) }));
