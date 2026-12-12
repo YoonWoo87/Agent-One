@@ -189,7 +189,7 @@ Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLit
 ### 보관과 찾기
 
 - **파일 검색.** 비서에게 프로젝트와 파일 이름 또는 검색어를 알려 주세요. 보관이 확인된 파일의 이름과 원본 ID를 찾을 수 있고, 색인이 준비된 작은 텍스트 파일은 본문도 검색합니다. 도서관 역할을 설정했다면 여러 판본이나 근거의 비교를 맡길 수 있습니다.
-- **중간 보관.** 프로젝트에서 켜면 비서가 승인된 결정이나 중간 파일을 보관할 수 있고, Agent-One에 기록한 관리 시험의 통과·실패 요약도 남습니다. Windows 설정에는 `-EnableLibraryCheckpoints`, macOS 개인 설정에는 `checkpointCapture`를 사용합니다. [Windows 운영서](docs/operations/windows.md) · [macOS 운영서](docs/operations/macos.md)
+- **중간·종료 보관.** 기본으로 켜져 있습니다. 비서가 승인된 결정이나 중간 파일을 보관하고, Agent-One에 기록한 관리 시험의 통과·실패 요약과 비서가 닫은 Item의 기록도 자동으로 도서관에 남습니다. 끄려면 개인 설정에 `"checkpointCapture": false`를 적습니다. [Windows 운영서](docs/operations/windows.md) · [macOS 운영서](docs/operations/macos.md)
 - **파일 위치.** 설치할 때 고른 도서관 위치(NAS 폴더 또는 이 PC 폴더) 아래의 `.agent-one-archive-v1`에 원본·첨부·보관 기록이 저장됩니다. NAS를 고른 경우 Windows 파일 탐색기에서는 개인 설정의 `nas.uncRoot`를 열고, Mac에서는 연결해 둔 SMB 공유 폴더를 엽니다. 이 PC 폴더를 고른 경우 `nas.localRoot`를 엽니다. 설정 방법은 [Windows 운영서](docs/operations/windows.md#도서관-저장-위치-선택)와 [macOS 운영서](docs/operations/macos.md#개인-설정)에 있습니다.
 
 ## 버전과 문서
