@@ -341,8 +341,20 @@ $toolBindings=@{
 if($libraryUpgrade -and $config.librarianId){$toolBindings.wiki=@{name='agent-one-library';mode='librarian'}}
 
 Confirm-PlainTree $OrcaBots
-if(!$SkillStage){
+$managedStage=!$SkillStage
+if($managedStage){
     $SkillStage=Join-Path (Split-Path -Parent $ConfigPath) ('skills-'+$installed.active)
+}
+if($managedStage -and (Test-Path -LiteralPath $SkillStage)){
+    # 스킬을 모두 받은 준비 폴더만 다시 쓴다. 받기에 실패했거나 끝나지 않은 폴더는 지우고 새로 받는다.
+    Confirm-PlainTree $SkillStage
+    $earlierStage=Join-Path $SkillStage 'manifest.json'
+    $complete=Test-Path -LiteralPath $earlierStage -PathType Leaf
+    if($complete){
+        $earlierLock=Read-JsonFile $earlierStage
+        $complete=!@($earlierLock.Values | Where-Object {$_.state -cne 'staged'}).Count
+    }
+    if(!$complete){Remove-Item -LiteralPath $SkillStage -Recurse -Force}
 }
 if(!(Test-Path -LiteralPath $SkillStage)){
     Confirm-PlainTree (Split-Path -Parent $SkillStage)

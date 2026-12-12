@@ -448,6 +448,19 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     $refused=$false
     try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*bytes differ*'}
     if(!$refused){throw 'A changed staged skill was accepted'}
+    # 받기에 실패한 스킬 준비 폴더는 다시 쓰지 않는다. 다음 실행이 새로 준비하고, 받지 못했으면 skills_pending으로 알린다.
+    $activeSelection=([IO.File]::ReadAllText((Join-Path $runtime 'installation.json')) | ConvertFrom-Json).active
+    $managedStage=Join-Path (Split-Path -Parent $config) ('skills-'+$activeSelection)
+    Write-Text (Join-Path $managedStage 'manifest.json') (@{tdd=@{state='download_failed'}} | ConvertTo-Json -Depth 3)
+    Write-Text (Join-Path $managedStage 'stale.txt') '받기에 실패한 준비 폴더'
+    $managedOptions=$options.Clone()
+    $managedOptions.Remove('SkillStage')
+    $retried=& $setup @managedOptions -Reconcile | ConvertFrom-Json
+    $retriedLock=[IO.File]::ReadAllText((Join-Path $managedStage 'manifest.json')) | ConvertFrom-Json
+    if(Test-Path -LiteralPath (Join-Path $managedStage 'stale.txt')){throw 'A skill stage with a failed download was reused'}
+    if($retried.status -ne 'skills_pending' -or $retriedLock.tdd.state -eq 'download_failed' -or $retriedLock.tdd.state -eq 'staged'){
+        throw 'A skill stage with a failed download was not prepared again'
+    }
 } finally {
     $resolved=(Resolve-Path -LiteralPath $scratch.FullName).Path
     if($resolved -ne $scratch.FullName -or (Split-Path -Parent $resolved) -ne ([IO.Path]::GetTempPath().TrimEnd('\'))){

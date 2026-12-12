@@ -1,7 +1,7 @@
 // 업데이트 뒤 단계가 판본의 업데이트 스크립트로 바꾸고, 로컬에만 있는 스크립트를 기록하며, 팀 구간을 맞추는지 확인한다.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,8 +9,8 @@ import test from "node:test";
 const repo = join(import.meta.dirname, "..", "..", "..");
 const windows = process.platform === "win32";
 
-test("After-Update installs the release's updater, reports local-only scripts and syncs the team block", { skip: !windows }, () => {
-  using dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "after-update-"));
+// 업데이트 뒤 단계가 돌 수 있는 최소 설치 모양을 만든다.
+function fixture(dir) {
   const active = "c".repeat(64), install = join(dir.path, "install"), release = join(install, "releases", active);
   const updater = join(dir.path, "Updater"), home = join(dir.path, "profile"), bot = join(home, ".orca", "bots", "bot");
   for (const folder of [updater, bot, join(release, "platform", "windows", "updater"), join(release, "packages", "profile-binding"),
@@ -23,17 +23,25 @@ test("After-Update installs the release's updater, reports local-only scripts an
   writeFileSync(join(install, "installation.json"), JSON.stringify({ active }));
   writeFileSync(join(release, "windows-release.json"), JSON.stringify({ handoff: { coreCommit: "d".repeat(40) } }));
   writeFileSync(join(updater, "last-applied.json"), JSON.stringify({ tag: "agent-one-windows-x64-v9.9.9", commit: "d".repeat(40) }));
-  writeFileSync(join(updater, "settings.json"), JSON.stringify({ installRoot: install, node: process.execPath, privateConfig: join(dir.path, "config", "config.json") }));
+  writeFileSync(join(updater, "settings.json"), JSON.stringify({ installRoot: install, node: process.execPath, orca: join(dir.path, "orca.cmd"), privateConfig: join(dir.path, "config", "config.json") }));
+  writeFileSync(join(bot, "SOUL.md"), "# 내 봇\n\nAgent-One 역할 ID: software_pm\n");
+  return { active, install, release, updater, home, bot };
+}
+// The scheduled task runs Windows PowerShell 5.1, which needs a BOM to read the Korean pattern.
+const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const runAfterUpdate = ({ release, updater, home }, extra = {}) => execFileSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(release, "platform", "windows", "updater", "After-Update.ps1"),
+  "-UpdaterRoot", updater], { env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath")), USERPROFILE: home, ...extra }, encoding: "utf8", stdio: "pipe" });
+const readReceipt = ({ updater }, name) => JSON.parse(readFileSync(join(updater, name), "utf8").replace(/^﻿/u, ""));
+
+test("After-Update installs the release's updater, reports local-only scripts and syncs the team block", { skip: !windows }, () => {
+  using dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "after-update-"));
+  const setup = fixture(dir);
+  const { active, release, updater, bot } = setup;
   writeFileSync(join(updater, "Update-AgentOne.ps1"), "# 이 PC에서 고친 옛 판\n");
   writeFileSync(join(updater, "Sync-AgentOneTeam.ps1"), "# 판본에 없는 로컬 스크립트\n");
-  writeFileSync(join(bot, "SOUL.md"), "# 내 봇\n\nAgent-One 역할 ID: software_pm\n");
-
-  // The scheduled task runs Windows PowerShell 5.1, which needs a BOM to read the Korean pattern.
-  const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const run = () => execFileSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(release, "platform", "windows", "updater", "After-Update.ps1"),
-    "-UpdaterRoot", updater], { env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath")), USERPROFILE: home }, encoding: "utf8" });
+  const run = () => runAfterUpdate(setup);
   run();
-  const read = name => JSON.parse(readFileSync(join(updater, name), "utf8").replace(/^﻿/u, ""));
+  const read = name => readReceipt(setup, name);
   assert.deepEqual(readFileSync(join(updater, "Update-AgentOne.ps1")), readFileSync(join(release, "platform", "windows", "updater", "Update-AgentOne.ps1")));
   const drift = read("drift-result.json");
   assert.deepEqual([drift.replaced].flat().sort(), ["Update-AgentOne-Auto.ps1", "Update-AgentOne.ps1"]);
@@ -55,4 +63,40 @@ test("After-Update installs the release's updater, reports local-only scripts an
   run();
   assert.equal(readFileSync(join(updater, "Update-AgentOne.ps1"), "utf8"), "# 현재 판\n");
   assert.ok(read("drift-result.json").skipped);
+});
+
+test("After-Update does not record a reconcile with pending skills as done and retries it on the next run", { skip: !windows }, () => {
+  using dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "after-update-"));
+  const setup = fixture(dir);
+  const { active, updater } = setup;
+  // 관리자 폴더의 설치 스크립트 자리에 시험용 스크립트를 둔다. 상태는 mode.txt가 정하고 실행 횟수는 calls.txt에 쌓인다.
+  const managers = join(dir.path, "Distribution", "managers", active);
+  mkdirSync(managers, { recursive: true });
+  writeFileSync(join(managers, "stage-skills.mjs"), "// 시험용\n");
+  writeFileSync(join(managers, "setup.ps1"), `param($Root,$ConfigPath,$NodePath,$OrcaPath,$Manager,[switch]$Reconcile)
+Add-Content -LiteralPath (Join-Path $PSScriptRoot 'calls.txt') -Value 'run'
+$mode=(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'mode.txt') -Raw).Trim()
+$unavailable=if($mode -eq 'skills_pending'){@('tdd')}else{@()}
+[pscustomobject]@{status=$mode;roles=@([pscustomobject]@{role='software_pm';unavailableSkills=$unavailable});kept=@()} | ConvertTo-Json -Depth 5 -Compress
+`);
+  // After-Update는 PATH의 pwsh.exe를 쓴다. 이 PC의 Windows PowerShell 5.1을 같은 이름으로 복사해 둔다.
+  const bin = join(dir.path, "bin");
+  mkdirSync(bin);
+  copyFileSync(shell, join(bin, "pwsh.exe"));
+  const extra = { PATH: bin + ";" + process.env.PATH };
+  const calls = () => (existsSync(join(managers, "calls.txt")) ? readFileSync(join(managers, "calls.txt"), "utf8").trim().split(/\r?\n/u).length : 0);
+  const result = () => readReceipt(setup, "setup-result.json");
+
+  writeFileSync(join(managers, "mode.txt"), "skills_pending");
+  assert.throws(() => runAfterUpdate(setup, extra), /skills/iu);
+  assert.deepEqual([result().state, calls()], ["skills_pending", 1]);
+  // 아직 받지 못했으면 다음 실행에서 다시 한다.
+  assert.throws(() => runAfterUpdate(setup, extra), /skills/iu);
+  assert.deepEqual([result().state, calls()], ["skills_pending", 2]);
+  // 받기가 되면 기록하고, 그 뒤 실행은 건너뛴다.
+  writeFileSync(join(managers, "mode.txt"), "waiting_for_viewer_verification");
+  runAfterUpdate(setup, extra);
+  assert.deepEqual([result().state, calls()], ["reconciled", 3]);
+  runAfterUpdate(setup, extra);
+  assert.equal(calls(), 3);
 });
