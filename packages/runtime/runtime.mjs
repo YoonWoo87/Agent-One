@@ -6,6 +6,7 @@ import { openWorkCapacity } from "./work-capacity.mjs";
 import { activeDrain } from "./update-drain.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
+import { openLibraryWiki } from "./library-wiki.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -289,6 +290,17 @@ export function openRuntime(config, directory, dependencies = {}) {
     return !manifest || record?.request.manifest.manifestSha256 === manifest ? record : null;
   };
   const librarian = librarianId ? { ownerId, projectId, principalId: librarianId } : undefined;
+  let libraryWiki;
+  // Opened on first use so an unusual project ID cannot block the rest of the runtime.
+  const wikiFor = () => libraryWiki ??= openLibraryWiki({
+    wiki: archive.wiki, ownerId, projectId, libraryId, origin,
+    verifySource: ({ sourceId, revision, manifestSha256, file }) => {
+      const record = published(sourceId, revision, manifestSha256);
+      return Boolean(record && record.request.manifest.manifestSha256 === manifestSha256
+        && record.request.manifest.files.some((entry) => entry.path === file)
+        && archiveReceiptMatches(record.request, archive.sink, record.receipt));
+    },
+  });
   const checkpointCapture = config.checkpointCapture === true;
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
@@ -519,7 +531,10 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (role === "librarian") {
       if (librarian && action === "search") return search(librarian, input);
       if (librarian && action === "read_original") return readLibraryOriginal(input);
-      throw new Error("Action unavailable to the read-only librarian");
+      if (librarian && action === "wiki_list") return wikiFor().list(input);
+      if (librarian && action === "wiki_read") return wikiFor().read(input);
+      if (librarian && action === "wiki_write") return wikiFor().write(input);
+      throw new Error("Action unavailable to the librarian: originals are read-only and it writes only its wiki collection");
     }
     if (action==="read_project_progress" && ["producer","evaluator"].includes(role)) {
       const goalId=input?.goalId;

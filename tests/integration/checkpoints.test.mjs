@@ -122,7 +122,7 @@ test("a finished managed test creates only an approved summary and keeps the ver
   }
 });
 
-test("librarian MCP advertises only the read-only library functions", () => {
+test("librarian MCP advertises read-only originals and its wiki tools, never checkpoints", () => {
   const moduleUrl = new URL("../../packages/runtime/mcp.mjs", import.meta.url).href;
   const child = spawnSync(process.execPath, ["--input-type=module", "--eval",
     `import { serveTools } from ${JSON.stringify(moduleUrl)}; await serveTools({ hasLibrarian: true }, "librarian");`], {
@@ -131,6 +131,6 @@ test("librarian MCP advertises only the read-only library functions", () => {
   });
   assert.equal(child.status, 0, child.stderr);
   const [listing, refused] = child.stdout.trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(listing.result.tools.map((tool) => tool.name), ["search", "read_original"]);
+  assert.deepEqual(listing.result.tools.map((tool) => tool.name), ["search", "read_original", "wiki_list", "wiki_read", "wiki_write"]);
   assert.equal(refused.error.code, -32601);
 });
