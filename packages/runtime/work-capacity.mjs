@@ -72,9 +72,9 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     try {
       db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
       // This caller's own wake is its reserved slot.
-      const own = db.prepare("SELECT woken_at FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key);
+      const own = db.prepare("SELECT woken_at,tier FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key);
       const counted = withPending(use);
-      if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) { counted.total -= 1; if (tier === "deep") counted.deep -= 1; }
+      if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) { counted.total -= 1; if (own.tier === "deep") counted.deep -= 1; }
       admitted = fits(counted, tier);
       if (admitted) {
         db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);

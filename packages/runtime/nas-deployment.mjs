@@ -283,9 +283,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       .find(row=>!(row.project===route.project && row.item_uid===item.uid) && (!own || row.queued_at<own.queued_at) &&
         (row.woken_at===null || row.woken_at>at-queueTurnWindow));
   }
-  function enqueue(config,route,item,candidate) {
+  function enqueue(config,route,item,candidate,queuedAt=now()) {
     db.prepare(`INSERT INTO runtime_nas_queue(scope,project,item,item_uid,chat,candidate,nas,queued_at) VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT DO NOTHING`).run(scope,route.project,item.number,item.uid,item.chat.id,candidate,nasOf(config,route.project),now());
+      ON CONFLICT DO NOTHING`).run(scope,route.project,item.number,item.uid,item.chat.id,candidate,nasOf(config,route.project),queuedAt);
     const nas=nasOf(config,route.project);
     const own=db.prepare("SELECT rowid,queued_at FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").get(route.project,item.uid,candidate);
     return db.prepare("SELECT count(*) AS n FROM runtime_nas_queue WHERE nas=? AND (queued_at<? OR queued_at=? AND rowid<?)")
@@ -454,6 +454,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (busy) return busyState(busy,enqueue(config,route,item,input.candidate));
     const ahead = aheadInQueue(config,route,item,input.candidate);
     if (ahead) return queuedState(ahead,enqueue(config,route,item,input.candidate));
+    // Keeps the original place if another chat takes the NAS before this one reserves it.
+    const queuedAt = db.prepare("SELECT queued_at FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?")
+      .get(route.project,item.uid,input.candidate)?.queued_at;
     db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").run(route.project,item.uid,input.candidate);
     const current = await baseline(route);
     if (proof.main !== current.main || proof.active !== current.active) return {state:"baseline_changed",...current};
@@ -474,7 +477,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         // Another chat may have reserved the NAS while this one read the baseline.
         const busy=storedBusy(config,route,item);
         if (busy) {
-          const position=enqueue(config,route,item,input.candidate);
+          const position=enqueue(config,route,item,input.candidate,queuedAt);
           db.exec("COMMIT");
           return busyState(busy,position);
         }
