@@ -4,7 +4,7 @@ import {mkdtempDisposableSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {SUBJECT,briefingBody,deliverBriefing,findChat,pickReleases,userNotes} from "../../packages/runtime/update-briefing.mjs";
+import {SUBJECT,briefingBody,deliverBriefing,findChat,pickReleases,tagForCommit,userNotes} from "../../packages/runtime/update-briefing.mjs";
 
 const tags=["agent-one-windows-x64-v1.1.20","agent-one-windows-x64-v1.1.19","agent-one-v1.1.16","agent-one-v1.1.9","dashboard-v0.1.9","agent-one-intake-74"];
 
@@ -86,4 +86,15 @@ test("a refused send leaves the version pending so the next update retries it",t
   const statePath=join(folder.path,"briefing.json"), orca=fake({refuse:true});
   assert.throws(()=>deliverBriefing({statePath,botId:"bot-1",orca:"orca",gh:"gh",run:orca.run,toTag:"agent-one-v1.1.16"}),/refused/u);
   assert.equal(JSON.parse(readFileSync(statePath,"utf8")).pending,"agent-one-v1.1.16");
+});
+
+test("a Mac install finds the joint release tag of its installed commit",()=>{
+  const commits={"agent-one-v1.1.16":"a".repeat(40),"agent-one-v1.1.9":"b".repeat(40)};
+  const calls=[];
+  const run=(file,args)=>{ calls.push(args); return args.includes("--paginate") ? tags.join("\n") : commits[args[1].split("/").at(-1)]+"\n"; };
+  assert.equal(tagForCommit({commit:"a".repeat(40),gh:"gh",run}),"agent-one-v1.1.16");
+  // Windows 전용 태그는 Mac 설치를 가리키지 않으므로 조회하지 않는다.
+  assert.ok(!calls.some(args=>args[1]?.includes("windows-x64")));
+  assert.throws(()=>tagForCommit({commit:"c".repeat(40),gh:"gh",run}),/No published release/u);
+  assert.throws(()=>tagForCommit({commit:"short",gh:"gh",run}),/unknown/u);
 });

@@ -52,6 +52,17 @@ const json=raw=>{
   return reply?.result ?? reply;
 };
 
+// 판본 정보에 태그가 없는 Mac 설치에서, 설치한 커밋을 가리키는 공동 정식판 태그를 최신 것부터 찾는다.
+export function tagForCommit({commit,gh,run}) {
+  if (!/^[0-9a-f]{40}$/u.test(commit||"")) throw new Error("Installed commit is unknown");
+  const tags=run(gh,["api","--paginate",`repos/${REPO}/releases?per_page=100`,"--jq",
+    ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split(/\r?\n/u)
+    .filter(tag=>/^agent-one-v/u.test(tag) && versionOf(tag)).sort((a,b)=>compare(versionOf(b),versionOf(a))).slice(0,10);
+  const found=tags.find(tag=>run(gh,["api",`repos/${REPO}/commits/${tag}`,"--jq",".sha"]).trim()===commit);
+  if (!found) throw new Error(`No published release points at ${commit}`);
+  return found;
+}
+
 // 업데이트 소식 대화 중 열려 있는 가장 최근 것을 찾는다.
 export function findChat(chats,id) {
   const open=(chats||[]).filter(chat=>!chat.closed && chat.title===SUBJECT);
