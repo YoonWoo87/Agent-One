@@ -150,7 +150,7 @@ try {
         $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wscript.exe" -Argument "//B //NoLogo `"$hidden`" `"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" $encoded"
         $trigger=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
-        $options=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -StartWhenAvailable
+        $options=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 60) -StartWhenAvailable
         Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $options -Description 'Agent-One이 두 담당자의 PR·이슈를 확인해 병합과 출시를 처리한다' | Out-Null
     }
 } catch {$failures.Add('autopilot: '+$_.Exception.Message)}

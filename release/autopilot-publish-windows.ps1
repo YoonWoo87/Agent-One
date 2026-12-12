@@ -28,9 +28,11 @@ function Get-Sha([string]$path){ (Get-FileHash -LiteralPath $path -Algorithm SHA
 $existing=& $Gh release view $tag --repo $Repo --json 'isDraft,url,targetCommitish' 2>$null
 if($LASTEXITCODE -eq 0){
     $release=$existing | ConvertFrom-Json
-    if($release.targetCommitish -cne $Commit){throw "Release $tag already points elsewhere"}
-    if(!$release.isDraft){Write-Result @{state='published';tag=$tag;url=$release.url}}
-    # 앞선 시도가 남긴 초안은 지우고 처음부터 다시 만든다.
+    if(!$release.isDraft){
+        if($release.targetCommitish -cne $Commit){throw "Release $tag is already published from another commit"}
+        Write-Result @{state='published';tag=$tag;url=$release.url}
+    }
+    # 앞선 시도가 남긴 초안은 어느 커밋이든 지우고 처음부터 다시 만든다.
     Invoke-Gh release delete $tag --repo $Repo --yes --cleanup-tag | Out-Null
 }
 

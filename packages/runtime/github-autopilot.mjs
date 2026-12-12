@@ -10,9 +10,16 @@ export const SUBJECT="Agent-One GitHub 자동 처리";
 export const OWNERS=Object.freeze({snetdori:"windows",YoonWoo87:"mac"});
 export const TAKEOVER_AFTER=60*60_000;
 export const RELEASE_EVERY=24*3600_000;
+// release:now로 출시를 시도한 뒤 다시 시도하기까지 기다리는 시간.
+export const URGENT_RETRY=30*60_000;
+// 병합이 실패한 같은 커밋을 다시 시도하기까지 기다리는 시간.
+export const MERGE_RETRY=15*60_000;
 export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip"});
 const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
+// 표식이 둘 이상인 댓글은 안내문을 옮긴 것이므로 판정으로 세지 않는다.
+const REVIEW_ALL=/<!-- agent-one-review verdict=/gu;
+const RELEASE_TITLE=/^v(\d+\.\d+\.\d+) Windows 전용판 변경 기록 확정$/u;
 const TAG=/^agent-one-(windows-x64-)?v(\d+)\.(\d+)\.(\d+)$/u;
 // 둘 다 있어야 하는 필수 검사. 나머지 검사도 실패하면 병합하지 않는다.
 const REQUIRED_CHECKS=["macos","windows"];
@@ -112,7 +119,7 @@ export function decide(snapshot,state,{side,now,repoPath}) {
     if (!turn) continue;
     if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). 독립 검수와 양 OS 검사가 같은 커밋에서 통과하면 병합합니다.\n\n${claimMarker(side)}`});
     const head=pr.head, ref=`PR #${pr.number} (${pr.url}) head ${head}`;
-    const reviews=pr.comments.filter(c=>allowed(c.author)).map(c=>c.body.match(REVIEW)).filter(m=>m && m[2]===head);
+    const reviews=pr.comments.filter(c=>allowed(c.author) && (c.body.match(REVIEW_ALL)||[]).length===1).map(c=>c.body.match(REVIEW)).filter(m=>m && m[2]===head);
     const verdict=reviews.at(-1)?.[1];
     if (pr.checks.state==="failed") {
       once(`pr:${pr.number}:${head}:ci`,"ci_failed",[`${ref}의 검사가 실패했습니다: ${pr.checks.failed.join(", ")}.`,
@@ -173,13 +180,17 @@ export function decideRelease(snapshot,state,{side,now}) {
     if (current.commit===snapshot.main) return [];
     return [{type:"release_publish",version:current.version,commit:snapshot.main,pr:current.pr,retry:true}];
   }
+  // 앞선 확인이 출시 PR을 만들고 기록하기 전에 끊겼으면 그 PR을 이어받아 중복을 만들지 않는다.
+  const open=snapshot.pulls.find(pr=>allowed(pr.author) && RELEASE_TITLE.test(pr.title));
+  if (open) return [{type:"release_adopt",pr:open.number,version:open.title.match(RELEASE_TITLE)[1]}];
   const last=lastRelease(snapshot.releases,side);
   if (!last) return [];
   const changes=snapshot.merged.filter(pr=>pr.mergedAt>last.publishedAt && !pr.labels.includes(LABELS.release));
   if (!changes.length) return [];
   const urgent=[...changes,...snapshot.issues,...snapshot.pulls].filter(x=>allowed(x.author) && x.labels.includes(LABELS.now)).map(x=>x.number);
   const due=now-last.publishedAt>=RELEASE_EVERY && now-(state.lastReleaseCheck||0)>=RELEASE_EVERY;
-  if (!urgent.length && !due) return [];
+  const retryUrgent=urgent.length && now-(state.lastReleaseCheck||0)>=URGENT_RETRY;
+  if (!retryUrgent && !due) return [];
   return [{type:"release_prepare",version:nextVersion(snapshot.releases),changes:changes.map(pr=>pr.number),urgent}];
 }
 
@@ -247,7 +258,7 @@ export function prepareRelease(action,{git,gh,node,run,dir}) {
   if (!existsSync(join(repo,".git"))) run(git,["clone","--quiet",`https://github.com/${REPO}.git`,repo]);
   const inRepo=args=>run(git,["-C",repo,...args]);
   inRepo(["fetch","--quiet","origin","main"]);
-  const branch=`auto/release-v${action.version}`;
+  const branch=`auto/release-v${action.version}-${Date.now()}`;
   inRepo(["checkout","--quiet","-B",branch,"origin/main"]);
   const notes=join(dir,`release-notes-${action.version}.md`);
   try { run(node,[join(repo,"release","changelog.mjs"),"release",action.version,"--scope","Windows 전용","--notes",notes],{cwd:repo}); }
@@ -258,7 +269,7 @@ export function prepareRelease(action,{git,gh,node,run,dir}) {
   inRepo(["add","CHANGELOG.md","README.md"]);
   inRepo(["-c","user.name=snetdori","-c","user.email=snetdori@users.noreply.github.com","commit","--quiet","-m",
     `v${action.version} Windows 전용판 변경 기록 확정\n\nAgent-One 자동 출시가 만든 커밋입니다.`]);
-  inRepo(["push","--quiet","--force-with-lease","-u","origin",branch]);
+  inRepo(["push","--quiet","-u","origin",branch]);
   const body=[`Agent-One 자동 출시가 만든 v${action.version} Windows 전용판 변경 기록입니다.`,"",
     `포함한 PR: ${action.changes.map(n=>"#"+n).join(", ")}`,
     action.urgent.length ? `release:now 요청: ${action.urgent.map(n=>"#"+n).join(", ")}` : "하루 한 번 묶음 출시입니다.","",
@@ -296,17 +307,20 @@ export function apply(plan,state,ctx) {
       else if (action.type==="wake") { next.wakes[action.key]=now; next.queue.push({kind:action.kind,target:action.target,text:action.text}); }
       else if (action.type==="merge") {
         const key=`merge:${action.target}:${action.head}`;
-        if (next.wakes[key]) continue;
+        const earlier=next.wakes[key];
+        if (earlier && now-earlier<MERGE_RETRY) continue;
         try { run(gh,["pr","merge",String(action.target),"--repo",REPO,"--merge","--match-head-commit",action.head]); }
         catch (error) {
           next.wakes[key]=now;
-          next.queue.push({kind:"merge_failed",target:action.target,text:`PR #${action.target} head ${action.head} 병합이 실패했습니다: ${String(error.stderr||error.message).slice(0,400)}\n원인을 확인해 고치세요. 새 커밋이 올라오면 다시 시도합니다.`});
+          if (!earlier) next.queue.push({kind:"merge_failed",target:action.target,text:`PR #${action.target} head ${action.head} 병합이 실패했습니다: ${String(error.stderr||error.message).slice(0,400)}\n원인을 확인해 고치세요. 새 커밋이 올라오면 다시 시도합니다.`});
           throw error;
         }
       } else if (action.type==="release_prepare") {
         next.lastReleaseCheck=now;
         const prepared=prepareRelease(action,ctx);
         if (prepared.state==="pr") next.release={stage:"pr",version:action.version,pr:prepared.pr,notes:prepared.notes,urgent:action.urgent,at:now};
+      } else if (action.type==="release_adopt") {
+        next.release={stage:"pr",version:action.version,pr:action.pr,urgent:[],at:now};
       } else if (action.type==="release_abandon") {
         next.queue.push({kind:"release_failed",target:state.release.pr,text:`${action.reason}. 다음 출시 시점에 새 출시 PR을 만듭니다.`});
         next.release=null;
@@ -323,7 +337,12 @@ export function apply(plan,state,ctx) {
       }
       results.push({type:action.type,target:action.target,ok:true});
     } catch (error) {
-      if (action.type==="release_publish" || action.type==="release_prepare") {
+      if (action.type==="release_prepare") {
+        // 출시 PR을 만들지 못했으면 게시 단계로 넘기지 않는다. 다음 출시 시점에 처음부터 다시 만든다.
+        const reason=String(error?.stderr||error?.message||error).slice(0,500);
+        next.release=null;
+        next.queue.push({kind:"release_failed",target:0,text:`v${action.version} 출시 PR을 만들지 못했습니다: ${reason}\n다음 출시 시점에 다시 시도합니다.`});
+      } else if (action.type==="release_publish") {
         const reason=String(error?.stderr||error?.message||error).slice(0,500);
         next.release={...(state.release||{}),stage:"failed",version:action.version,commit:action.commit||state.release?.commit,reason,at:now};
         next.queue.push({kind:"release_failed",target:action.pr||0,text:`v${action.version} 자동 출시가 멈췄습니다: ${reason}\n원인을 고치는 PR이 병합되면 같은 번호로 다시 시도합니다. 실패를 무시하고 게시하지 마세요.`});
@@ -342,7 +361,8 @@ export function tick(ctx) {
   if (!state.labels) { ensureLabels({gh,run}); state.labels=true; }
   const plan=decide(snapshot,state,{side,now,repoPath:ctx.repoPath});
   const applied=apply(plan,state,{...ctx,now,dir:dirname(statePath)});
-  state={...applied.state,lastRun:now,paused:plan.paused};
+  // 비서에게 보내지 못한 알림이 끝없이 쌓이지 않게 최근 것만 남긴다.
+  state={...applied.state,lastRun:now,paused:plan.paused,queue:applied.state.queue.slice(-50)};
   saveState(statePath,state);
   if (ctx.botId) {
     state=deliverWakes(state,{...ctx,dir:dirname(statePath),now});
@@ -356,7 +376,7 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
   const [statePath,side,gh,orca,botId,git,repoPath]=process.argv.slice(2);
   try {
     if (!statePath || !["windows","mac"].includes(side) || !gh || !orca || !git) throw new Error("Usage: github-autopilot.mjs <state> <windows|mac> <gh> <orca> <bot id> <git> [repo]");
-    const run=(file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:10*60_000,maxBuffer:64*1024*1024,...options});
+    const run=(file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:10*60_000,maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"],...options});
     const here=dirname(fileURLToPath(import.meta.url));
     const publish=action=>{
       if (side!=="windows") return {state:"waiting"};
@@ -364,7 +384,7 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
       const settings=JSON.parse(readFileSync(join(dirname(statePath),"settings.json"),"utf8").replace(/^﻿/u,""));
       const raw=run(process.env.AGENT_ONE_PWSH||"pwsh",["-NoProfile","-NonInteractive","-File",script,"-Version",action.version,"-Commit",action.commit,
         "-WorkRoot",join(dirname(statePath),"autopilot-release"),"-Gh",gh,"-SshKeygen",settings.sshKeygen,"-NodePath",settings.node,
-        "-OrcaPath",orca,...(action.notes ? ["-NotesFile",action.notes] : [])]);
+        "-OrcaPath",orca,...(action.notes ? ["-NotesFile",action.notes] : [])],{timeout:50*60_000});
       return JSON.parse(raw.trim().split(/\r?\n/u).at(-1));
     };
     const result=tick({statePath,side,gh,orca,botId:/^[0-9a-f-]{36}$/u.test(botId||"") ? botId : null,git,node:process.execPath,run,publish,repoPath});

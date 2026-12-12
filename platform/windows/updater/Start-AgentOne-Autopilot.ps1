@@ -21,6 +21,8 @@ $arguments=@($script,(Join-Path $PSScriptRoot 'autopilot.json'),'windows',$setti
 if($settings.agentOneRepo){$arguments+=$settings.agentOneRepo}
 $log=Join-Path $PSScriptRoot 'autopilot.log'
 if((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB){Move-Item -LiteralPath $log -Destination "$log.1" -Force}
+# 자식 프로그램의 오류 출력이 이 스크립트를 중단시키지 않게 하고, 결과는 종료 코드로 판정한다.
+$ErrorActionPreference='Continue'
 $output=& $settings.node @arguments 2>&1
 $code=$LASTEXITCODE
 Add-Content -LiteralPath $log -Value ("{0} exit={1} {2}" -f (Get-Date).ToString('o'),$code,(($output | Out-String).Trim())) -Encoding utf8
