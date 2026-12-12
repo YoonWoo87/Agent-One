@@ -84,7 +84,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 처음 전환할 때는 순서를 지킨다. 먼저 이 절이 들어간 판이 기존 업데이트로 설치될 때까지 기다린다. 그다음 업데이트 폴더의 `Update-AgentOne-Auto.ps1`을 활성판의 `platform/windows/updater/Update-AgentOne-Auto.ps1`로 한 번 바꾼다. 그 전에 바꾸면 업데이트 뒤 단계가 실행되지 않는다. 다음 실행부터는 `After-Update.ps1`이 나머지 스크립트를 맞춘다.
 
-설치된 PC의 스크립트를 직접 고치는 것은 긴급할 때만 하고, 같은 날 저장소 PR로 옮긴다. `localOnly`가 비어 있지 않으면 그 파일을 저장소로 옮기거나 지운다.
+설치된 PC의 스크립트를 직접 고치는 것은 긴급할 때만 하고, 같은 날 저장소 PR로 옮긴다. `localOnly`가 비어 있지 않으면 비서가 "Agent-One 업데이트 소식" 대화에서 목록을 보여 주고 삭제 승인을 묻는다. 같은 목록은 한 번만 묻는다. 승인된 파일만 지우고, 필요한 수정이면 저장소로 먼저 옮긴다.
 
 ## 선택 설치 대시보드
 

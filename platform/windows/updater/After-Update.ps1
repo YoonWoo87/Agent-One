@@ -136,6 +136,11 @@ try {
         if($LASTEXITCODE -ne 0){throw 'Update briefing failed'}
         Write-Receipt 'briefing-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;result=($raw | ConvertFrom-Json)})
     }
+    # 판본에 없는 로컬 스크립트는 기록만 하지 않고, 비서가 사용자 승인을 받아 지우도록 부탁한다. 같은 목록은 한 번만 부탁한다.
+    if($botId -and $settings.orca -and (Test-Path -LiteralPath $brief -PathType Leaf) -and [IO.File]::ReadAllText($brief).Contains('--cleanup')){
+        $raw=& $settings.node $brief --cleanup (Join-Path $UpdaterRoot 'briefing.json') $UpdaterRoot $botId $settings.orca @($drift.localOnly)
+        if($LASTEXITCODE -eq 0){Write-Receipt 'cleanup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');result=($raw | ConvertFrom-Json)})}
+    }
 } catch {
     # 브리핑은 매시간 다시 시도되므로, 실패를 업데이트 실패로 올리지 않고 결과 파일에만 남긴다.
     Write-Receipt 'briefing-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state='failed';reason=$_.Exception.Message})
