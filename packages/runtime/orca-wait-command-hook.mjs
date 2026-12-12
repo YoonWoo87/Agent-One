@@ -47,8 +47,19 @@ function helperPolicy(input,tool,home) {
   return "비서의 본 대화는 프로젝트 파일을 직접 고치지 않습니다. 단순 작업은 biseo-helper에게, 제품 업무는 assign_role로 담당 PM에게 맡기세요.";
 }
 
+// PM replies and NAS results already wake the chat from Agent-One, so a model check-in is only a safety net.
+export const maxCheckInMs=2*60*60*1000;
+function lateCheckIn(command,now) {
+  if(!/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+automations\s+(?:create|edit)\b/iu.test(command))return null;
+  const by=command.match(/(?:^|\s)--by(?:=|\s+)(.+?)(?=\s+--|[;&|\r\n]|$)/iu)?.[1]?.trim();
+  const at=by===undefined ? NaN : Date.parse(by);
+  if(!Number.isFinite(at) || at-now<=maxCheckInMs)return null;
+  return "확인 예약은 지금부터 2시간 안으로 잡으세요. PM 회신과 NAS 배포 결과는 Agent-One이 확인해 이 대화를 깨웁니다. "+
+    "사용자 결정을 기다릴 때는 예약하지 말고, 외부 일정 때문에 더 기다려야 하면 advance_item에 차단 사유와 재개 조건을 남기세요.";
+}
+
 // Install in managed non-PM workspaces. PMs can delegate from their own workspaces.
-export function secretaryPolicy(input,home) {
+export function secretaryPolicy(input,home,now=Date.now()) {
   // Antigravity names the same event and tool input differently from Codex and Claude Code.
   const event=input?.hook_event_name ?? input?.hookEventName;
   if(event!=="PreToolUse")return null;
@@ -63,6 +74,8 @@ export function secretaryPolicy(input,home) {
   // Recognize direct Orca, the published named-worker wrapper and the configured CLI spelling.
   const normalized=command.replace(/\$\{ORCA_CLI_COMMAND:-orca\}|\$ORCA_CLI_COMMAND\b|\$env:ORCA_CLI_COMMAND\b/giu,"orca")
     .replace(/["']/gu,"");
+  const checkIn=lateCheckIn(normalized,now);
+  if(checkIn)return checkIn;
   for(const segment of normalized.split(/[;&|\r\n]+/u)){
     if(/(?:^|\s)--help(?:\s|$)/u.test(segment))continue;
     const native=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+(.*)/iu)?.[1] ?? "";

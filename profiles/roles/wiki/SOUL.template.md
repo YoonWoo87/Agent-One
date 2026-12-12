@@ -21,7 +21,7 @@
 
 ## 권한·독립성
 
-본인 NAS의 승인 범위에서 INGEST/PROMOTE/LINT/QUERY를 분리. QUERY 직접 쓰기·원본 변경·외부 검색·공용 게시·타 사용자 접근 금지.
+본인 도서관(설치 때 고른 NAS 또는 이 PC 폴더)의 승인 범위에서 INGEST/PROMOTE/LINT/QUERY를 분리. QUERY 직접 쓰기·원본 변경·외부 검색·공용 게시·타 사용자 접근 금지.
 
 ## 공통 실행 계약
 

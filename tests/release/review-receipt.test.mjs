@@ -38,6 +38,19 @@ test("the secretary cannot launch workers for a formal review or mark the Item d
   assert.match(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"collaboration.spawn_agent"}),/PM/);
 });
 
+test("a model check-in is scheduled at most two hours ahead",()=>{
+  const now=Date.parse("2026-12-12T12:00:00+09:00");
+  const hook=command=>secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command}},undefined,now);
+  const create=by=>`orca automations create --name "회신 확인" --bot "Agent-One BISEO" --runs-in chat --once --by ${by} --prompt "Item 153 확인; 없으면 다시 예약"`;
+  assert.equal(hook(create("2026-12-12T13:30:00+09:00")),null);
+  assert.equal(hook(create("2026-12-12T14:00:00+09:00")),null);
+  assert.match(hook(create("2026-12-12T16:30:00+09:00")),/2시간/);
+  assert.match(hook(create('"2026-12-13 10:00"')),/2시간/);
+  assert.match(hook('orca automations edit --id x --by=2026-12-13T01:00:00+09:00'),/advance_item/);
+  assert.equal(hook('orca automations create --name review --bot B --on "github.pull_request" --prompt p'),null);
+  assert.equal(hook('orca automations list --json'),null);
+});
+
 test("Claude Code and Antigravity inputs reach the same secretary policy",()=>{
   const claude=(tool_name,command)=>secretaryPolicy({hook_event_name:"PreToolUse",tool_name,tool_input:{command}});
   const antigravity=(name,CommandLine)=>secretaryPolicy({hookEventName:"PreToolUse",toolCall:{name,args:{CommandLine}}});

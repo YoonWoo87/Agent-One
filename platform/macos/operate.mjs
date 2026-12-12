@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
 import { compatibleOrca, probeOrcaReportRoute, resolveOrcaCaller } from "../../packages/orca-adapter/cli.mts";
-import { withMacSmbMount } from "./bind-owner-nas.mts";
+import { confirmMacLibrary } from "./bind-owner-nas.mts";
 import { openRuntime } from "./runtime.mjs";
 import { createViewerProof, installedViewerRelease } from "../../packages/runtime/viewer-proof.mjs";
 
@@ -28,9 +28,9 @@ export async function operate(configPath,mode,extra=[]) {
     const {port,login,passwordSha256}=config.viewer;
     if(!Number.isInteger(port)||port<1||port>65535||typeof login!=="string"||!login.trim()||!/^[0-9a-f]{64}$/.test(passwordSha256)) throw new Error("Invalid viewer configuration");
     if(mode==="doctor") {
-      await withMacSmbMount(config.nas,async()=>true);
+      const library=await confirmMacLibrary(config.nas);
       await probeOrcaReportRoute(compatibleOrca(config.orcaExecutable), config.report.runId);
-      console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable",database:"open",viewerConfig:"valid"}));
+      console.log(JSON.stringify({orca:"reachable",library,smb:library==="nas"?"matched":"not_used",reportInbox:"readable",database:"open",viewerConfig:"valid"}));
       return;
     }
     const expected=Buffer.from(passwordSha256,"hex");
