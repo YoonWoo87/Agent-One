@@ -4,6 +4,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { validArchiveReference, type ArchivePort, type ArchiveReceipt, type ArchiveRequest, type ArchiveResult } from "../../contracts/archive-v1.mts";
 import type { BoundaryResult, OwnerId } from "../../contracts/draft.mts";
+import type { WikiStore } from "../../packages/library/wiki-store.mts";
 
 type LibraryScope = { ownerId: OwnerId; libraryId: string };
 type MacMount = {
@@ -17,6 +18,7 @@ export type MacOwnerNasBinding = LibraryScope & MacMount & { sinkId: string; pro
 export type MacOwnerLocalBinding = LibraryScope & { location: "local"; sinkId: string; localRoot: string };
 type ReadableArchive = ArchivePort & {
   readOriginal(request: ArchiveRequest, receipt: ArchiveReceipt, path: string): Promise<Uint8Array | undefined>;
+  readonly wiki?: WikiStore;
 };
 type ArchiveFactory = (binding: ArchivePort["sink"] & { root: string }, owner: OwnerId) => ReadableArchive;
 class MountUnavailable extends Error {}
@@ -193,5 +195,11 @@ function guardedPort(
         return undefined;
       }
     },
+    // Wiki notes use the same pinned library location as the archive.
+    ...(port.wiki && { wiki: {
+      read: (path: string) => observe(() => port.wiki!.read(path)),
+      list: (collection: string) => observe(() => port.wiki!.list(collection)),
+      write: (path: string, text: string, expected: string | null) => observe(() => port.wiki!.write(path, text, expected)),
+    } }),
   };
 }

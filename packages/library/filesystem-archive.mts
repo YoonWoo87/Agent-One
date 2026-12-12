@@ -8,8 +8,13 @@ import {
   type ArchiveRequest, type ArchiveResult, type ArchiveSink,
 } from "../../contracts/archive-v1.mts";
 import type { OwnerId } from "../../contracts/draft.mts";
+import { createWikiStore, type WikiStore } from "./wiki-store.mts";
 
-export type FilesystemArchivePort = ArchivePort & { readOriginal(request: ArchiveRequest, receipt: ArchiveReceipt, path: string): Promise<Uint8Array | undefined> };
+export type FilesystemArchivePort = ArchivePort & {
+  readOriginal(request: ArchiveRequest, receipt: ArchiveReceipt, path: string): Promise<Uint8Array | undefined>;
+  /** Curated notes kept beside the archive in the same library root. */
+  readonly wiki: WikiStore;
+};
 type ArchiveBinding = Readonly<ArchiveSink> & { readonly root: string };
 class UnsafeArchivePath extends Error {}
 
@@ -296,5 +301,6 @@ export function createFilesystemArchivePort(
       const observed = await lookup(snapshot);
       return !contentsMatch && (observed.state === "verified" || observed.state === "pending") ? conflict() : observed;
     },
+    wiki: createWikiStore(root),
   };
 }

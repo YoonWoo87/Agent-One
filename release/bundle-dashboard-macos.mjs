@@ -13,6 +13,7 @@ const files = [
   "contracts/draft.mts",
   "docs/optional/dashboard.md",
   "packages/library/filesystem-archive.mts",
+  "packages/library/wiki-store.mts",
   "packages/orca-adapter/cli.mts",
   "packages/runtime/project-session.mjs",
   "packages/viewer/original-viewer.mts",
