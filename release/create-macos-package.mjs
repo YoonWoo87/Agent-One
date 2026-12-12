@@ -37,6 +37,7 @@ if (paths.includes("platform/macos/runtime.mjs")) {
   if (runtimeSource.includes("./nas-deployment.mjs")) sharedModules.push("packages/runtime/nas-deployment.mjs");
   if (runtimeSource.includes("./library-wiki.mjs")) sharedModules.push("packages/runtime/library-wiki.mjs");
   if (runtimeSource.includes("./item-archive.mjs")) sharedModules.push("packages/runtime/item-archive.mjs");
+  if (runtimeSource.includes("./usage-meter.mjs")) sharedModules.push("packages/runtime/usage-meter.mjs");
 }
 const sessionModules = ["profiles/orca-session-policy.md", "packages/orca-adapter/setup-orca-session.mjs", "packages/orca-adapter/codex-recents.mjs"];
 const optionalModules = [...sessionModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs",

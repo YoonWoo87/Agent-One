@@ -8,6 +8,7 @@ import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { openLibraryWiki } from "./library-wiki.mjs";
 import { openItemArchive } from "./item-archive.mjs";
+import { openUsageMeter } from "./usage-meter.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -306,6 +307,8 @@ export function openRuntime(config, directory, dependencies = {}) {
   const checkpointCapture = config.checkpointCapture !== false;
   const itemArchive = openItemArchive({db, scope, call:callOrca, capture:input=>checkpoints.capture(input),
     enabled:()=>checkpointCapture,secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
+  // 배정 대화의 실제 토큰·시간을 공급자 기록 파일에서 읽는다. 모델을 부르지 않는다.
+  const usageMeter = openUsageMeter({db, scope, ...(dependencies.callOrca && {files:dependencies.transcriptFiles ?? (()=>[])})});
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
   ).get(scope, goal, revision);
@@ -682,7 +685,7 @@ export function openRuntime(config, directory, dependencies = {}) {
         history.filter(entry=>entry.candidate===candidate).map(entry=>entry.evidence),Boolean(decision)) : null;
       const proposal=input.proposedRevision===undefined ? {} : {
         revisionProposal:proposeRevision({...input.proposedRevision,goalId:input.goalId})};
-      return {goal, ...proposal, requiredTests, officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision),
+      return {goal, ...proposal, usage:usageMeter.summary(input.goalId,latest.revision), requiredTests, officialReport:decision??null, formalProof, assignments:assignments.list(input.goalId,latest.revision),
         unfinished:decision ? [] : assignments.unfinishedDetails(input.goalId,latest.revision), candidate, archived:Boolean(active?.receipt && !active.revoked), history};
     }
     if (action==="replace_candidate" && role==="producer") {
@@ -821,6 +824,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
     await itemArchive.sweep().catch(() => console.error("Closed Items could not be archived"));
+    await usageMeter.measure().catch(() => console.error("Assignment token usage could not be read"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},

@@ -102,6 +102,8 @@ PM 회신, NAS 배포 결과, 동시 실행 자리와 NAS 대기 순서는 Agent
 
 공식 수락이 되면 같은 요구 판본에서 실패했다가 고쳐서 통과한 시험이 담당 PM의 검증된 경험으로 자동 기록된다. 사용자 피드백처럼 시험으로 남지 않은 교훈은 현재 후보에 대해 `propose_experience`로 후보를 올리고 독립 검수의 검증을 받는다. 소유자가 봇의 기억을 보거나 고치거나 쓰지 말라고 하면 `list_experiences`로 보여 주고, `withdraw_experience`로 사용을 멈추며, 고친 내용은 새 ID로 다시 제안한다.
 
+소유자가 목표에 든 토큰이나 시간을 물으면 `goal_status`의 `usage`로 역할별 입력·출력·캐시 토큰과 걸린 분을 보여 준다. Claude와 Codex 대화만 잴 수 있으므로, 측정하지 못한 배정(Gemini·Antigravity 등)은 0이 아니라 "측정 못 함"으로 따로 말한다.
+
 ## 반환 계약
 
 `user_intent`, `project_id`, `baseline_id`, `roc`, `trace_matrix`, `system_str`, `next_owner_or_wake_event`, `final_report_receipt`
