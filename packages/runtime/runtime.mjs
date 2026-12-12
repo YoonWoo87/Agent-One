@@ -70,7 +70,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const callOrca = dependencies.callOrca ?? compatibleOrca(config.orcaExecutable);
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
   const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession,
-    trialStatus:dependencies.readProtectedTrial});
+    trialStatus:dependencies.readProtectedTrial,send:dependencies.sendWake});
   const terminalHandle = dependencies.callOrca ? dependencies.terminalHandle : process.env.ORCA_TERMINAL_HANDLE?.trim();
   const briefDirectory = config.projectBriefDirectory ?? directory;
   const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
@@ -741,6 +741,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
     await capacity.reconcile().catch(() => console.error("Assignment capacity waits could not be read"));
+    await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:items.reconcileTurn,
