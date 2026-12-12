@@ -31,6 +31,7 @@
 
 ## 기본 번들 (조건 충족 시 활성화)
 
+- `library-wiki` — 보관 판본을 근거로 도서관 wiki 컬렉션을 정리(PROMOTE)·조회(QUERY)·점검(LINT)
 - `obsidian-markdown` — 현재 소유자의 개인 library 수집·지식정제에서 허가된 관리 노트를 새로 만들거나 수정
 
 ## 조건부 번들

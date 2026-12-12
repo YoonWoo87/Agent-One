@@ -517,7 +517,10 @@ export function openRuntime(config, directory, dependencies = {}) {
   function libraryPromotion(goalId,revision) {
     if (!librarian || !archive.wiki) return {};
     let skill;
-    try { skill=Object.keys(assignments.binding("wiki").skills ?? {})[0]; } catch { return {}; }
+    try {
+      const bound=Object.keys(assignments.binding("wiki").skills ?? {});
+      skill=bound.includes("library-wiki") ? "library-wiki" : bound[0];
+    } catch { return {}; }
     if (!skill) return {};
     return {libraryPromotion:{goalId,revision,assignmentId:"wiki-promote-r"+revision,role:"wiki",skill,
       taskTitle:"도서관 위키 정리",

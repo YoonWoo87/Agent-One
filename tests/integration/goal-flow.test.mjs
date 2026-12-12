@@ -19,7 +19,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
   const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",librarianId:"wiki",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,
       {...profile,roleId:"secretary",botId:"synthetic-secretary-01"},
-      {...profile,roleId:"wiki",botId:"synthetic-wiki-01",skills:{"obsidian-markdown":profile.skills.tdd}},
+      {...profile,roleId:"wiki",botId:"synthetic-wiki-01",skills:{"obsidian-markdown":profile.skills.tdd,"library-wiki":profile.skills.tdd}},
       {...profile,roleId:"ot",botId:"synthetic-independent-ot",skills:{"product-acceptance":profile.skills.tdd}}]};
   const chats=[],handoffs=[],reports=[];
   const replies=new Map();
@@ -142,7 +142,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(result.report.delivery,"unknown");
     assert.match(result.report.chatReply,/^Agent-One 공식 수락 /);
     assert.deepEqual({...result.libraryPromotion,instructions:undefined},{goalId:goal.goalId,revision:goal.revision,
-      assignmentId:"wiki-promote-r"+goal.revision,role:"wiki",skill:"obsidian-markdown",taskTitle:"도서관 위키 정리",instructions:undefined});
+      assignmentId:"wiki-promote-r"+goal.revision,role:"wiki",skill:"library-wiki",taskTitle:"도서관 위키 정리",instructions:undefined});
     assert.match(result.libraryPromotion.instructions,/^PROMOTE: /);
     assert.equal(reports.length,0);
 

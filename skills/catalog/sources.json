@@ -167,6 +167,13 @@
     "path": "plugins/promptfoo/skills/promptfoo-evals/SKILL.md",
     "source_url": "https://github.com/promptfoo/promptfoo/blob/4993336bbd6ebc2c79201e82b92b7fd6645a4984/plugins/promptfoo/skills/promptfoo-evals/SKILL.md"
   },
+  "library-wiki": {
+    "kind": "skill",
+    "repository": "YoonWoo87/Agent-One",
+    "revision": "50531ba21d740da1132d02a13042afe442d3fa10",
+    "path": "skills/library-wiki/SKILL.md",
+    "source_url": "https://github.com/YoonWoo87/Agent-One/blob/50531ba21d740da1132d02a13042afe442d3fa10/skills/library-wiki/SKILL.md"
+  },
   "obsidian-markdown": {
     "kind": "skill",
     "repository": "obsidianmd/obsidian-skills",
