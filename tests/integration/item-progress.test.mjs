@@ -626,7 +626,9 @@ test("An Item parked as planned before the update is checked once at once so the
   const asked=()=>f.deliveries.filter(delivery=>delivery.text.includes("blocked_before_update"));
   assert.equal(asked().length,1);
   assert.match(asked()[0].text,/complete_existing_item/u);
-  // 같은 판본에서는 다시 묻지 않는다.
+  // 비서가 댓글만 달아 판본이 바뀌어도 다시 묻지 않는다.
+  f.item.version++; f.item.lastEventId="e"+f.item.version;
+  f.restart();
   { using db=f.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); }
   await f.reconcile();
   await f.reconcile();

@@ -170,6 +170,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const block=getBlock.get(scope,item.uid);
     return Boolean(block && block.version<=item.version && !JSON.parse(block.details).externalBlock);
   };
+  // 업데이트 전 Item은 판본과 상관없이 한 번만 다시 확인한다. 비서가 댓글만 달아도 반복해 깨우지 않는다.
+  const heldBefore=db.prepare("SELECT 1 FROM runtime_item_recovery WHERE scope=? AND item=? AND instr(checkpoint,?)=1 LIMIT 1");
   const migrateHold=db.prepare("INSERT INTO runtime_item_hold VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,item) DO NOTHING");
   const getRepair=db.prepare("SELECT * FROM runtime_item_repair WHERE scope=? AND item=? AND checkpoint=?");
   const saveRepair=db.prepare(`INSERT INTO runtime_item_repair(scope,item,item_number,bot,chat,checkpoint,assignment,details,plan)
@@ -744,7 +746,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const job={bot,chat:item.chat?.id,item:item.uid};
       // 업데이트 전에 멈춘 Item은 한 번 바로 확인해 비서가 닫기나 재개를 판단하게 한다.
       if (item.owner?.botId===bot && safeId.test(job.chat ?? "") && positiveInteger(item.number) && legacyParked(item) &&
-          !getRecovery.get(scope,item.uid,followupPrefix+"hold:"+item.lastEventId))
+          !heldBefore.get(scope,item.uid,followupPrefix+"hold:"))
         migrateHold.run(scope,item.uid,item.version,item.number,bot,job.chat,holdLimit-1,now);
       if (item.owner?.botId!==bot || !safeId.test(job.chat ?? "") || !safeId.test(item.uid ?? "") || !positiveInteger(item.number) ||
           !positiveInteger(item.version) || !Array.isArray(item.links) ||
