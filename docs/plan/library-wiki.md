@@ -1,6 +1,6 @@
 # 도서관 위키 층 설계
 
-2026년 12월 12일 작성. 소유자 결정: 위키는 NAS 도서관 안에 두고, 지금은 Agent-One 프로젝트별로 저장하되 나중에 개인 업무와 회사 업무까지 담을 수 있게 설계한다. 이 문서는 다른 세션과 검토자가 같은 구조를 참고하는 기준 문서다. 구조를 바꾸면 이 문서를 같은 PR에서 고친다.
+2026년 12월 12일 작성. 소유자 결정: 위키는 NAS 도서관 안에 두고, Agent-One 프로젝트별로 저장한다. 이 문서는 Agent-One 도서관봇이 쓰는 위키 층만 다룬다. 개인·회사 업무까지 담는 도서관 전체 구조는 이 저장소가 아닌 별도 프로젝트에서 설계한다. 구조를 바꾸면 이 문서를 같은 PR에서 고친다.
 
 ## 배경
 
@@ -8,11 +8,13 @@
 
 소유자가 이미 쓰고 있는 LLM Wiki 규약(개인 Claude Code의 `obsidian-save` 스킬과 Obsidian vault의 `CLAUDE.md`)을 위키 층의 규약으로 쓴다. 설치된 `llm-wiki` 플러그인은 구조 점검 방식만 참고하고, 영어 임베딩 검색은 넣지 않는다.
 
+두 원본을 합친 절차는 저장소의 `skills/library-wiki/SKILL.md`에 있고, 도서관봇의 기본 스킬(`library-wiki`)로 판본을 고정해 연결한다. `obsidian-save`의 Save Filter·분류·index·log·QUERY·LINT 절차와 llm-wiki의 쪽 크기 제한, 목차 먼저 읽기, 실패 유형을 가져오고, 파일 쓰기만 `wiki_write`로 바꾼다. 정리 배정은 이 스킬이 연결되어 있으면 이 스킬을 쓴다.
+
 ## 원칙
 
 1. 원본 보관소는 raw 층이다. 위키는 보관소를 복사하거나 고치지 않고, 보관 판본을 가리키기만 한다.
 2. 위키 노트는 근거가 아니다. 모든 주장은 frontmatter의 `sources`로 보관 판본에 연결되고, 조회 답변은 원문을 다시 확인한 뒤 원문 링크를 붙인다(계획서 §16.2 자기인용 금지, 인수시험 H-15).
-3. 접근 범위의 단위는 **컬렉션**이다. 한 컬렉션은 한 소유자의 한 업무 범위(프로젝트 하나, 개인 업무, 회사 하나)이고, 쓰는 주체와 읽는 주체는 컬렉션 단위로 위임받는다.
+3. 접근 범위의 단위는 **컬렉션**이다. Agent-One 프로젝트 하나가 컬렉션 하나이고, 도서관봇은 자기 프로젝트 컬렉션에만 쓴다.
 4. 사람이 Obsidian으로 바로 열 수 있어야 한다. `<도서관 루트>/wiki`를 vault로 열면 된다.
 5. 쓰기는 버전 확인 후 원자적으로 교체한다. 두 PC나 두 봇이 같은 파일을 동시에 고쳐도 한쪽 내용을 조용히 덮어쓰지 않는다.
 
@@ -39,15 +41,12 @@
     │       ├── design/               디자인 원칙·화면 설계
     │       ├── dev-tasks/            구현 작업 단위·의존성
     │       └── conversations/        인수인계(YYYY-MM-DD-<topic>-handoff.md)
-    ├── personal/                     (예약) 개인 업무 컬렉션. 지금은 만들지 않는다
-    │   └── <area-slug>/              예: health, finance, study
-    └── work/                         (예약) 회사 업무 컬렉션. 지금은 만들지 않는다
-        └── <org-slug>/<area-slug>/   회사 하나 아래 부서·업무 영역
+    └── (그 밖의 폴더)                  Agent-One이 만들거나 고치지 않는다
 ```
 
 컬렉션 안의 분류 폴더는 `obsidian-save` 규약의 8개 분류와 같다. 새 분류가 필요하면 `SCHEMA.md`와 이 문서를 같이 고친다.
 
-`personal/`과 `work/`는 이름만 예약한다. 지금 Agent-One 런타임은 `projects/<project-slug>/`에만 쓸 수 있다. 이후 개인·회사 자료를 넣을 때는 같은 컬렉션 형식을 쓰고, 쓰는 주체(예: 개인 Claude Code의 `obsidian-save` 스킬, 다른 비서)를 그 컬렉션에만 위임한다.
+Agent-One 런타임은 `SCHEMA.md`, 최상위 `index.md`·`log.md`, `projects/` 아래 자기 프로젝트 컬렉션에만 쓴다. `wiki/` 아래 다른 폴더는 읽지도 고치지도 않는다.
 
 ## 컬렉션 정의 `collection.md`
 
@@ -56,7 +55,7 @@
 type: collection
 collection: projects/travel          # wiki/ 아래 상대 경로이자 고유 ID
 title: 여행 앱
-domain: projects                     # projects | personal | work
+domain: projects
 owner: owner:local                   # 도서관 소유자 ID
 library: library:projects            # 원본 보관소 library ID
 project: project:travel              # Agent-One 프로젝트 ID (projects 컬렉션만)
@@ -124,12 +123,9 @@ supersedes: []          # 이 노트가 대체한 노트 경로
 - 도구는 `.agent-one-archive-v1/`과 다른 컬렉션에 쓸 수 없다. 노트 삭제 도구는 두지 않고 `status: superseded`로 대체한다.
 - 판본이 철회되면 그 판본을 인용한 노트는 조회 결과에서 빠지고 LINT가 보고한다.
 
-## 확장 단계
+## 이후
 
-1. 지금: `projects/<project-slug>/` 컬렉션. Agent-One 도서관봇만 쓴다.
-2. 개인 업무: `personal/<area-slug>/` 컬렉션을 만들고, 개인 Claude Code의 `obsidian-save` 스킬이 NAS 위키를 대상으로 쓸 수 있게 한다. raw는 같은 도서관 보관소에 보관하거나, 보관 판본이 없는 자료는 컬렉션 안 `raw/`(읽기 전용 규칙)로 둔다. 이 결정은 그때 이 문서에서 고친다.
-3. 회사 업무: `work/<org-slug>/<area-slug>/`. 회사 자료는 개인 자료와 섞이지 않게 컬렉션 단위로 쓰는 주체와 조회 범위를 나눈다. 회사 보안 규칙상 NAS 보관이 허용되는지 먼저 확인한다.
-4. 컬렉션이 150쪽을 넘으면 컬렉션 `index.md`를 분류별 `indexes/<category>.md`로 나눈다. 한국어 질의에서 검색 누락이 실제로 확인되면 그때 의미 검색을 비교한다.
+컬렉션이 150쪽을 넘으면 컬렉션 `index.md`를 분류별 `indexes/<category>.md`로 나눈다. 한국어 질의에서 검색 누락이 실제로 확인되면 그때 의미 검색을 비교한다.
 
 ## 구현 순서
 

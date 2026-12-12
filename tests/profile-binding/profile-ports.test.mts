@@ -26,7 +26,7 @@ test("eight stable roles and versioned source metadata require explicit task app
     }
     assert.deepEqual(selectRoleSkills(roleId, [], new Set(requested)), []);
   }
-  assert.equal(sources.size, 32);
+  assert.equal(sources.size, 33);
   assert.throws(() => selectRoleSkills("secretary", ["orchestration"], new Set()), /authorized/);
   assert.throws(() => selectRoleSkills("secretary", ["not-a-skill"], new Set(["not-a-skill"])), /authorized/);
 });

@@ -223,6 +223,10 @@
     "displayName": "도서관봇",
     "skills": [
       {
+        "source": "library-wiki",
+        "when": "보관 판본을 근거로 도서관 wiki 컬렉션을 정리(PROMOTE)·조회(QUERY)·점검(LINT)"
+      },
+      {
         "source": "obsidian-markdown",
         "when": "현재 소유자의 개인 library 수집·지식정제에서 허가된 관리 노트를 새로 만들거나 수정"
       },
