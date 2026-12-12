@@ -17,7 +17,7 @@ test("After-Update installs the release's updater, reports local-only scripts an
     join(release, "profiles", "roles", "software_pm")]) mkdirSync(folder, { recursive: true });
   for (const name of ["After-Update.ps1", "Update-AgentOne.ps1", "Update-AgentOne-Auto.ps1"])
     copyFileSync(join(repo, "platform", "windows", "updater", name), join(release, "platform", "windows", "updater", name));
-  for (const name of ["team-sync.mts", "team-agents.mts"])
+  for (const name of ["team-sync.mts", "team-agents.mts", "skill-sync.mts"])
     copyFileSync(join(repo, "packages", "profile-binding", name), join(release, "packages", "profile-binding", name));
   writeFileSync(join(release, "profiles", "roles", "software_pm", "SOUL.template.md"), "# PM\n\n## 인계 카드\n\n카드를 쓴다.\n");
   writeFileSync(join(install, "installation.json"), JSON.stringify({ active }));

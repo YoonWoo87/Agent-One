@@ -65,6 +65,7 @@ try {
             if($Matches[1] -ceq 'secretary'){$secretary=$botDir.FullName}
         }
         $options=@('--backups='+(Join-Path (Split-Path -Parent $settings.privateConfig) 'soul-backups'))
+        $options+='--config='+$settings.privateConfig
         if($team.active -cmatch '^[a-f0-9]{64}$' -and (Test-Path -LiteralPath (Join-Path $settings.installRoot "releases\$($team.active)"))){
             $options+='--baseline='+(Join-Path $settings.installRoot "releases\$($team.active)")
         }
