@@ -4,7 +4,7 @@ import {mkdtempDisposableSync,readFileSync,realpathSync,writeFileSync} from "nod
 import {homedir,tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {installTeam,readTiers,renderTeam,teams} from "../../packages/profile-binding/team-agents.mts";
+import {installTeam,readTiers,renderTeam,teamRule,teams} from "../../packages/profile-binding/team-agents.mts";
 import {secretaryPolicy} from "../../packages/runtime/orca-wait-command-hook.mjs";
 
 const scratch=()=>{
@@ -62,4 +62,11 @@ test("the secretary's main chat delegates edits and starts only its own helpers"
   assert.equal(use("Write",{file_path:join(homedir(),".claude","projects","synthetic","memory","note.md")}),null);
   assert.equal(use("Write",{file_path:join(tmpdir(),"comment.md")}),null);
   assert.match(use("Bash",{command:"orca orchestration worker-start --task x"},{agent_id:"a1"})!,/PM/);
+});
+
+test("each PM with a team is told whom to use and when, and a role without one is not",()=>{
+  assert.match(teamRule("ui_ux_pm")!,/ui-scout[\s\S]*ui-builder[\s\S]*ui-critic/u);
+  assert.match(teamRule("quant_pm")!,/quant-scout[\s\S]*quant-modeler[\s\S]*quant-verifier/u);
+  assert.equal(teamRule("audit_pm"),undefined);
+  assert.equal(teamRule("secretary"),undefined);
 });

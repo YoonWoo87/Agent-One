@@ -55,6 +55,18 @@ const answer="마지막 답은 10줄 이내로 쓴다. 결과, 근거 파일 경
 const digest=(text:string)=>createHash("sha256").update(text).digest("hex");
 const seal=(body:string)=>`# agent-one-team ${digest(body)}\n${body}`;
 
+// PMs left alone keep doing everything themselves, so each assignment names the team and when to use it.
+export function teamRule(role:string) {
+  const members=Object.hasOwn(teams,role) ? teams[role] : [];
+  const scout=members.find(m=>m.tier==="light")?.name, builder=members.find(m=>m.writes)?.name;
+  const reviewer=members.find(m=>!m.writes && m.tier==="standard")?.name;
+  if (!scout || !builder || !reviewer) return undefined;
+  return `Work with your team subagents in this chat. Send code or log searches to ${scout} before you read many files yourself, `+
+    `give an edit whose scope is fixed to ${builder}, and have ${reviewer} review your change before you reply. `+
+    "Doing a multi-step task alone is the exception. An instruction to finish the work in this chat means no extra Orca worker; subagents stay in this chat. "+
+    "In the handoff, name the members you used and what each returned, or why none fit.";
+}
+
 export function readTiers(file?:string):Tiers {
   const tiers=structuredClone(defaults);
   if (!file) return tiers;
