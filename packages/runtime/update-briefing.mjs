@@ -146,6 +146,8 @@ export function requestCleanup({statePath,folder,files,botId,orca,run}) {
     return {state:"clean"};
   }
   if (state.cleanupAsked===key) return {state:"already_requested",files:names};
+  // 결과를 모르는 브리핑 전송이 있으면, 그 확인이 대화의 마지막 요청에 달려 있으므로 끝날 때까지 기다린다.
+  if (state.pending) return {state:"waiting_for_briefing",files:names};
   const news=findChat(json(run(orca,["bot","chats","--bot",botId,"--json"])).chats,state.chat);
   if (!news) return {state:"waiting_for_news_chat",files:names};
   run(orca,["agent","send",`orca_session_id:${news.id}`,[

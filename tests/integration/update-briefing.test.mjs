@@ -140,4 +140,6 @@ test("scripts the release does not ship are put to the owner once per list, thro
   assert.equal(ask([]).state,"clean");
   assert.equal(ask(["old.ps1"]).state,"requested");
   assert.equal(JSON.parse(readFileSync(statePath,"utf8")).chat,"news");
+  writeFileSync(statePath,JSON.stringify({chat:"news",pending:"agent-one-windows-x64-v1.1.20"}));
+  assert.equal(ask(["old.ps1"]).state,"waiting_for_briefing");
 });
