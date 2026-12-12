@@ -163,6 +163,25 @@ test("intake holds originals when approval is revoked before capture", async () 
   assert.equal((await archive.lookup(request)).state, "unknown");
 });
 
+test("query matches every word of a Korean question and ranks the exact phrase first", async () => {
+  const base: IndexedArchive = { ownerId: caller.ownerId, projectId: caller.projectId, libraryId: "fixture",
+    source: item, aliases: [], title: "item-12.md", excerpt: "",
+    capturedAt: null, representation: "original" };
+  const scattered = { ...base, title: "item-12.md", excerpt: "숙소는 신주쿠로 정했다. 전체 예산은 120만 원이다." };
+  const phrase = { ...base, title: "item-13.md", excerpt: "신주쿠 숙소 예산 메모" };
+  const unrelated = { ...base, title: "item-14.md", excerpt: "신주쿠 맛집 목록" };
+  const controls = {
+    async allowsLibrary() { return true; },
+    async list() { return [scattered, unrelated, phrase]; },
+    async allowsRecord() { return true; },
+  };
+  const titles = async (text: string) =>
+    (await queryArchives(controls, caller, { libraryId: "fixture", text })).results.map((entry) => entry.title);
+  assert.deepEqual(await titles("신주쿠 숙소 예산"), ["item-13.md", "item-12.md"]);
+  assert.deepEqual(await titles("숙소를 예산은 120만"), ["item-12.md"]);
+  assert.deepEqual(await titles("신주쿠 항공권"), []);
+});
+
 test("query returns the record that was checked during concurrent catalog changes", async () => {
   const entry: IndexedArchive = { ownerId: caller.ownerId, projectId: caller.projectId, libraryId: "fixture",
     source: { ...item }, aliases: ["Alias"], title: "Title", excerpt: "Visible excerpt",
