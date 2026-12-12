@@ -458,7 +458,8 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     $retried=& $setup @managedOptions -Reconcile | ConvertFrom-Json
     $retriedLock=[IO.File]::ReadAllText((Join-Path $managedStage 'manifest.json')) | ConvertFrom-Json
     if(Test-Path -LiteralPath (Join-Path $managedStage 'stale.txt')){throw 'A skill stage with a failed download was reused'}
-    if($retried.status -ne 'skills_pending' -or $retriedLock.tdd.state -eq 'download_failed' -or $retriedLock.tdd.state -eq 'staged'){
+    # 다른 점검이 status를 바꿀 수 있으므로 받지 못한 스킬은 역할 결과에서 본다.
+    if(@($retried.roles | ForEach-Object {$_.unavailableSkills}) -cnotcontains 'tdd' -or $retriedLock.tdd.state -eq 'download_failed' -or $retriedLock.tdd.state -eq 'staged'){
         throw 'A skill stage with a failed download was not prepared again'
     }
 } finally {
