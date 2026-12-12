@@ -127,7 +127,7 @@ flowchart TD
 3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다.
 4. **작은 일부터 맡겨 봅니다.** 위의 준비물 목록처럼 확인할 조건이 분명한 요청을 비서에게 보냅니다. Orca 채팅에 결과가 돌아오는지 보고, 파일 링크까지 직접 열어 봅니다.
 
-이미 설치했다면 [Windows 업데이트](docs/operations/windows.md#기존-설치-업데이트)나 [macOS 업데이트](docs/operations/macos.md#기존-설치-업데이트)를 따릅니다.
+이미 설치했다면 [Windows 업데이트](docs/operations/windows.md#기존-설치-업데이트)나 [macOS 업데이트](docs/operations/macos.md#기존-설치-업데이트)를 따릅니다. 자동 업데이트를 켜 두면 Windows와 Mac 모두 한 시간마다 새 정식판을 확인하고, 일하는 봇이 없을 때 스스로 설치합니다. Mac은 처음 한 번 [자동 업데이트 켜기](docs/operations/macos.md#자동-업데이트)를 실행합니다.
 
 ## 업데이트 소식 받기
 

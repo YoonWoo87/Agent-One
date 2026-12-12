@@ -7,7 +7,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 
 const hex = /^[0-9a-f]{64}$/;
-const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime|setup-orca-session)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/library\/checkpoints\.mjs|packages\/orca-adapter\/(?:named-worker|codex-recents|setup-orca-session)\.mjs|packages\/runtime\/(?:viewer-proof|runtime|mcp|assignments|item-progress|orca-wait-command-hook|nas-deployment|trial-turns|project-session|receive-github-review|registered-item-replies|work-capacity|update-briefing)\.mjs|profiles\/(?:roles\.json|orca-session-policy\.md)|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
+const payloadPath = /^(?:platform\/macos\/(?:(?:manage|operate|runtime|setup-orca-session|auto-update)\.mjs|bind-owner-nas\.mts)|(?:contracts|packages\/(?:core|orca-adapter|library|viewer|profile-binding))\/[a-z0-9-]+\.mts|packages\/library\/checkpoints\.mjs|packages\/orca-adapter\/(?:named-worker|codex-recents|setup-orca-session)\.mjs|packages\/runtime\/(?:viewer-proof|runtime|mcp|assignments|item-progress|orca-wait-command-hook|nas-deployment|trial-turns|project-session|receive-github-review|registered-item-replies|work-capacity|update-briefing)\.mjs|profiles\/(?:roles\.json|orca-session-policy\.md)|skills\/catalog\/sources\.json|profiles\/roles\/[a-z_]+\/SOUL\.template\.md)$/;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 function fileInside(root, relative) {
