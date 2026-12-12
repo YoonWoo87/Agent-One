@@ -160,8 +160,11 @@ function Get-ToolBinding($Bot,[string]$Tool){
 # 저장소 밖에서 손으로 만든 예전 실행기(~/.orca/agent-one-launchers/operate.cjs)인지 본다.
 # 이 실행기는 버전 고정 없는 PowerShell을 찾으려고 만든 것이며, 지금은 start-mcp.ps1이 같은 일을 한다.
 function Test-LegacyLauncher($Binding,[string]$Mode){
-    @($Binding).Count -eq 1 -and !$Binding.remote -and
-        $Binding.detail -cmatch ('^\S+[\\/]node\.exe \S+[\\/]\.orca[\\/]agent-one-launchers[\\/]operate\.cjs '+$Mode+'$')
+    # 경로에 공백이 있을 수 있고(C:\Program Files\nodejs\node.exe) 따옴표로 감싸여 있을 수도 있다.
+    $node='(?:"[^"\r\n]*[\\/]node\.exe"|''[^''\r\n]*[\\/]node\.exe''|[^"''\r\n]*?[\\/]node\.exe)'
+    $launcher='[\\/]\.orca[\\/]agent-one-launchers[\\/]operate\.cjs'
+    $script='(?:"[^"\r\n]*'+$launcher+'"|''[^''\r\n]*'+$launcher+'''|[^"''\r\n]*?'+$launcher+')'
+    @($Binding).Count -eq 1 -and !$Binding.remote -and $Binding.detail -cmatch ('^'+$node+' '+$script+' '+[regex]::Escape($Mode)+'$')
 }
 function Confirm-ToolBinding($Binding,[string]$Mode,[string]$BotId){
     $suffix=' -Action Operate -Root '+$Root+
