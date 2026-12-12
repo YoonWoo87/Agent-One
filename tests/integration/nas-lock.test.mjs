@@ -7,7 +7,7 @@ import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
 import {openNasDeployment} from "../../packages/runtime/nas-deployment.mjs";
 
-const base = "b".repeat(40), v2Candidate = "a".repeat(40), v3Candidate = "c".repeat(40), v2Next = "d".repeat(40);
+const base = "b".repeat(40), v2Candidate = "a".repeat(40), v3Candidate = "c".repeat(40), v2Next = "d".repeat(40), otherV2 = "f".repeat(40);
 
 function fixture(t, {v3Nas}={}) {
   const dir = mkdtempDisposableSync(join(tmpdir(),"nas-lock-"));
@@ -15,13 +15,14 @@ function fixture(t, {v3Nas}={}) {
   t.after(() => {db.close(); dir.remove();});
   const items = {
     126:{uid:"item-v2",number:126,version:3,status:"in_progress",chat:{id:"chat-v2"},owner:{botId:"biseo"},assignee:{botId:"biseo"}},
+    128:{uid:"item-v2b",number:128,version:1,status:"in_progress",chat:{id:"chat-v2b"},owner:{botId:"biseo"},assignee:{botId:"biseo"}},
     127:{uid:"item-v3",number:127,version:5,status:"in_progress",chat:{id:"chat-v3"},owner:{botId:"biseo"},assignee:{botId:"biseo"}},
   };
   const proof = (item,candidate) => ({[candidate]:{itemUid:item.uid,main:base,active:base,
     localReport:dir.path+"/checks.json",checkout:resolve("candidate")}});
   const common = {bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true};
   writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({
-    v2:{...common,approved:{...proof(items[126],v2Candidate),...proof(items[126],v2Next)}},
+    v2:{...common,approved:{...proof(items[126],v2Candidate),...proof(items[126],v2Next),...proof(items[128],otherV2)}},
     v3:{...common,fixedRequestId:true,approved:proof(items[127],v3Candidate),...(v3Nas ? {nas:v3Nas} : {})},
   }));
   const state = {requests:new Map(),submits:[],sent:[],clock:1_000_000,ids:0};
@@ -107,4 +108,28 @@ test("projects registered on different NAS hosts do not wait for each other",asy
   const f=fixture(t,{v3Nas:"second-nas"});
   assert.equal((await f.open("chat-v2").submit(f.v2)).state,"building");
   assert.equal((await f.open("chat-v3").submit(f.v3)).state,"building");
+});
+
+test("an unregistered candidate takes no place in line",async t=>{
+  const f=fixture(t);
+  assert.equal((await f.open("chat-v2").submit(f.v2)).state,"building");
+  assert.equal((await f.open("chat-v3").submit({...f.v3,candidate:"e".repeat(40)})).state,"candidate_not_registered");
+  await f.open("chat-v2").reconcileQueue();
+  assert.equal(f.state.sent.length,0);
+});
+
+test("a waiter that lets two turns pass leaves the line and the next waiter is woken",async t=>{
+  const f=fixture(t);
+  const first=await f.open("chat-v2").submit(f.v2);
+  assert.equal((await f.open("chat-v3").submit(f.v3)).state,"nas_busy");
+  f.state.clock+=1000;
+  assert.equal((await f.open("chat-v2b").submit({itemNumber:128,expectedVersion:1,project:"v2",candidate:otherV2})).state,"nas_busy");
+  f.state.requests.get(first.requestId).status="succeeded";
+  const tick=async ()=>{ await f.open("chat-v2").reconcileQueue(); f.state.clock+=31*60_000; };
+  await tick();
+  await tick();
+  assert.deepEqual(f.state.sent.map(x=>x.target),["orca_session_id:chat-v3","orca_session_id:chat-v3"]);
+  await tick();
+  assert.deepEqual(f.state.sent.map(x=>x.target).at(-1),"orca_session_id:chat-v2b");
+  assert.equal(f.state.sent.length,3);
 });

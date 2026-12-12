@@ -237,7 +237,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
   const list = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=?");
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_queue (
     scope TEXT NOT NULL, project TEXT NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL, chat TEXT NOT NULL,
-    candidate TEXT NOT NULL, nas TEXT NOT NULL, queued_at INTEGER NOT NULL, woken_at INTEGER,
+    candidate TEXT NOT NULL, nas TEXT NOT NULL, queued_at INTEGER NOT NULL, woken_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(project,item_uid,candidate)) STRICT`);
   const markSubmitting = db.prepare("UPDATE runtime_nas_request SET updated_at=? WHERE scope=? AND project=? AND request_id=? AND last_state IS NULL");
   const nasOf = (config,project) => typeof config[project]?.nas === "string" && config[project].nas ? config[project].nas : "nas";
@@ -443,16 +443,18 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       if (row && matches(row,item)) return inspect(route,row);
       return guard;
     }
-    const config = await registration();
-    const busy = await busyElsewhere(config,route,item);
-    if (busy) return busyState(busy,enqueue(config,route,item,input.candidate));
-    const ahead = aheadInQueue(config,route,item,input.candidate);
-    if (ahead) return queuedState(ahead,enqueue(config,route,item,input.candidate));
     const proof = route.approved && Object.hasOwn(route.approved,input.candidate) && route.approved[input.candidate];
     if (route.anchoredSubmit !== true || !absoluteExecutable(route.python)) return {state:"submission_not_enabled"};
     if (!proof || proof.itemUid !== item.uid || !isAbsolute(proof.localReport ?? "") || !isAbsolute(proof.checkout ?? "") ||
         (route.project === "travel" && !isAbsolute(proof.bundle ?? "")) ||
         (route.project === "v3" && route.fixedRequestId !== true)) return {state:"candidate_not_registered"};
+    // Only a registered candidate takes a place in line. Its turn is used up by this attempt, whatever its result.
+    const config = await registration();
+    const busy = await busyElsewhere(config,route,item);
+    if (busy) return busyState(busy,enqueue(config,route,item,input.candidate));
+    const ahead = aheadInQueue(config,route,item,input.candidate);
+    if (ahead) return queuedState(ahead,enqueue(config,route,item,input.candidate));
+    db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").run(route.project,item.uid,input.candidate);
     const current = await baseline(route);
     if (proof.main !== current.main || proof.active !== current.active) return {state:"baseline_changed",...current};
     const latest = await binding(input);
@@ -597,13 +599,19 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     const handled=new Set();
     for (const row of waiting) {
       if (handled.has(row.nas)) continue;
+      if (row.woken_at!==null && row.woken_at>at-queueTurnWindow) { handled.add(row.nas); continue; }
+      // A waiter that let two turns pass, or whose chat could not be reached twice, leaves the line.
+      if (row.wakes>=2) {
+        db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=? AND wakes=?")
+          .run(row.project,row.item_uid,row.candidate,row.wakes);
+        continue;
+      }
       handled.add(row.nas);
-      if (row.woken_at!==null && row.woken_at>at-queueTurnWindow) continue;
       if (await busyElsewhere(config,{project:row.project},{uid:row.item_uid})) continue;
       const text=["Agent-One: NAS가 비었습니다. 이 Item의 배포 차례입니다.",
         `프로젝트 ${row.project}, Item ${row.item}, 후보 ${row.candidate}.`,
         "nas_deploy_preflight로 기준을 다시 읽고 nas_deploy_submit을 한 번만 보내세요. 이 알림은 새 승인이 아닙니다."].join("\n");
-      const claim=()=>db.prepare("UPDATE runtime_nas_queue SET woken_at=? WHERE project=? AND item_uid=? AND candidate=? AND woken_at IS ?")
+      const claim=()=>db.prepare("UPDATE runtime_nas_queue SET woken_at=?, wakes=wakes+1 WHERE project=? AND item_uid=? AND candidate=? AND woken_at IS ?")
         .run(at,row.project,row.item_uid,row.candidate,row.woken_at).changes===1;
       try { await wakeChat({orca,send},{chat:row.chat,text,begin:claim}); }
       catch { /* The waiter is woken again after its turn window. */ }

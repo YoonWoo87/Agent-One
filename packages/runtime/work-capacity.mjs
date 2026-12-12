@@ -8,6 +8,8 @@ export const capacityLimits = Object.freeze({total:3, deep:1});
 // A woken chat that does not come back in this time is woken again.
 const rewakeAfter = 30 * 60_000;
 const forgetAfter = 24 * 60 * 60_000;
+// A sent assignment counts until its PM chat shows as working.
+const holdFor = 3 * 60_000;
 
 // Sends one wake to a chat and reports whether Orca admitted it there.
 export async function wakeChat({orca, send=sendLocal}, {chat, text, begin=()=>true}) {
@@ -20,8 +22,20 @@ export async function wakeChat({orca, send=sendLocal}, {chat, text, begin=()=>tr
 export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_capacity_wait(
     scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
-    chat TEXT NOT NULL, tier TEXT NOT NULL, requested_at INTEGER NOT NULL, woken_at INTEGER,
-    PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);
+    chat TEXT NOT NULL, tier TEXT NOT NULL, requested_at INTEGER NOT NULL, woken_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_capacity_hold(
+    scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
+    tier TEXT NOT NULL, held_at INTEGER NOT NULL, PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);
+  // Adds assignments admitted moments ago and secretaries woken to resend, so two callers cannot take one slot.
+  function withPending(use, {holds=true, woken=true}={}) {
+    const at = now();
+    const counted = {...use};
+    const add = tier => { counted.total += 1; if (tier === "deep") counted.deep += 1; };
+    if (holds) for (const row of db.prepare("SELECT tier FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor)) add(row.tier);
+    if (woken) for (const row of db.prepare("SELECT tier FROM runtime_capacity_wait WHERE woken_at>=?").all(at - rewakeAfter)) add(row.tier);
+    return counted;
+  }
 
   // Counts assignment chats that Orca reports as working, across every project on this PC.
   async function running() {
@@ -51,33 +65,50 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     if (known) return undefined;
     const use = await running();
     // Without Orca's list the limit cannot be checked, so the work is not held back.
-    if (!use || fits(use, tier)) {
-      db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
-      return undefined;
-    }
-    if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,requested_at)
-      VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, chat=excluded.chat, tier=excluded.tier`)
-      .run(...key, chat, tier, now());
+    if (!use) return undefined;
+    const at = now();
+    db.exec("BEGIN IMMEDIATE");
+    let admitted;
+    try {
+      db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
+      // This caller's own wake is its reserved slot.
+      const own = db.prepare("SELECT woken_at FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key);
+      const counted = withPending(use);
+      if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) { counted.total -= 1; if (tier === "deep") counted.deep -= 1; }
+      admitted = fits(counted, tier);
+      if (admitted) {
+        db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
+        db.prepare("INSERT INTO runtime_capacity_hold VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET held_at=excluded.held_at").run(...key, tier, at);
+      } else if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,requested_at)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, chat=excluded.chat, tier=excluded.tier`)
+      .run(...key, chat, tier, at);
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    if (admitted) return undefined;
     return {state:"capacity_full", assignmentId, tier, running:use.total, runningDeep:use.deep, limits:{...limits},
-      next:"동시 실행 자리가 없어 배정을 보내지 않았습니다. 다른 독립 단계를 이어가세요. 자리가 나면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."};
+      next:chat ? "동시 실행 자리가 없어 배정을 보내지 않았습니다. 다른 독립 단계를 이어가세요. 자리가 나면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
+        : "동시 실행 자리가 없어 배정을 보내지 않았습니다. 이 대화는 등록된 원래 대화가 아니어서 자리 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요."};
   }
 
   async function reconcile() {
     const at = now();
     db.prepare("DELETE FROM runtime_capacity_wait WHERE requested_at<?").run(at - forgetAfter);
+    // A waiter woken twice without resending gives up its place, so it cannot keep reserving a slot.
+    db.prepare("DELETE FROM runtime_capacity_wait WHERE woken_at<? AND wakes>=2").run(at - rewakeAfter);
     db.prepare("UPDATE runtime_capacity_wait SET woken_at=NULL WHERE woken_at<?").run(at - rewakeAfter);
     const waiting = db.prepare("SELECT * FROM runtime_capacity_wait WHERE woken_at IS NULL ORDER BY requested_at,rowid").all();
     if (!waiting.length) return;
     const use = await running();
     if (!use) return;
-    const planned = {...use};
+    db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
+    const planned = withPending(use);
     for (const row of waiting) {
       if (!fits(planned, row.tier)) continue;
       const key = [row.scope, row.goal, row.revision, row.assignment];
       const text = ["Agent-One: 동시 실행 자리가 생겼습니다.",
         `보류했던 배정 ${row.assignment}(목표 ${row.goal} r${row.revision})를 같은 배정 ID로 다시 보내세요.`,
         "이 알림은 승인이나 완료 근거가 아닙니다."].join("\n");
-      const claim = () => db.prepare(`UPDATE runtime_capacity_wait SET woken_at=? WHERE scope=? AND goal=? AND revision=?
+      const claim = () => db.prepare(`UPDATE runtime_capacity_wait SET woken_at=?, wakes=wakes+1 WHERE scope=? AND goal=? AND revision=?
         AND assignment=? AND woken_at IS NULL`).run(at, ...key).changes === 1;
       try {
         if (await wakeChat({orca, send}, {chat:row.chat, text, begin:claim})) {

@@ -80,4 +80,32 @@ test("a woken chat that does not resend is woken again after thirty minutes",asy
   f.state.clock+=2*60_000;
   await f.capacity.reconcile();
   assert.equal(f.state.sent.length,2);
+  f.state.clock+=31*60_000;
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,2);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
+});
+
+test("two quick assignments cannot take the same last slot, and a reservation lapses once its chat would show",async t=>{
+  const f=fixture(t);
+  for(const id of ["a1","a2"])f.assign(id,"pm-"+id);
+  f.state.working=["pm-a1","pm-a2"];
+  const results=await Promise.all([f.capacity.admit(f.request("b1")),f.capacity.admit(f.request("b2"))]);
+  assert.deepEqual(results.map(result=>result?.state ?? "sent").sort(),["capacity_full","sent"]);
+  f.state.clock+=4*60_000;
+  assert.equal(await f.capacity.admit(f.request("b3")),undefined);
+});
+
+test("one free slot wakes only the first waiter until it resends or its turn lapses",async t=>{
+  const f=fixture(t);
+  for(const id of ["a1","a2","a3"])f.assign(id,"pm-"+id);
+  f.state.working=["pm-a1","pm-a2","pm-a3"];
+  for(const id of ["w1","w2","w3"])await f.capacity.admit(f.request(id));
+  f.state.working=["pm-a1","pm-a2"];
+  for(let tick=0;tick<4;tick++)await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,1);
+  assert.match(f.state.sent[0].text,/w1/);
+  // Another waiter cannot take the slot reserved for the woken one.
+  assert.equal((await f.capacity.admit(f.request("w2"))).state,"capacity_full");
+  assert.equal(await f.capacity.admit(f.request("w1")),undefined);
 });
