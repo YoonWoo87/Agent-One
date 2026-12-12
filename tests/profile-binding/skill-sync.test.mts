@@ -101,3 +101,70 @@ test("a skill folder Agent-One did not place is kept unless it already matches, 
   assert.equal(existsSync(join(other.home, "skills", "library-wiki")), false);
   assert.equal(readFileSync(other.config, "utf8"), before);
 });
+
+// 지원 파일(references)까지 내려주는 시험용 받기. old가 있으면 그 판본에만 references/old.md가 있다.
+function stagerWithReferences(files: (revision: string) => Record<string, string>) {
+  return async (id: string, source: { revision: string }, destination: string) => {
+    const texts: Record<string, string> = { "SKILL.md": body(id, source.revision[0]), ...files(source.revision[0]) };
+    const hashes: Record<string, string> = {};
+    for (const [name, text] of Object.entries(texts)) {
+      const file = join(destination, id, ...name.split("/"));
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, text, { flag: "wx" });
+      hashes[name] = sha(text);
+    }
+    return { state: "staged", files: hashes };
+  };
+}
+const references = (revision: string) => ({ "references/a.md": `ref ${revision}`, ...(revision === "a" ? { "references/old.md": "old" } : {}) });
+
+test("an owner edit of a support file keeps the whole skill and an owner-added file survives an upgrade", async () => {
+  const { home, config, state } = setup();
+  const root = dirname(home);
+  const stage = stagerWithReferences(references);
+  await syncRoleSkills({ home, role: "wiki", release: release(join(root, "r1"), { "library-wiki": "a" }), config, state, stage });
+  const skill = join(home, "skills", "library-wiki");
+  writeFileSync(join(skill, "references", "a.md"), "OWNER EDIT");
+  writeFileSync(join(skill, "references", "mine.md"), "mine");
+  const next = release(join(root, "r2"), { "library-wiki": "c" });
+  const calls: string[] = [];
+  const kept = await syncRoleSkills({ home, role: "wiki", release: next, config, state,
+    stage: async (...args) => { calls.push(args[0]); return stage(...args); } });
+  assert.deepEqual(kept.skills, [{ id: "library-wiki", state: "kept_owner_edit" }]);
+  assert.deepEqual(calls, []);
+  assert.equal(readFileSync(join(skill, "references", "a.md"), "utf8"), "OWNER EDIT");
+  assert.equal(readFileSync(join(skill, "references", "mine.md"), "utf8"), "mine");
+  assert.equal(readFileSync(join(skill, "SKILL.md"), "utf8"), body("library-wiki", "a"));
+  // The same revision again must not call an edited support file verified.
+  const again = await syncRoleSkills({ home, role: "wiki", release: release(join(root, "r1"), { "library-wiki": "a" }), config, state, stage });
+  assert.deepEqual(again.skills, [{ id: "library-wiki", state: "kept_owner_edit" }]);
+
+  // When the owner only adds a file, the upgrade replaces delivered files, drops delivered files the new revision no longer has and keeps the added file.
+  const added = setup();
+  await syncRoleSkills({ home: added.home, role: "wiki", release: release(join(dirname(added.home), "r1"), { "library-wiki": "a" }), config: added.config, state: added.state, stage });
+  const addedSkill = join(added.home, "skills", "library-wiki");
+  writeFileSync(join(addedSkill, "references", "mine.md"), "mine");
+  const updated = await syncRoleSkills({ home: added.home, role: "wiki", release: release(join(dirname(added.home), "r2"), { "library-wiki": "c" }), config: added.config, state: added.state, stage });
+  assert.deepEqual(updated.skills, [{ id: "library-wiki", state: "updated" }]);
+  assert.equal(readFileSync(join(addedSkill, "SKILL.md"), "utf8"), body("library-wiki", "c"));
+  assert.equal(readFileSync(join(addedSkill, "references", "a.md"), "utf8"), "ref c");
+  assert.equal(existsSync(join(addedSkill, "references", "old.md")), false);
+  assert.equal(readFileSync(join(addedSkill, "references", "mine.md"), "utf8"), "mine");
+  assert.equal(readFileSync(join(added.home, ".claude", "skills", "library-wiki", "references", "mine.md"), "utf8"), "mine");
+});
+
+test("a record from before per-file hashes treats only SKILL.md as delivered, so a different support file stays as the owner's", async () => {
+  const { home, config, state } = setup();
+  const root = dirname(home);
+  const stage = stagerWithReferences(references);
+  await syncRoleSkills({ home, role: "wiki", release: release(join(root, "r1"), { "library-wiki": "a" }), config, state, stage });
+  const saved = JSON.parse(readFileSync(state, "utf8"));
+  delete saved[home]["library-wiki"].files;
+  writeFileSync(state, JSON.stringify(saved));
+  const skill = join(home, "skills", "library-wiki");
+  writeFileSync(join(skill, "references", "a.md"), "OWNER EDIT");
+  const result = await syncRoleSkills({ home, role: "wiki", release: release(join(root, "r2"), { "library-wiki": "c" }), config, state, stage });
+  assert.deepEqual(result.skills, [{ id: "library-wiki", state: "kept_owner_edit" }]);
+  assert.equal(readFileSync(join(skill, "references", "a.md"), "utf8"), "OWNER EDIT");
+  assert.equal(readFileSync(join(skill, "SKILL.md"), "utf8"), body("library-wiki", "a"));
+});

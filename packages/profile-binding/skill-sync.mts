@@ -70,7 +70,13 @@ export async function stageSkill(id: string, source: Source, destination: string
 const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
 const present = (path: string) => { try { lstatSync(path); return true; } catch { return false; } };
 const fileHash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
-type Record_ = { revision: string; sha256: string };
+// files는 Agent-One이 넣은 모든 파일의 해시. 앞선 판이 남긴 기록에는 없고, 그때는 SKILL.md만 넣은 것으로 본다.
+type Record_ = { revision: string; sha256: string; files?: Record<string, string> };
+const delivered = (record: Record_) => record.files ?? { "SKILL.md": record.sha256 };
+// 파일이 없으면 undefined. 읽을 수 없는 것(폴더 등)은 어떤 해시와도 다른 값으로 본다.
+const hashOf = (path: string) => {
+  try { return fileHash(path); } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : "unreadable"; }
+};
 
 function writePrivate(path: string, data: unknown) {
   const temporary = join(dirname(path), ".agent-one-" + randomUUID());
@@ -82,9 +88,9 @@ function writePrivate(path: string, data: unknown) {
 
 // 역할의 모든 고정 스킬을 맞춘다. Windows 설치 스크립트가 처음 설치와 업데이트 때 하는 일과 같다.
 // - 없는 스킬은 받아 넣고 .agents/skills·.claude/skills에 연결한다.
-// - 앞서 Agent-One이 넣은 판본 그대로면 새 고정 판본으로 바꾼다.
-// - 소유자가 고친 스킬이나 Agent-One이 넣지 않은 스킬 폴더는 그대로 두고 알린다.
-// state는 봇별로 Agent-One이 넣은 판본과 SKILL.md 해시를 적는 개인 파일이다.
+// - 앞서 Agent-One이 넣은 파일은 그대로면 새 고정 판본으로 바꾼다. 파일마다 기록한 해시와 비교하고, 소유자가 추가한 파일은 지우지 않는다.
+// - 소유자가 고친 파일이 하나라도 있는 스킬이나 Agent-One이 넣지 않은 스킬 폴더는 그대로 두고 알린다.
+// state는 봇별로 Agent-One이 넣은 판본과 파일별 해시를 적는 개인 파일이다.
 export async function syncRoleSkills({ home, role, release, config, state, stage = stageSkill }:
   { home: string; role: string; release: string; config?: string; state: string; stage?: Stage }) {
   if (![home, release, state].every(isAbsolute)) throw Error("Use absolute bot, release and state paths");
@@ -99,11 +105,15 @@ export async function syncRoleSkills({ home, role, release, config, state, stage
     const destination = join(home, "skills", id), entry = join(destination, "SKILL.md");
     if (!/^[a-z0-9][a-z0-9-]+$/.test(id) || !source) { skills.push({ id, state: "unsupported_source" }); continue; }
     const recorded = mine[id];
-    if (present(destination)) {
-      const current = existsSync(entry) ? fileHash(entry) : "";
-      if (recorded && recorded.sha256 !== current) { skills.push({ id, state: "kept_owner_edit" }); continue; }
-      if (recorded?.revision === source.revision) {
-        pins[id] = { path: entry, sha256: current };
+    const file = (name: string) => join(destination, ...name.split("/"));
+    if (present(destination) && recorded) {
+      const earlier = Object.entries(delivered(recorded));
+      if (earlier.some(([name, hash]) => { const current = hashOf(file(name)); return current !== undefined && current !== hash; })) {
+        skills.push({ id, state: "kept_owner_edit" });
+        continue;
+      }
+      if (recorded.revision === source.revision && earlier.every(([name, hash]) => hashOf(file(name)) === hash)) {
+        pins[id] = { path: entry, sha256: recorded.sha256 };
         skills.push({ id, state: "verified" });
         continue;
       }
@@ -119,22 +129,39 @@ export async function syncRoleSkills({ home, role, release, config, state, stage
       skills.push({ id, state: staged.state });
       continue;
     }
-    const sha256 = staged.files!["SKILL.md"];
+    const files = staged.files!;
+    const sha256 = files["SKILL.md"];
     let result = "installed";
     try {
       if (present(destination)) {
-        const current = existsSync(entry) ? fileHash(entry) : "";
-        if (!recorded && current !== sha256) { skills.push({ id, state: "kept_unrecorded" }); continue; }
-        if (current === sha256) result = "verified";
-        else {
-          // 앞선 판본을 옆으로 옮긴 뒤 새 판본을 넣는다. 실패하면 되돌린다.
-          const previous = join(home, "skills", ".previous-" + randomUUID());
-          renameSync(destination, previous);
-          try { renameSync(join(temporary, id), destination); }
-          catch (error) { renameSync(previous, destination); throw error; }
-          rmSync(previous, { recursive: true, force: true });
-          result = "updated";
+        const prior: Record<string, string> = recorded ? delivered(recorded) : {};
+        // 새 판본이 덮을 파일이 Agent-One이 넣은 것도 새 판본과 같은 것도 아니면 소유자의 파일이다.
+        if (Object.entries(files).some(([name, hash]) => { const current = hashOf(file(name)); return current !== undefined && current !== hash && current !== prior[name]; })) {
+          skills.push({ id, state: recorded ? "kept_owner_edit" : "kept_unrecorded" });
+          continue;
         }
+        const writes = Object.keys(files).filter((name) => hashOf(file(name)) !== files[name]);
+        const removals = Object.keys(prior).filter((name) => !(name in files) && hashOf(file(name)) !== undefined);
+        // 바꾸기 전 내용을 들고 있다가 실패하면 되돌린다. 소유자가 추가한 파일은 건드리지 않는다.
+        const backups = new Map<string, Buffer | null>();
+        try {
+          for (const name of writes) {
+            const target = file(name);
+            backups.set(target, existsSync(target) ? readFileSync(target) : null);
+            mkdirSync(dirname(target), { recursive: true });
+            const next = join(dirname(target), ".agent-one-" + randomUUID());
+            writeFileSync(next, readFileSync(join(temporary, id, ...name.split("/"))), { flag: "wx" });
+            renameSync(next, target);
+          }
+          for (const name of removals) {
+            backups.set(file(name), readFileSync(file(name)));
+            rmSync(file(name), { force: true });
+          }
+        } catch (error) {
+          for (const [target, bytes] of backups) { if (bytes) writeFileSync(target, bytes); else rmSync(target, { force: true }); }
+          throw error;
+        }
+        result = writes.length || removals.length ? "updated" : "verified";
       } else renameSync(join(temporary, id), destination);
     } finally { rmSync(temporary, { recursive: true, force: true }); }
     for (const folder of discovery) {
@@ -143,7 +170,7 @@ export async function syncRoleSkills({ home, role, release, config, state, stage
       mkdirSync(join(home, folder), { recursive: true });
       symlinkSync(destination, link, "junction");
     }
-    mine[id] = { revision: source.revision, sha256 };
+    mine[id] = { revision: source.revision, sha256, files };
     pins[id] = { path: entry, sha256 };
     skills.push({ id, state: result });
   }

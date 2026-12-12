@@ -190,7 +190,7 @@ node "$INSTALL/releases/$TRUSTED_MANIFEST_SHA256/packages/runtime/orca-wait-comm
 
 한 공급자의 기존 설정과 충돌하면 나머지 공급자의 훅은 설치하고 결과의 `state`에 `conflict`, 해당 공급자의 `reason`에 이유를 표시하며 종료 코드 1을 반환한다. 손으로 등록한 Agent-One 훅이 있으면 그 항목을 제거한 뒤 다시 실행한다.
 
-처음 설치와 업그레이드 모두 같은 준비 단계가 역할의 고정 스킬을 받아 봇의 `skills/`와 `.agents/skills`·`.claude/skills` 연결에 넣고, 개인 설정의 그 봇 역할 항목을 맞춘다([`skill-sync.mts`](../../packages/profile-binding/skill-sync.mts)). 앞선 판이 넣은 스킬은 새 고정 판본으로 바꾸고, 소유자가 고친 스킬과 Agent-One이 넣지 않은 스킬 폴더는 그대로 둔다. 어떤 판본을 넣었는지는 개인 설정 폴더의 `skill-sync.json`에 적는다. 같은 단계가 비서·검수·위키·조사 봇에 아래 대기·명령 검사 훅과 비서의 차례 종료 검사를 등록하고 결과를 `hooks`에 남긴다. 아래 명령은 손으로 다시 등록할 때 쓴다. Codex 봇의 `.agents/skills`에 이미 배치한 스킬을 Claude에서도 쓰려면 각 봇 작업 폴더에 같은 이름의 링크를 만든다. 이미 있는 항목은 그대로 둔다.
+처음 설치와 업그레이드 모두 같은 준비 단계가 역할의 고정 스킬을 받아 봇의 `skills/`와 `.agents/skills`·`.claude/skills` 연결에 넣고, 개인 설정의 그 봇 역할 항목을 맞춘다([`skill-sync.mts`](../../packages/profile-binding/skill-sync.mts)). 앞선 판이 넣은 파일은 새 고정 판본으로 바꾼다. `SKILL.md`뿐 아니라 `references/` 같은 받은 모든 파일의 해시를 파일마다 비교하므로, 소유자가 한 파일이라도 고친 스킬과 Agent-One이 넣지 않은 스킬 폴더는 그대로 두고 `kept_owner_edit`·`kept_unrecorded`로 알린다. 소유자가 추가한 파일은 지우지 않는다. 어떤 판본과 파일 해시를 넣었는지는 개인 설정 폴더의 `skill-sync.json`에 적는다. 이 기록이 없는 앞선 판의 설치는 `SKILL.md`만 넣은 것으로 보고, 같은 이름의 다른 지원 파일은 소유자의 것으로 남긴다. 같은 단계가 비서·검수·위키·조사 봇에 아래 대기·명령 검사 훅과 비서의 차례 종료 검사를 등록하고 결과를 `hooks`에 남긴다. 아래 명령은 손으로 다시 등록할 때 쓴다. Codex 봇의 `.agents/skills`에 이미 배치한 스킬을 Claude에서도 쓰려면 각 봇 작업 폴더에 같은 이름의 링크를 만든다. 이미 있는 항목은 그대로 둔다.
 
 ```sh
 cd "$BOT_WORKSPACE" && mkdir -p .claude/skills
