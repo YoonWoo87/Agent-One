@@ -46,12 +46,12 @@ const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const mode = process.argv[3];
 const names = {
     producer: ["submit","replay_archive","search","evidence","finish","register_goal","register_chat_goal","goal_status",
-        "assign_role","assign_rework","reassign_role","link_followup","wait_role","collect_role","replace_candidate","propose_experience","withdraw_experience",
+        "assign_role","assign_rework","reassign_role","link_followup","wait_role","collect_role","replace_candidate","propose_experience","withdraw_experience","list_experiences",
         "advance_item","item_progress","resume_item_wait","bind_formal_item","complete_formal_item","read_project_progress","record_project_progress"],
     evaluator: ["inspect","evidence","ot","verify_experience","read_project_progress"],
     librarian: ["search","read_original"],
 };
-if (config.checkpointCapture) names.producer.push("checkpoint", "replay_checkpoint");
+if (config.checkpointCapture !== false && config.librarianId) names.producer.push("checkpoint", "replay_checkpoint");
 if (mode === "doctor") {
     console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable"}));
 } else {

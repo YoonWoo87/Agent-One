@@ -468,7 +468,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
     // Orca reports the bot's provider here. The model and effort are unproven until a native receipt.
     const observed={provider:await observedProvider(b),model:null,effort:null};
-    const snapshot=JSON.stringify({lock,observed,experiences:memories.value});
+    // 계획의 기본값대로 검증 경험은 최대 5개, 글자 합 6000자(약 2000토큰) 안에서만 넣는다.
+    let budget=6000;
+    const injected=memories.value.slice(-5).reverse().filter(record=>(budget-=record.statement.length)>=0).reverse();
+    const snapshot=JSON.stringify({lock,observed,experiences:injected});
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
     const projectRef=projectRefFor(a.goalId);
