@@ -83,12 +83,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   function anchor(a, goal) {
     return recentCandidates(a)[0]?.hash ?? sha256(Buffer.from(goal));
   }
-  function currentAssignment(row, goal) {
+  function onCurrentCandidate(row, goal) {
     const locked = JSON.parse(row.snapshot).lock.candidate.candidateSha256;
     const [current, previous] = recentCandidates({goalId:row.goal,revision:row.revision});
     // 첫 후보 전 이미 발송한 기준선 배정만 첫 후보와 함께 마칠 수 있다.
     const baselineStillCollectable = (!current || (row.sending && !previous)) && locked === sha256(Buffer.from(goal));
-    if (!baselineStillCollectable && locked !== current?.hash) return false;
+    return baselineStillCollectable || locked === current?.hash;
+  }
+  function currentAssignment(row, goal) {
+    if (!onCurrentCandidate(row, goal)) return false;
     if (followups.successorOf(row)) return false;
     return !linkedPrior.get(scope,row.goal,row.revision,row.assignment) && !db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
       .get(scope,row.goal,row.revision,row.assignment);
@@ -511,7 +514,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         "The target and test IDs in otEvaluation take precedence over field names and IDs in coordinator instructions.",
         "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner) and requiredOutputs.",
         "Use ready once the evaluation verdict is registered, whatever the verdict, including UNPROVEN.",
-        "In requiredOutputs set candidate_id to the exact candidate hash, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs.",
+        "In requiredOutputs set candidate_id to the exact 64-character candidate hash and nothing else, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs. Describe the reviewed files in observed.",
         "Use blocked or needs_owner with a reason when no verdict could be registered because the correct endpoint or testing is unavailable.",
       ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
@@ -884,7 +887,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return saved && JSON.parse(saved.value);
   }
   function matchesOtOutput(candidateSha256,fields,verdict) {
-    return fields.candidate_id===candidateSha256 && fields.verdict===verdict.verdict
+    // An evaluator sometimes notes the reviewed files after the hash. The hash itself must still match exactly.
+    const text=typeof fields.candidate_id==="string" ? fields.candidate_id.trim() : "";
+    const claimed=/^([a-f0-9]{64})(?:$|\s)/u.exec(text)?.[1];
+    // A note may name files, but never a second candidate hash.
+    return claimed===candidateSha256 && !/[a-f0-9]{64}/iu.test(text.slice(64)) && fields.verdict===verdict.verdict
       && Array.isArray(fields.evidence_refs) && verdict.evidenceIds.every(id=>fields.evidence_refs.includes(id));
   }
   const acceptedTaskCandidate=db.prepare(`SELECT 1 FROM core_candidate c JOIN core_acceptance a ON a.candidate=c.sequence
@@ -1199,14 +1206,18 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       if (prior && next && !currentAssignment(next,goal)) throw Error("The successor was replaced or belongs to an earlier candidate");
       if (prior && db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
           .get(...key(a))) throw Error("Assignment already replaced");
-      return followups.link(prior,next,reason,row=>reviewReply(row,row.reply).state==="present");
+      return followups.link(prior,next,reason,row=>reviewReply(row,row.reply).state==="present",Boolean(prior) && !onCurrentCandidate(prior,goal));
     });
     await retireUnsent(get(a),successorId);
     return result;
   }
   function unfinishedDetails(goal,revision) {
     const open=new Set(unfinished(goal,revision));
+    let current;
+    try { current=baseline({goalId:goal,revision}); } catch { /* An earlier revision keeps the plain details. */ }
     return forGoal(goal,revision).filter(row=>open.has(row.assignment)).map(row=>{
+      if (current!==undefined && !onCurrentCandidate(row,current)) return {assignmentId:row.assignment,role:row.role,state:"earlier_candidate",
+        next:"Its work was for an earlier candidate. Record with link_followup the same role's finished assignment for the current candidate, or reassign_role with supersedes."};
       const review=row.reply===null ? undefined : reviewReply(row,row.reply);
       const replace=row.role==="ot" ? "Assign a retest with reassign_role and supersedes."
         : "If a later assignment finished this work, record it with link_followup. Otherwise use reassign_role with supersedes.";
