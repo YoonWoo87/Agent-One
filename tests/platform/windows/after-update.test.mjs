@@ -31,7 +31,7 @@ test("After-Update installs the release's updater, reports local-only scripts an
   // The scheduled task runs Windows PowerShell 5.1, which needs a BOM to read the Korean pattern.
   const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const run = () => execFileSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(release, "platform", "windows", "updater", "After-Update.ps1"),
-    "-UpdaterRoot", updater], { env: { ...process.env, USERPROFILE: home }, encoding: "utf8" });
+    "-UpdaterRoot", updater], { env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath")), USERPROFILE: home }, encoding: "utf8" });
   run();
   const read = name => JSON.parse(readFileSync(join(updater, name), "utf8").replace(/^﻿/u, ""));
   assert.deepEqual(readFileSync(join(updater, "Update-AgentOne.ps1")), readFileSync(join(release, "platform", "windows", "updater", "Update-AgentOne.ps1")));

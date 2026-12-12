@@ -88,7 +88,7 @@ if(!$applied -or !$commit -or $applied.commit -cne $commit){$drift.skipped='acti
 foreach($file in $files){
     $target=Join-Path $UpdaterRoot $file.Name
     if($file.Name -ceq 'After-Update.ps1'){continue}
-    if((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash){continue}
+    if((Test-Path -LiteralPath $target) -and [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($target),[IO.File]::ReadAllBytes($file.FullName))){continue}
     $temporary=$target+'.'+[guid]::NewGuid().ToString('N')
     try {
         Copy-Item -LiteralPath $file.FullName -Destination $temporary
