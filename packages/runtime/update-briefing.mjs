@@ -108,6 +108,7 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
   // 사용법: node update-briefing.mjs <상태 파일> <설치한 태그> <비서 봇 ID> <orca 실행 파일> <gh 실행 파일>
   const [statePath,toTag,botId,orca,gh]=process.argv.slice(2);
   try {
+    if ([statePath,toTag,botId,orca,gh].some(value=>!value)) throw new Error("Usage: update-briefing.mjs <state> <tag> <bot id> <orca> <gh>");
     const result=deliverBriefing({statePath,toTag,botId,orca,gh,run:(file,args)=>execFileSync(file,args,{encoding:"utf8",timeout:60000})});
     process.stdout.write(JSON.stringify(result));
   } catch (error) { process.stderr.write(error.message); process.exitCode=1; }
