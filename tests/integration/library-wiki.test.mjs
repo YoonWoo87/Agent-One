@@ -73,6 +73,13 @@ test("the librarian promotes archived editions into its own wiki collection", as
     });
     assert.equal(concept.state, "written");
     assert.equal((await runtime.execute("librarian", "wiki_write", { ...update, title: "Google 로그인 채택(갱신)" })).state, "written");
+    const index = await runtime.execute("librarian", "wiki_read", { libraryId: "library", path: "projects/travel/index.md" });
+    assert.equal((await runtime.execute("librarian", "wiki_write", {
+      ...note, type: "index", name: "", title: "project:travel 지도", sources: [], summary: "점검 0건", operation: "lint",
+      expectedSha256: index.sha256, body: "- [[projects/travel/decisions/2026-12-12-google-login|Google 로그인]]",
+    })).state, "written");
+    assert.match(readFileSync(join(scratch.path, "wiki", "projects", "travel", "log.md"), "utf8"), /\| lint \| 점검 0건 \| \[\[projects\/travel\/index\]\]/);
+    await assert.rejects(runtime.execute("librarian", "wiki_write", { ...note, operation: "delete" }), /promote or lint/);
     assert.deepEqual(readdirSync(join(scratch.path, "wiki", "projects", "travel")).sort(),
       ["collection.md", "concepts", "decisions", "index.md", "log.md"]);
 

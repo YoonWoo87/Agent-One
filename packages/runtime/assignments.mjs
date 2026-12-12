@@ -539,16 +539,16 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       if (evidence) requireCurrentInput();
       const duplicate=previousRework(a,evidence,b,pin,unavailable);
       if (duplicate) return {duplicate};
-      const fresh=db.prepare(`INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,bot,title,body,input,snapshot,run,sender,defect,supersedes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
+      const fresh=db.prepare(`INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,bot,title,body,input,snapshot,run,sender,defect,supersedes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (?='wiki' OR NOT EXISTS(
           SELECT 1 FROM core_candidate c JOIN core_acceptance ac ON ac.candidate=c.sequence
-          WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?)
+          WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?))
           AND NOT EXISTS(SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?)
           AND NOT EXISTS(SELECT 1 FROM runtime_undelivered_assignment_link WHERE scope=? AND goal=? AND revision=? AND assignment=?)
           AND NOT EXISTS(SELECT 1 FROM runtime_undelivered_assignment_link
             WHERE scope=? AND goal=? AND revision=? AND candidate=? AND role='ot' AND ?='ot' AND successor IS NOT ?)
           AND (SELECT max(revision) FROM core_goal WHERE owner=? AND project=? AND goal=?)=?
           ON CONFLICT DO NOTHING`)
-        .run(...key(a),a.role,b.botId,title,body,input,snapshot,runId,senderHandle,a.defect ? JSON.stringify(a.defect) : null,a.supersedes??null,producer.ownerId,producer.projectId,a.goalId,a.revision,
+        .run(...key(a),a.role,b.botId,title,body,input,snapshot,runId,senderHandle,a.defect ? JSON.stringify(a.defect) : null,a.supersedes??null,a.role,producer.ownerId,producer.projectId,a.goalId,a.revision,
           scope,a.goalId,a.revision,a.supersedes??null,...key({...a,assignmentId:a.supersedes??null}),
           scope,a.goalId,a.revision,candidateSha256,a.role,successor || null,producer.ownerId,producer.projectId,a.goalId,a.revision);
       if (!fresh.changes) {

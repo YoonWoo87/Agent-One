@@ -19,6 +19,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
   const config={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",librarianId:"wiki",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:[profile,
       {...profile,roleId:"secretary",botId:"synthetic-secretary-01"},
+      {...profile,roleId:"wiki",botId:"synthetic-wiki-01",skills:{"obsidian-markdown":profile.skills.tdd}},
       {...profile,roleId:"ot",botId:"synthetic-independent-ot",skills:{"product-acceptance":profile.skills.tdd}}]};
   const chats=[],handoffs=[],reports=[];
   const replies=new Map();
@@ -140,6 +141,9 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     const result=await producer("finish",{...b.candidate,unresolved:0});
     assert.equal(result.report.delivery,"unknown");
     assert.match(result.report.chatReply,/^Agent-One 공식 수락 /);
+    assert.deepEqual({...result.libraryPromotion,instructions:undefined},{goalId:goal.goalId,revision:goal.revision,
+      assignmentId:"wiki-promote-r"+goal.revision,role:"wiki",skill:"obsidian-markdown",taskTitle:"도서관 위키 정리",instructions:undefined});
+    assert.match(result.libraryPromotion.instructions,/^PROMOTE: /);
     assert.equal(reports.length,0);
 
     // The Windows pilot already had an unconfirmed terminal reservation for this chat.
@@ -170,6 +174,14 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(recovered.receiptRef,"chat:synthetic-origin-chat:"+sha256(Buffer.from(reply.text)));
     assert.equal(reports.length,0);
     assert.equal((await producer("goal_status",goal)).officialReport.delivery,"verified");
+    // The accepted goal still takes one librarian promotion; other roles stay closed.
+    assert.equal((await producer("assign_role",result.libraryPromotion)).state,"replied");
+    assert.match(handoffs.at(-1).body,/PROMOTE: /);
+    assert.equal(handoffs.filter(h=>h.body.includes("PROMOTE: ")).length,1);
+    await producer("assign_role",result.libraryPromotion);
+    assert.equal(handoffs.filter(h=>h.body.includes("PROMOTE: ")).length,1);
+    await assert.rejects(producer("assign_role",{...result.libraryPromotion,assignmentId:"late-pm",role:"software_pm",skill:"tdd",criteria:goal.requiredTestIds}),/accepted/);
+    assert.equal((await producer("finish",{...b.candidate,unresolved:0})).decision.state,"accepted");
     const lesson={...b.candidate,role:"software_pm",id:"reopen",statement:"Reload saved state before accepting."};
     await producer("propose_experience",lesson);
     await evaluator("verify_experience",{...lesson,evidenceId:"ot:reopen"});
