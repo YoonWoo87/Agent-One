@@ -212,7 +212,8 @@ export function decideRelease(snapshot,state,{side,now}) {
   if (!changes.length) return [];
   // Mac은 Windows가 출시 PR을 만들 시간을 준다. 가장 늦은 변경이 병합되고 한 시간이 지나도 출시 PR이 없을 때만 직접 만든다.
   if (side!=="windows" && now-Math.max(...changes.map(pr=>pr.mergedAt))<TAKEOVER_AFTER) return [];
-  const urgent=[...changes,...snapshot.issues,...snapshot.pulls].filter(x=>allowed(x.author) && x.labels.includes(LABELS.now)).map(x=>x.number);
+  // 열린 PR의 release:now는 그 PR이 병합된 뒤에 센다. 먼저 내면 그 수정이 빠진 판이 나간다.
+  const urgent=[...changes,...snapshot.issues].filter(x=>allowed(x.author) && x.labels.includes(LABELS.now)).map(x=>x.number);
   const oldest=Math.min(...changes.map(pr=>pr.mergedAt));
   // Mac은 Windows보다 한 시간 늦게 같은 조건을 본다.
   const at=side==="windows" ? now : now-TAKEOVER_AFTER;
