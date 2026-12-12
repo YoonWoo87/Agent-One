@@ -32,7 +32,7 @@ const schema = `# 도서관 위키 규약
 
 ## 컬렉션
 
-- 한 컬렉션은 한 업무 범위다. \`projects/<프로젝트>\`, 나중에 \`personal/<영역>\`, \`work/<회사>/<영역>\`을 쓴다.
+- Agent-One 프로젝트 하나가 컬렉션 하나다(\`projects/<프로젝트>\`). Agent-One은 그 밖의 폴더를 만들거나 고치지 않는다.
 - 컬렉션마다 \`collection.md\`(정의), \`index.md\`(지도), \`log.md\`(작업 기록), \`overview.md\`(현재 상태)를 둔다.
 - 분류 폴더는 decisions, errors, concepts, sources, design, dev-tasks, conversations다.
 
