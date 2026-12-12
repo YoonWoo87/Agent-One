@@ -22,13 +22,21 @@ export function userNotes(body) {
 }
 
 // from보다 높고 to 이하인 정식판을 오래된 것부터 고른다. from이 없으면 to만 고른다.
-export function pickReleases(tags,from,to) {
+// Mac은 공동 정식판만 받는다. 같은 번호가 두 태그에 있으면 설치한 태그, 그다음 해당 OS의 태그를 쓴다.
+export function pickReleases(tags,from,to,platform="windows") {
   const target=versionOf(to);
   if (!target) throw new Error(`Unknown release tag ${to}`);
   const start=from ? versionOf(from) : null;
-  const chosen=tags.map(tag=>({tag,version:versionOf(tag)})).filter(row=>row.version && compare(row.version,target)<=0
-    && (start ? compare(row.version,start)>0 : compare(row.version,target)===0));
-  return chosen.sort((a,b)=>compare(a.version,b.version)).slice(-LIMIT);
+  const rank=tag=>tag===to ? 0 : (platform==="windows")===tag.includes("windows-x64") ? 1 : 2;
+  const byVersion=new Map();
+  for (const tag of tags) {
+    const version=versionOf(tag);
+    if (!version || (platform==="mac" && tag.includes("windows-x64")) || compare(version,target)>0
+      || (start ? compare(version,start)<=0 : compare(version,target)!==0)) continue;
+    const key=version.join("."), current=byVersion.get(key);
+    if (!current || rank(tag)<rank(current.tag)) byVersion.set(key,{tag,version});
+  }
+  return [...byVersion.values()].sort((x,y)=>compare(x.version,y.version)).slice(-LIMIT);
 }
 
 // 대화 목록은 마지막 메시지의 앞부분만 보여 주므로, 어느 판본을 맡겼는지 알 수 있게 첫 줄에 태그를 적는다.
@@ -75,52 +83,64 @@ function save(path,state) {
   renameSync(temporary,path);
 }
 
+// Home Chat에 소식 대화를 열어 달라고 부탁한 뒤, 대화가 생기지 않아도 이 시간 동안은 다시 부탁하지 않는다.
+const WAIT=24*3600_000;
+
 // run(file,args)은 명령의 표준 출력을 돌려준다. 시험에서는 가짜를 넣는다.
-export function deliverBriefing({statePath,toTag,botId,orca,gh,run}) {
-  const state=existsSync(statePath) ? JSON.parse(readFileSync(statePath,"utf8").replace(/^﻿/u,"")) : {};
+export function deliverBriefing({statePath,toTag,botId,orca,gh,run,platform="windows",now=Date.now()}) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(botId||"")) throw new Error("Invalid secretary bot ID");
+  let state=existsSync(statePath) ? JSON.parse(readFileSync(statePath,"utf8").replace(/^\uFEFF/u,"")) : {};
   if (state.briefed===toTag) return {state:"already_briefed",tag:toTag};
-  const chats=()=>json(run(orca,["bot","chats","--bot",botId,"--json"])).chats;
-  // 앞선 시도의 결과를 모르면, 대화에 이미 이 판본을 맡겼는지 먼저 본다. 같은 브리핑을 두 번 보내지 않는다.
-  if (state.pending===toTag) {
-    const chat=findChat(chats(),state.chat);
-    if (chat && String(chat.lastAsked||"").includes(marker(toTag))) {
-      save(statePath,{...state,chat:chat.id,briefed:toTag,pending:null});
-      return {state:"already_briefed",tag:toTag,chat:chat.id};
-    }
+  const list=json(run(orca,["bot","chats","--bot",botId,"--json"])).chats;
+  const news=findChat(list,state.chat);
+  // Home Chat에 부탁한 판본은, 소식 대화가 생기면 그 대화가 브리핑을 받은 것으로 본다.
+  if (state.requested) {
+    if (news) {
+      state={...state,chat:news.id,briefed:state.requested.tag,requested:null,pending:null};
+      save(statePath,state);
+      if (state.briefed===toTag) return {state:"briefed",tag:toTag,chat:news.id};
+    } else if (now-state.requested.at<WAIT) return {state:"waiting",tag:toTag,requested:state.requested.tag};
+  }
+  // 앞선 직접 전송의 결과를 모르면, 소식 대화의 마지막 요청 첫 줄에 이 판본 표시가 있는지 본다.
+  if (state.pending===toTag && news && String(news.lastAsked||"").includes(marker(toTag))) {
+    save(statePath,{...state,chat:news.id,briefed:toTag,pending:null});
+    return {state:"already_briefed",tag:toTag,chat:news.id};
   }
   const tags=run(gh,["api","--paginate",`repos/${REPO}/releases?per_page=100`,"--jq",
     ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split(/\r?\n/u).filter(Boolean);
-  const releases=pickReleases(tags,state.briefed,toTag);
+  const releases=pickReleases(tags,state.briefed,toTag,platform);
   if (!releases.length) throw new Error(`Release ${toTag} is not published`);
   for (const row of releases) row.body=json(run(gh,["release","view",row.tag,"--repo",REPO,"--json","body"])).body;
-  const list=chats(), existing=findChat(list,state.chat), body=briefingBody(releases);
+  const body=briefingBody(releases), versions=releases.map(row=>row.tag);
   const send=(chat,text)=>json(run(orca,["agent","send",`orca_session_id:${chat}`,text,"--json"]));
-  save(statePath,{...state,pending:toTag});
-  if (existing) {
-    send(existing.id,body);
-    save(statePath,{...state,chat:existing.id,briefed:toTag,pending:null});
-    return {state:"briefed",tag:toTag,chat:existing.id,versions:releases.map(row=>row.tag)};
+  if (news) {
+    save(statePath,{...state,pending:toTag});
+    send(news.id,body);
+    save(statePath,{...state,chat:news.id,briefed:toTag,pending:null});
+    return {state:"briefed",tag:toTag,chat:news.id,versions};
   }
   // 바깥 프로그램은 봇의 새 대화를 열 수 없다. 처음 한 번은 비서의 Home Chat에 부탁해 비서가 직접 소식 대화를 연다.
   const home=list.find(chat=>chat.home && !chat.closed);
   if (!home) throw new Error("The secretary has no open Home Chat");
   const file=join(dirname(statePath),"briefing.md");
+  if (file.includes("'")) throw new Error("The briefing file path cannot be quoted");
   writeFileSync(file,body);
   send(home.id,[
     `Agent-One 업데이트 브리핑을 위해 "${SUBJECT}" 대화를 새로 열어 주세요. 이 대화에서는 다른 일을 하지 마세요.`,
-    "아래 명령을 한 번만 실행하면 새 대화가 열리고, 그 대화에서 파일 안내대로 브리핑하면 됩니다.",
+    "아래 명령을 한 번만 실행하면 새 대화가 열리고, 그 대화에서 파일 안내대로 브리핑하면 됩니다. 이미 그 이름의 대화가 있으면 실행하지 마세요.",
     "",
-    `orca orchestration send --to bot:${botId} --chat new --type handoff --subject "${SUBJECT}" --body-file "${file}"`
+    `orca orchestration send --to bot:${botId} --chat new --type handoff --subject '${SUBJECT}' --body-file '${file}'`
   ].join("\n"));
-  return {state:"requested",tag:toTag,home:home.id,versions:releases.map(row=>row.tag)};
+  save(statePath,{...state,pending:null,requested:{tag:toTag,at:now}});
+  return {state:"requested",tag:toTag,home:home.id,versions};
 }
 
 if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSync(process.argv[1])) {
-  // 사용법: node update-briefing.mjs <상태 파일> <설치한 태그> <비서 봇 ID> <orca 실행 파일> <gh 실행 파일>
-  const [statePath,toTag,botId,orca,gh]=process.argv.slice(2);
+  // 사용법: node update-briefing.mjs <상태 파일> <설치한 태그> <비서 봇 ID> <orca 실행 파일> <gh 실행 파일> [windows|mac]
+  const [statePath,toTag,botId,orca,gh,platform="windows"]=process.argv.slice(2);
   try {
     if ([statePath,toTag,botId,orca,gh].some(value=>!value)) throw new Error("Usage: update-briefing.mjs <state> <tag> <bot id> <orca> <gh>");
-    const result=deliverBriefing({statePath,toTag,botId,orca,gh,run:(file,args)=>execFileSync(file,args,{encoding:"utf8",timeout:60000})});
+    const result=deliverBriefing({statePath,toTag,botId,orca,gh,platform,run:(file,args)=>execFileSync(file,args,{encoding:"utf8",timeout:60000})});
     process.stdout.write(JSON.stringify(result));
   } catch (error) { process.stderr.write(error.message); process.exitCode=1; }
 }

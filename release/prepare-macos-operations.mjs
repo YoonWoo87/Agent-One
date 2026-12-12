@@ -211,7 +211,7 @@ async function prepare() {
       const gh = config.githubExecutable || "gh";
       const run = (file, args) => execFileSync(file, args, { encoding: "utf8", timeout: 60000 });
       const toTag = tagForCommit({ commit: manifest.commit, gh, run });
-      briefing = deliverBriefing({ statePath: join(dirname(configFile), "briefing.json"), toTag, botId, orca: config.orcaExecutable, gh, run });
+      briefing = deliverBriefing({ statePath: join(dirname(configFile), "briefing.json"), toTag, botId, orca: config.orcaExecutable, gh, run, platform: "mac" });
     } catch (error) {
       briefing = { state: "unconfirmed", reason: error.message };
     }

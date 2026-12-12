@@ -77,7 +77,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 - [`team-sync.mts`](../../packages/profile-binding/team-sync.mts)로 역할 봇의 팀원 파일과 SOUL 팀 구간을 맞춘다. 직전에 맞춘 판을 기준으로 바뀐 문단을 넣는다.
 - 업데이트 폴더의 스크립트를 활성판의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 `drift-result.json`의 `localOnly`에 적는다.
 - 이전 판으로 실행 중인 뷰어를 새 판으로 다시 켠다.
-- [`update-briefing.mjs`](../../packages/runtime/update-briefing.mjs)로 비서 봇의 "Agent-One 업데이트 소식" 대화에 새 판의 출시 노트를 보내고, 비서가 5줄 이내로 바뀐 점을 브리핑한다. 판본마다 한 번만 보내며 상태는 업데이트 폴더의 `briefing.json`, 결과는 `briefing-result.json`에 남는다. 바깥 프로그램은 봇의 새 대화를 열 수 없으므로, 소식 대화가 없을 때는 비서의 Home Chat에 대화를 열어 달라고 한 번 부탁한다. 직전 브리핑 이후의 정식판을 최대 5개까지 모아 보낸다.
+- [`update-briefing.mjs`](../../packages/runtime/update-briefing.mjs)로 비서 봇의 "Agent-One 업데이트 소식" 대화에 새 판의 출시 노트를 보내고, 비서가 5줄 이내로 바뀐 점을 브리핑한다. 판본마다 한 번만 보내며 상태는 업데이트 폴더의 `briefing.json`, 결과는 `briefing-result.json`에 남는다. 바깥 프로그램은 봇의 새 대화를 열 수 없으므로, 소식 대화가 없을 때는 비서의 Home Chat에 대화를 열어 달라고 부탁하고, 대화가 생길 때까지 하루 동안은 다시 부탁하지 않는다. 직전 브리핑 이후의 정식판을 번호마다 하나씩, 최대 5개까지 모아 보낸다. 브리핑이 실패해도 업데이트는 실패로 처리하지 않고 `briefing-result.json`에 이유만 남기며, 다음 실행에서 다시 시도한다.
 
 스크립트 교체는 업데이트로 설치한 판에서만 한다. 되돌린 판은 더 오래된 신뢰 키를 가질 수 있으므로 `drift-result.json`에 `skipped`로 남기고 바꾸지 않는다.
 

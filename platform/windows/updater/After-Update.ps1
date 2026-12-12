@@ -136,5 +136,8 @@ try {
         if($LASTEXITCODE -ne 0){throw 'Update briefing failed'}
         Write-Receipt 'briefing-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;result=($raw | ConvertFrom-Json)})
     }
-} catch {$failures.Add('briefing: '+$_.Exception.Message)}
+} catch {
+    # 브리핑은 매시간 다시 시도되므로, 실패를 업데이트 실패로 올리지 않고 결과 파일에만 남긴다.
+    Write-Receipt 'briefing-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state='failed';reason=$_.Exception.Message})
+}
 if($failures.Count){throw ($failures -join '; ')}
