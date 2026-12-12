@@ -1,10 +1,11 @@
-// Mac에서 한 시간마다 서명된 새 공동 정식판을 확인하고, 일하는 봇이 없을 때 설치판을 업그레이드한다.
+// Mac에서 10분마다 서명된 새 공동 정식판을 확인하고, 일하는 Agent-One 봇을 체크포인트에서 멈추게 한 뒤 설치판을 업그레이드한다.
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {existsSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,rmSync,statSync,writeFileSync} from "node:fs";
 import {homedir} from "node:os";
 import {dirname,isAbsolute,join} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
+import {drain as drainWork,finish as finishDrain} from "../../packages/runtime/update-drain.mjs";
 
 const REPO="YoonWoo87/Agent-One";
 // 공동 정식판의 체크섬 서명 키. release/allowed_signers의 agent-one-release와 같아야 한다.
@@ -69,7 +70,8 @@ export function secretaryBot(botsRoot) {
 }
 
 // run(file,args,options)은 명령의 표준 출력을 돌려준다. 시험에서는 가짜를 넣는다.
-export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey=TRUSTED_KEY,arch=process.arch,botsRoot=join(homedir(),".orca","bots")}) {
+// drainOptions는 시험에서 기다림을 줄이는 데 쓴다(settle, poll, sleep, clock).
+export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey=TRUSTED_KEY,arch=process.arch,botsRoot=join(homedir(),".orca","bots"),drainOptions={}}) {
   const lock=join(stateDir,"update.lock");
   try { mkdirSync(lock); }
   catch (error) {
@@ -77,7 +79,8 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     rmSync(lock,{recursive:true,force:true});
     try { mkdirSync(lock); } catch { return {status:"busy"}; }
   }
-  let expanded;
+  let expanded, drained=false, cleared=false, attempted=false;
+  const privateDir=dirname(settings.config);
   try {
     const root=settings.installRoot;
     const selected=readFileSync(join(root,"selected"),"utf8").trim();
@@ -122,7 +125,14 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     const archive=join(cache,archiveName);
     const listed=[...readFileSync(join(cache,sums),"utf8").matchAll(/^([a-f0-9]{64})[ \t]+\*?(\S+)\r?$/gmu)].filter(row=>row[2]===archiveName);
     if (listed.length!==1 || createHash("sha256").update(readFileSync(archive)).digest("hex")!==listed[0][1]) throw new Error("Mac asset checksum rejected");
-    if (!quiet(run,settings.orca,root)) return {status:"verified_waiting_for_quiet_window",tag,current};
+    // 새 판본은 결함 수정이므로 진행 중인 일보다 먼저 설치한다. 일하는 Agent-One 대화에 체크포인트 뒤 멈춤을 요청하고 잠시 기다린다.
+    if (!quiet(run,settings.orca,root)) {
+      const result=await drainWork({dir:privateDir,tag,commit,orca:settings.orca,run,botsRoot,dbPath:join(privateDir,"runtime.sqlite"),...drainOptions});
+      if (result.state!=="ready") return {status:["draining","held_for_nas"].includes(result.state) ? "verified_draining_running_work" : "verified_waiting_for_quiet_window",
+        tag,current,drain:result};
+      drained=true;
+    }
+    cleared=true;
 
     expanded=join(cache,`.install-${now}`);
     mkdirSync(expanded,{mode:0o700});
@@ -133,8 +143,9 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     const manifestBytes=readFileSync(join(distribution,"package","manifest.json"));
     if (createHash("sha256").update(manifestBytes).digest("hex")!==digest || JSON.parse(manifestBytes).commit!==commit)
       throw new Error("Mac package manifest is not bound to the signed release");
-    if (readFileSync(join(root,"selected"),"utf8").trim()!==selected || !quiet(run,settings.orca,root))
+    if (readFileSync(join(root,"selected"),"utf8").trim()!==selected || (!drained && !quiet(run,settings.orca,root)))
       return {status:"verified_waiting_for_quiet_window",tag,current};
+    attempted=true;
     writeJson(attemptPath,{tag,commit,previous:current,at:new Date(now).toISOString()});
     const output=run(settings.node,[join(distribution,"release","prepare-macos-operations.mjs"),join(distribution,"package"),digest,
       root,settings.config,settings.launchers,"--upgrade"]);
@@ -142,8 +153,17 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     if (prepared.selected!==digest) throw new Error("The upgrade did not select the signed release");
     writeJson(appliedPath,{tag,commit});
     rmSync(attemptPath,{force:true});
-    return {status:"installed",tag,commit,previous:current,briefing:prepared.briefing};
+    // 앞선 확인에서 멈추게 한 대화도 여기서 이어서 하라고 알린다. 멈춘 대화가 없으면 아무것도 보내지 않는다.
+    const resumed=finishDrain({dir:privateDir,orca:settings.orca,run,outcome:"installed"});
+    return {status:"installed",tag,commit,previous:current,briefing:prepared.briefing,...(resumed.state==="finished" ? {resumed} : {})};
+  } catch (error) {
+    // 멈췄던 대화는 설치가 실패해도 이전 판본으로 이어서 진행한다.
+    if (attempted) finishDrain({dir:privateDir,orca:settings.orca,run,outcome:"failed"});
+    throw error;
   } finally {
+    // 설치해도 되는 때(비우기 완료 또는 조용함)가 된 뒤 설치를 시도하기 전에 끝난 경우(압축 해제·매니페스트 불일치·포인터 변경)에도
+    // 앞선 확인에서 멈춘 대화를 푼다. 설치가 끝나 이미 풀었거나 멈춘 대화가 없으면 아무것도 보내지 않는다.
+    if (cleared) finishDrain({dir:privateDir,orca:settings.orca,run,outcome:"failed"});
     if (expanded) rmSync(expanded,{recursive:true,force:true});
     rmSync(lock,{recursive:true,force:true});
   }
@@ -165,7 +185,7 @@ async function briefAgain({settings,root,selected,tag,run,botsRoot}) {
 const plistEscape=value=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
 const shellQuote=value=>"'"+value.replaceAll("'","'\"'\"'")+"'";
 
-// 자동 업데이트를 켠다. 개인 설정 폴더 안 updater 폴더에 설정과 실행 파일을 두고, 로그인 항목으로 한 시간마다 실행한다.
+// 자동 업데이트를 켠다. 개인 설정 폴더 안 updater 폴더에 설정과 실행 파일을 두고, 로그인 항목으로 10분마다 실행한다.
 export function setup({installRoot,config,launchers,gh,orca,node=process.execPath,home=homedir(),uid=process.getuid?.(),run}) {
   for (const path of [installRoot,config,launchers,gh,orca,node]) if (!path || !isAbsolute(path)) throw new Error("Use absolute paths: "+path);
   const stateDir=join(dirname(config),"updater");
@@ -188,7 +208,7 @@ export function setup({installRoot,config,launchers,gh,orca,node=process.execPat
 <plist version="1.0"><dict><key>Label</key><string>${label}</string>
 <key>ProgramArguments</key><array><string>${plistEscape(runner)}</string></array>
 <key>EnvironmentVariables</key><dict><key>PATH</key><string>${plistEscape([...new Set([dirname(gh),dirname(node),dirname(orca),"/usr/bin","/bin","/usr/sbin","/sbin"])].join(":"))}</string></dict>
-<key>StartInterval</key><integer>3600</integer><key>RunAtLoad</key><true/>
+<key>StartInterval</key><integer>600</integer><key>RunAtLoad</key><true/>
 <key>StandardOutPath</key><string>${plistEscape(join(stateDir,"update.log"))}</string>
 <key>StandardErrorPath</key><string>${plistEscape(join(stateDir,"update.log"))}</string>
 </dict></plist>\n`,{mode:0o600});

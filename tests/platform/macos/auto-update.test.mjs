@@ -31,7 +31,7 @@ test("the secretary is found by the role line in its SOUL",t=>{
   assert.equal(secretaryBot(join(folder.path,"missing")),null);
 });
 
-test("setup records the installed release as the starting point and writes a private hourly LaunchAgent",t=>{
+test("setup records the installed release as the starting point and writes a private LaunchAgent that runs every 10 minutes",t=>{
   const folder=mkdtempDisposableSync(join(tmpdir(),"setup-"));
   t.after(()=>folder.remove());
   const install=join(folder.path,"install"), digest="1".repeat(64), calls=[], config=join(folder.path,"private","config.json");
@@ -48,7 +48,7 @@ test("setup records the installed release as the starting point and writes a pri
   const result=setup(options);
   assert.deepEqual(result.baseline,{tag:"agent-one-v1.1.15",commit:OLD});
   const plist=readFileSync(result.plist,"utf8"), runner=join(folder.path,"private","updater","run");
-  assert.match(plist,/<key>StartInterval<\/key><integer>3600<\/integer>/u);
+  assert.match(plist,/<key>StartInterval<\/key><integer>600<\/integer>/u);
   assert.match(plist,/<key>PATH<\/key><string>\/opt\/homebrew\/bin:\/usr\/local\/bin:\/Applications\/Orca\.app:\/usr\/bin:/u);
   assert.match(readFileSync(runner,"utf8"),/releases\/\$selected\/platform\/macos\/auto-update\.mjs" run '.+settings\.json'/u);
   assert.equal(JSON.parse(readFileSync(result.settings,"utf8")).sshKeygen,"/usr/bin/ssh-keygen");
@@ -89,7 +89,12 @@ function world(root,{working=false,signWith,archiveBytes,manifestCommit=NEW,asse
     if (file==="gh" && args[0]==="api") return NEW+"\n";
     if (file==="gh" && args[1]==="download") { const dir=args[args.indexOf("--dir")+1]; for (const name of [archiveName,sums,sums+".sig"]) copyFileSync(join(assets,name),join(dir,name)); return ""; }
     if (file==="ssh") return execFileSync(sshKeygen,args,{input:options.input,stdio:["pipe","pipe","pipe"]}).toString();
-    if (file==="orca") { if (orcaDown) throw new Error("Orca is not running"); return JSON.stringify({ok:true,result:{agents:working ? [{id:"busy"}] : []}}); }
+    if (file==="orca") {
+      if (orcaDown) throw new Error("Orca is not running");
+      if (args[0]==="bot" && args[1]==="chats") return JSON.stringify({ok:true,result:{chats:[{id:"busy"}]}});
+      if (args[0]==="agent" && args[1]==="send") return JSON.stringify({ok:true});
+      return JSON.stringify({ok:true,result:{agents:working ? [{orcaSessionId:"busy"}] : []}});
+    }
     if (file==="/usr/bin/pgrep") { if (args[0]==="-x") { const error=new Error("none"); error.status=1; throw error; }
       return `1 node ${install}/releases/x/platform/macos/operate.mjs viewer\n`+(working ? `2 node ${install}/releases/x/platform/macos/operate.mjs producer\n` : ""); }
     if (file==="tar") { const dir=args[3]; mkdirSync(join(dir,"Agent-One","package"),{recursive:true}); writeFileSync(join(dir,"Agent-One","package","manifest.json"),manifest);
@@ -97,19 +102,36 @@ function world(root,{working=false,signWith,archiveBytes,manifestCommit=NEW,asse
     if (file==="node") { writeFileSync(join(install,"selected"),sha(manifest)); return "noise\n"+JSON.stringify({selected:sha(manifest),briefing:{state:"briefed"}})+"\n"; }
     throw new Error("unexpected "+file);
   };
+  // Agent-One PM 봇 하나. 일하는 대화 "busy"가 이 봇의 대화다.
+  mkdirSync(join(root,"bots","pm"),{recursive:true});
+  mkdirSync(join(root,"private"),{recursive:true});
+  writeFileSync(join(root,"bots","pm","SOUL.md"),"# PM\n\nAgent-One 역할 ID: software_pm\n");
+  writeFileSync(join(root,"bots","pm","bot.json"),JSON.stringify({id:"bot-1"}));
   const settings={installRoot:install,config:join(root,"private","config.json"),launchers:join(root,"launchers"),gh:"gh",orca:"orca",node:"node",sshKeygen:"ssh",tar:"tar"};
-  return {settings,state,run,calls,key,base:{settings,stateDir:state,run,trustedKey:key,arch:"arm64",botsRoot:join(root,"bots")}};
+  return {settings,state,run,calls,key,base:{settings,stateDir:state,run,trustedKey:key,arch:"arm64",botsRoot:join(root,"bots"),drainOptions:{settle:0}}};
 }
 
-test("a signed newer release waits while a bot works, then upgrades once when quiet",{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
+test("a signed newer release asks a working bot to stop at a checkpoint, upgrades once it is quiet, then resumes it",{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
   const folder=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
   t.after(()=>folder.remove());
   const busy=world(folder.path,{working:true});
-  assert.equal((await checkOnce(busy.base)).status,"verified_waiting_for_quiet_window");
+  assert.equal((await checkOnce(busy.base)).status,"verified_draining_running_work");
   assert.ok(!busy.calls.some(call=>call[0]==="node"));
-  const calm={...busy.base,run:(file,args,options)=>file==="orca" ? JSON.stringify({ok:true,result:{agents:[]}}) : busy.run(file,args,options)};
+  const sends=()=>busy.calls.filter(call=>call[0]==="orca" && call[1]==="agent" && call[2]==="send");
+  assert.equal(sends().length,1);
+  assert.ok(sends()[0].includes("--now"));
+  assert.match(sends()[0][4],/체크포인트/u);
+  // 다음 확인에서도 일하고 있으면 같은 대화에 다시 보내지 않는다.
+  assert.equal((await checkOnce(busy.base)).status,"verified_draining_running_work");
+  assert.equal(sends().length,1);
+  const calm={...busy.base,run:(file,args,options)=>file==="orca" && args[1]==="list" ? JSON.stringify({ok:true,result:{agents:[]}}) : busy.run(file,args,options)};
   const installed=await checkOnce(calm);
   assert.deepEqual([installed.status,installed.tag,installed.previous,installed.briefing.state],["installed","agent-one-v1.2.0",OLD,"briefed"]);
+  assert.deepEqual(installed.resumed.resumed,["busy"]);
+  assert.equal(sends().length,2);
+  assert.ok(!sends()[1].includes("--now"));
+  assert.match(sends()[1][4],/설치가 끝났습니다/u);
+  assert.ok(JSON.parse(readFileSync(join(folder.path,"private","update-drain.json"),"utf8")).settled);
   const upgrade=busy.calls.find(call=>call[0]==="node");
   assert.deepEqual(upgrade.slice(-4),[busy.settings.installRoot,busy.settings.config,busy.settings.launchers,"--upgrade"]);
   assert.deepEqual(JSON.parse(readFileSync(join(busy.state,"last-applied.json"),"utf8")),{tag:"agent-one-v1.2.0",commit:NEW});
@@ -197,4 +219,44 @@ test("when Orca is closed only a running non-viewer Agent-One process blocks the
   const other=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
   t.after(()=>other.remove());
   assert.equal((await checkOnce(world(other.path,{orcaDown:true}).base)).status,"installed");
+});
+
+test("after the grace period a bot that is still working no longer holds the upgrade back",{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
+  const folder=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
+  t.after(()=>folder.remove());
+  const busy=world(folder.path,{working:true});
+  assert.equal((await checkOnce(busy.base)).status,"verified_draining_running_work");
+  const later=Date.now()+16*60_000;
+  const installed=await checkOnce({...busy.base,drainOptions:{settle:0,clock:()=>later}});
+  assert.equal(installed.status,"installed");
+  assert.deepEqual(installed.resumed.resumed,["busy"]);
+});
+
+// 설치해도 되는 때(비우기 완료 또는 조용함)가 된 뒤 설치를 시도하기 전에 실패해도 멈춘 대화가 바로 풀려야 한다(새 배정이 90분 묶이지 않게).
+for (const [mode,stillWorking] of [["the bots went quiet",false],["the grace period ended with a bot still working",true]])
+for (const [name,options,tweak,expected] of [
+  ["the package manifest is bound to another commit",{manifestCommit:"c".repeat(40)},run=>run,/not bound/u],
+  ["the installed release pointer moved meanwhile",{},(run,root)=>(file,args,opts)=>{
+    const out=run(file,args,opts);
+    if (file==="tar") writeFileSync(join(root,"selected"),"2".repeat(64)+"\n");
+    return out;
+  },undefined]
+]) test(`an upgrade that fails before the install attempt still resumes the stopped bot (${mode}): ${name}`,{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
+  const folder=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
+  t.after(()=>folder.remove());
+  const busy=world(folder.path,{working:true,...options});
+  assert.equal((await checkOnce(busy.base)).status,"verified_draining_running_work");
+  const failing=tweak((file,args,opts)=>busy.run(file,args,opts),busy.settings.installRoot);
+  const next=stillWorking
+    ? {...busy.base,run:failing,drainOptions:{settle:0,clock:()=>Date.now()+16*60_000}}
+    : {...busy.base,run:(file,args,opts)=>file==="orca" && args[1]==="list" ? JSON.stringify({ok:true,result:{agents:[]}}) : failing(file,args,opts)};
+  if (expected) await assert.rejects(checkOnce(next),expected);
+  else assert.equal((await checkOnce(next)).status,"verified_waiting_for_quiet_window");
+  assert.ok(!busy.calls.some(call=>call[0]==="node"),"the upgrade must not have started");
+  const drain=JSON.parse(readFileSync(join(folder.path,"private","update-drain.json"),"utf8"));
+  assert.deepEqual([drain.settled?.outcome,drain.settled?.resumed],["failed",["busy"]]);
+  const sends=busy.calls.filter(call=>call[0]==="orca" && call[1]==="agent" && call[2]==="send");
+  assert.equal(sends.length,2);
+  assert.match(sends[1][4],/설치가 되지 않아/u);
+  assert.ok(!existsSync(join(busy.state,"update.lock")));
 });
