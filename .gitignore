@@ -25,3 +25,6 @@
 **/owner-binding.json
 **/MEMORY.md
 **/journal/
+
+# PowerShell이 작업 폴더에 남기는 모듈 분석 캐시(Microsoft/Windows/PowerShell/ModuleAnalysisCache)
+/Microsoft/
