@@ -162,4 +162,16 @@ try {
         Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $options -Description 'Agent-One이 두 담당자의 PR·이슈를 확인해 병합과 출시를 처리한다' | Out-Null
     }
 } catch {$failures.Add('autopilot: '+$_.Exception.Message)}
+# 7. 결함 수정판을 빨리 설치하도록 서명 업데이트 예약 작업을 1시간이 아니라 10분마다 실행한다. 로그온 트리거와 다른 설정은 그대로 둔다.
+try {
+    $task=Get-ScheduledTask -TaskName 'Agent-One signed Windows update' -ErrorAction SilentlyContinue
+    # 이 업데이트 폴더를 실행하는 작업만 바꾼다. 시험용 폴더나 다른 설치의 작업은 건드리지 않는다.
+    if($task -and @($task.Actions | Where-Object {"$($_.Arguments)".IndexOf($UpdaterRoot.TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase) -ge 0}).Count){
+        $timed=@($task.Triggers | Where-Object {$_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger'})
+        if($timed.Count -eq 1 -and $timed[0].Repetition.Interval -ne 'PT10M'){
+            $timed[0].Repetition.Interval='PT10M'
+            $null=Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Trigger $task.Triggers
+        }
+    }
+} catch {$failures.Add('update interval: '+$_.Exception.Message)}
 if($failures.Count){throw ($failures -join '; ')}
