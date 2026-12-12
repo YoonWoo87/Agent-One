@@ -111,9 +111,9 @@ function Test-Signature([string]$file){
 }
 Test-Signature $sums
 
-# 6. 초안에 올리고, 다시 내려받은 파일로 검증한 뒤 게시한다. 공동 정식판이 최신 표시를 유지하도록 --latest=false를 쓴다.
+# 6. 초안에 올리고, 다시 내려받은 파일로 검증한 뒤 게시한다. 예전 공동 정식판의 최신 표시를 건드리지 않도록 --latest=false를 쓴다.
 $notes=Join-Path $work 'notes.md'
-$body=@("Windows x64 전용 정식판입니다. Mac은 다음 공동 정식판에서 같은 변경을 받습니다.","")
+$body=@("Windows x64 전용 정식판입니다. Mac은 같은 번호의 Mac 전용판을 Mac이 직접 게시합니다.","")
 if($NotesFile -and (Test-Path -LiteralPath $NotesFile)){$body+=Get-Content -LiteralPath $NotesFile -Raw; $body+=''}
 $body+=@('## 확인','',"- 커밋 ``$Commit``",'- 독립 검수 승인, Mac·Windows 필수 검사 통과(Agent-One 자동 처리가 병합 전에 확인)',
     "- 패키지 해시 ``$digest``, 매니페스트 ``$($new.manifest)``",

@@ -8,7 +8,7 @@
 
 Windows는 `After-Update.ps1`이 `Agent-One GitHub autopilot` 예약 작업을 만든다. 예약 작업은 1분마다 업데이트 폴더의 `Start-AgentOne-Autopilot.ps1`을 실행하고, 이 스크립트가 활성판의 감시기를 한 번 돌린다. 상태는 업데이트 폴더의 `autopilot.json`, 실행 기록은 `autopilot.log`에 남는다. 비서에게 작업 저장소 경로를 알려 주려면 `settings.json`에 `agentOneRepo`를 넣는다.
 
-Mac은 같은 감시기를 `mac`으로 실행하면 PR과 이슈를 처리한다. 공동 정식판의 자동 서명과 게시는 아직 Windows 쪽만 구현돼 있다. Mac 실행 등록과 공동판 게시는 후속 작업이다.
+Mac은 자동 업데이트가 `com.agent-one.autopilot.…` 로그인 항목을 만들어 같은 감시기를 `mac`으로 1분마다 돌린다. 설정은 [macOS 운영서](macos.md#github-자동-처리와-mac-전용판-게시)에 있다.
 
 ## 누가 맡는가
 
@@ -35,28 +35,31 @@ PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --ma
 
 ## 출시
 
-Windows는 마지막 정식판 뒤에 병합된 PR이 있을 때 출시한다.
+두 OS는 서로에게 서명이나 게시를 요청하지 않는다. 출시 PR 하나가 병합되면 Windows와 Mac이 그 커밋으로 같은 번호의 자기 판을 각자 서명해 게시한다.
+
+출시 PR은 마지막 정식판의 태그 커밋 뒤에 병합된 PR이 있을 때 만든다. 게시 시각이 아니라 태그 커밋으로 세므로 늦게 게시한 판이 그 사이 병합을 가리지 않는다.
 
 - 하루 한 번, 마지막 정식판으로부터 24시간이 지나면 묶어서 낸다.
 - PR이나 이슈에 `release:now` 라벨이 있으면 다음 확인 때 바로 낸다.
+- 출시 PR은 Windows가 만든다. 가장 늦은 변경이 병합되고 한 시간이 지나도 출시 PR이 없으면 Mac이 만든다.
 
 순서는 이렇다.
 
-1. 작업 사본(업데이트 폴더의 `repo`)에서 `release/changelog.mjs release X.Y.Z --scope "Windows 전용"`으로 변경 기록 PR을 만들고 `auto:release` 라벨을 붙인다. `다음 버전`이 비어 있으면 출시하지 않는다.
+1. 작업 사본(업데이트 폴더의 `repo`)에서 `release/changelog.mjs release X.Y.Z`로 `vX.Y.Z 변경 기록 확정` PR을 만들고 `auto:release` 라벨을 붙인다. `다음 버전`이 비어 있으면 출시하지 않는다.
 2. 그 PR도 위 병합 조건을 거친다.
-3. 병합 커밋의 main 검사가 모두 통과하면 [`autopilot-publish-windows.ps1`](../../release/autopilot-publish-windows.ps1)이 CI 산출물을 받아 해시와 커밋을 대조한다.
+3. 병합 커밋의 main 검사가 모두 통과하면 각 OS의 게시 단계가 CI 산출물을 받아 해시와 커밋을 대조한다. Windows는 [`autopilot-publish-windows.ps1`](../../release/autopilot-publish-windows.ps1), Mac은 [`autopilot-publish-macos.mjs`](../../release/autopilot-publish-macos.mjs)다. Mac은 4단계 대신 패키지 매니페스트의 해시와 커밋을 대조하고, 5단계에서 `agent-one-release`로 서명한다.
 4. 격리 폴더에서 직전 정식판을 설치하고, 새 판으로 업데이트하고, 직전 판으로 되돌린다.
-5. Windows 패키지 한 줄을 담은 체크섬에 ssh-agent의 Windows 키로 서명하고, 그 커밋의 `release/allowed_signers`로 검증한다.
+5. 자기 패키지 한 줄을 담은 체크섬에 ssh-agent의 자기 키로 서명하고, 그 커밋의 `release/allowed_signers`로 검증한다.
 6. 초안에 올리고, 다시 내려받아 해시와 서명을 확인한 뒤 `--latest=false`로 게시한다. 태그가 같은 커밋을 가리키는지 확인한다.
 7. 설치는 각 PC의 자동 업데이트가 일하는 Agent-One 대화를 체크포인트에서 멈추게 한 뒤 한다. [업데이트 우선 설치](update-priority.md)
 
-어느 단계든 실패하면 출시를 멈추고 비서에게 이유를 알린다. 원인을 고친 PR이 병합돼 main이 바뀌면 같은 번호로 다시 시도한다. 실패를 무시하고 게시하지 않는다.
+어느 단계든 실패하면 출시를 멈추고 비서에게 이유를 알린다. 같은 번호는 두 OS 모두 같은 커밋이어야 하므로, main이 바뀌면 같은 커밋으로 한 번만 다시 시도하고 또 실패하면 그 번호를 건너뛴다. 코드 수정은 다음 출시 PR의 새 번호로 두 OS가 함께 낸다. 실패를 무시하고 게시하지 않는다.
 
 `-CheckOnly`를 붙이면 4단계까지만 확인하고 아무것도 게시하지 않는다.
 
 ## 서명 키
 
-Windows 키는 Windows ssh-agent에 등록돼 있어 사람이 암호를 입력하지 않는다. 그 대신 이 PC의 로그인 세션에서 실행되는 프로그램은 서명을 요청할 수 있다. 키가 노출됐다고 의심되면 [후보 접수 및 게시 절차](publication-intake.md)대로 `release/allowed_signers`에서 그 줄을 지우는 PR을 먼저 병합한다.
+Windows 키는 Windows ssh-agent에, Mac 키는 macOS 키체인의 ssh-agent에 등록돼 있어 사람이 암호를 입력하지 않는다. 그 대신 이 PC의 로그인 세션에서 실행되는 프로그램은 서명을 요청할 수 있다. 키가 노출됐다고 의심되면 [후보 접수 및 게시 절차](publication-intake.md)대로 `release/allowed_signers`에서 그 줄을 지우는 PR을 먼저 병합한다.
 
 ## 멈추기
 

@@ -13,6 +13,9 @@ test("releases after the last briefing are picked oldest first, once per version
   const both=["agent-one-v1.2.3","agent-one-windows-x64-v1.2.3","agent-one-v1.2.2","agent-one-windows-x64-v1.2.4"];
   assert.deepEqual(pickReleases(both,"agent-one-v1.2.1","agent-one-windows-x64-v1.2.4").map(row=>row.tag),["agent-one-v1.2.2","agent-one-windows-x64-v1.2.3","agent-one-windows-x64-v1.2.4"]);
   assert.deepEqual(pickReleases(both,"agent-one-v1.2.1","agent-one-v1.2.3","mac").map(row=>row.tag),["agent-one-v1.2.2","agent-one-v1.2.3"]);
+  const split=["agent-one-v1.2.2","agent-one-windows-x64-v1.2.3","agent-one-macos-arm64-v1.2.3","agent-one-macos-arm64-v1.2.4"];
+  assert.deepEqual(pickReleases(split,"agent-one-v1.2.1","agent-one-macos-arm64-v1.2.4","mac").map(row=>row.tag),["agent-one-v1.2.2","agent-one-macos-arm64-v1.2.3","agent-one-macos-arm64-v1.2.4"]);
+  assert.deepEqual(pickReleases(split,"agent-one-v1.2.1","agent-one-windows-x64-v1.2.3").map(row=>row.tag),["agent-one-v1.2.2","agent-one-windows-x64-v1.2.3"]);
   assert.deepEqual(pickReleases(tags,"agent-one-v1.1.16","agent-one-windows-x64-v1.1.20").map(row=>row.tag),
     ["agent-one-windows-x64-v1.1.19","agent-one-windows-x64-v1.1.20"]);
   assert.deepEqual(pickReleases(tags,undefined,"agent-one-windows-x64-v1.1.20").map(row=>row.tag),["agent-one-windows-x64-v1.1.20"]);

@@ -4,7 +4,7 @@ import {mkdtempSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {LABELS,SUBJECT,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tick}
+import {LABELS,SUBJECT,TAKEOVER_AFTER,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -95,6 +95,11 @@ test("versions follow the highest tag of either kind, drafts included",()=>{
   assert.equal(nextVersion([{tag:"agent-one-v1.1.16"},{tag:"agent-one-windows-x64-v1.1.21"},{tag:"dashboard-v0.2.0"}]),"1.1.22");
   assert.equal(nextVersion([{tag:"agent-one-v1.2.0",draft:true},{tag:"agent-one-windows-x64-v1.1.21"}]),"1.2.1");
   assert.equal(lastRelease([{tag:"agent-one-windows-x64-v1.1.21",publishedAt:2},{tag:"agent-one-v1.1.16",publishedAt:1}],"mac").tag,"agent-one-v1.1.16");
+  const mixed=[{tag:"agent-one-v1.1.23",publishedAt:5},{tag:"agent-one-windows-x64-v1.1.24",publishedAt:3},{tag:"agent-one-macos-arm64-v1.1.24",publishedAt:4}];
+  assert.equal(lastRelease(mixed,"mac").tag,"agent-one-macos-arm64-v1.1.24");
+  assert.equal(lastRelease(mixed,"windows").tag,"agent-one-windows-x64-v1.1.24");
+  assert.equal(nextVersion(mixed),"1.1.25");
+  assert.equal(tagFor("mac","1.1.25"),"agent-one-macos-arm64-v1.1.25");
 });
 
 test("releases go out once a day or right away on release:now, only after new merges",()=>{
@@ -113,11 +118,19 @@ test("the release follows its PR through merge, publish and retry after a failur
   const release={stage:"pr",version:"1.1.22",pr:31};
   assert.deepEqual(decideRelease(snap({pulls:[pr({number:31})]}),{...state,release},{side:"windows",now:NOW}),[]);
   assert.deepEqual(decideRelease(snap({merged:[{number:31,mergedAt:NOW,labels:[LABELS.release],commit:"e".repeat(40)}]}),{...state,release},{side:"windows",now:NOW}),
-    [{type:"release_publish",version:"1.1.22",commit:"e".repeat(40),pr:31}]);
+    [{type:"release_publish",version:"1.1.22",commit:"e".repeat(40),pr:31,main:"m".repeat(40)}]);
   assert.equal(decideRelease(snap(),{...state,release},{side:"windows",now:NOW})[0].type,"release_abandon");
-  const failed={stage:"failed",version:"1.1.22",commit:"m".repeat(40),pr:31};
+  const failed={stage:"failed",version:"1.1.22",commit:"e".repeat(40),pr:31,main:"m".repeat(40)};
   assert.deepEqual(decideRelease(snap(),{...state,release:failed},{side:"windows",now:NOW}),[]);
-  assert.equal(decideRelease(snap({main:"f".repeat(40)}),{...state,release:failed},{side:"windows",now:NOW})[0].commit,"f".repeat(40));
+  // 같은 번호는 원래 커밋으로만 다시 시도하고, 두 번째 실패 뒤에는 건너뛴다.
+  const retry=decideRelease(snap({main:"f".repeat(40)}),{...state,release:failed},{side:"windows",now:NOW})[0];
+  assert.equal(retry.commit,"e".repeat(40));
+  assert.equal(retry.retry,true);
+  assert.deepEqual(decideRelease(snap({main:"g".repeat(40)}),{...state,release:{...failed,main:"f".repeat(40),retried:true}},{side:"windows",now:NOW}),
+    [{type:"release_skip",version:"1.1.22",pr:31}]);
+  const skipped=apply({actions:[{type:"release_skip",version:"1.1.22",pr:31}]},{...initialState(NOW),release:failed},{gh:"gh",run:()=>"",now:NOW});
+  assert.deepEqual(skipped.state.skipped,["1.1.22"]);
+  assert.equal(skipped.state.release,null);
 });
 
 test("apply merges with the exact head, records wakes and stops a failed release",()=>{
@@ -201,4 +214,37 @@ test("a failed merge is retried after a pause but wakes the secretary only once"
   const later=apply({actions:[{type:"merge",target:8,head:HEAD}]},first.state,{gh:"gh",run:fail,now:NOW+16*60_000});
   assert.equal(later.results[0].error,"502");
   assert.equal(later.state.queue.length,1);
+});
+
+test("each OS publishes its own package from the same merged release PR without asking the other",()=>{
+  const releasePr={number:40,title:"v1.1.24 변경 기록 확정",mergedAt:NOW-60_000,author:"snetdori",labels:[LABELS.release],commit:"e".repeat(40)};
+  const releases=[{tag:"agent-one-v1.1.23",draft:false,publishedAt:NOW-3600_000,commit:"c".repeat(40)},{tag:"agent-one-windows-x64-v1.1.24",draft:false,publishedAt:NOW-1000,commit:"e".repeat(40)}];
+  assert.deepEqual(decideRelease(snap({merged:[releasePr],releases}),initialState(NOW),{side:"mac",now:NOW}),
+    [{type:"release_publish",version:"1.1.24",commit:"e".repeat(40),pr:40,main:"m".repeat(40)}]);
+  assert.deepEqual(decideRelease(snap({merged:[releasePr],releases}),{...initialState(NOW),skipped:["1.1.24"]},{side:"mac",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:[releasePr],releases}),initialState(NOW),{side:"windows",now:NOW}),[]);
+  const done=[...releases,{tag:"agent-one-macos-arm64-v1.1.24",draft:false,publishedAt:NOW,commit:"e".repeat(40)}];
+  assert.deepEqual(decideRelease(snap({merged:[releasePr],releases:done}),initialState(NOW),{side:"mac",now:NOW}),[]);
+  const old={...releasePr,number:27,title:"v1.1.22 Windows 전용판 변경 기록 확정"};
+  assert.deepEqual(decideRelease(snap({merged:[old],releases}),initialState(NOW),{side:"mac",now:NOW}),[]);
+});
+
+test("changes are counted from the tag commit, so a late-published release does not hide earlier merges",()=>{
+  const late={tag:"agent-one-v1.1.23",draft:false,publishedAt:NOW-60_000,commitAt:NOW-3*3600_000,commit:"c".repeat(40)};
+  const merged=[{number:31,mergedAt:NOW-2*3600_000,author:"snetdori",labels:[LABELS.now],commit:"d".repeat(40)}];
+  assert.deepEqual(decideRelease(snap({merged,releases:[late]}),initialState(NOW),{side:"windows",now:NOW}),
+    [{type:"release_prepare",version:"1.1.24",changes:[31],urgent:[31]}]);
+});
+
+test("Mac prepares a release PR only when Windows has not done it within an hour",()=>{
+  const releases=[{tag:"agent-one-macos-arm64-v1.1.24",draft:false,publishedAt:NOW-30*3600_000,commitAt:NOW-30*3600_000}];
+  const fresh=[{number:41,mergedAt:NOW-10*60_000,author:"YoonWoo87",labels:[],commit:"d".repeat(40)}];
+  assert.deepEqual(decideRelease(snap({merged:fresh,releases}),initialState(NOW),{side:"mac",now:NOW}),[]);
+  const stale=[{...fresh[0],mergedAt:NOW-TAKEOVER_AFTER-1}];
+  assert.equal(decideRelease(snap({merged:stale,releases}),initialState(NOW),{side:"mac",now:NOW})[0].type,"release_prepare");
+});
+
+test("a publish that is still waiting keeps its version and PR even when it followed the other PC",()=>{
+  const waited=apply({actions:[{type:"release_publish",version:"1.1.24",commit:HEAD,pr:40}]},initialState(NOW),{gh:"gh",run:()=>"",now:NOW,publish:()=>({state:"waiting"})});
+  assert.deepEqual(waited.state.release,{stage:"publish",version:"1.1.24",commit:HEAD,pr:40});
 });

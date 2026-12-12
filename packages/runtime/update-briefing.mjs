@@ -6,7 +6,7 @@ import {fileURLToPath} from "node:url";
 
 export const SUBJECT="Agent-One 업데이트 소식";
 const REPO="YoonWoo87/Agent-One";
-const TAG=/^agent-one-(?:windows-x64-)?v(\d+)\.(\d+)\.(\d+)$/u;
+const TAG=/^agent-one-(?:windows-x64-|macos-arm64-)?v(\d+)\.(\d+)\.(\d+)$/u;
 // 한 번에 브리핑하는 판본 수. 오래 업데이트하지 않았으면 최근 것만 말하고 변경 기록 링크로 넘긴다.
 const LIMIT=5;
 
@@ -22,16 +22,17 @@ export function userNotes(body) {
 }
 
 // from보다 높고 to 이하인 정식판을 오래된 것부터 고른다. from이 없으면 to만 고른다.
-// Mac은 공동 정식판만 받는다. 같은 번호가 두 태그에 있으면 설치한 태그, 그다음 해당 OS의 태그를 쓴다.
+// 각 OS는 자기 전용판과 예전 공동판만 받는다. 같은 번호가 두 태그에 있으면 설치한 태그, 그다음 해당 OS의 태그를 쓴다.
 export function pickReleases(tags,from,to,platform="windows") {
   const target=versionOf(to);
   if (!target) throw new Error(`Unknown release tag ${to}`);
   const start=from ? versionOf(from) : null;
-  const rank=tag=>tag===to ? 0 : (platform==="windows")===tag.includes("windows-x64") ? 1 : 2;
+  const own=platform==="windows" ? "windows-x64" : "macos-arm64", other=platform==="windows" ? "macos-arm64" : "windows-x64";
+  const rank=tag=>tag===to ? 0 : tag.includes(own) ? 1 : 2;
   const byVersion=new Map();
   for (const tag of tags) {
     const version=versionOf(tag);
-    if (!version || (platform==="mac" && tag.includes("windows-x64")) || compare(version,target)>0
+    if (!version || tag.includes(other) || compare(version,target)>0
       || (start ? compare(version,start)<=0 : compare(version,target)!==0)) continue;
     const key=version.join("."), current=byVersion.get(key);
     if (!current || rank(tag)<rank(current.tag)) byVersion.set(key,{tag,version});
@@ -60,12 +61,12 @@ const json=raw=>{
   return reply?.result ?? reply;
 };
 
-// 판본 정보에 태그가 없는 Mac 설치에서, 설치한 커밋을 가리키는 공동 정식판 태그를 최신 것부터 찾는다.
+// 판본 정보에 태그가 없는 Mac 설치에서, 설치한 커밋을 가리키는 Mac 정식판 태그를 최신 것부터 찾는다.
 export function tagForCommit({commit,gh,run}) {
   if (!/^[0-9a-f]{40}$/u.test(commit||"")) throw new Error("Installed commit is unknown");
   const tags=run(gh,["api","--paginate",`repos/${REPO}/releases?per_page=100`,"--jq",
     ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split(/\r?\n/u)
-    .filter(tag=>/^agent-one-v/u.test(tag) && versionOf(tag)).sort((a,b)=>compare(versionOf(b),versionOf(a))).slice(0,10);
+    .filter(tag=>/^agent-one-(?:macos-arm64-)?v/u.test(tag) && versionOf(tag)).sort((a,b)=>compare(versionOf(b),versionOf(a))).slice(0,10);
   const found=tags.find(tag=>run(gh,["api",`repos/${REPO}/commits/${tag}`,"--jq",".sha"]).trim()===commit);
   if (!found) throw new Error(`No published release points at ${commit}`);
   return found;
