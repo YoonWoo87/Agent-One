@@ -103,7 +103,7 @@ test("work for an earlier candidate is settled by the same role's finished work 
   const {candidate}=await call("submit",{...goal,files:files("first")});
   await call("assign_role",job("early"));
   await call("assign_role",{...fixture.job(goal,"ot","early-ot"),separateChat:true});
-  await call("replace_candidate",{...goal,previousCandidateSha256:candidate.candidateSha256,files:files("second")});
+  const current=(await call("replace_candidate",{...goal,previousCandidateSha256:candidate.candidateSha256,files:files("second")})).candidate;
   fixture.reply("early");
   assert.equal((await call("collect_role",at("early"))).state,"stale");
   assert.deepEqual((await status()).map(row=>[row.assignmentId,row.state]),[["early","earlier_candidate"],["early-ot","earlier_candidate"]]);
@@ -113,7 +113,23 @@ test("work for an earlier candidate is settled by the same role's finished work 
   await call("collect_role",at("late"));
   assert.equal((await link("early","late")).state,"linked");
   await assert.rejects(link("early-ot","late"),/same role/);
-  assert.deepEqual((await status()).map(row=>row.assignmentId),["early-ot"]);
+  await call("assign_role",{...fixture.job(goal,"ot","late-ot"),separateChat:true});
+  fixture.reply("late-ot",{candidate_id:current.candidateSha256,verdict:"PASS",evidence_refs:["ot:late"]});
+  // Without a registered verdict, the current OT reply is not finished and cannot settle the earlier one.
+  assert.equal((await call("collect_role",at("late-ot"))).outputReview.state,"blocked");
+  await assert.rejects(link("late-ot","early-ot"),/earlier candidate/);
+  await assert.rejects(link("early-ot","late-ot"),/finished result from the successor/);
+});
+
+test("library work on the current candidate is never settled by another library result",async t=>{
+  const {fixture,call,goal,at,link}=await open(t);
+  await call("assign_role",fixture.job(goal,"wiki","lookup"));
+  fixture.reply("lookup",{},undefined,"blocked");
+  await call("collect_role",at("lookup"));
+  await call("assign_role",{...fixture.job(goal,"wiki","other"),separateChat:true});
+  fixture.reply("other");
+  await call("collect_role",at("other"));
+  await assert.rejects(link("lookup","other"),/names no criteria/);
 });
 
 test("a handoff that was never delivered is replaced and cannot be sent afterwards",async t=>{

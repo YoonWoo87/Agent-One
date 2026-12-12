@@ -888,8 +888,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   function matchesOtOutput(candidateSha256,fields,verdict) {
     // An evaluator sometimes notes the reviewed files after the hash. The hash itself must still match exactly.
-    const claimed=typeof fields.candidate_id==="string" && /^(?:sha256:)?([a-f0-9]{64})(?:$|\s)/u.exec(fields.candidate_id.trim())?.[1];
-    return claimed===candidateSha256 && fields.verdict===verdict.verdict
+    const text=typeof fields.candidate_id==="string" ? fields.candidate_id.trim() : "";
+    const claimed=/^([a-f0-9]{64})(?:$|\s)/u.exec(text)?.[1];
+    // A note may name files, but never a second candidate hash.
+    return claimed===candidateSha256 && !/[a-f0-9]{64}/iu.test(text.slice(64)) && fields.verdict===verdict.verdict
       && Array.isArray(fields.evidence_refs) && verdict.evidenceIds.every(id=>fields.evidence_refs.includes(id));
   }
   const acceptedTaskCandidate=db.prepare(`SELECT 1 FROM core_candidate c JOIN core_acceptance a ON a.candidate=c.sequence

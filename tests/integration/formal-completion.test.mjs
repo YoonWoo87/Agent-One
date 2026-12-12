@@ -76,7 +76,8 @@ test("each project requires its own verified formal PM and independent OT",async
       assert.equal((await finish()).reason,"role-outputs");
       let currentOt=initialOt, currentChat=initialChat, decision=firstDecision;
       if (project==="가계부") {
-        fixture.reply(initialOt.assignmentId,{candidate_id:candidate.candidateSha256,verdict:"PASS",evidence_refs:["wrong-reference"]});
+        // The cited evidence matches, but a second hash in the note leaves the evaluated candidate unclear.
+        fixture.reply(initialOt.assignmentId,{candidate_id:candidate.candidateSha256+" (also "+"a".repeat(64)+")",verdict:"PASS",evidence_refs:firstDecision.evidenceIds});
         assert.equal((await produce("collect_role",initialOt)).outputReview.state,"blocked");
         currentOt={...initialOt,assignmentId:"ot-reassigned",supersedes:initialOt.assignmentId};
         await produce("reassign_role",currentOt);

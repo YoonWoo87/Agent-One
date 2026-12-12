@@ -51,8 +51,12 @@ export function openAssignmentFollowups(db:DatabaseSync,scope:string) {
     if (!earlierCandidate && prior.reply!==null && finished(prior)) throw Error("The earlier assignment already finished");
     if (next.reply===null || !finished(next)) throw Error("Collect a finished result from the successor first");
     const criteria=(row:Row)=>(JSON.parse(row.body) as {criteria?:string[]}).criteria;
-    // Assignments from releases before criteria, and OT, name none. The same role and the reason then decide.
-    const missing=(criteria(prior) ?? []).filter(id=>!criteria(next)?.includes(id));
+    // Rows from releases before criteria name none, so the same role and the reason decide.
+    // Library work never names criteria, so only an earlier candidate's library work can be settled this way.
+    const before=criteria(prior);
+    if (!Array.isArray(before) && prior.role==="wiki" && !earlierCandidate)
+      throw Error("The earlier assignment names no criteria. Use reassign_role with supersedes.");
+    const missing=(before ?? []).filter(id=>!criteria(next)?.includes(id));
     if (missing.length) throw Error("The successor does not serve these criteria: "+missing.join(", "));
     insert.run(scope,prior.goal,prior.revision,prior.assignment,next.assignment,reason.trim(),Date.now());
     return {state:"linked",assignmentId:prior.assignment,successorId:next.assignment};
