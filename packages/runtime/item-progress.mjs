@@ -164,6 +164,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     version=excluded.version,item_number=excluded.item_number,bot=excluded.bot,chat=excluded.chat,checks=0,next_check=excluded.next_check
     WHERE excluded.version>runtime_item_hold.version`);
   const dueHolds=db.prepare("SELECT * FROM runtime_item_hold WHERE scope=? AND next_check<=? ORDER BY next_check LIMIT 8");
+  // v1.1.24 전에 멈춘 Item은 '대기' 메모 없이 '예정'으로 남았다. 같은 판본의 막힘 기록이 있으면 막힌 Item으로 본다.
+  const legacyParked = item => {
+    if (item?.status!=="planned" || item.blockedWait) return false;
+    const block=getBlock.get(scope,item.uid);
+    return Boolean(block && block.version<=item.version && !JSON.parse(block.details).externalBlock);
+  };
+  const migrateHold=db.prepare("INSERT INTO runtime_item_hold VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,item) DO NOTHING");
   const getRepair=db.prepare("SELECT * FROM runtime_item_repair WHERE scope=? AND item=? AND checkpoint=?");
   const saveRepair=db.prepare(`INSERT INTO runtime_item_repair(scope,item,item_number,bot,chat,checkpoint,assignment,details,plan)
     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
@@ -612,6 +619,20 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (seen?.requestId===requestId && (!seen.orcaSessionId || seen.orcaSessionId===chat)) return seen;
   }
 
+  // 실패가 이만큼 이어지면 그 대화는 지금 실행할 수 없다고 보고 자동 복구를 멈춘다.
+  const failedTurnLimit=4, failedResults=new Set(["failure","interruption","refused"]);
+  async function stopFailingChat(item,reason) {
+    const details={state:"blocked_no_wake",attempts:["이 Item 대화의 복구 실행이 연속 "+failedTurnLimit+"번 실패했습니다 ("+reason+")"],
+      missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"이 대화의 모델·연결을 확인하거나 Item에 새 지시를 남기기",
+      userAction:"required",externalBlock:{owner:"사용자",reason:"chat_turn_failed"}};
+    const comment=["차단됨 (chat_turn_failed)",...details.attempts.map(value=>"- "+value),
+      "확인되지 않은 근거 — "+details.missing,"필요한 선행 조건 — "+details.prerequisite].join("\n");
+    const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 대화 모델을 확인하거나 Item에 새 지시를 남기면 다시 진행");
+    if (moved.error) return;
+    // 외부 막힘으로 기록해 소유자가 Item을 바꿀 때까지 같은 대화로 다시 보내지 않는다.
+    saveBlock.run(scope,item.uid,moved.item.version,JSON.stringify(details));
+  }
+
   async function reconcileFollowupTurns(now) {
     for (const job of pendingFollowups.all(scope,followupPrefix,now-30_000)) {
       try {
@@ -637,6 +658,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const item=checkAgain ? await recoveryItem(job) : undefined;
         if (checkAgain && !item) continue;
         const idle=diagnose && item.version===job.version && await idleItem(job,item,now,true);
+        let stopped;
         transaction(()=>{
           if (!settleFollowup.run(state,job.transport).changes) return;
           if (ended && !job.accepted)
@@ -658,11 +680,18 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
             ...(job.checkpoint.startsWith(formalWakePrefix) ? {formalCheckpoint:job.checkpoint} : {}),
             recoveryAttempt:attempt,priorRecoveryRequest:job.transport,priorRecoveryResult:reason,
             recentRecoveries:[...(previous.recentRecoveries ?? []).slice(-3),{requestId:job.transport,result:reason}]});
+          // 같은 대화의 실행이 연이어 실패하면 다시 보내지 않고 Item에 막힘으로 남긴다.
+          const recent=JSON.parse(details).recentRecoveries;
+          if (retryable && recent.length>=failedTurnLimit && recent.slice(-failedTurnLimit).every(entry=>failedResults.has(entry.result))) {
+            stopped={item,reason};
+            return;
+          }
           const transport=randomUUID();
           queueRecovery.run(scope,item.uid,followupPrefix+"retry:"+job.transport,item.version,item.number,job.bot,job.chat,details,transport);
           const delay=Math.min(30_000 * 2**Math.min(attempt-1,7),60*60_000);
           db.prepare("UPDATE runtime_item_recovery SET not_before=? WHERE transport=?").run(now+delay,transport);
         });
+        if (stopped) await stopFailingChat(stopped.item,stopped.reason);
       } catch {
         // Leave lookup failures on the original ID.
       }
@@ -713,6 +742,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     for (const listed of page.result.items) {
       const item=asParked(listed);
       const job={bot,chat:item.chat?.id,item:item.uid};
+      // 업데이트 전에 멈춘 Item은 한 번 바로 확인해 비서가 닫기나 재개를 판단하게 한다.
+      if (item.owner?.botId===bot && safeId.test(job.chat ?? "") && positiveInteger(item.number) && legacyParked(item) &&
+          !getRecovery.get(scope,item.uid,followupPrefix+"hold:"+item.lastEventId))
+        migrateHold.run(scope,item.uid,item.version,item.number,bot,job.chat,holdLimit-1,now);
       if (item.owner?.botId!==bot || !safeId.test(job.chat ?? "") || !safeId.test(item.uid ?? "") || !positiveInteger(item.number) ||
           !positiveInteger(item.version) || !Array.isArray(item.links) ||
           recoveryAtVersion.get(scope,item.uid,item.version,followupPrefix) || repairAssignments(item).length) continue;
@@ -733,7 +766,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const item=await recoveryItem({item_number:hold.item_number});
         if (!item) { db.prepare("UPDATE runtime_item_hold SET next_check=? WHERE scope=? AND item=?").run(now+holdInterval,scope,hold.item); continue; }
         // 댓글만 늘어도 판본이 오른다. 막힘 대기가 그대로면 판본만 따라가고 횟수는 이어서 센다.
-        if (item.uid!==hold.item || item.status!=="planned" || !item.blockedWait || item.question || item.version<hold.version) { drop(); continue; }
+        if (item.uid!==hold.item || item.status!=="planned" || !(item.blockedWait || legacyParked(item)) || item.question || item.version<hold.version) { drop(); continue; }
         const checks=hold.checks+1;
         if (checks<holdLimit) {
           db.prepare("UPDATE runtime_item_hold SET checks=?,next_check=?,version=? WHERE scope=? AND item=? AND version=?")
@@ -742,8 +775,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         }
         const block=getBlock.get(scope,item.uid);
         const details=JSON.stringify({...(block?.version===item.version ? JSON.parse(block.details) : {}),
-          reason:"blocked_unchanged",checks,
-          nextAction:"이 Item은 막힌 뒤 1시간마다 두 번 확인했지만 그대로입니다. 지금 풀 수 있는 원인이면 바로 진행하세요. "+
+          reason:item.blockedWait ? "blocked_unchanged" : "blocked_before_update",checks,
+          nextAction:(item.blockedWait ? "이 Item은 막힌 뒤 1시간마다 두 번 확인했지만 그대로입니다. " :
+            "이 Item은 Agent-One 업데이트 전에 막힌 채 남아 있었습니다. 소유자가 이 Item에서 닫기로 답했으면 complete_existing_item으로 닫으세요. "+
+            "완료 기준이 이미 확인됐으면 이 Item에서 닫기를 물으세요. ")+"지금 풀 수 있는 원인이면 바로 진행하세요. "+
             "아니면 advance_item의 approvalQuestion으로 계속 기다릴지 사용자에게 물으세요. 승인은 계속 대기, 보류는 멈춤입니다. "+
             "질문 앞 설명에 막힌 원인, 담당, 닫기나 다른 방법 같은 선택지를 적으세요."});
         transaction(()=>{
