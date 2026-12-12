@@ -13,9 +13,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26.13.0'
+      - name: Changelog entry for user-facing changes
+        if: github.event_name == 'pull_request' && runner.os == 'macOS'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node release/changelog.mjs require-entry HEAD^1
       - run: node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
       - name: Windows viewer setup smoke test
         if: runner.os == 'Windows'
