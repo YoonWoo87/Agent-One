@@ -21,22 +21,14 @@
 | 개인 도서관과 모바일 · W02, W05 | 최종 제출 원본을 본인 NAS에 고정판으로 보관하고, 사설 링크로 같은 판본을 연다. | 같은 원칙을 유지한다. 중단된 보관은 같은 사건 ID로 이어가고, 동의한 프로젝트의 결정·파일 제출과 시험 결과를 중간 보관한다. 도서관 봇은 승인 범위에서 읽기 전용 조회를 맡는다. 설치할 때 보관 위치를 NAS 또는 이 PC 폴더 중에서 고른다. | NAS가 없는 사용자도 도서관을 써야 한다. | [W05 인계](../handoff/W05.md) · [I02 인계](../handoff/I02.md) · [PR #120](https://github.com/YoonWoo87/Agent-One/pull/120) |
 | 설치와 업데이트 · M05, W04, M07, W07 | 공통 소스의 양 OS 공동 서명판을 함께 게시하고, 각 PC가 확인 후 적용한다. | 공동 서명판을 유지하면서 Windows 전용 키로 Windows x64 본체만 먼저 게시할 수 있다(v1.1.17부터). Windows는 작업 중인 봇이 없으면 Orca가 열린 채로 자동 설치한다. 업데이트 스크립트는 저장소와 서명판에 들어 있고, 판본이 바뀌면 팀원 파일과 SOUL 팀 운영 구간을 맞춘다. Orca CLI가 바뀌면 지원 옵션을 판별하고 확인할 수 없는 작업은 보류한다. | Mac 담당자 부재 때 Windows 수정이 늦어졌고, 설치된 PC에서만 고친 내용이 저장소와 Mac에 빠졌다. | [PR #110](https://github.com/YoonWoo87/Agent-One/pull/110) · [PR #115](https://github.com/YoonWoo87/Agent-One/pull/115) · [PR #116](https://github.com/YoonWoo87/Agent-One/pull/116) · [Windows 운영서](../operations/windows.md) · [macOS 운영서](../operations/macos.md) |
 | 역할·권한·경험 · W03, M06, W06 | 8개 역할 템플릿과 프로젝트별 승인 바인딩, 검증 경험의 기록·승격·회수. | 같은 구조를 유지한다. 모델·effort는 요청값으로 기록하고 실제 적용은 Orca 실행 근거로 확인한다. | 계획과 같다. 여러 프로젝트에 걸친 장기 경험 재사용과 실제 실행 모델 비교는 근거가 더 필요하다. | [W03 인계](../handoff/W03.md) · [M06 인계](../handoff/M06.md) · [W06 인계](../handoff/W06.md) |
-| 동시 실행 · M06 | 여러 목표를 동시에 다루되 같은 대상의 외부 효과는 직렬화한다. | 공유 구독의 동시 배정을 3개, 심층 배정을 1개로 제한하고 자리가 나면 비서를 깨운다. 프로젝트와 관계없이 같은 NAS로의 배포는 하나씩 접수한다. 비서의 확인 예약은 2시간 안으로 제한한다. | 확인 대기가 길어지고 같은 NAS 배포가 겹쳤다. | [PR #119](https://github.com/YoonWoo87/Agent-One/pull/119)(검토 중, 운영서 `docs/operations/work-concurrency.md`가 함께 들어온다) |
-
-## 다음 출시에 묶을 작업
-
-사용자는 v1.1.20 이후 병합분(#115, #116, #117)과 아래 변경을 모아 한 번에 출시하기로 했다. 병합되면 이 표에서 빼고 위 표의 근거를 고친다.
-
-| PR | 내용 |
-| --- | --- |
-| [#119](https://github.com/YoonWoo87/Agent-One/pull/119) | 확인 예약 상한, NAS 단위 배포 순서, 공유 구독 동시 실행 상한 |
-| [#120](https://github.com/YoonWoo87/Agent-One/pull/120) | 도서관 저장 위치를 설치 때 NAS 또는 이 PC 폴더 중 선택 |
+| 동시 실행 · M06 | 여러 목표를 동시에 다루되 같은 대상의 외부 효과는 직렬화한다. | 공유 구독의 동시 배정을 3개, 심층 배정을 1개로 제한하고 자리가 나면 비서를 깨운다. 프로젝트와 관계없이 같은 NAS로의 배포는 하나씩 접수한다. 비서의 확인 예약은 2시간 안으로 제한한다. | 확인 대기가 길어지고 같은 NAS 배포가 겹쳤다. | [PR #119](https://github.com/YoonWoo87/Agent-One/pull/119) · [동시 작업 운영서](../operations/work-concurrency.md) |
 
 ## 후속 작업과 확인 조건
 
 | 작업 | 현재 근거 | 수용에 필요한 확인 |
 | --- | --- | --- |
-| Mac 적용 | v1.1.16 서명과 Mac 업데이트를 [#109](https://github.com/YoonWoo87/Agent-One/issues/109)에서 기다린다. v1.1.17~v1.1.20은 Windows 전용판이다. | 다음 공동판에 Windows 전용판의 변경을 포함하고 Mac 담당자가 설치·진단·팀원 동기화를 확인한다. |
+| Mac 적용 | v1.1.16 서명과 Mac 업데이트를 [#109](https://github.com/YoonWoo87/Agent-One/issues/109)에서 기다린다. v1.1.17~v1.1.21은 Windows 전용판이다. | 다음 공동판에 Windows 전용판의 변경을 포함하고 Mac 담당자가 설치·진단·팀원 동기화를 확인한다. |
+| 업데이트 스크립트 첫 전환 | v1.1.21부터 업데이트 뒤 단계가 서명판의 `After-Update.ps1`에 있다. | 각 PC가 v1.1.21을 설치한 뒤 업데이트 폴더의 `Update-AgentOne-Auto.ps1`을 활성판의 것으로 한 번 바꾸고, 업데이트 브리핑과 `drift-result.json`을 확인한다. [Windows 운영서](../operations/windows.md#자동-업데이트-스크립트) |
 | 3층 배정 실사용 | 실제 Claude CLI에서 팀원 모델·effort 적용을 확인했다. | 개발 PM 봇 한 곳의 실제 Orca 대화에서 팀원 사용과 인계 카드 작성을 확인한다. Codex 팀원은 미검증이다. |
 | Orca 일반 MCP 인증 | [#98](https://github.com/YoonWoo87/Agent-One/issues/98)이 열려 있다. | 원래 대화 인증 정보가 일반 MCP 연결에 전달되는지 확인한다. |
 | 별도 Dashboard | 양 OS 공동 서명판 v0.1.9가 게시됐다. | 각 OS 실제 설치판에서 자동 갱신의 정상 적용, 서명·해시 검증, 잘못된 서명 거부, 설정·영수증 보존, 실패 시 직전 판본 복귀를 확인한다. Mac에서는 스마트폰과 DeX 전환도 확인한다. [공동 게시 절차](../optional/dashboard.md#소스에서-패키지-만들기) |
