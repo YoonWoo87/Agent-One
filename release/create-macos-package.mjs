@@ -38,7 +38,7 @@ if (paths.includes("platform/macos/runtime.mjs")) {
 const sessionModules = ["profiles/orca-session-policy.md", "packages/orca-adapter/setup-orca-session.mjs", "packages/orca-adapter/codex-recents.mjs"];
 const optionalModules = [...sessionModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs",
   "packages/runtime/orca-wait-command-hook.mjs", "packages/runtime/receive-github-review.mjs", "packages/runtime/registered-item-replies.mjs",
-  "packages/runtime/trial-turns.mjs", "packages/profile-binding/team-agents.mts"];
+  "packages/runtime/trial-turns.mjs", "packages/profile-binding/team-agents.mts", "packages/profile-binding/team-sync.mts"];
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
   ...sharedModules, ...optionalModules, "profiles/roles"]).toString("utf8").split("\n")
   .filter((path) => sharedModules.includes(path) || optionalModules.includes(path)

@@ -437,9 +437,17 @@ $results=foreach($role in $names.Keys){
         $teamArgs=@()
         $tierFile=Join-Path $homes[$selected.secretary.id] 'guides/providers.json'
         if(Test-Path -LiteralPath $tierFile -PathType Leaf){$teamArgs+='--tiers='+(Confirm-PlainPath $tierFile $false).FullName}
-        $built=& $NodePath $teamBuilder @teamArgs $botHome $role | ConvertFrom-Json
-        if($LASTEXITCODE -ne 0 -or $null -eq $built){throw "Could not prepare the team agents for $role"}
-        $team=@($built.agents)
+        # 사용자가 고친 SOUL에는 팀 운영 절을 표시 구간으로 덧붙인다.
+        $teamSync=Join-Path $release 'packages/profile-binding/team-sync.mts'
+        if(Test-Path -LiteralPath $teamSync -PathType Leaf){
+            $built=& $NodePath $teamSync @teamArgs $release ($botHome+'='+$role) | ConvertFrom-Json
+            if($LASTEXITCODE -ne 0 -or $null -eq $built){throw "Could not prepare the team agents for $role"}
+            $team=@($built.bots[0].team)
+        } else {
+            $built=& $NodePath $teamBuilder @teamArgs $botHome $role | ConvertFrom-Json
+            if($LASTEXITCODE -ne 0 -or $null -eq $built){throw "Could not prepare the team agents for $role"}
+            $team=@($built.agents)
+        }
     }
 
     $tool=$toolBindings[$role].name

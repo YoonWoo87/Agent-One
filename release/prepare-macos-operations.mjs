@@ -110,14 +110,14 @@ async function prepare() {
   const policyHelper = "packages/orca-adapter/setup-orca-session.mjs";
   const policyFile = "profiles/orca-session-policy.md";
   if (upgrade) readManaged("codex-recents", false, args => stagedLauncher(args[1], recentsHelper));
-  let sessionPolicy, codexExecutable, botHomes, apply, applyBeforeActivation, runCodexRecentsPreview;
+  let sessionPolicy, codexExecutable, botHomes, roleHomes, apply, applyBeforeActivation, runCodexRecentsPreview;
   let codexRecents = { state: "preview_unavailable" };
   if (manifest.files.some(({ path }) => path === policyHelper || path === policyFile || path === recentsHelper)) {
     if (![policyHelper, policyFile, recentsHelper, "profiles/roles.json"].every(name => manifest.files.some(({ path }) => path === name))) {
       throw new Error("Package is missing the Orca session policy files");
     }
     const { applyLocalOrcaSessionPolicy } = await import(pathToFileURL(join(staged, policyHelper)));
-    ({ botHomes, apply, applyBeforeActivation, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
+    ({ botHomes, roleHomes, apply, applyBeforeActivation, ...sessionPolicy } = await applyLocalOrcaSessionPolicy({ botsRoot: join(realpathSync(homedir()), ".orca", "bots"), config,
       rolesURL: join(staged, "profiles/roles.json"), policyURL: join(staged, policyFile), prepareOnly: true }));
     if (apply && typeof applyBeforeActivation !== "function") throw new Error("The target policy helper cannot roll back a failed activation");
     ({ runCodexRecentsPreview } = await import(pathToFileURL(join(staged, recentsHelper))));
@@ -184,7 +184,20 @@ async function prepare() {
       codexRecents = { state: "unconfirmed" };
     }
   } else if (sessionPolicy) codexRecents = { state: sessionPolicy.state };
-  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents}));
+  // 새 판본의 팀원 파일과 팀 운영 절을 역할 봇에 맞춘다. 실패해도 선택한 판본은 유지하고 결과만 알린다.
+  let team;
+  if (roleHomes && has("packages/profile-binding/team-sync.mts")) {
+    try {
+      const { syncRoleTeam } = await import(pathToFileURL(join(staged, "packages/profile-binding/team-sync.mts")));
+      const tiers = roleHomes.secretary && join(roleHomes.secretary, "guides", "providers.json");
+      team = Object.entries(roleHomes).map(([role, home]) => syncRoleTeam({ home, role, release: staged,
+        baseline: previous && previous !== digest ? join(installRoot, "releases", previous) : undefined,
+        backups: join(dirname(configFile), "soul-backups"), tiers: tiers && existsSync(tiers) ? tiers : undefined }));
+    } catch (error) {
+      team = { state: "unconfirmed", reason: error.message };
+    }
+  }
+  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team}));
 }
 
 function replaceLauncher(path, text, mode = 0o700) {

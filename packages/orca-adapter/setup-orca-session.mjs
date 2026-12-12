@@ -153,7 +153,7 @@ export function setupOrcaSessionPolicy({ botsRoot, config, inventory, roles, pol
     }
   }
   if (!prepareOnly) apply();
-  return { state: "verified", botHomes: [...homes.values()], roles: changes.filter(change => !change.customized).map(({ role }) => role),
+  return { state: "verified", botHomes: [...homes.values()], roleHomes: Object.fromEntries([...bound].map(([role, id]) => [role, homes.get(id)])), roles: changes.filter(change => !change.customized).map(({ role }) => role),
     preservedCustom: changes.filter(change => change.customized).map(({ role }) => role), ...(prepareOnly && { apply, applyBeforeActivation: apply }) };
 }
 
