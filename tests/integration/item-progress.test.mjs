@@ -635,6 +635,27 @@ test("An Item parked as planned before the update is checked once at once so the
   assert.equal(asked().length,1);
 });
 
+test("A planned Item untouched for a day is shown to the secretary once",async t => {
+  const f=fixture(t);
+  f.item.status="planned"; f.item.updatedAt=Date.now()-25*60*60_000;
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  const stale=()=>f.deliveries.filter(delivery=>delivery.text.includes("planned_stale"));
+  await f.reconcile();
+  assert.equal(stale().length,1);
+  assert.match(stale()[0].text,/닫기를 물으세요/u);
+  // 비서가 댓글을 남겨 판본이 바뀌어도 다시 깨우지 않는다.
+  f.item.version++; f.item.lastEventId="e"+f.item.version;
+  f.restart();
+  await f.reconcile();
+  assert.equal(stale().length,1);
+
+  const fresh=fixture(t);
+  fresh.item.status="planned"; fresh.item.updatedAt=Date.now()-60*60_000;
+  fresh.page=()=>({botId,items:structuredClone(fresh.items)});
+  await fresh.reconcile();
+  assert.equal(fresh.deliveries.filter(delivery=>delivery.text.includes("planned_stale")).length,0);
+});
+
 test("A successful recovery with no Item progress remains tracked and uncertain admissions use only their original ID",async t => {
   for (const [outcome,expected,deliveries] of [
     [{status:"unproven",orcaSessionId:undefined},"followup_unconfirmed",1],

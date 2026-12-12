@@ -171,6 +171,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return Boolean(block && block.version<=item.version && !JSON.parse(block.details).externalBlock);
   };
   // 업데이트 전 Item은 판본과 상관없이 한 번만 다시 확인한다. 비서가 댓글만 달아도 반복해 깨우지 않는다.
+  // 예정 Item을 한 번 다시 보여 주기까지 기다리는 시간.
+  const stalePlannedAfter=24*60*60_000;
   const heldBefore=db.prepare("SELECT 1 FROM runtime_item_recovery WHERE scope=? AND item=? AND instr(checkpoint,?)=1 LIMIT 1");
   const migrateHold=db.prepare("INSERT INTO runtime_item_hold VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(scope,item) DO NOTHING");
   const getRepair=db.prepare("SELECT * FROM runtime_item_repair WHERE scope=? AND item=? AND checkpoint=?");
@@ -748,6 +750,17 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (item.owner?.botId===bot && safeId.test(job.chat ?? "") && positiveInteger(item.number) && legacyParked(item) &&
           !heldBefore.get(scope,item.uid,followupPrefix+"hold:"))
         migrateHold.run(scope,item.uid,item.version,item.number,bot,job.chat,holdLimit-1,now);
+      // 하루 넘게 손대지 않은 예정 Item은 한 번 비서에게 보여 시작, 닫기 질문, 보류 사유 중 하나를 남기게 한다.
+      if (item.owner?.botId===bot && safeId.test(job.chat ?? "") && positiveInteger(item.number) && positiveInteger(item.version) &&
+          listed.status==="planned" && !getBlock.get(scope,item.uid) && !item.question && !item.wait && !(item.snoozedUntil>now) &&
+          positiveInteger(item.updatedAt) && now-item.updatedAt>=stalePlannedAfter && itemEventId.test(item.lastEventId ?? "") &&
+          !heldBefore.get(scope,item.uid,followupPrefix+"stale:")) {
+        queueRecovery.run(scope,item.uid,followupPrefix+"stale:"+item.lastEventId,item.version,item.number,bot,job.chat,
+          JSON.stringify({itemEvent:item.lastEventId,reason:"planned_stale",
+            nextAction:"이 Item은 예정으로 하루 넘게 그대로입니다. 완료 기준이 이미 충족됐거나 남은 일이 다른 Item으로 옮겨졌으면 이 Item에서 닫기를 물으세요. "+
+              "지금 시작할 수 있으면 담당을 배정해 시작하세요. 기다려야 하면 무엇을 기다리는지 이 Item에 한 줄로 남기세요."}),randomUUID());
+        continue;
+      }
       if (item.owner?.botId!==bot || !safeId.test(job.chat ?? "") || !safeId.test(item.uid ?? "") || !positiveInteger(item.number) ||
           !positiveInteger(item.version) || !Array.isArray(item.links) ||
           recoveryAtVersion.get(scope,item.uid,item.version,followupPrefix) || repairAssignments(item).length) continue;
