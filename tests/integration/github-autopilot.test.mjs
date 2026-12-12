@@ -110,6 +110,8 @@ test("releases go out after three merges or a six-hour wait, an hour apart, or r
   assert.deepEqual(decideRelease(snap({merged}),state,{side:"windows",now:NOW}),[]);
   const urgent=decideRelease(snap({merged:[{...merged[0],labels:[LABELS.now]}]}),state,{side:"windows",now:NOW});
   assert.deepEqual(urgent,[{type:"release_prepare",version:"1.1.22",changes:[30],urgent:[30]}]);
+  // 아직 열린 PR의 release:now는 병합될 때까지 기다린다.
+  assert.deepEqual(decideRelease(snap({merged,pulls:[{number:31,author:"snetdori",labels:[LABELS.now],title:"fix"}]}),state,{side:"windows",now:NOW}),[]);
   // 변경 하나가 6시간 안이면 기다리고, 6시간이 지나면 낸다.
   assert.deepEqual(decideRelease(snap({merged:[pr(30,5*3600_000)],releases:releases(8*3600_000)}),state,{side:"windows",now:NOW}),[]);
   assert.equal(decideRelease(snap({merged:[pr(30,6*3600_000)],releases:releases(8*3600_000)}),state,{side:"windows",now:NOW})[0].type,"release_prepare");
