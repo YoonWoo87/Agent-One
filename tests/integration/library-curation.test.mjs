@@ -90,3 +90,50 @@ test("a lost send reuses the same request ID and does not advance", async () => 
   assert.equal(ids.length, 2);
   assert.equal(ids[0], ids[1]);
 });
+
+test("a checkpoint whose receipt arrives late is still sent once on a later day", async () => {
+  const fixture = setup();
+  // A는 NAS가 닫혀 있어 먼저 만들어졌지만 영수증이 없다. rowid는 B보다 앞선다.
+  fixture.add("a", { receipt: null });
+  fixture.add("b");
+  fixture.orca.chats.push({ id: "curate1", closed: false, title: curationSubject });
+  const start = 10 * day;
+  assert.deepEqual(await fixture.curation.tick(start), { state: "sent", chat: "curate1", count: 1 });
+  assert.match(fixture.calls.at(-1)[3], /sourceId b · b\.md$/u);
+
+  // 나중에 replay가 A의 영수증을 채운다. 새 C도 생긴다.
+  fixture.db.prepare("UPDATE runtime_checkpoints SET receipt='{}' WHERE source='a'").run();
+  fixture.add("c");
+  assert.equal((await fixture.curation.tick(start + day / 2)).state, "idle");
+  assert.deepEqual(await fixture.curation.tick(start + day + 11 * 60_000), { state: "sent", chat: "curate1", count: 2 });
+  const message = fixture.calls.at(-1)[3];
+  assert.match(message, /sourceId a · a\.md\n- item_closed · sourceId c · c\.md$/u);
+  assert.doesNotMatch(message, /sourceId b/u);
+
+  // 이미 맡긴 것은 다시 가지 않는다. 새 것이 없으면 Orca도 부르지 않는다.
+  const before = fixture.calls.length;
+  assert.equal((await fixture.curation.tick(start + 3 * day)).state, "idle");
+  assert.equal(fixture.calls.length, before);
+});
+
+test("a lost send is retried with the same request ID and the same list even if new archives arrive", async () => {
+  const { db, add } = setup();
+  add("a");
+  const chats = [{ id: "curate1", closed: false, title: curationSubject }];
+  const sends = [];
+  const call = async (args) => {
+    if (args[1] === "chats") return { ok: true, result: { chats } };
+    sends.push({ id: args[args.indexOf("--retry-request") + 1], message: args[3] });
+    return sends.length === 1 ? { ok: false } : { ok: true, result: {} };
+  };
+  const curation = openLibraryCuration({ db, scope: "s", call, librarianBot: () => bot, enabled: () => true });
+  assert.equal((await curation.tick(10 * day)).state, "unavailable");
+  add("b");
+  assert.deepEqual(await curation.tick(10 * day + 11 * 60_000), { state: "sent", chat: "curate1", count: 1 });
+  assert.equal(sends[0].id, sends[1].id);
+  assert.equal(sends[0].message, sends[1].message);
+  assert.deepEqual(await curation.tick(11 * day + 22 * 60_000), { state: "sent", chat: "curate1", count: 1 });
+  assert.notEqual(sends[2].id, sends[0].id);
+  assert.match(sends[2].message, /sourceId b · b\.md$/u);
+  assert.doesNotMatch(sends[2].message, /sourceId a/u);
+});

@@ -22,8 +22,10 @@ export function curationMessage(rows, date) {
 
 export function openLibraryCuration({ db, scope, call, librarianBot, enabled }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_library_curation(
-    scope TEXT PRIMARY KEY, chat TEXT, through INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0,
-    requested_at INTEGER NOT NULL DEFAULT 0, pending_request TEXT, pending_through INTEGER) STRICT;`);
+    scope TEXT PRIMARY KEY, chat TEXT, sent_at INTEGER NOT NULL DEFAULT 0,
+    requested_at INTEGER NOT NULL DEFAULT 0, pending_request TEXT, pending_message TEXT, pending_sources TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_library_curation_sent(
+    scope TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(scope, source)) STRICT;`);
   db.prepare("INSERT INTO runtime_library_curation(scope) VALUES(?) ON CONFLICT DO NOTHING").run(scope);
   const state = db.prepare("SELECT * FROM runtime_library_curation WHERE scope=?");
   const update = (fields) => {
@@ -31,8 +33,12 @@ export function openLibraryCuration({ db, scope, call, librarianBot, enabled }) 
     db.prepare(`UPDATE runtime_library_curation SET ${keys.map((key) => key + "=?").join(",")} WHERE scope=?`)
       .run(...keys.map((key) => fields[key]), scope);
   };
-  const newer = db.prepare(`SELECT rowid,source,kind,request FROM runtime_checkpoints
-    WHERE scope=? AND receipt IS NOT NULL AND revoked=0 AND rowid>? ORDER BY rowid LIMIT ?`);
+  // 영수증은 보관 시작보다 늦게 올 수 있어 rowid 위치가 아니라 "이미 맡긴 보관 ID" 기록으로 아직 안 보낸 것을 고른다.
+  const unsent = db.prepare(`SELECT source,kind,request FROM runtime_checkpoints AS c
+    WHERE scope=? AND receipt IS NOT NULL AND revoked=0
+      AND NOT EXISTS (SELECT 1 FROM runtime_library_curation_sent AS s WHERE s.scope=c.scope AND s.source=c.source)
+    ORDER BY rowid LIMIT ?`);
+  const markSent = db.prepare("INSERT INTO runtime_library_curation_sent(scope, source) VALUES(?,?) ON CONFLICT DO NOTHING");
 
   let nextCheck = 0;
   // now는 시험에서 바꿔 넣는다. 맡길 것이 없거나 하루가 지나지 않았으면 Orca를 부르지 않는다.
@@ -42,11 +48,14 @@ export function openLibraryCuration({ db, scope, call, librarianBot, enabled }) 
     if (!safeId.test(bot ?? "")) return { state: "idle" };
     const saved = state.get(scope);
     if (now - saved.sent_at < day) return { state: "idle" };
-    const rows = newer.all(scope, saved.through, perRequest).map((row) => ({
-      rowid: row.rowid, source: row.source, kind: row.kind,
+    // 응답을 잃은 요청이 있으면 새 목록을 다시 계산하지 않고 같은 목록·같은 요청 ID로 다시 보낸다.
+    const pending = saved.pending_request && saved.pending_message && saved.pending_sources
+      ? { request: saved.pending_request, message: saved.pending_message, sources: JSON.parse(saved.pending_sources) } : null;
+    const rows = pending ? [] : unsent.all(scope, perRequest).map((row) => ({
+      source: row.source, kind: row.kind,
       files: (JSON.parse(row.request)?.manifest?.files ?? []).map((file) => file.path),
     }));
-    if (!rows.length || now < nextCheck) return { state: "idle" };
+    if ((!pending && !rows.length) || now < nextCheck) return { state: "idle" };
     nextCheck = now + recheck;
     const list = await call(["bot", "chats", "--bot", bot, ...local]);
     if (!list?.ok || !Array.isArray(list.result?.chats)) return { state: "unavailable" };
@@ -70,15 +79,20 @@ export function openLibraryCuration({ db, scope, call, librarianBot, enabled }) 
       return { state: "requested", home: home.id };
     }
     if (!safeId.test(chat.id ?? "")) return { state: "unavailable" };
-    // 응답을 잃어도 같은 요청 ID로 다시 보내 두 번 맡기지 않는다.
-    const through = rows.at(-1).rowid;
-    const request = saved.pending_request && saved.pending_through === through ? saved.pending_request : randomUUID();
-    update({ pending_request: request, pending_through: through });
-    const reply = await call(["agent", "send", "orca_session_id:" + chat.id,
-      curationMessage(rows, new Date(now).toISOString().slice(0, 10)), "--retry-request", request, ...local]);
+    // 응답을 잃어도 같은 요청 ID와 같은 목록으로 다시 보내 두 번 맡기지 않는다.
+    const sending = pending ?? {
+      request: randomUUID(), message: curationMessage(rows, new Date(now).toISOString().slice(0, 10)), sources: rows.map((row) => row.source),
+    };
+    if (!pending) update({ pending_request: sending.request, pending_message: sending.message, pending_sources: JSON.stringify(sending.sources) });
+    const reply = await call(["agent", "send", "orca_session_id:" + chat.id, sending.message, "--retry-request", sending.request, ...local]);
     if (!reply?.ok) return { state: "unavailable" };
-    update({ chat: chat.id, through, sent_at: now, pending_request: null, pending_through: null });
-    return { state: "sent", chat: chat.id, count: rows.length };
+    db.exec("BEGIN");
+    try {
+      for (const source of sending.sources) markSent.run(scope, source);
+      update({ chat: chat.id, sent_at: now, pending_request: null, pending_message: null, pending_sources: null });
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    return { state: "sent", chat: chat.id, count: sending.sources.length };
   }
   return { tick };
 }
