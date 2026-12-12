@@ -95,7 +95,7 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 node "$INSTALL/releases/$(cat "$INSTALL/selected")/platform/macos/auto-update.mjs" setup "$INSTALL" "$CONFIG" "$LAUNCHERS"
 ```
 
-개인 설정 폴더의 `updater`에 설정과 실행 파일이 생기고, `~/Library/LaunchAgents`에 `com.agent-one.updater.…` 로그인 항목이 등록된다. 실행할 때마다 지금 고른 판본의 업데이트 도구를 쓰므로 도구도 새 판본과 함께 바뀐다. 결과는 `updater/result.json`, 기록은 `updater/update.log`에 남는다. 끄려면 `auto-update.mjs remove "$CONFIG"`를 실행한다.
+켤 때 지금 설치된 커밋의 공동 정식판 태그를 시작점(`updater/last-applied.json`)으로 적는다. 정식판이 아닌 빌드를 쓰고 있으면 자동으로 바꾸지 않고 `held_untagged_install`로 머문다. 정식판을 위 절차로 설치한 뒤 다시 `setup`하면 이어서 동작한다. 같은 설치 폴더를 여러 프로젝트가 함께 쓰면, 먼저 업그레이드한 프로젝트가 판본을 바꾼 뒤 다른 프로젝트도 자기 설정으로 같은 판본의 `--upgrade`를 실행한다. Orca가 꺼져 있으면 뷰어가 아닌 Agent-One 실행이 없을 때를 조용한 때로 본다. 개인 설정 폴더의 `updater`에 설정과 실행 파일이 생기고, `~/Library/LaunchAgents`에 `com.agent-one.updater.…` 로그인 항목이 등록된다. 실행할 때마다 지금 고른 판본의 업데이트 도구를 쓰므로 도구도 새 판본과 함께 바뀐다. 결과는 `updater/result.json`, 기록은 `updater/update.log`에 남는다. 끄려면 `auto-update.mjs remove "$CONFIG"`를 실행한다. 자동 업데이트가 없는 이전 판본으로 되돌리면 실행 파일이 매시간 실패만 남기므로, 그때는 먼저 끈다. SQLite 백업과 격리 설치 시험은 Windows와 달리 하지 않으며, 수동 `--upgrade`와 같다.
 
 ## 운영 활성화
 

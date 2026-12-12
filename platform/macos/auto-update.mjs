@@ -32,11 +32,29 @@ export function latestTag(tags) {
 }
 
 // 일하는 봇이 하나라도 있거나 확인할 수 없으면 조용하지 않은 것으로 본다.
-function quiet(run,orca) {
+// Orca가 꺼져 있으면 Windows처럼 뷰어가 아닌 Agent-One 실행이 남아 있는지만 본다.
+function quiet(run,orca,installRoot) {
   try {
     const reply=JSON.parse(run(orca,["agent","list","--state","working","--environment","local","--json"]));
     return reply.ok===true && Array.isArray(reply.result?.agents) && reply.result.agents.length===0;
+  } catch {}
+  const lines=(args)=>{ try { return run("/usr/bin/pgrep",args).split("\n").filter(Boolean); } catch (error) { if (error.status===1) return []; throw error; } };
+  try {
+    if (lines(["-x","Orca"]).length) return false;
+    return !lines(["-fl",join(installRoot,"releases")]).some(line=>/operate\.mjs/u.test(line) && !/\sviewer(?:\s|$)/u.test(line));
   } catch { return false; }
+}
+
+// 지금 설치된 커밋의 공동 정식판 태그를 찾는다. 자동 업데이트를 켤 때 시작점으로 기록한다.
+export function baseline({installRoot,gh,run}) {
+  const selected=readFileSync(join(installRoot,"selected"),"utf8").trim();
+  if (!HEX.test(selected)) throw new Error("Invalid installed release selection");
+  const commit=JSON.parse(readFileSync(join(installRoot,"releases",selected,"manifest.json"),"utf8")).commit;
+  const tags=run(gh,["api","--paginate",`repos/${REPO}/releases?per_page=100`,"--jq",
+    ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split(/\r?\n/u).filter(tag=>TAG.test(tag))
+    .sort((a,b)=>compare(version(b),version(a))).slice(0,20);
+  const tag=tags.find(tag=>run(gh,["api",`repos/${REPO}/commits/${tag}`,"--jq",".sha"]).trim()===commit) ?? null;
+  return {tag,commit};
 }
 
 // Windows 업데이트와 같은 방식으로 비서 봇을 찾는다. SOUL.md에 역할 ID가 적힌 봇이다.
@@ -57,8 +75,9 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
   catch (error) {
     if (error.code!=="EEXIST" || now-statSync(lock).mtimeMs<STALE_LOCK) return {status:"busy"};
     rmSync(lock,{recursive:true,force:true});
-    mkdirSync(lock);
+    try { mkdirSync(lock); } catch { return {status:"busy"}; }
   }
+  let expanded;
   try {
     const root=settings.installRoot;
     const selected=readFileSync(join(root,"selected"),"utf8").trim();
@@ -71,14 +90,16 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     const commit=metadata.targetCommitish;
     if (metadata.isDraft || metadata.isPrerelease || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Release is not bound to an exact stable commit");
     if (run(settings.gh,["api",`repos/${REPO}/commits/${tag}`,"--jq",".sha"]).trim()!==commit) throw new Error("Release tag differs from its published target");
+    // 이 개인 설정에 마지막으로 적용한 정식판. 켤 때(setup) 기록하며, 정식판이 아닌 설치는 자동으로 바꾸지 않는다.
     const appliedPath=join(stateDir,"last-applied.json"), last=readJson(appliedPath);
-    if (last && (compare(version(tag),version(last.tag))<0 || (tag===last.tag && commit!==last.commit)))
+    if (!last) return {status:"held_without_baseline",tag};
+    if (!last.tag) return {status:"held_untagged_install",tag,current};
+    if (compare(version(tag),version(last.tag))<0 || (tag===last.tag && commit!==last.commit))
       throw new Error("Stable release regressed or its published target changed");
-    if (commit===current) {
-      if (!last || last.tag!==tag) writeJson(appliedPath,{tag,commit});
+    // 같은 설치 폴더를 쓰는 다른 프로젝트가 먼저 바꿨으면 이 설정에도 같은 판본의 --upgrade를 실행한다.
+    if (commit===current && last.tag===tag)
       return {status:"current",tag,commit,briefing:await briefAgain({settings,root,selected,tag,run,botsRoot})};
-    }
-    if (last?.tag===tag) return {status:"held_after_local_rollback",tag,current};
+    if (last.tag===tag) return {status:"held_after_local_rollback",tag,current};
     const attemptPath=join(stateDir,"last-attempt.json");
     if (readJson(attemptPath)?.tag===tag) return {status:"held_after_activation_attempt",tag,current};
 
@@ -89,7 +110,8 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     if (!existsSync(cache)) {
       const stage=join(stateDir,"releases",`.download-${now}`);
       mkdirSync(stage,{recursive:true,mode:0o700});
-      run(settings.gh,["release","download",tag,"--repo",REPO,"--dir",stage,...files.flatMap(name=>["--pattern",name])]);
+      try { run(settings.gh,["release","download",tag,"--repo",REPO,"--dir",stage,...files.flatMap(name=>["--pattern",name])]); }
+      catch (error) { rmSync(stage,{recursive:true,force:true}); throw error; }
       renameSync(stage,cache);
     }
     const allowed=join(cache,"allowed-signers");
@@ -100,9 +122,9 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     const archive=join(cache,archiveName);
     const listed=[...readFileSync(join(cache,sums),"utf8").matchAll(/^([a-f0-9]{64})[ \t]+\*?(\S+)\r?$/gmu)].filter(row=>row[2]===archiveName);
     if (listed.length!==1 || createHash("sha256").update(readFileSync(archive)).digest("hex")!==listed[0][1]) throw new Error("Mac asset checksum rejected");
-    if (!quiet(run,settings.orca)) return {status:"verified_waiting_for_quiet_window",tag,current};
+    if (!quiet(run,settings.orca,root)) return {status:"verified_waiting_for_quiet_window",tag,current};
 
-    const expanded=join(cache,`.install-${now}`);
+    expanded=join(cache,`.install-${now}`);
     mkdirSync(expanded,{mode:0o700});
     run(settings.tar,["-xzf",archive,"-C",expanded]);
     const distribution=join(expanded,"Agent-One");
@@ -111,7 +133,7 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     const manifestBytes=readFileSync(join(distribution,"package","manifest.json"));
     if (createHash("sha256").update(manifestBytes).digest("hex")!==digest || JSON.parse(manifestBytes).commit!==commit)
       throw new Error("Mac package manifest is not bound to the signed release");
-    if (readFileSync(join(root,"selected"),"utf8").trim()!==selected || !quiet(run,settings.orca))
+    if (readFileSync(join(root,"selected"),"utf8").trim()!==selected || !quiet(run,settings.orca,root))
       return {status:"verified_waiting_for_quiet_window",tag,current};
     writeJson(attemptPath,{tag,commit,previous:current,at:new Date(now).toISOString()});
     const output=run(settings.node,[join(distribution,"release","prepare-macos-operations.mjs"),join(distribution,"package"),digest,
@@ -122,6 +144,7 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     rmSync(attemptPath,{force:true});
     return {status:"installed",tag,commit,previous:current,briefing:prepared.briefing};
   } finally {
+    if (expanded) rmSync(expanded,{recursive:true,force:true});
     rmSync(lock,{recursive:true,force:true});
   }
 }
@@ -147,6 +170,10 @@ export function setup({installRoot,config,launchers,gh,orca,node=process.execPat
   for (const path of [installRoot,config,launchers,gh,orca,node]) if (!path || !isAbsolute(path)) throw new Error("Use absolute paths: "+path);
   const stateDir=join(dirname(config),"updater");
   mkdirSync(stateDir,{recursive:true,mode:0o700});
+  // 이미 적용한 기록이 있으면 그대로 둔다. 처음 켤 때만 지금 설치를 시작점으로 적는다.
+  const appliedPath=join(stateDir,"last-applied.json");
+  if (!readJson(appliedPath)?.tag) writeJson(appliedPath,baseline({installRoot,gh,run}));
+  const start=readJson(appliedPath);
   const settingsPath=join(stateDir,"settings.json");
   writeJson(settingsPath,{installRoot,config,launchers,gh,orca,node,sshKeygen:"/usr/bin/ssh-keygen",tar:"/usr/bin/tar"});
   // 실행할 때마다 지금 고른 판본의 이 파일을 쓴다. 그래서 업데이트 도구도 서명된 새 판본과 함께 바뀐다.
@@ -160,13 +187,14 @@ export function setup({installRoot,config,launchers,gh,orca,node=process.execPat
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>${label}</string>
 <key>ProgramArguments</key><array><string>${plistEscape(runner)}</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>${plistEscape([...new Set([dirname(gh),dirname(node),dirname(orca),"/usr/bin","/bin","/usr/sbin","/sbin"])].join(":"))}</string></dict>
 <key>StartInterval</key><integer>3600</integer><key>RunAtLoad</key><true/>
 <key>StandardOutPath</key><string>${plistEscape(join(stateDir,"update.log"))}</string>
 <key>StandardErrorPath</key><string>${plistEscape(join(stateDir,"update.log"))}</string>
 </dict></plist>\n`,{mode:0o600});
   try { run("/bin/launchctl",["bootout",`gui/${uid}`,plist]); } catch {}
   run("/bin/launchctl",["bootstrap",`gui/${uid}`,plist]);
-  return {state:"enabled",label,plist,settings:settingsPath};
+  return {state:"enabled",label,plist,settings:settingsPath,baseline:start};
 }
 
 export function remove({config,home=homedir(),uid=process.getuid?.(),run}) {
