@@ -1,0 +1,65 @@
+# GitHub 자동 처리
+
+두 담당자(`snetdori`, `YoonWoo87`)가 올린 PR과 이슈를 사람이 매번 승인하지 않아도 Agent-One이 병합, 서명, 게시까지 처리한다. 2026-12-12 Windows 담당자가 결정했고, 소유자의 동의는 [#125](https://github.com/YoonWoo87/Agent-One/issues/125)에서 받는다.
+
+코드가 감시하고, 판단이 필요할 때만 비서를 깨운다. 감시는 [`github-autopilot.mjs`](../../packages/runtime/github-autopilot.mjs)가 GraphQL 질의 한 번으로 열린 PR, 최근 병합 PR, 열린 이슈, 릴리스를 읽고 할 일을 정한다. 모델은 호출하지 않는다.
+
+## 실행
+
+Windows는 `After-Update.ps1`이 `Agent-One GitHub autopilot` 예약 작업을 만든다. 예약 작업은 1분마다 업데이트 폴더의 `Start-AgentOne-Autopilot.ps1`을 실행하고, 이 스크립트가 활성판의 감시기를 한 번 돌린다. 상태는 업데이트 폴더의 `autopilot.json`, 실행 기록은 `autopilot.log`에 남는다. 비서에게 작업 저장소 경로를 알려 주려면 `settings.json`에 `agentOneRepo`를 넣는다.
+
+Mac은 같은 감시기를 `mac`으로 실행하면 PR과 이슈를 처리한다. 공동 정식판의 자동 서명과 게시는 아직 Windows 쪽만 구현돼 있다. Mac 실행 등록과 공동판 게시는 후속 작업이다.
+
+## 누가 맡는가
+
+- 작성자의 PC가 먼저 맡는다. `snetdori`는 Windows, `YoonWoo87`은 Mac이다.
+- 맡은 PC는 PR이나 이슈에 `<!-- agent-one-autopilot claim side=… -->` 표식이 든 댓글을 한 번 남긴다. 표식을 남긴 PC가 끝까지 맡는다.
+- 작성자의 PC가 1시간 동안 표식을 남기지 않으면 다른 PC가 넘겨받는다. 그래서 한쪽 PC가 꺼져 있어도 멈추지 않는다.
+- 두 담당자가 아닌 작성자, 포크, 초안, main이 아닌 PR은 처리하지 않는다.
+
+## PR 병합 조건
+
+PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --match-head-commit <head>`로 일반 병합한다.
+
+1. Mac·Windows 필수 검사(`macos`, `windows`)가 있고, 모든 검사가 끝났고, 실패가 없다.
+2. 두 담당자 계정의 댓글에 `<!-- agent-one-review verdict=APPROVE head=<head> -->` 표식이 있다. 다른 커밋을 승인한 표식은 세지 않는다.
+3. GitHub가 충돌 없음(`MERGEABLE`)으로 판정했다.
+
+검수는 그 변경을 만들지 않은 검수 봇이 한다. 검사가 통과했는데 승인 표식이 없으면 비서를 깨워 검수를 맡기게 한다. 검사 실패, 충돌, 수정 요청(`REQUEST_CHANGES`), 병합 실패도 비서를 깨워 같은 브랜치에서 고치게 한다. 비서를 깨우는 일은 PR, head 커밋, 사유마다 한 번뿐이다. 새 커밋이 올라오면 다시 판단한다. GitHub의 auto-merge 기능과 강제 푸시는 쓰지 않는다.
+
+비서와 PM의 배정은 기존 동시 실행 한도(3개, 깊은 작업 1개)를 그대로 따른다.
+
+## 이슈
+
+자동 처리를 켠 뒤 두 담당자가 연 이슈는 비서에게 한 번 넘긴다. 비서는 분류하고, 수정이 필요하면 담당 PM에게 구현을 맡겨 `Closes #번호`가 든 PR을 올리게 하고, 결과를 이슈에 답글로 남긴다. 그 PR은 위 조건으로 병합된다. `auto:skip`, `release:now`, `auto:paused` 라벨이 붙은 이슈는 넘기지 않는다.
+
+## 출시
+
+Windows는 마지막 정식판 뒤에 병합된 PR이 있을 때 출시한다.
+
+- 하루 한 번, 마지막 정식판으로부터 24시간이 지나면 묶어서 낸다.
+- PR이나 이슈에 `release:now` 라벨이 있으면 다음 확인 때 바로 낸다.
+
+순서는 이렇다.
+
+1. 작업 사본(업데이트 폴더의 `repo`)에서 `release/changelog.mjs release X.Y.Z --scope "Windows 전용"`으로 변경 기록 PR을 만들고 `auto:release` 라벨을 붙인다. `다음 버전`이 비어 있으면 출시하지 않는다.
+2. 그 PR도 위 병합 조건을 거친다.
+3. 병합 커밋의 main 검사가 모두 통과하면 [`autopilot-publish-windows.ps1`](../../release/autopilot-publish-windows.ps1)이 CI 산출물을 받아 해시와 커밋을 대조한다.
+4. 격리 폴더에서 직전 정식판을 설치하고, 새 판으로 업데이트하고, 직전 판으로 되돌린다.
+5. Windows 패키지 한 줄을 담은 체크섬에 ssh-agent의 Windows 키로 서명하고, 그 커밋의 `release/allowed_signers`로 검증한다.
+6. 초안에 올리고, 다시 내려받아 해시와 서명을 확인한 뒤 `--latest=false`로 게시한다. 태그가 같은 커밋을 가리키는지 확인한다.
+7. 설치는 각 PC의 자동 업데이트가 일하는 봇이 없을 때 한다.
+
+어느 단계든 실패하면 출시를 멈추고 비서에게 이유를 알린다. 원인을 고친 PR이 병합돼 main이 바뀌면 같은 번호로 다시 시도한다. 실패를 무시하고 게시하지 않는다.
+
+`-CheckOnly`를 붙이면 4단계까지만 확인하고 아무것도 게시하지 않는다.
+
+## 서명 키
+
+Windows 키는 Windows ssh-agent에 등록돼 있어 사람이 암호를 입력하지 않는다. 그 대신 이 PC의 로그인 세션에서 실행되는 프로그램은 서명을 요청할 수 있다. 키가 노출됐다고 의심되면 [후보 접수 및 게시 절차](publication-intake.md)대로 `release/allowed_signers`에서 그 줄을 지우는 PR을 먼저 병합한다.
+
+## 멈추기
+
+- 양쪽 PC 모두: 두 담당자 중 한 명이 열린 이슈나 PR에 `auto:paused` 라벨을 붙인다. 라벨을 떼면 다시 돈다.
+- 이 PC만: `settings.json`에 `"autopilot": "off"`를 넣는다.
+- 특정 이슈만: `auto:skip` 라벨을 붙인다.

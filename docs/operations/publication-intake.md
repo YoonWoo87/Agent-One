@@ -30,7 +30,7 @@ Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 �
 
 ## Windows 본체 단독 게시
 
-Windows 담당자 `snetdori`는 Mac 패키지의 서명이나 설치를 기다리지 않고 Windows x64 본체만 게시할 수 있다. 독립 검수, 양 OS 필수 CI, 일반 병합은 위 절차와 같다. 위의 신규 설치와 인플레이스 업데이트 검증은 게시하는 Windows에서 하고, Mac은 다음 공동 정식판에서 한다. `YoonWoo87`은 [#107](https://github.com/YoonWoo87/Agent-One/issues/107)에서 이 권한을 승인했다.
+Windows 담당자 `snetdori`는 Mac 패키지의 서명이나 설치를 기다리지 않고 Windows x64 본체만 게시할 수 있다. 두 담당자의 일상 변경은 [GitHub 자동 처리](github-autopilot.md)가 아래 절차를 그대로 실행해 게시한다. 독립 검수, 양 OS 필수 CI, 일반 병합은 위 절차와 같다. 위의 신규 설치와 인플레이스 업데이트 검증은 게시하는 Windows에서 하고, Mac은 다음 공동 정식판에서 한다. `YoonWoo87`은 [#107](https://github.com/YoonWoo87/Agent-One/issues/107)에서 이 권한을 승인했다.
 
 | | 공동 정식판 | Windows 단독 정식판 |
 |---|---|---|

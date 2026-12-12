@@ -1,0 +1,204 @@
+// GitHub 자동 처리가 검수와 양 OS 검사가 같은 커밋에서 통과할 때만 병합하고, 판단이 필요한 일은 비서를 한 번만 깨우는지 확인한다.
+import assert from "node:assert/strict";
+import {mkdtempSync,readFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import test from "node:test";
+import {LABELS,SUBJECT,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tick}
+  from "../../packages/runtime/github-autopilot.mjs";
+
+const NOW=Date.parse("2026-12-12T06:00:00Z");
+const HEAD="a".repeat(40);
+const passed=[{__typename:"CheckRun",name:"macos",status:"COMPLETED",conclusion:"SUCCESS"},{__typename:"CheckRun",name:"windows",status:"COMPLETED",conclusion:"SUCCESS"},
+  {__typename:"CheckRun",name:"synthetic (windows-latest)",status:"COMPLETED",conclusion:"SUCCESS"}];
+const pr=(extra={})=>({number:7,title:"t",url:"https://github.com/YoonWoo87/Agent-One/pull/7",draft:false,fork:false,base:"main",branch:"work/x",head:HEAD,
+  mergeable:"MERGEABLE",createdAt:NOW-1000,author:"snetdori",labels:[],comments:[],checks:checkState(passed),...extra});
+const approve={author:"snetdori",body:"검수 통과\n"+reviewMarker("APPROVE",HEAD),at:NOW};
+const snap=(extra={})=>({main:"m".repeat(40),pulls:[],merged:[],issues:[],releases:[{tag:"agent-one-windows-x64-v1.1.21",draft:false,publishedAt:NOW-3600_000,commit:"c".repeat(40)}],...extra});
+const state={...initialState(NOW-10_000),claims:{7:NOW}};
+const types=plan=>plan.actions.map(action=>action.type);
+
+test("check states need both OS checks and treat any failure as failed",()=>{
+  assert.equal(checkState(passed).state,"passed");
+  assert.equal(checkState(passed.slice(0,1)).state,"pending");
+  assert.equal(checkState([...passed,{__typename:"CheckRun",name:"x",status:"IN_PROGRESS",conclusion:null}]).state,"pending");
+  assert.deepEqual(checkState([...passed,{__typename:"StatusContext",context:"lint",state:"FAILURE"}]),{state:"failed",failed:["lint"]});
+  assert.equal(checkState([]).state,"pending");
+});
+
+test("an approved PR with passing checks on the same head is merged with that head",()=>{
+  const plan=decide(snap({pulls:[pr({comments:[approve]})]}),state,{side:"windows",now:NOW});
+  assert.deepEqual(plan.actions,[{type:"merge",target:7,head:HEAD,release:false}]);
+});
+
+test("approval for an older head, pending checks or unknown mergeability never merges",()=>{
+  const old={author:"snetdori",body:reviewMarker("APPROVE","b".repeat(40)),at:NOW};
+  assert.deepEqual(types(decide(snap({pulls:[pr({comments:[old]})]}),state,{side:"windows",now:NOW})),["wake"]);
+  assert.deepEqual(types(decide(snap({pulls:[pr({comments:[approve],checks:{state:"pending"}})]}),state,{side:"windows",now:NOW})),[]);
+  assert.deepEqual(types(decide(snap({pulls:[pr({comments:[approve],mergeable:"UNKNOWN"})]}),state,{side:"windows",now:NOW})),[]);
+});
+
+test("approval from someone outside the two owners does not count",()=>{
+  const outsider={author:"stranger",body:reviewMarker("APPROVE",HEAD),at:NOW};
+  assert.equal(decide(snap({pulls:[pr({comments:[outsider]})]}),state,{side:"windows",now:NOW}).actions[0].kind,"review");
+});
+
+test("forks, drafts, other bases and other authors are left alone",()=>{
+  for (const extra of [{fork:true},{draft:true},{base:"dev"},{author:"stranger"}])
+    assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],...extra})]}),state,{side:"windows",now:NOW}).actions,[]);
+});
+
+test("failures, conflicts and change requests wake the secretary once per head",()=>{
+  const failed=pr({checks:{state:"failed",failed:["windows"]}});
+  const plan=decide(snap({pulls:[failed]}),state,{side:"windows",now:NOW});
+  assert.equal(plan.actions[0].kind,"ci_failed");
+  assert.match(plan.actions[0].text,/work\/x/u);
+  const after={...state,wakes:{[plan.actions[0].key]:NOW}};
+  assert.deepEqual(decide(snap({pulls:[failed]}),after,{side:"windows",now:NOW}).actions,[]);
+  assert.equal(decide(snap({pulls:[pr({mergeable:"CONFLICTING"})]}),state,{side:"windows",now:NOW}).actions[0].kind,"conflict");
+  const changes={author:"YoonWoo87",body:reviewMarker("REQUEST_CHANGES",HEAD),at:NOW};
+  assert.equal(decide(snap({pulls:[pr({comments:[approve,changes]})]}),state,{side:"windows",now:NOW}).actions[0].kind,"changes_requested");
+  const review=decide(snap({pulls:[pr()]}),state,{side:"windows",now:NOW}).actions[0];
+  assert.equal(review.kind,"review");
+  assert.ok(review.text.includes(reviewMarker("APPROVE",HEAD)));
+});
+
+test("each PC handles its owner's work, and takes over the other's after an hour",()=>{
+  const mine=pr({author:"snetdori"}), theirs=pr({author:"YoonWoo87",createdAt:NOW-10*60_000});
+  assert.equal(handler(mine,"windows",NOW),"claim");
+  assert.equal(handler(theirs,"windows",NOW),null);
+  assert.equal(handler({...theirs,createdAt:NOW-2*3600_000},"windows",NOW),"claim");
+  const claimed={...theirs,createdAt:NOW-2*3600_000,comments:[{author:"YoonWoo87",body:claimMarker("mac"),at:NOW}]};
+  assert.equal(handler(claimed,"windows",NOW),null);
+  assert.equal(handler(claimed,"mac",NOW),"claimed");
+  const plan=decide(snap({pulls:[mine]}),initialState(NOW),{side:"windows",now:NOW});
+  assert.deepEqual(types(plan),["comment","wake"]);
+  assert.ok(plan.actions[0].body.includes(claimMarker("windows")));
+});
+
+test("an auto:paused label from an owner stops everything",()=>{
+  const plan=decide(snap({pulls:[pr({comments:[approve]})],issues:[{number:9,author:"YoonWoo87",labels:[LABELS.paused],comments:[],createdAt:NOW}]}),state,{side:"windows",now:NOW});
+  assert.deepEqual(plan,{paused:9,actions:[]});
+});
+
+test("new owner issues are claimed and handed to the secretary once, older ones are not",()=>{
+  const issue={number:12,title:"버그",body:"재현 방법",url:"u",createdAt:NOW-5000,author:"snetdori",labels:[],comments:[]};
+  const plan=decide(snap({issues:[issue]}),state,{side:"windows",now:NOW});
+  assert.deepEqual(types(plan),["comment","wake"]);
+  assert.match(plan.actions[1].text,/Closes #12/u);
+  assert.deepEqual(decide(snap({issues:[{...issue,createdAt:NOW-60_000}]}),state,{side:"windows",now:NOW}).actions,[]);
+  assert.deepEqual(decide(snap({issues:[{...issue,labels:[LABELS.now]}]}),state,{side:"windows",now:NOW}).actions,[]);
+  assert.deepEqual(decide(snap({issues:[issue]}),{...state,claims:{12:NOW}},{side:"windows",now:NOW}).actions,[]);
+});
+
+test("versions follow the highest tag of either kind, drafts included",()=>{
+  assert.equal(nextVersion([{tag:"agent-one-v1.1.16"},{tag:"agent-one-windows-x64-v1.1.21"},{tag:"dashboard-v0.2.0"}]),"1.1.22");
+  assert.equal(nextVersion([{tag:"agent-one-v1.2.0",draft:true},{tag:"agent-one-windows-x64-v1.1.21"}]),"1.2.1");
+  assert.equal(lastRelease([{tag:"agent-one-windows-x64-v1.1.21",publishedAt:2},{tag:"agent-one-v1.1.16",publishedAt:1}],"mac").tag,"agent-one-v1.1.16");
+});
+
+test("releases go out once a day or right away on release:now, only after new merges",()=>{
+  const merged=[{number:30,mergedAt:NOW-1000,author:"snetdori",labels:[],commit:"d".repeat(40)}];
+  assert.deepEqual(decideRelease(snap(),state,{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged}),state,{side:"windows",now:NOW}),[]);
+  const urgent=decideRelease(snap({merged:[{...merged[0],labels:[LABELS.now]}]}),state,{side:"windows",now:NOW});
+  assert.deepEqual(urgent,[{type:"release_prepare",version:"1.1.22",changes:[30],urgent:[30]}]);
+  const daily=snap({merged,releases:[{tag:"agent-one-windows-x64-v1.1.21",draft:false,publishedAt:NOW-25*3600_000}]});
+  assert.equal(decideRelease(daily,state,{side:"windows",now:NOW})[0].type,"release_prepare");
+  assert.deepEqual(decideRelease(daily,{...state,lastReleaseCheck:NOW-3600_000},{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(daily,state,{side:"mac",now:NOW}),[]);
+});
+
+test("the release follows its PR through merge, publish and retry after a failure",()=>{
+  const release={stage:"pr",version:"1.1.22",pr:31};
+  assert.deepEqual(decideRelease(snap({pulls:[pr({number:31})]}),{...state,release},{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:[{number:31,mergedAt:NOW,labels:[LABELS.release],commit:"e".repeat(40)}]}),{...state,release},{side:"windows",now:NOW}),
+    [{type:"release_publish",version:"1.1.22",commit:"e".repeat(40),pr:31}]);
+  assert.equal(decideRelease(snap(),{...state,release},{side:"windows",now:NOW})[0].type,"release_abandon");
+  const failed={stage:"failed",version:"1.1.22",commit:"m".repeat(40),pr:31};
+  assert.deepEqual(decideRelease(snap(),{...state,release:failed},{side:"windows",now:NOW}),[]);
+  assert.equal(decideRelease(snap({main:"f".repeat(40)}),{...state,release:failed},{side:"windows",now:NOW})[0].commit,"f".repeat(40));
+});
+
+test("apply merges with the exact head, records wakes and stops a failed release",()=>{
+  const calls=[];
+  const run=(file,args)=>{ calls.push(args); if (args[0]==="pr" && args[1]==="merge") return ""; return ""; };
+  const plan={actions:[{type:"merge",target:7,head:HEAD},{type:"wake",key:"k",kind:"review",text:"x",target:7},{type:"comment",claim:true,target:7,body:"b"}]};
+  const result=apply(plan,initialState(NOW),{gh:"gh",run,now:NOW,publish:()=>({state:"waiting"})});
+  assert.deepEqual(calls[0],["pr","merge","7","--repo","YoonWoo87/Agent-One","--merge","--match-head-commit",HEAD]);
+  assert.equal(result.state.wakes.k,NOW);
+  assert.equal(result.state.claims[7],NOW);
+  assert.equal(result.state.queue.length,1);
+  const failing=apply({actions:[{type:"release_publish",version:"1.1.22",commit:HEAD,pr:31}]},{...initialState(NOW),release:{stage:"publish",version:"1.1.22",commit:HEAD,pr:31}},
+    {gh:"gh",run,now:NOW,publish:()=>{ throw new Error("Signing failed"); }});
+  assert.equal(failing.state.release.stage,"failed");
+  assert.equal(failing.state.queue[0].kind,"release_failed");
+  const merged=apply({actions:[{type:"merge",target:8,head:HEAD}]},initialState(NOW),{gh:"gh",run:()=>{ throw new Error("not mergeable"); },now:NOW});
+  assert.equal(merged.state.queue[0].kind,"merge_failed");
+  assert.deepEqual(apply({actions:[{type:"merge",target:8,head:HEAD}]},merged.state,{gh:"gh",run:()=>{ throw new Error("again"); },now:NOW+60_000}).results,[]);
+});
+
+test("wakes go to the dedicated chat, or ask the Home Chat to open it first",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const sent=[];
+  const queued={...initialState(NOW),queue:[{kind:"review",target:7,text:"hi"}]};
+  const home={chats:[{id:"home",home:true}]};
+  const asked=deliverWakes(queued,{orca:"orca",botId:"b",dir,now:NOW,run:(file,args)=>{ sent.push(args); return JSON.stringify(args[0]==="bot" ? home : {}); }});
+  assert.equal(asked.requested,NOW);
+  assert.equal(asked.queue.length,1);
+  assert.match(sent[1][3],/orchestration send/u);
+  assert.match(readFileSync(join(dir,"autopilot-open.md"),"utf8"),/전용/u);
+  sent.length=0;
+  const chats={chats:[{id:"news",title:SUBJECT}]};
+  const done=deliverWakes(asked,{orca:"orca",botId:"b",dir,now:NOW,run:(file,args)=>{ sent.push(args); return JSON.stringify(args[0]==="bot" ? chats : {}); }});
+  assert.deepEqual(done.queue,[]);
+  assert.equal(sent[1][2],"orca_session_id:news");
+});
+
+test("tick reads one snapshot, saves state and labels once",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},
+    open:{nodes:[{number:7,title:"t",url:"u",isDraft:false,isCrossRepository:false,baseRefName:"main",headRefName:"work/x",headRefOid:HEAD,mergeable:"MERGEABLE",
+      createdAt:"2026-12-12T05:00:00Z",author:{login:"snetdori"},labels:{nodes:[]},comments:{nodes:[{author:{login:"snetdori"},body:approve.body,createdAt:"2026-12-12T05:30:00Z"}]},
+      commits:{nodes:[{commit:{oid:HEAD,statusCheckRollup:{contexts:{nodes:passed}}}}]}}]},
+    merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[{tagName:"agent-one-windows-x64-v1.1.21",isDraft:false,isPrerelease:false,publishedAt:"2026-12-12T05:00:00Z",tagCommit:{oid:"c".repeat(40)}}]}}}};
+  assert.equal(normalize(raw).pulls[0].checks.state,"passed");
+  const calls=[];
+  const run=(file,args)=>{ calls.push(args.slice(0,2).join(" ")); return args[1]==="graphql" ? JSON.stringify(raw) : ""; };
+  const result=tick({statePath:join(dir,"autopilot.json"),side:"windows",now:NOW,run,gh:"gh",publish:()=>({state:"waiting"})});
+  assert.deepEqual(result.actions.map(a=>a.type),["comment","merge"]);
+  assert.ok(calls.includes("pr merge"));
+  assert.equal(calls.filter(c=>c==="label create").length,4);
+  const saved=JSON.parse(readFileSync(join(dir,"autopilot.json"),"utf8"));
+  assert.equal(saved.labels,true);
+  assert.equal(saved.claims["7"],NOW);
+});
+
+test("a comment quoting both review markers is not an approval",()=>{
+  const quoted={author:"snetdori",body:reviewMarker("APPROVE",HEAD)+"\n"+reviewMarker("REQUEST_CHANGES",HEAD),at:NOW};
+  assert.equal(decide(snap({pulls:[pr({comments:[quoted]})]}),state,{side:"windows",now:NOW}).actions[0].kind,"review");
+});
+
+test("a failed release PR never turns into a publish, and an open release PR is adopted",()=>{
+  const failed=apply({actions:[{type:"release_prepare",version:"1.1.22",changes:[30],urgent:[30]}]},initialState(NOW),
+    {gh:"gh",git:"git",node:"node",dir:mkdtempSync(join(tmpdir(),"autopilot-")),run:()=>{ throw new Error("gh pr create failed"); },now:NOW});
+  assert.equal(failed.state.release,null);
+  assert.equal(failed.state.lastReleaseCheck,NOW);
+  assert.equal(failed.state.queue[0].kind,"release_failed");
+  const merged=[{number:30,mergedAt:NOW-1000,author:"snetdori",labels:[LABELS.now],commit:"d".repeat(40)}];
+  assert.deepEqual(decideRelease(snap({merged}),failed.state,{side:"windows",now:NOW+60_000}),[]);
+  assert.equal(decideRelease(snap({merged}),failed.state,{side:"windows",now:NOW+31*60_000})[0].type,"release_prepare");
+  const open=pr({number:32,title:"v1.1.22 Windows 전용판 변경 기록 확정"});
+  assert.deepEqual(decideRelease(snap({merged,pulls:[open]}),initialState(NOW),{side:"windows",now:NOW}),[{type:"release_adopt",pr:32,version:"1.1.22"}]);
+  assert.deepEqual(apply({actions:[{type:"release_adopt",pr:32,version:"1.1.22"}]},initialState(NOW),{gh:"gh",run:()=>"",now:NOW}).state.release.stage,"pr");
+});
+
+test("a failed merge is retried after a pause but wakes the secretary only once",()=>{
+  const fail=()=>{ throw new Error("502"); };
+  const first=apply({actions:[{type:"merge",target:8,head:HEAD}]},initialState(NOW),{gh:"gh",run:fail,now:NOW});
+  const soon=apply({actions:[{type:"merge",target:8,head:HEAD}]},first.state,{gh:"gh",run:fail,now:NOW+60_000});
+  assert.deepEqual(soon.results,[]);
+  const later=apply({actions:[{type:"merge",target:8,head:HEAD}]},first.state,{gh:"gh",run:fail,now:NOW+16*60_000});
+  assert.equal(later.results[0].error,"502");
+  assert.equal(later.state.queue.length,1);
+});

@@ -140,4 +140,18 @@ try {
     # 브리핑은 매시간 다시 시도되므로, 실패를 업데이트 실패로 올리지 않고 결과 파일에만 남긴다.
     Write-Receipt 'briefing-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state='failed';reason=$_.Exception.Message})
 }
+# 6. GitHub 자동 처리 예약 작업. 1분마다 두 담당자의 PR·이슈를 확인한다. 이미 있으면 그대로 둔다.
+try {
+    $task='Agent-One GitHub autopilot'
+    $starter=Join-Path $UpdaterRoot 'Start-AgentOne-Autopilot.ps1'
+    $hidden=Join-Path $UpdaterRoot 'Run-Hidden.vbs'
+    if(!(Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $starter) -and (Test-Path -LiteralPath $hidden)){
+        $command="& '$($starter.Replace("'","''"))'; exit `$LASTEXITCODE"
+        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wscript.exe" -Argument "//B //NoLogo `"$hidden`" `"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" $encoded"
+        $trigger=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+        $options=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 60) -StartWhenAvailable
+        Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $options -Description 'Agent-One이 두 담당자의 PR·이슈를 확인해 병합과 출시를 처리한다' | Out-Null
+    }
+} catch {$failures.Add('autopilot: '+$_.Exception.Message)}
 if($failures.Count){throw ($failures -join '; ')}
