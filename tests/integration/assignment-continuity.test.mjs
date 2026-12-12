@@ -157,6 +157,7 @@ test("a closed chat continues in a new chat with the specialist's handoff",async
   await call("assign_role",job("first"));
   const first=fixture.handoff("first");
   assert.equal(first.spec.handoffFile,"handoff/first.md");
+  assert.match(first.spec.teamRule,/dev-scout[\s\S]*dev-builder[\s\S]*dev-reviewer/u);
   assert.equal(first.spec.previousWork,undefined);
   fixture.reply("first");
   const sent=JSON.parse(fixture.mail.at(-1).body);
