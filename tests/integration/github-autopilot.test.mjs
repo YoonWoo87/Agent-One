@@ -102,16 +102,23 @@ test("versions follow the highest tag of either kind, drafts included",()=>{
   assert.equal(tagFor("mac","1.1.25"),"agent-one-macos-arm64-v1.1.25");
 });
 
-test("releases go out once a day or right away on release:now, only after new merges",()=>{
-  const merged=[{number:30,mergedAt:NOW-1000,author:"snetdori",labels:[],commit:"d".repeat(40)}];
+test("releases go out after three merges or a six-hour wait, an hour apart, or right away on release:now",()=>{
+  const pr=(number,age,labels=[])=>({number,mergedAt:NOW-age,author:"snetdori",labels,commit:"d".repeat(40)});
+  const releases=publishedAgo=>[{tag:"agent-one-windows-x64-v1.1.21",draft:false,publishedAt:NOW-publishedAgo}];
+  const merged=[pr(30,1000)];
   assert.deepEqual(decideRelease(snap(),state,{side:"windows",now:NOW}),[]);
   assert.deepEqual(decideRelease(snap({merged}),state,{side:"windows",now:NOW}),[]);
   const urgent=decideRelease(snap({merged:[{...merged[0],labels:[LABELS.now]}]}),state,{side:"windows",now:NOW});
   assert.deepEqual(urgent,[{type:"release_prepare",version:"1.1.22",changes:[30],urgent:[30]}]);
-  const daily=snap({merged,releases:[{tag:"agent-one-windows-x64-v1.1.21",draft:false,publishedAt:NOW-25*3600_000}]});
-  assert.equal(decideRelease(daily,state,{side:"windows",now:NOW})[0].type,"release_prepare");
-  assert.deepEqual(decideRelease(daily,{...state,lastReleaseCheck:NOW-3600_000},{side:"windows",now:NOW}),[]);
-  assert.deepEqual(decideRelease(daily,state,{side:"mac",now:NOW}),[]);
+  // 변경 하나가 6시간 안이면 기다리고, 6시간이 지나면 낸다.
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,5*3600_000)],releases:releases(8*3600_000)}),state,{side:"windows",now:NOW}),[]);
+  assert.equal(decideRelease(snap({merged:[pr(30,6*3600_000)],releases:releases(8*3600_000)}),state,{side:"windows",now:NOW})[0].type,"release_prepare");
+  // 변경 세 개면 바로 내지만 직전 출시나 출시 시도와 한 시간은 띄운다.
+  const three=[pr(30,1000),pr(31,2000),pr(32,3000)];
+  assert.equal(decideRelease(snap({merged:three,releases:releases(2*3600_000)}),state,{side:"windows",now:NOW})[0].type,"release_prepare");
+  assert.deepEqual(decideRelease(snap({merged:three,releases:releases(30*60_000)}),state,{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:three,releases:releases(2*3600_000)}),{...state,lastReleaseCheck:NOW-30*60_000},{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:three,releases:releases(2*3600_000)}),state,{side:"mac",now:NOW}),[]);
 });
 
 test("the release follows its PR through merge, publish and retry after a failure",()=>{
@@ -240,7 +247,10 @@ test("Mac prepares a release PR only when Windows has not done it within an hour
   const releases=[{tag:"agent-one-macos-arm64-v1.1.24",draft:false,publishedAt:NOW-30*3600_000,commitAt:NOW-30*3600_000}];
   const fresh=[{number:41,mergedAt:NOW-10*60_000,author:"YoonWoo87",labels:[],commit:"d".repeat(40)}];
   assert.deepEqual(decideRelease(snap({merged:fresh,releases}),initialState(NOW),{side:"mac",now:NOW}),[]);
-  const stale=[{...fresh[0],mergedAt:NOW-TAKEOVER_AFTER-1}];
+  // Windows가 낼 때(6시간)보다 한 시간 늦게 Mac이 넘겨받는다.
+  const due=[{...fresh[0],mergedAt:NOW-6*3600_000-10*60_000}];
+  assert.deepEqual(decideRelease(snap({merged:due,releases}),initialState(NOW),{side:"mac",now:NOW}),[]);
+  const stale=[{...fresh[0],mergedAt:NOW-6*3600_000-TAKEOVER_AFTER}];
   assert.equal(decideRelease(snap({merged:stale,releases}),initialState(NOW),{side:"mac",now:NOW})[0].type,"release_prepare");
 });
 
