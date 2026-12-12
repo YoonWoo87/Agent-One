@@ -56,14 +56,15 @@ test("a local library folder is chosen only with an explicit plain local path", 
 test("a local library keeps verified receipts in the chosen folder and refuses a linked folder", {
   skip: process.platform !== "win32",
 }, async () => {
-  const { mkdtemp, mkdir, rm, symlink } = await import("node:fs/promises");
+  const { mkdtemp, mkdir, realpath, rm, symlink } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { originals } = await import("../../../contracts/fixtures/archive.mts");
   const { confirmOwnerArchive } = await import("../../../contracts/archive-v1.mts");
   const folder = await mkdtemp(join(tmpdir(), "agent-one-local-library-"));
   try {
-    const localRoot = join(folder, "Library");
+    // The runner temp folder can be a short 8.3 path; the library must use the real path.
+    const localRoot = join(await realpath(folder), "Library");
     await mkdir(localRoot);
     const local = { ...caller, location: "local" as const, sinkId: "fixture:local", localRoot };
     const bound = bindWindowsOwnerNas(caller, local);
