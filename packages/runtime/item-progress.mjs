@@ -353,14 +353,20 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return true;
   }
 
-  // 소유자가 Item에서 닫으라고 답했으면 운영자 승인으로 본다. Orca가 소유자 행동으로 기록한 마지막 사건이어야 한다.
+  // 비서가 이 대화에서 올린 질문에 소유자가 닫기로 답했으면 운영자 승인으로 본다. 그 답이 소유자의 마지막 행동이어야 한다.
+  // 답할 때 Orca가 소유자 이름으로 남기는 상태 전환(cause answer)은 따로 세지 않는다.
   async function ownerClosed(item) {
+    const asked=new Set();
     let lastOwner, after;
     for (let page=0; page<50; page++) {
       const view=await show(item.number,after);
       if (view.item.uid!==item.uid || view.item.version!==item.version) return false;
-      for (const event of view.events) if (event?.actor?.kind==="owner") lastOwner=event;
-      if (!view.nextCursor) return lastOwner?.kind==="commented" &&
+      for (const event of view.events) {
+        if (event?.actor?.kind==="bot" && event.actor.botId===item.owner.botId && event.actor.chatId===nativeSession &&
+          event.kind==="commented" && event.data?.ask) asked.add(event.id);
+        if (event?.actor?.kind==="owner" && !(event.kind==="status" && event.data?.cause==="answer")) lastOwner=event;
+      }
+      if (!view.nextCursor) return lastOwner?.kind==="commented" && asked.has(lastOwner.data?.answers) &&
         ownerCloseWords.has(String(lastOwner.data?.text ?? "").trim().replace(/[.!]$/u,""));
       after=view.nextCursor;
     }

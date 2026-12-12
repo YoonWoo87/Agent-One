@@ -87,7 +87,7 @@ export function secretaryPolicy(input,home,now=Date.now()) {
       return "정식 업무는 등록된 PM에게 assign_role로 맡기고 원래 배정의 회신을 확인하세요.";
     const item=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+bot\s+item\s+(done|set)\b(.*)/iu);
     if(item && (item[1].toLowerCase()==="done" || /(?:^|\s)--status(?:=|\s+)done(?:\s|$)/iu.test(item[2])))
-      return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 운영자가 정확한 기존 Item을 승인한 경우 complete_existing_item을 사용하세요.";
+      return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 운영자가 정확한 기존 Item을 승인했거나 소유자가 닫을지 묻는 질문에 "닫기"로 답한 경우 complete_existing_item을 사용하세요.";
   }
   return null;
 }

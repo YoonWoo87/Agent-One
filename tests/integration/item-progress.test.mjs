@@ -1411,13 +1411,17 @@ test("Only an operator-approved existing Item can close without a formal binding
 });
 
 test("The owner's own close answer on the Item closes an existing Item, and only as the owner's latest action",async t => {
-  const owner=(id,text)=>({id,kind:"commented",actor:{kind:"owner"},data:{text,answers:"e1"},at:Date.now()});
-  const bot=(id,text)=>({id,kind:"commented",actor:{kind:"bot",botId,chatId},data:{text},at:Date.now()});
+  const owner=(id,text,answers="e1")=>({id,kind:"commented",actor:{kind:"owner"},data:{text,answers},at:Date.now()});
+  const answered=id=>({id,kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+  const bot=(id,text,ask)=>({id,kind:"commented",actor:{kind:"bot",botId,chatId},data:{text,...(ask && {ask:{questions:[{prompt:text}]}})},at:Date.now()});
+  const question=bot("e1","이 Item을 완료로 닫을까요?",true);
   for (const [events,closes] of [
-    [[owner("e2","닫기"),bot("e3","확인했습니다.")],true],
-    [[owner("e2","닫기 "),owner("e3","열어 두기")],false],
-    [[bot("e2","닫기")],false],
-    [[owner("e2","닫기는 나중에")],false],
+    [[question,owner("e2","닫기"),answered("e3"),bot("e4","확인했습니다.")],true],
+    [[question,owner("e2","닫기 "),answered("e3"),owner("e4","열어 두기")],false],
+    [[question,owner("e2","닫기",null)],false],
+    [[bot("e1","메모"),owner("e2","닫기")],false],
+    [[question,bot("e2","닫기")],false],
+    [[question,owner("e2","닫기는 나중에"),answered("e3")],false],
   ]) {
     const f=fixture(t);
     f.events.push(...events);
