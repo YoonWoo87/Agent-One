@@ -1,6 +1,6 @@
 # Agent-One 프로젝트 상태
 
-2026년 12월 12일 확인. 공동 정식판(macOS arm64·Windows x64)의 최신 본체는 **v1.1.16**(소스 `4a339a7`)이며, Mac 서명·업데이트는 [#109](https://github.com/YoonWoo87/Agent-One/issues/109)에서 기다린다. Windows 전용 키로 게시한 Windows x64 본체는 **v1.1.21**이 최신이며, v1.1.20 이후 병합분(#115 팀 동기화, #116 업데이트 스크립트 이전, #117 README·변경 기록, #119 동시 실행 상한, #120 도서관 위치 선택, #121 계획 문서, #122 업데이트 브리핑)을 묶었다. 소스는 이 출시 기록을 병합한 main 커밋이다. 대시보드 최신 게시판은 v0.1.9다.
+2026년 12월 12일 확인. 공동 정식판(macOS arm64·Windows x64)의 최신 본체는 **v1.1.16**(소스 `4a339a7`)이며, Mac 서명·업데이트는 [#109](https://github.com/YoonWoo87/Agent-One/issues/109)에서 기다린다. Windows 전용 키로 게시한 Windows x64 본체는 **v1.1.22**가 최신이며, v1.1.21(소스 `c6eab61`) 이후 병합분(#124 Mac 자동 업데이트, #126 GitHub 자동 처리)을 묶었다. 소스는 이 출시 기록을 병합한 main 커밋이다. 다음 Windows 출시부터는 [GitHub 자동 처리](docs/operations/github-autopilot.md)가 하루 한 번 또는 `release:now` 라벨로 낸다. 대시보드 최신 게시판은 v0.1.9다.
 
 계획 대비 실제 구현의 차이와 남은 확인 조건은 [구현 계획과 작업 목록](docs/plan/TASKS.md)에 있다. 공급자별 실제 CLI 검증 범위와 미검증 항목은 [공급자 호환표](docs/compat/providers.md)에 있다. 열린 문제: [#98](https://github.com/YoonWoo87/Agent-One/issues/98) Orca 일반 MCP 연결에서 원래 대화 인증 정보 누락.
 
