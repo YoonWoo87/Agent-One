@@ -202,18 +202,39 @@ async function prepare() {
       team = { state: "unconfirmed", reason: error.message };
     }
   }
-  // 새 판본이 역할에 더한 스킬을 봇에 넣고 개인 설정의 스킬 목록에 더한다. 실패해도 선택한 판본은 유지한다.
+  // 처음 설치와 업그레이드 모두 역할의 고정 스킬을 봇에 맞추고 개인 설정의 스킬 목록을 맞춘다. Windows 설치 스크립트와 같다.
+  // 실패해도 선택한 판본은 유지하고 결과만 알린다.
   let skills;
-  if (upgrade && roleHomes && previous && previous !== digest && has("packages/profile-binding/skill-sync.mts")) {
+  if (roleHomes && has("packages/profile-binding/skill-sync.mts")) {
     try {
       const { syncRoleSkills } = await import(pathToFileURL(join(staged, "packages/profile-binding/skill-sync.mts")));
+      const state = join(dirname(configFile), "skill-sync.json");
       skills = [];
       for (const [role, home] of Object.entries(roleHomes)) {
-        try { skills.push(await syncRoleSkills({ home, role, release: staged, baseline: join(installRoot, "releases", previous), config: configFile })); }
+        try { skills.push(await syncRoleSkills({ home, role, release: staged, config: configFile, state })); }
         catch (error) { skills.push({ role, state: "unconfirmed", reason: error.message }); }
       }
     } catch (error) {
       skills = { state: "unconfirmed", reason: error.message };
+    }
+  }
+  // 처음 설치와 업그레이드 모두 대기·명령 검사 훅을 Windows 설치처럼 비서·검수·위키·조사 봇에 등록한다. 비서는 차례 종료 검사도 함께 단다.
+  let hooks;
+  const hookScript = "packages/runtime/orca-wait-command-hook.mjs";
+  if (roleHomes && has(hookScript)) {
+    hooks = [];
+    for (const role of ["secretary", "ot", "wiki", "technical_research"]) {
+      if (!roleHomes[role]) continue;
+      const args = [join(staged, hookScript), "--install", "--provider=all", roleHomes[role]];
+      if (role === "secretary") args.push(digest, trustedManager, installRoot, configFile);
+      try {
+        const output = execFileSync(process.execPath, args, { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+        hooks.push({ role, ...JSON.parse(output.trim().split("\n").at(-1)) });
+      } catch (error) {
+        let reply;
+        try { reply = JSON.parse(String(error.stdout ?? "").trim().split("\n").at(-1)); } catch {}
+        hooks.push({ role, state: "unconfirmed", ...(reply ?? { reason: error.message }) });
+      }
     }
   }
   // 업그레이드로 새 판본을 고르면 비서의 "Agent-One 업데이트 소식" 대화에 바뀐 점 브리핑을 맡긴다. 실패해도 판본은 유지한다.
@@ -230,7 +251,7 @@ async function prepare() {
       briefing = { state: "unconfirmed", reason: error.message };
     }
   }
-  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team,skills,briefing}));
+  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team,skills,hooks,briefing}));
 }
 
 function replaceLauncher(path, text, mode = 0o700) {

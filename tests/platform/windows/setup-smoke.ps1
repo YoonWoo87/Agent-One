@@ -420,6 +420,22 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     try {$null=& $setup @options -VerifyViewer} catch {$refused=$_.Exception.Message -like '*capability list*'}
     finally {Remove-Item Env:AGENT_ONE_FIXTURE_DENY_MCP}
     if(!$refused){throw 'The setup accepted a broken MCP'}
+    # 업데이트 뒤 맞춤: 앞선 판본이 넣은 스킬은 새 판본으로 바뀌고, 소유자가 고친 스킬은 남는다.
+    $quantSkill=Join-Path $bots 'quant_pm/skills/tdd/SKILL.md'
+    Write-Text $quantSkill ('---'+[Environment]::NewLine+'name: tdd'+[Environment]::NewLine+'description: 앞선 판본'+[Environment]::NewLine+'---')
+    $older=Join-Path $scratch.FullName 'skills-older'
+    Write-Text (Join-Path $older 'manifest.json') (@{tdd=@{state='staged';revision=('9'*40);files=@{'SKILL.md'=(Get-FileHash $quantSkill).Hash.ToLowerInvariant()}}} | ConvertTo-Json -Depth 5)
+    $auditSkill=Join-Path $bots 'audit_pm/skills/tdd/SKILL.md'
+    Write-Text $auditSkill '소유자가 고친 스킬'
+    $refused=$false
+    try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*different bytes*'}
+    if(!$refused){throw 'A first-time setup overwrote an owner edited skill'}
+    $reconciled=& $setup @options -Reconcile | ConvertFrom-Json
+    if((Get-FileHash $quantSkill).Hash.ToLowerInvariant() -cne $fingerprint -or [IO.File]::ReadAllText($auditSkill) -cne '소유자가 고친 스킬' -or
+        @($reconciled.kept | Where-Object {$_ -like 'skill tdd on audit_pm*'}).Count -ne 1 -or @($reconciled.roles).Count -ne 8){
+        throw 'Reconcile did not update the delivered skill or did not keep the owner edit'
+    }
+    Write-Text $auditSkill ([IO.File]::ReadAllText($skill))
     [IO.File]::AppendAllText($skill,'tampered')
     $refused=$false
     try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*bytes differ*'}

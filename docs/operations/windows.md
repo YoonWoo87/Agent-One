@@ -74,11 +74,12 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 자동 업데이트 스크립트는 [`platform/windows/updater`](../../platform/windows/updater)에 있고 서명판에 들어간다. 예약 작업은 설치 PC의 업데이트 폴더에서 `Update-AgentOne-Auto.ps1`을 실행한다. 이 스크립트는 서명을 검증해 새 판을 설치한 뒤, 활성판 안의 `After-Update.ps1`을 실행한다. `After-Update.ps1`이 하는 일은 다음과 같다.
 
 - 명령 검사 훅과 비서의 차례 종료 훅을 맞춘다.
-- [`team-sync.mts`](../../packages/profile-binding/team-sync.mts)로 역할 봇의 팀원 파일과 SOUL 팀 구간을 맞춘다. 직전에 맞춘 판을 기준으로 바뀐 문단을 넣는다. 새 판이 역할에 더한 스킬은 고정 판본을 받아 봇의 `skills/`와 `.agents/skills`·`.claude/skills` 연결에 넣고, 개인 설정의 그 봇 역할 항목에 더한다([`skill-sync.mts`](../../packages/profile-binding/skill-sync.mts)). 이미 있는 스킬 폴더와 직전 판에도 있던 스킬은 건드리지 않는다.
+- [`team-sync.mts`](../../packages/profile-binding/team-sync.mts)로 역할 봇의 팀원 파일과 SOUL 팀 구간을 맞춘다. 직전에 맞춘 판을 기준으로 바뀐 문단을 넣는다.
 - 업데이트 폴더의 스크립트를 활성판의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 `drift-result.json`의 `localOnly`에 적는다.
 - 이전 판으로 실행 중인 뷰어를 새 판으로 다시 켠다.
 - `Agent-One signed Windows update` 예약 작업을 10분마다 실행하게 바꾼다. 새 판은 진행 중인 일보다 먼저 설치한다. [업데이트 우선 설치](update-priority.md)
 - `Agent-One GitHub autopilot` 예약 작업이 없으면 만든다. 1분마다 [GitHub 자동 처리](github-autopilot.md)를 실행한다.
+- 새로 설치한 것과 같은 결과가 되도록 이 판의 `setup.ps1`을 `-Reconcile`로 다시 실행한다. 도구 연결, 훅, SOUL, 역할 스킬과 개인 설정의 역할 스킬 목록이 처음 설치와 같은 코드로 맞춰진다. 앞선 판이 넣은 스킬은 새 고정 판본으로 바꾸고, 소유자가 고친 스킬과 이 설치 스크립트가 만들지 않은 도구 연결은 그대로 두고 결과의 `kept`에 적는다. 아직 봇이 없는 역할은 새로 요청하지 않고 `kept`에 남긴다. 이름을 바꾼 봇은 SOUL의 역할 ID로 찾는다. 결과는 업데이트 폴더의 `setup-result.json`에 남고, 성공할 때까지 다음 실행에서 다시 한다. 설치 스크립트는 `Distribution\managers\<판본>`에 서명 확인한 배포본에서 채운다.
 - [`update-briefing.mjs`](../../packages/runtime/update-briefing.mjs)로 비서 봇의 "Agent-One 업데이트 소식" 대화에 새 판의 출시 노트를 보내고, 비서가 5줄 이내로 바뀐 점을 브리핑한다. 판본마다 한 번만 보내며 상태는 업데이트 폴더의 `briefing.json`, 결과는 `briefing-result.json`에 남는다. 바깥 프로그램은 봇의 새 대화를 열 수 없으므로, 소식 대화가 없을 때는 비서의 Home Chat에 대화를 열어 달라고 부탁하고, 대화가 생길 때까지 하루 동안은 다시 부탁하지 않는다. 직전 브리핑 이후의 정식판을 번호마다 하나씩, 최대 5개까지 모아 보낸다. 브리핑이 실패해도 업데이트는 실패로 처리하지 않고 `briefing-result.json`에 이유만 남기며, 다음 실행에서 다시 시도한다.
 
 스크립트 교체는 업데이트로 설치한 판에서만 한다. 되돌린 판은 더 오래된 신뢰 키를 가질 수 있으므로 `drift-result.json`에 `skipped`로 남기고 바꾸지 않는다.

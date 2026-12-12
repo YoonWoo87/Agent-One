@@ -1,4 +1,4 @@
-// 업데이트로 새 판본이 역할에 추가한 스킬을 이미 설치된 봇에 넣고, 개인 설정의 역할 스킬 목록에 더한다.
+// 설치와 업그레이드 때 역할의 고정 스킬을 봇에 맞춰 넣고, 개인 설정의 역할 스킬 목록을 맞춘다. 소유자가 고친 스킬은 그대로 둔다.
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -67,61 +67,104 @@ export async function stageSkill(id: string, source: Source, destination: string
   return { state: "staged", revision: source.revision, files: hashes };
 }
 
-const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8").replace(/^﻿/, ""));
-const roleSkills = (release: string, role: string) =>
-  ((readJson(join(release, "profiles", "roles.json"))[role]?.skills ?? []) as { source: string }[]).map((skill) => skill.source);
+const readJson = (path: string) => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
 const present = (path: string) => { try { lstatSync(path); return true; } catch { return false; } };
+const fileHash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+type Record_ = { revision: string; sha256: string };
 
-// 직전 판본에 없던 스킬만 넣는다. 소유자가 지운 스킬은 되살리지 않고, 이미 있는 스킬 폴더와 연결은 건드리지 않는다.
-export async function syncRoleSkills({ home, role, release, baseline, config, stage = stageSkill }:
-  { home: string; role: string; release: string; baseline?: string; config?: string; stage?: Stage }) {
-  if (![home, release].every(isAbsolute)) throw Error("Use absolute bot and release paths");
-  if (!baseline || !existsSync(join(baseline, "profiles", "roles.json"))) return { role, state: "no_baseline", skills: [] };
-  const before = new Set(roleSkills(baseline, role));
-  const added = roleSkills(release, role).filter((id) => !before.has(id));
-  if (!added.length) return { role, state: "verified", skills: [] };
+function writePrivate(path: string, data: unknown) {
+  const temporary = join(dirname(path), ".agent-one-" + randomUUID());
+  try {
+    writeFileSync(temporary, JSON.stringify(data, null, 2), { mode: 0o600, flag: "wx" });
+    renameSync(temporary, path);
+  } finally { rmSync(temporary, { force: true }); }
+}
+
+// 역할의 모든 고정 스킬을 맞춘다. Windows 설치 스크립트가 처음 설치와 업데이트 때 하는 일과 같다.
+// - 없는 스킬은 받아 넣고 .agents/skills·.claude/skills에 연결한다.
+// - 앞서 Agent-One이 넣은 판본 그대로면 새 고정 판본으로 바꾼다.
+// - 소유자가 고친 스킬이나 Agent-One이 넣지 않은 스킬 폴더는 그대로 두고 알린다.
+// state는 봇별로 Agent-One이 넣은 판본과 SKILL.md 해시를 적는 개인 파일이다.
+export async function syncRoleSkills({ home, role, release, config, state, stage = stageSkill }:
+  { home: string; role: string; release: string; config?: string; state: string; stage?: Stage }) {
+  if (![home, release, state].every(isAbsolute)) throw Error("Use absolute bot, release and state paths");
+  const wanted = ((readJson(join(release, "profiles", "roles.json"))[role]?.skills ?? []) as { source: string }[]).map((skill) => skill.source);
   const catalog = readJson(join(release, "skills", "catalog", "sources.json"));
+  const records: Record<string, Record<string, Record_>> = existsSync(state) ? readJson(state) : {};
+  const mine = records[home] ??= {};
   const skills: { id: string; state: string }[] = [];
-  const installed: Record<string, { path: string; sha256: string }> = {};
-  for (const id of added) {
-    const destination = join(home, "skills", id);
-    if (!/^[a-z0-9][a-z0-9-]+$/.test(id) || !catalog[id]) { skills.push({ id, state: "unsupported_source" }); continue; }
-    if (present(destination)) { skills.push({ id, state: "kept" }); continue; }
+  const pins: Record<string, { path: string; sha256: string }> = {};
+  for (const id of wanted) {
+    const source = catalog[id] as Source | undefined;
+    const destination = join(home, "skills", id), entry = join(destination, "SKILL.md");
+    if (!/^[a-z0-9][a-z0-9-]+$/.test(id) || !source) { skills.push({ id, state: "unsupported_source" }); continue; }
+    const recorded = mine[id];
+    if (present(destination)) {
+      const current = existsSync(entry) ? fileHash(entry) : "";
+      if (recorded && recorded.sha256 !== current) { skills.push({ id, state: "kept_owner_edit" }); continue; }
+      if (recorded?.revision === source.revision) {
+        pins[id] = { path: entry, sha256: current };
+        skills.push({ id, state: "verified" });
+        continue;
+      }
+    }
     const temporary = join(home, "skills", ".stage-" + randomUUID());
     let staged: Staged;
     try {
       mkdirSync(temporary, { recursive: true });
-      staged = await stage(id, catalog[id], temporary);
-      if (staged.state === "staged") renameSync(join(temporary, id), destination);
+      staged = await stage(id, source, temporary);
     } catch { staged = { state: "download_failed" }; }
-    finally { rmSync(temporary, { recursive: true, force: true }); }
-    if (staged.state !== "staged") { skills.push({ id, state: staged.state }); continue; }
+    if (staged.state !== "staged") {
+      rmSync(temporary, { recursive: true, force: true });
+      skills.push({ id, state: staged.state });
+      continue;
+    }
+    const sha256 = staged.files!["SKILL.md"];
+    let result = "installed";
+    try {
+      if (present(destination)) {
+        const current = existsSync(entry) ? fileHash(entry) : "";
+        if (!recorded && current !== sha256) { skills.push({ id, state: "kept_unrecorded" }); continue; }
+        if (current === sha256) result = "verified";
+        else {
+          // 앞선 판본을 옆으로 옮긴 뒤 새 판본을 넣는다. 실패하면 되돌린다.
+          const previous = join(home, "skills", ".previous-" + randomUUID());
+          renameSync(destination, previous);
+          try { renameSync(join(temporary, id), destination); }
+          catch (error) { renameSync(previous, destination); throw error; }
+          rmSync(previous, { recursive: true, force: true });
+          result = "updated";
+        }
+      } else renameSync(join(temporary, id), destination);
+    } finally { rmSync(temporary, { recursive: true, force: true }); }
     for (const folder of discovery) {
       const link = join(home, folder, id);
       if (present(link)) continue;
       mkdirSync(join(home, folder), { recursive: true });
       symlinkSync(destination, link, "junction");
     }
-    installed[id] = { path: join(destination, "SKILL.md"), sha256: staged.files!["SKILL.md"] };
-    skills.push({ id, state: "installed" });
+    mine[id] = { revision: source.revision, sha256 };
+    pins[id] = { path: entry, sha256 };
+    skills.push({ id, state: result });
   }
-  return { role, state: "synced", skills, config: config ? addToConfig(config, home, role, installed) : "not_given" };
+  writePrivate(state, records);
+  return { role, state: "synced", skills, config: config ? addToConfig(config, home, role, pins) : "not_given" };
 }
 
-// 이 봇의 역할 항목에 새 스킬을 더한다. 소유자가 같은 이름으로 넣은 항목은 그대로 둔다.
-function addToConfig(config: string, home: string, role: string, installed: Record<string, { path: string; sha256: string }>) {
-  if (!Object.keys(installed).length) return "unchanged";
+// 이 봇의 역할 항목에 Agent-One이 넣은 스킬의 경로와 해시를 맞춘다. 다른 항목은 그대로 둔다.
+function addToConfig(config: string, home: string, role: string, pins: Record<string, { path: string; sha256: string }>) {
+  if (!Object.keys(pins).length) return "unchanged";
   const botId = existsSync(join(home, "bot.json")) ? readJson(join(home, "bot.json")).id : undefined;
   const data = readJson(config);
   const entry = (data.roleProfiles ?? []).find((profile: { roleId?: string; botId?: string }) => profile.roleId === role && profile.botId === botId);
   if (!entry?.skills || typeof entry.skills !== "object") return "no_role_profile";
-  const fresh = Object.entries(installed).filter(([id]) => !Object.hasOwn(entry.skills, id));
-  if (!fresh.length) return "unchanged";
-  for (const [id, pin] of fresh) entry.skills[id] = pin;
-  const temporary = join(dirname(config), ".agent-one-" + randomUUID());
-  try {
-    writeFileSync(temporary, JSON.stringify(data, null, 2), { mode: 0o600, flag: "wx" });
-    renameSync(temporary, config);
-  } finally { rmSync(temporary, { force: true }); }
+  let changed = false;
+  for (const [id, pin] of Object.entries(pins)) {
+    if (entry.skills[id]?.path === pin.path && entry.skills[id]?.sha256 === pin.sha256) continue;
+    entry.skills[id] = pin;
+    changed = true;
+  }
+  if (!changed) return "unchanged";
+  writePrivate(config, data);
   return "updated";
 }
