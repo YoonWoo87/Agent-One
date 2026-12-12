@@ -69,6 +69,21 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 `localSettings.sessionPolicy`와 `localSettings.codexRecents`에서 적용 결과를 확인한다. 재사용 지침 중 사용자가 직접 수정한 구역은 보존된다. Codex가 준비된 뒤 진단을 다시 실행할 수 있다. 서명판 적용과 기존 대화 ID 재사용은 각 설치에서 확인한다.
 
+### 자동 업데이트 스크립트
+
+자동 업데이트 스크립트는 [`platform/windows/updater`](../../platform/windows/updater)에 있고 서명판에 들어간다. 예약 작업은 설치 PC의 업데이트 폴더에서 `Update-AgentOne-Auto.ps1`을 실행한다. 이 스크립트는 서명을 검증해 새 판을 설치한 뒤, 활성판 안의 `After-Update.ps1`을 실행한다. `After-Update.ps1`이 하는 일은 다음과 같다.
+
+- 명령 검사 훅과 비서의 차례 종료 훅을 맞춘다.
+- [`team-sync.mts`](../../packages/profile-binding/team-sync.mts)로 역할 봇의 팀원 파일과 SOUL 팀 구간을 맞춘다. 직전에 맞춘 판을 기준으로 바뀐 문단을 넣는다.
+- 업데이트 폴더의 스크립트를 활성판의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 `drift-result.json`의 `localOnly`에 적는다.
+- 이전 판으로 실행 중인 뷰어를 새 판으로 다시 켠다.
+
+스크립트 교체는 업데이트로 설치한 판에서만 한다. 되돌린 판은 더 오래된 신뢰 키를 가질 수 있으므로 `drift-result.json`에 `skipped`로 남기고 바꾸지 않는다.
+
+처음 전환할 때는 순서를 지킨다. 먼저 이 절이 들어간 판이 기존 업데이트로 설치될 때까지 기다린다. 그다음 업데이트 폴더의 `Update-AgentOne-Auto.ps1`을 활성판의 `platform/windows/updater/Update-AgentOne-Auto.ps1`로 한 번 바꾼다. 그 전에 바꾸면 업데이트 뒤 단계가 실행되지 않는다. 다음 실행부터는 `After-Update.ps1`이 나머지 스크립트를 맞춘다.
+
+설치된 PC의 스크립트를 직접 고치는 것은 긴급할 때만 하고, 같은 날 저장소 PR로 옮긴다. `localOnly`가 비어 있지 않으면 그 파일을 저장소로 옮기거나 지운다.
+
 ## 선택 설치 대시보드
 
 대시보드에서 본체 실행 빌드를 보려면 지원하는 본체와 검증한 Windows 대시보드 패키지의 `platform/windows/Start-Dashboard.ps1`을 사용합니다. 시작 스크립트는 기존 포트 원장에서 본체 뷰어의 포트를 읽습니다. 본체는 기존 사용자 전용 `Production`의 상속 권한으로 `viewer-instance.json`을 만들며, 대시보드는 등록된 루프백 포트의 현재 응답으로 빌드를 확인합니다. 이전 공식 서명판이나 이전 시작 도구에서는 실행 빌드가 미확인일 수 있습니다. [버전 표시 안내](../optional/dashboard.md#화면-크기와-첨부)
