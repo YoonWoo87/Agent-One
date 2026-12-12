@@ -635,6 +635,9 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     if (input.candidateSha256!==candidateSha256) throw new Error("Candidate mismatch");
     if (action==="evidence" && ["producer","evaluator"].includes(role)) {
+      // OT 증거는 ot: 시험 ID로만 기록된다. 다른 ID는 권한 오류 대신 고칠 방법을 알려 준다.
+      if (role==="evaluator" && !String(input.testId ?? "").startsWith("ot:"))
+        throw new Error(`Independent OT evidence needs a testId starting with ot:. Record this check as ot:${input.testId} and cite its evidence.id in the verdict.`);
       const actor=role==="producer"?producer:evaluator;
       const observation={...candidate,id:input.id,testId:input.testId,submittedBy:actor.principalId,
         environment,verdict:input.verdict,expected:input.expected,observed:input.observed,sourceRef:input.sourceRef};

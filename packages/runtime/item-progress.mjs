@@ -23,6 +23,7 @@ const summary = item => ({itemNumber:item.number,version:item.version});
 const rejected = (item,reason) => ({state:"rejected",reason,...summary(item),itemStatus:item.status});
 const compareGoalIds = (a,b) => a.goalId === b.goalId ? 0 : a.goalId < b.goalId ? -1 : 1;
 const approvalOptions = ["승인","보류"];
+const ownerCloseWords = new Set(["닫기","닫아","닫아줘","닫아 주세요","종료","완료 처리","close"]);
 const setItem = (item,status,bodyFlag,wakeId,approvalQuestion) =>
   ["bot","item","set",item.uid,"--expected-version",String(item.version),"--status",status,
     ...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),
@@ -352,6 +353,20 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return true;
   }
 
+  // 소유자가 Item에서 닫으라고 답했으면 운영자 승인으로 본다. Orca가 소유자 행동으로 기록한 마지막 사건이어야 한다.
+  async function ownerClosed(item) {
+    let lastOwner, after;
+    for (let page=0; page<50; page++) {
+      const view=await show(item.number,after);
+      if (view.item.uid!==item.uid || view.item.version!==item.version) return false;
+      for (const event of view.events) if (event?.actor?.kind==="owner") lastOwner=event;
+      if (!view.nextCursor) return lastOwner?.kind==="commented" &&
+        ownerCloseWords.has(String(lastOwner.data?.text ?? "").trim().replace(/[.!]$/u,""));
+      after=view.nextCursor;
+    }
+    return false;
+  }
+
   async function completeExisting({itemNumber,expectedVersion}) {
     const {item}=await show(itemNumber);
     if (item.version!==expectedVersion) return rejected(item,"item_changed");
@@ -359,7 +374,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (item.status==="done") return recoverExistingCompletion(item);
     if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
     const approved=legacyItemCompletions.some(entry=>entry.itemUid===item.uid && entry.itemNumber===item.number
-      && entry.version===item.version && entry.botId===item.owner.botId && entry.chatId===nativeSession);
+      && entry.version===item.version && entry.botId===item.owner.botId && entry.chatId===nativeSession)
+      || await ownerClosed(item).catch(()=>false);
     if (!approved) return rejected(item,"legacy_completion_not_approved");
     if (workInProgress(item).length) return rejected(item,"active_worker");
     if (!itemEventId.test(item.lastEventId ?? "")) return rejected(item,"legacy_completion_unavailable");
