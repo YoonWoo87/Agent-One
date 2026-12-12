@@ -263,14 +263,19 @@ test("A parked Item is checked hourly without the model and the secretary asks t
   assert.match(asked()[0].text,/approvalQuestion/u);
   assert.doesNotMatch(asked()[0].text,/실패한 후속 요청/u);
 
-  const changed=fixture(t);
-  changed.turn="done";
-  await changed.call("item_progress",{itemNumber});
-  changed.item.version++;
-  { using db=changed.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); }
-  await changed.reconcile();
-  { using db=changed.openDatabase(); assert.equal(db.prepare("SELECT count(*) n FROM runtime_item_hold").get().n,0); }
-  assert.equal(changed.deliveries.filter(delivery=>delivery.text.includes("blocked_unchanged")).length,0);
+  // 막힌 채 댓글만 붙은 Item은 계속 세고, 진행 중으로 돌아간 Item은 확인을 멈춘다.
+  for (const [change,kept] of [[item=>{item.version++;},true],[item=>{item.version++;item.status="in_progress";item.wait=null;},false]]) {
+    const changed=fixture(t);
+    changed.turn="done";
+    await changed.call("item_progress",{itemNumber});
+    change(changed.item);
+    { using db=changed.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); }
+    await changed.reconcile();
+    { using db=changed.openDatabase();
+      const row=db.prepare("SELECT checks,version FROM runtime_item_hold").get();
+      assert.deepEqual(row && {...row},kept ? {checks:1,version:changed.item.version} : undefined); }
+    assert.equal(changed.deliveries.filter(delivery=>delivery.text.includes("blocked_unchanged")).length,0);
+  }
 });
 
 test("An ending turn preserves a current worker and an open question",async t => {

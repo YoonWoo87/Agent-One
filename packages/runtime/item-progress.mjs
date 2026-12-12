@@ -732,11 +732,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       try {
         const item=await recoveryItem({item_number:hold.item_number});
         if (!item) { db.prepare("UPDATE runtime_item_hold SET next_check=? WHERE scope=? AND item=?").run(now+holdInterval,scope,hold.item); continue; }
-        if (item.uid!==hold.item || item.status!=="planned" || !item.blockedWait || item.version!==hold.version) { drop(); continue; }
+        // 댓글만 늘어도 판본이 오른다. 막힘 대기가 그대로면 판본만 따라가고 횟수는 이어서 센다.
+        if (item.uid!==hold.item || item.status!=="planned" || !item.blockedWait || item.question || item.version<hold.version) { drop(); continue; }
         const checks=hold.checks+1;
         if (checks<holdLimit) {
-          db.prepare("UPDATE runtime_item_hold SET checks=?,next_check=? WHERE scope=? AND item=? AND version=?")
-            .run(checks,now+holdInterval,scope,hold.item,hold.version);
+          db.prepare("UPDATE runtime_item_hold SET checks=?,next_check=?,version=? WHERE scope=? AND item=? AND version=?")
+            .run(checks,now+holdInterval,item.version,scope,hold.item,hold.version);
           continue;
         }
         const block=getBlock.get(scope,item.uid);
