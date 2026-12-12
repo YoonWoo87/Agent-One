@@ -190,9 +190,14 @@ async function prepare() {
     try {
       const { syncRoleTeam } = await import(pathToFileURL(join(staged, "packages/profile-binding/team-sync.mts")));
       const tiers = roleHomes.secretary && join(roleHomes.secretary, "guides", "providers.json");
-      team = Object.entries(roleHomes).map(([role, home]) => syncRoleTeam({ home, role, release: staged,
-        baseline: previous && previous !== digest ? join(installRoot, "releases", previous) : undefined,
-        backups: join(dirname(configFile), "soul-backups"), tiers: tiers && existsSync(tiers) ? tiers : undefined }));
+      // One role's failure is reported for that role only.
+      team = Object.entries(roleHomes).map(([role, home]) => {
+        try {
+          return syncRoleTeam({ home, role, release: staged,
+            baseline: previous && previous !== digest ? join(installRoot, "releases", previous) : undefined,
+            backups: join(dirname(configFile), "soul-backups"), tiers: tiers && existsSync(tiers) ? tiers : undefined });
+        } catch (error) { return { role, state: "unconfirmed", reason: error.message }; }
+      });
     } catch (error) {
       team = { state: "unconfirmed", reason: error.message };
     }

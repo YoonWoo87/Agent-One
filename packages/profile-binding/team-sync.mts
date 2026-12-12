@@ -1,6 +1,6 @@
 // 설치판이 바뀔 때 역할 봇의 팀원 파일과 SOUL의 팀 운영 구간을 새 판본 기준으로 맞춘다.
-import {createHash} from "node:crypto";
-import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
+import {createHash,randomUUID} from "node:crypto";
+import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {isAbsolute,join} from "node:path";
 import {installTeam,readTiers} from "./team-agents.mts";
 
@@ -15,7 +15,10 @@ export function syncSoul(soulPath:string,role:string,template:string,baseline?:s
   if (!existsSync(soulPath) || !lstatSync(soulPath).isFile()) return {state:"no_soul"};
   const raw=readFileSync(soulPath);
   const bom=raw[0]===0xef && raw[1]===0xbb && raw[2]===0xbf;
-  const text=new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(bom ? 3 : 0));
+  let text:string;
+  // A SOUL saved in another encoding is the owner's file. Leave it alone.
+  try { text=new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(bom ? 3 : 0)); }
+  catch { return {state:"preserved_custom"}; }
   const nl=text.includes("\r\n") ? "\r\n" : "\n";
   const prefix=`<!-- Agent-One team role ${role} `, suffix=`<!-- end Agent-One team role ${role} -->`;
   const found=[...text.matchAll(new RegExp(escape(prefix)+"([a-f0-9]{64}) -->\\r?\\n([\\s\\S]*?)\\r?\\n"+escape(suffix),"gu"))];
@@ -25,28 +28,33 @@ export function syncSoul(soulPath:string,role:string,template:string,baseline?:s
   const outside=(current ? text.slice(0,current.index)+text.slice(current.index!+current[0].length) : text).replace(/\r\n/gu,"\n");
   const source=readFileSync(template,"utf8").replace(/\r\n/gu,"\n");
   // A section already in the SOUL, as a fresh setup writes it, is not repeated.
-  const chosen=source.split(/\n(?=## )/u).filter(part=>sections.includes(part.split("\n",1)[0].slice(3).trim()))
-    .map(part=>part.trim()).filter(part=>!outside.includes(part.split("\n",1)[0]+"\n"));
+  const owned=new Set(outside.split("\n").map(line=>line.trim()));
+  const sectionParts=source.split(/\n(?=## )/u).filter(part=>sections.includes(part.split("\n",1)[0].slice(3).trim())).map(part=>part.trim());
+  const chosen=sectionParts.filter(part=>!owned.has(part.split("\n",1)[0].trim()));
   // Paragraphs carried in the block stay while the template keeps them, so a moving baseline loses nothing.
   const base=new Set(baseline && existsSync(baseline) ? paras(readFileSync(baseline,"utf8")) : paras(source));
   const kept=new Set(current ? paras(current[2]) : []);
+  // Section text goes only in its section, so a section the owner wrote is never overridden.
   const changed=paras(source).filter(p=>!p.startsWith("#") && (!base.has(p) || kept.has(p))
-    && !chosen.some(part=>part.includes(p)) && !outside.includes(p));
+    && !sectionParts.some(part=>part.includes(p)) && !outside.includes(p));
   const parts=chosen.length || changed.length ? ["이 구간은 Agent-One 설치판의 최신 운영 기준이다. 위의 지침과 다르면 이 구간을 따른다."] : [];
   if (changed.length) parts.push("## 바뀐 운영 기준",...changed);
   parts.push(...chosen);
   let updated:string;
-  if (!parts.length) updated=current ? text.slice(0,current.index).trimEnd()+nl+text.slice(current.index!+current[0].length).replace(/^\r?\n/u,"") : text;
+  const end=(value:string)=>value.replace(/(?:\r?\n)+$/u,"");
+  if (!parts.length) updated=current ? end(text.slice(0,current.index))+nl+text.slice(current.index!+current[0].length).replace(/^\r?\n/u,"") : text;
   else {
     const body=parts.join("\n\n").replace(/\n/gu,nl);
     const block=prefix+hash(body)+" -->"+nl+body+nl+suffix;
-    updated=current ? text.slice(0,current.index)+block+text.slice(current.index!+current[0].length) : text.trimEnd()+nl+nl+block+nl;
+    updated=current ? text.slice(0,current.index)+block+text.slice(current.index!+current[0].length) : end(text)+nl+nl+block+nl;
   }
   if (updated===text) return {state:parts.length ? "verified" : "no_section"};
   if (backup && !existsSync(backup)) copyFileSync(soulPath,backup);
-  const temporary=soulPath+".agent-one-tmp";
-  writeFileSync(temporary,Buffer.concat([bom ? Buffer.from([0xef,0xbb,0xbf]) : Buffer.alloc(0),Buffer.from(updated,"utf8")]),{flag:"wx"});
-  renameSync(temporary,soulPath);
+  const temporary=soulPath+"."+randomUUID()+".tmp";
+  try {
+    writeFileSync(temporary,Buffer.concat([bom ? Buffer.from([0xef,0xbb,0xbf]) : Buffer.alloc(0),Buffer.from(updated,"utf8")]),{flag:"wx"});
+    renameSync(temporary,soulPath);
+  } finally { rmSync(temporary,{force:true}); }
   return {state:current ? "updated" : "added",changed:changed.length};
 }
 

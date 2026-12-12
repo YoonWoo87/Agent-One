@@ -54,3 +54,29 @@ test("a SOUL that already has the sections is left alone, and an edited block is
   assert.equal(readFileSync(path,"utf8"),edited);
   assert.equal(existsSync(path+".agent-one-tmp"),false);
 });
+
+test("the owner's encoding, trailing spaces and own sections are respected",()=>{
+  using dir=scratch();
+  const next=release(dir.path,"b".repeat(64),"바뀐 규칙이다."), old=release(dir.path,"a".repeat(64),"오래된 규칙이다.");
+  const file=(name:string)=>join(name,"profiles","roles","software_pm","SOUL.template.md");
+  const path=join(dir.path,"SOUL.md");
+  // Korean text saved as CP949 is not valid UTF-8.
+  const legacy=Buffer.from([0xc7,0xd1,0xb1,0xdb,0x0a]);
+  writeFileSync(path,legacy);
+  assert.equal(syncSoul(path,"software_pm",file(next)).state,"preserved_custom");
+  assert.deepEqual(readFileSync(path),legacy);
+
+  writeFileSync(path,"# 내 봇\n\n## 인계 카드");
+  assert.equal(syncSoul(path,"software_pm",file(next)).state,"added");
+  assert.equal(readFileSync(path,"utf8").match(/## 인계 카드/gu)!.length,1);
+
+  writeFileSync(path,"# 내 봇\n끝   ");
+  syncSoul(path,"software_pm",file(next),file(old));
+  assert.ok(readFileSync(path,"utf8").startsWith("# 내 봇\n끝   \n\n<!-- Agent-One team role"));
+  // The owner later writes these sections. The old block text must not override them.
+  writeFileSync(path,"## 팀원 활용\n\n내 방식이다.\n\n## 인계 카드\n\n내 카드다.\n\n"+readFileSync(path,"utf8"));
+  assert.equal(syncSoul(path,"software_pm",file(next),file(old)).state,"updated");
+  const text=readFileSync(path,"utf8");
+  assert.doesNotMatch(text,/팀원에게 맡긴다|카드를 쓴다/u);
+  assert.match(text,/바뀐 규칙이다/u);
+});
