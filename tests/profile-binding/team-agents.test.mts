@@ -57,6 +57,9 @@ test("the secretary's main chat delegates edits and starts only its own helpers"
   assert.match(use("Write",{file_path:join(home,"..","..","..","app.ts")},{cwd:home})!,/biseo-helper/);
   assert.equal(use("Write",{file_path:project},{agent_id:"a1",agent_type:"biseo-helper"}),null);
   assert.equal(use("Write",{file_path:"memory/note.md"}),null);
+  for (const own of [".claude/settings.json",".CODEX/hooks.json",".agents/agent-one-role-policy.mjs"])
+    assert.match(use("Write",{file_path:join(home,own)})!,/biseo-helper/);
+  assert.equal(use("Write",{file_path:join(homedir(),".claude","projects","synthetic","memory","note.md")}),null);
   assert.equal(use("Write",{file_path:join(tmpdir(),"comment.md")}),null);
   assert.match(use("Bash",{command:"orca orchestration worker-start --task x"},{agent_id:"a1"})!,/PM/);
 });

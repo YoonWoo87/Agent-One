@@ -1,7 +1,7 @@
 // Agent-One 비서가 셸에서 직접 Orca 대기 상태를 쓰는 호출을 차단한다.
-import {lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
+import {lstatSync,mkdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {dirname,isAbsolute,join,relative,resolve} from "node:path";
-import {tmpdir} from "node:os";
+import {homedir,tmpdir} from "node:os";
 import {randomUUID} from "node:crypto";
 import {fileURLToPath} from "node:url";
 import {spawnSync} from "node:child_process";
@@ -27,13 +27,23 @@ const inside=(folder,path)=>{
   const route=relative(folder,path);
   return route!=="" && !isAbsolute(route) && !/^\.\.(?:[\\/]|$)/u.test(route);
 };
+// Follow links of the nearest existing folder, so a junction in the bot home cannot reach a project.
+function real(path) {
+  try { return realpathSync.native(path); } catch {
+    const parent=dirname(path);
+    return parent===path ? path : join(real(parent),path.slice(parent.length).replace(/^[\\/]+/u,""));
+  }
+}
 function helperPolicy(input,tool,home) {
   if(!home || !lstatSync(join(home,".claude","agents",helpers[0]+".md"),{throwIfNoEntry:false})?.isFile())return undefined;
   if(/^(?:Agent|Task)$/u.test(tool) && !input.agent_id && helpers.includes(input.tool_input?.subagent_type))return null;
   if(!/^(?:Edit|MultiEdit|Write|NotebookEdit)$/u.test(tool) || input.agent_id)return undefined;
   const path=input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-  const target=typeof path==="string" && resolve(input.cwd ?? home,path);
-  if(target && [home,tmpdir()].some(folder=>inside(folder,target)))return null;
+  const target=typeof path==="string" && real(resolve(input.cwd ?? home,path));
+  const own=real(home);
+  // The bot's own settings and hooks stay outside what its main chat may rewrite.
+  if(target && !/^\.(?:claude|codex|agents)$/iu.test(relative(own,target).split(/[\\/]/u)[0]) &&
+    [own,real(tmpdir()),join(real(homedir()),".claude","projects")].some(folder=>inside(folder,target)))return null;
   return "비서의 본 대화는 프로젝트 파일을 직접 고치지 않습니다. 단순 작업은 biseo-helper에게, 제품 업무는 assign_role로 담당 PM에게 맡기세요.";
 }
 

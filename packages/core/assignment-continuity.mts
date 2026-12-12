@@ -38,6 +38,7 @@ export function openAssignmentFollowups(db:DatabaseSync,scope:string) {
   function link(prior:Row|undefined,next:Row|undefined,reason:unknown,finished:(row:Row)=>boolean) {
     if (!prior || !next || prior.assignment===next.assignment || prior.role==="ot" || next.role==="ot")
       throw Error("Specify two specialist assignments of this goal. An independent OT result needs its own retest.");
+    if (prior.role!==next.role) throw Error("The successor must have the same role. Use reassign_role to move the work to another role.");
     if (typeof reason!=="string" || !reason.isWellFormed() || !reason.trim() || reason.length>500)
       throw Error("State in reason how the later result covers the earlier assignment");
     const existing=successorOf(prior);
@@ -49,7 +50,9 @@ export function openAssignmentFollowups(db:DatabaseSync,scope:string) {
     if (prior.reply!==null && finished(prior)) throw Error("The earlier assignment already finished");
     if (next.reply===null || !finished(next)) throw Error("Collect a finished result from the successor first");
     const criteria=(row:Row)=>(JSON.parse(row.body) as {criteria?:string[]}).criteria;
-    const missing=criteria(prior)?.filter(id=>!criteria(next)?.includes(id)) ?? [];
+    const before=criteria(prior);
+    if (!Array.isArray(before) || !before.length) throw Error("The earlier assignment names no criteria. Use reassign_role with supersedes.");
+    const missing=before.filter(id=>!criteria(next)?.includes(id));
     if (missing.length) throw Error("The successor does not serve these criteria: "+missing.join(", "));
     insert.run(scope,prior.goal,prior.revision,prior.assignment,next.assignment,reason.trim(),Date.now());
     return {state:"linked",assignmentId:prior.assignment,successorId:next.assignment};

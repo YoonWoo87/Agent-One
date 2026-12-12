@@ -15,7 +15,7 @@ async function open(t) {
   const call=(name,input)=>runtime.execute("producer",name,input);
   const goal={goalId:"release",revision:1,objective:"Release the feature",requiredTestIds:["works","looks-right"]};
   await call("register_chat_goal",{...goal,chatId:fixture.origin});
-  const job=(id,extra={})=>({...fixture.job(goal,"software_pm",id),...extra});
+  const job=(id,extra={},role="software_pm")=>({...fixture.job(goal,role,id),...extra});
   const at=id=>({goalId:goal.goalId,revision:1,assignmentId:id});
   const status=async()=>(await call("goal_status",{goalId:goal.goalId})).unfinished;
   const link=(id,successorId,reason="The later repair fixed the same receiver")=>call("link_followup",{...at(id),successorId,reason});
@@ -73,14 +73,23 @@ test("a finished later assignment closes an earlier blocked one only with proof"
   await assert.rejects(call("reassign_role",job("again",{supersedes:"blocked"})),/Invalid predecessor/);
 });
 
-test("a successor with other criteria and independent OT results cannot be linked",async t=>{
-  const {fixture,call,goal,job,at,link}=await open(t);
+test("a successor with other criteria, another role or no stated criteria cannot be linked",async t=>{
+  const {fixture,call,goal,job,at,link,sql}=await open(t);
   await call("assign_role",job("blocked"));
   fixture.reply("blocked",{},undefined,"blocked");
   await call("assign_role",job("screens",{criteria:["looks-right"],separateChat:true}));
   fixture.reply("screens");
   await call("goal_status",{goalId:goal.goalId});
   await assert.rejects(link("blocked","screens"),/does not serve these criteria: works/);
+  await call("assign_role",job("review",{},"audit_pm"));
+  fixture.reply("review",{},undefined,"blocked");
+  await call("collect_role",at("review"));
+  await call("assign_role",job("own",{separateChat:true}));
+  fixture.reply("own");
+  await call("collect_role",at("own"));
+  await assert.rejects(link("review","own"),/same role/);
+  sql("UPDATE runtime_assignment SET body=json_remove(body,'$.criteria') WHERE assignment='blocked'");
+  await assert.rejects(link("blocked","own"),/names no criteria/);
   await call("assign_role",fixture.job(goal,"ot"));
   fixture.reply("ot",{},undefined,"blocked");
   await call("collect_role",at("ot"));
@@ -161,6 +170,23 @@ test("work whose chat ended without a reply can move to a successor, running wor
   assert.equal(spec.previousWork.handoffFile,"handoff/first.md");
   fixture.reply("first");
   assert.equal((await call("collect_role",at("first"))).state,"stale");
+});
+
+test("a chain of replacements carries the card of the last assignment that answered",async t=>{
+  const {fixture,call,job,at}=await open(t);
+  await call("assign_role",job("first"));
+  fixture.reply("first",{},undefined,"blocked");
+  const sent=JSON.parse(fixture.mail.at(-1).body);
+  fixture.mail.at(-1).body=JSON.stringify({...sent,handoff:"Branch work/a. Next: step 3."});
+  await call("collect_role",at("first"));
+  await call("reassign_role",job("second",{supersedes:"first"}));
+  // The second assignment continued in the first chat, which then closed without its reply.
+  fixture.handoff("first").closed=true;
+  assert.equal((await call("reassign_role",job("third",{supersedes:"second"}))).state,"sent");
+  const {spec}=fixture.handoff("third");
+  assert.equal(spec.newChat,"ended_without_reply");
+  assert.equal(spec.previousWork.assignmentId,"first");
+  assert.equal(spec.previousWork.handoff,"Branch work/a. Next: step 3.");
 });
 
 test("independent OT never receives the specialist's earlier work",async t=>{

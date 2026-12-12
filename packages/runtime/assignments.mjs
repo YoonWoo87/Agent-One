@@ -587,11 +587,23 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (!row.sending || row.reply!==null) return false;
     const chat=await findChat(row).catch(()=>undefined);
     if (!chat || await mailboxReply(row,chat)) return false;
-    return await closedChat(row,chat) || Boolean((await readAssignmentTrace(row,chat))?.done);
+    if (await closedChat(row,chat)) return true;
+    // A final answer that was not collected yet is work, not an ending without reply.
+    const trace=await readAssignmentTrace(row,chat);
+    return Boolean(trace?.done && !trace.answer);
   }
   async function closedChat(row,chat) {
     const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]).catch(()=>undefined);
     return list?.ok && Array.isArray(list.result?.chats) && list.result.chats.some(one=>one.id===chat && one.closed===true);
+  }
+  // An assignment that ended without a reply carries the card of the last earlier one that answered.
+  function lastAnswered(row) {
+    for (let at=row; at; ) {
+      if (at.reply!==null) return at;
+      const earlier=at.supersedes ?? JSON.parse(at.body).continueFrom;
+      at=earlier ? get({goalId:at.goal,revision:at.revision,assignmentId:earlier}) : undefined;
+    }
+    return row;
   }
   // A closed chat, a changed provider or an unanswered ending moves the work to a new chat with its handoff.
   async function carryOver(a,row,spec,provider) {
@@ -605,7 +617,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         const earlier=prior.supersedes ?? JSON.parse(prior.body).continueFrom;
         prior=earlier && get({...a,assignmentId:earlier});
       }
-      return {newChat:"never_sent",...(prior && {previousWork:previousWork(prior)})};
+      return {newChat:"never_sent",...(prior && {previousWork:previousWork(lastAnswered(prior))})};
     }
     if (!prior?.sending || prior.role==="ot") return {};
     if (a.separateChat || (named && !continuationPredecessor(a,row,spec))) return {previousWork:previousWork(prior)};
@@ -614,7 +626,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const newChat=chat && prior.reply!==null && await closedChat(prior,chat) ? "closed"
       : prior.reply!==null && before && provider && before!==provider ? "provider_changed"
       : a.supersedes && await endedWithoutReply(prior) ? "ended_without_reply" : undefined;
-    return newChat ? {newChat,previousWork:previousWork(prior)} : {};
+    return newChat ? {newChat,previousWork:previousWork(lastAnswered(prior))} : {};
   }
   function continuationPredecessor(a,row,spec) {
     const previousAssignment=row.supersedes ?? spec.continueFrom;
