@@ -153,7 +153,7 @@ flowchart LR
 
 ### 저장과 대화 이어 가기
 
-Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLite)에 진행 상태와 검색 정보를 저장합니다. 휴대폰으로 원문을 보려면 Tailscale에 로그인한 뒤 비서가 준 사설 링크를 엽니다. Windows 뷰어는 Tailscale Serve가 확인한 소유자 계정으로 로그인하며, 설정에는 소유자의 Tailscale 로그인을 지정합니다. 링크를 보려면 뷰어가 실행 중이어야 합니다. [Windows 뷰어 설정](docs/operations/windows.md#개인-설정과-실행)
+Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLite)에 진행 상태와 검색 정보를 저장합니다. 휴대폰으로 원문을 보려면 Tailscale에 로그인한 뒤 비서가 준 사설 링크를 엽니다. Mac 뷰어는 링크를 연 뒤 뷰어 비밀번호를 입력합니다. Windows 뷰어는 Tailscale Serve가 확인한 소유자 계정으로 로그인하며, 설정에는 소유자의 Tailscale 로그인을 지정합니다. 링크를 보려면 뷰어가 실행 중이어야 합니다. [Windows 뷰어 설정](docs/operations/windows.md#개인-설정과-실행) · [macOS 운영서](docs/operations/macos.md)
 
 전문 봇은 같은 업무의 후속 배정을 기존 대화에서 이어갑니다. Orca 관리 워커 대화 제목에는 프로젝트, 업무, 역할이 표시됩니다. Windows와 macOS의 신규 설치 및 기존 설치 업데이트는 연결한 Orca 봇에 같은 재사용 기준을 적용합니다. Codex에서는 연결된 봇의 `Home`·`Look Around` 및 보관 기록 중 조건에 맞는 대화를 미확인 후보로 표시합니다. 최근 목록은 읽기 전용으로 조회합니다.
 

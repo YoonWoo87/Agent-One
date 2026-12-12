@@ -1,6 +1,6 @@
 // CHANGELOG.md를 기준으로 README의 최근 업데이트, 출시 노트, PR의 변경 기록 여부를 맞추는 도구.
 import {execFileSync} from "node:child_process";
-import {readFileSync,writeFileSync} from "node:fs";
+import {readFileSync,realpathSync,writeFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 
 const root=fileURLToPath(new URL("..",import.meta.url));
@@ -116,7 +116,8 @@ function main([command,...args]) {
   throw new Error("사용법: node release/changelog.mjs check | readme | notes <버전> | release <버전> [--scope 글] [--date 날짜] [--notes 파일] | require-entry <기준 커밋>");
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url)===process.argv[1]) {
+// 경로에 링크가 끼어 있어도 직접 실행을 알아보도록 실제 경로끼리 비교한다.
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSync(process.argv[1])) {
   try { main(process.argv.slice(2)); }
   catch (error) { console.error(error.message); process.exitCode=1; }
 }
