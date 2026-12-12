@@ -231,3 +231,32 @@ test("after the grace period a bot that is still working no longer holds the upg
   assert.equal(installed.status,"installed");
   assert.deepEqual(installed.resumed.resumed,["busy"]);
 });
+
+// 설치해도 되는 때(비우기 완료 또는 조용함)가 된 뒤 설치를 시도하기 전에 실패해도 멈춘 대화가 바로 풀려야 한다(새 배정이 90분 묶이지 않게).
+for (const [mode,stillWorking] of [["the bots went quiet",false],["the grace period ended with a bot still working",true]])
+for (const [name,options,tweak,expected] of [
+  ["the package manifest is bound to another commit",{manifestCommit:"c".repeat(40)},run=>run,/not bound/u],
+  ["the installed release pointer moved meanwhile",{},(run,root)=>(file,args,opts)=>{
+    const out=run(file,args,opts);
+    if (file==="tar") writeFileSync(join(root,"selected"),"2".repeat(64)+"\n");
+    return out;
+  },undefined]
+]) test(`an upgrade that fails before the install attempt still resumes the stopped bot (${mode}): ${name}`,{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
+  const folder=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
+  t.after(()=>folder.remove());
+  const busy=world(folder.path,{working:true,...options});
+  assert.equal((await checkOnce(busy.base)).status,"verified_draining_running_work");
+  const failing=tweak((file,args,opts)=>busy.run(file,args,opts),busy.settings.installRoot);
+  const next=stillWorking
+    ? {...busy.base,run:failing,drainOptions:{settle:0,clock:()=>Date.now()+16*60_000}}
+    : {...busy.base,run:(file,args,opts)=>file==="orca" && args[1]==="list" ? JSON.stringify({ok:true,result:{agents:[]}}) : failing(file,args,opts)};
+  if (expected) await assert.rejects(checkOnce(next),expected);
+  else assert.equal((await checkOnce(next)).status,"verified_waiting_for_quiet_window");
+  assert.ok(!busy.calls.some(call=>call[0]==="node"),"the upgrade must not have started");
+  const drain=JSON.parse(readFileSync(join(folder.path,"private","update-drain.json"),"utf8"));
+  assert.deepEqual([drain.settled?.outcome,drain.settled?.resumed],["failed",["busy"]]);
+  const sends=busy.calls.filter(call=>call[0]==="orca" && call[1]==="agent" && call[2]==="send");
+  assert.equal(sends.length,2);
+  assert.match(sends[1][4],/설치가 되지 않아/u);
+  assert.ok(!existsSync(join(busy.state,"update.lock")));
+});

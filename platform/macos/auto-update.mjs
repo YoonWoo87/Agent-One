@@ -79,7 +79,7 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     rmSync(lock,{recursive:true,force:true});
     try { mkdirSync(lock); } catch { return {status:"busy"}; }
   }
-  let expanded, drained=false, attempted=false;
+  let expanded, drained=false, cleared=false, attempted=false;
   const privateDir=dirname(settings.config);
   try {
     const root=settings.installRoot;
@@ -132,6 +132,7 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
         tag,current,drain:result};
       drained=true;
     }
+    cleared=true;
 
     expanded=join(cache,`.install-${now}`);
     mkdirSync(expanded,{mode:0o700});
@@ -160,6 +161,9 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     if (attempted) finishDrain({dir:privateDir,orca:settings.orca,run,outcome:"failed"});
     throw error;
   } finally {
+    // 설치해도 되는 때(비우기 완료 또는 조용함)가 된 뒤 설치를 시도하기 전에 끝난 경우(압축 해제·매니페스트 불일치·포인터 변경)에도
+    // 앞선 확인에서 멈춘 대화를 푼다. 설치가 끝나 이미 풀었거나 멈춘 대화가 없으면 아무것도 보내지 않는다.
+    if (cleared) finishDrain({dir:privateDir,orca:settings.orca,run,outcome:"failed"});
     if (expanded) rmSync(expanded,{recursive:true,force:true});
     rmSync(lock,{recursive:true,force:true});
   }

@@ -91,6 +91,8 @@ function Test-InUse {
 $script:drainReady = $false
 $script:drainModule = $null
 $script:installAttempted = $false
+$script:drainFinished = $false
+$script:installCleared = $false
 function Invoke-UpdateDrain([string]$tag, [string]$commit, $current) {
     $module = $script:drainModule
     if (!$module) {
@@ -111,6 +113,7 @@ function Invoke-UpdateDrain([string]$tag, [string]$commit, $current) {
 # 앞선 실행에서 멈추게 한 대화가 있으면 이어서 하라고 알린다. 멈춘 대화가 없으면 아무것도 보내지 않는다.
 function Complete-UpdateDrain([string]$outcome) {
     if (!$script:drainModule) { return }
+    $script:drainFinished = $true
     try { $null = & $settings.node $script:drainModule finish (Split-Path -Parent $settings.privateConfig) $settings.orca $outcome } catch {}
 }
 
@@ -221,6 +224,7 @@ if (r.status !== 0) process.exit(1);
         throw 'Windows asset checksum rejected'
     }
     if (!$StageOnly -and (Test-InUse) -and !(Invoke-UpdateDrain $tag $commit $current)) { return }
+    $script:installCleared = $true
 
     $expanded = Join-Path $cache ('.install-' + [guid]::NewGuid().ToString('N'))
     Expand-Archive -LiteralPath $archive -DestinationPath $expanded
@@ -289,5 +293,8 @@ const [from, to] = process.argv.slice(1);
     Write-Result 'failed' @{ error = $_.Exception.Message }
     throw
 } finally {
+    # 설치해도 되는 때(비우기 완료 또는 조용함)가 된 뒤 설치를 시도하기 전에 끝난 경우(압축 해제·매니페스트 확인·백업 실패, 조용한 때 재확인)에도
+    # 앞선 확인에서 멈춘 대화를 푼다. 이미 풀었으면 아무것도 보내지 않는다.
+    if ($script:installCleared -and !$script:drainFinished) { Complete-UpdateDrain 'failed' }
     $lock.Dispose()
 }
