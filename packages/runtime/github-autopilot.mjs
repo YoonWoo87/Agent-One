@@ -19,8 +19,12 @@ const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
 // 표식이 둘 이상인 댓글은 안내문을 옮긴 것이므로 판정으로 세지 않는다.
 const REVIEW_ALL=/<!-- agent-one-review verdict=/gu;
-const RELEASE_TITLE=/^v(\d+\.\d+\.\d+) Windows 전용판 변경 기록 확정$/u;
-const TAG=/^agent-one-(windows-x64-)?v(\d+)\.(\d+)\.(\d+)$/u;
+// 출시 PR 제목. 예전 Windows 전용판 제목도 같은 출시 PR로 본다.
+const RELEASE_TITLE=/^v(\d+\.\d+\.\d+) (?:Windows 전용판 )?변경 기록 확정$/u;
+const TAG=/^agent-one-(windows-x64-|macos-arm64-)?v(\d+)\.(\d+)\.(\d+)$/u;
+// 각 OS는 같은 출시 PR의 병합 커밋으로 자기 판만 낸다. 같은 번호는 같은 커밋이다.
+export const KIND=Object.freeze({windows:"windows-x64",mac:"macos-arm64"});
+export const tagFor=(side,version)=>`agent-one-${KIND[side]}-v${version}`;
 // 둘 다 있어야 하는 필수 검사. 나머지 검사도 실패하면 병합하지 않는다.
 const REQUIRED_CHECKS=["macos","windows"];
 
@@ -44,7 +48,7 @@ export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owne
     number title body url createdAt author{login} labels(first:20){nodes{name}}
     comments(last:30){nodes{author{login} body createdAt}}}}
   releases(first:40,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
-    tagName isDraft isPrerelease createdAt publishedAt tagCommit{oid}}}}}`;
+    tagName isDraft isPrerelease createdAt publishedAt tagCommit{oid committedDate}}}}}`;
 
 // 검사 결과를 통과, 대기, 실패 중 하나로 줄인다. 필수 검사가 아직 없으면 대기다.
 export function checkState(contexts) {
@@ -71,7 +75,8 @@ export function normalize(raw) {
     issues:repo.issues.nodes.map(node=>({number:node.number,title:node.title,body:node.body||"",url:node.url,createdAt:Date.parse(node.createdAt),
       author:node.author?.login||"",labels:labelNames(node),comments:comments(node)})),
     releases:repo.releases.nodes.map(node=>({tag:node.tagName,draft:node.isDraft,prerelease:node.isPrerelease,
-      publishedAt:node.publishedAt ? Date.parse(node.publishedAt) : null,commit:node.tagCommit?.oid})),
+      publishedAt:node.publishedAt ? Date.parse(node.publishedAt) : null,commit:node.tagCommit?.oid,
+      commitAt:node.tagCommit?.committedDate ? Date.parse(node.tagCommit.committedDate) : null})),
   };
 }
 
@@ -89,17 +94,20 @@ export function handler(thing,side,now,claims={}) {
 const versionOf=tag=>{ const m=TAG.exec(tag||""); return m ? [Number(m[2]),Number(m[3]),Number(m[4])] : null; };
 const compare=(a,b)=>a[0]-b[0] || a[1]-b[1] || a[2]-b[2];
 
-// 다음 정식판 번호. 두 종류의 태그가 번호를 나눠 쓰지 않으므로 둘 중 가장 높은 번호의 다음이다. 초안도 번호를 차지한다.
+// 다음 정식판 번호. 모든 종류의 태그 중 가장 높은 번호의 다음이다. 초안도 번호를 차지한다.
 export function nextVersion(releases) {
   const top=releases.map(r=>versionOf(r.tag)).filter(Boolean).sort(compare).at(-1);
   if (!top) throw new Error("No earlier Agent-One release");
   return `${top[0]}.${top[1]}.${top[2]+1}`;
 }
 
-// 마지막으로 게시한 본체 정식판. Windows는 두 종류 모두 받는다.
+// 이 OS가 받는 정식판: 자기 OS 전용판과 예전 공동판.
+const forSide=(tag,side)=>{ const m=TAG.exec(tag||""); return !!m && (!m[1] || m[1]===`${KIND[side]}-`); };
+
+// 이 OS가 마지막으로 게시한 본체 정식판. 번호가 가장 높은 것이다.
 export function lastRelease(releases,side) {
-  return releases.filter(r=>!r.draft && !r.prerelease && versionOf(r.tag) && r.publishedAt && (side==="windows" || !r.tag.includes("windows-x64")))
-    .sort((a,b)=>b.publishedAt-a.publishedAt)[0] || null;
+  return releases.filter(r=>!r.draft && !r.prerelease && r.publishedAt && forSide(r.tag,side))
+    .sort((a,b)=>compare(versionOf(b.tag),versionOf(a.tag)))[0] || null;
 }
 
 const wake=(key,kind,text,target)=>({type:"wake",key,kind,text,target});
@@ -165,8 +173,8 @@ export function decide(snapshot,state,{side,now,repoPath}) {
 }
 
 // 하루 한 번 묶음 출시와 release:now 즉시 출시. 출시 PR도 일반 PR과 같은 검수와 검사를 거친다.
+// 출시 PR은 보통 Windows가 만들고, 병합되면 두 OS가 각자 그 커밋으로 자기 판을 서명해 게시한다.
 export function decideRelease(snapshot,state,{side,now}) {
-  if (side!=="windows") return [];
   const current=state.release;
   if (current?.stage==="pr") {
     const merged=snapshot.merged.find(pr=>pr.number===current.pr);
@@ -184,9 +192,21 @@ export function decideRelease(snapshot,state,{side,now}) {
   const open=snapshot.pulls.find(pr=>allowed(pr.author) && RELEASE_TITLE.test(pr.title));
   if (open) return [{type:"release_adopt",pr:open.number,version:open.title.match(RELEASE_TITLE)[1]}];
   const last=lastRelease(snapshot.releases,side);
+  // 다른 PC가 만든 출시 PR이 병합됐는데 이 OS의 판이 아직 없으면 같은 커밋으로 이 OS의 판을 낸다.
+  const follow=snapshot.merged.filter(pr=>allowed(pr.author) && RELEASE_TITLE.test(pr.title) && pr.commit).sort((a,b)=>b.mergedAt-a.mergedAt)[0];
+  if (follow) {
+    const version=follow.title.match(RELEASE_TITLE)[1];
+    const newer=!last || compare(versionOf(`agent-one-v${version}`),versionOf(last.tag))>0;
+    if (newer && !snapshot.releases.some(r=>r.tag===tagFor(side,version) && !r.draft))
+      return [{type:"release_publish",version,commit:follow.commit,pr:follow.number}];
+  }
   if (!last) return [];
-  const changes=snapshot.merged.filter(pr=>pr.mergedAt>last.publishedAt && !pr.labels.includes(LABELS.release));
+  // 태그 커밋보다 뒤에 병합된 PR만 새 변경이다. 게시 시각으로 세면 늦게 게시한 판이 그 사이 병합을 가린다.
+  const since=last.commitAt ?? last.publishedAt;
+  const changes=snapshot.merged.filter(pr=>pr.mergedAt>since && !pr.labels.includes(LABELS.release) && !RELEASE_TITLE.test(pr.title));
   if (!changes.length) return [];
+  // Mac은 Windows가 출시 PR을 만들 시간을 준다. 가장 늦은 변경이 병합되고 한 시간이 지나도 출시 PR이 없을 때만 직접 만든다.
+  if (side!=="windows" && now-Math.max(...changes.map(pr=>pr.mergedAt))<TAKEOVER_AFTER) return [];
   const urgent=[...changes,...snapshot.issues,...snapshot.pulls].filter(x=>allowed(x.author) && x.labels.includes(LABELS.now)).map(x=>x.number);
   const due=now-last.publishedAt>=RELEASE_EVERY && now-(state.lastReleaseCheck||0)>=RELEASE_EVERY;
   const retryUrgent=urgent.length && now-(state.lastReleaseCheck||0)>=URGENT_RETRY;
@@ -253,7 +273,7 @@ export function readSnapshot({gh,run}) {
 }
 
 // 출시 PR을 만든다. 변경 기록이 비어 있으면 사용자에게 보일 변경이 없으므로 출시하지 않는다.
-export function prepareRelease(action,{git,gh,node,run,dir}) {
+export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
   const repo=join(dir,"repo");
   if (!existsSync(join(repo,".git"))) run(git,["clone","--quiet",`https://github.com/${REPO}.git`,repo]);
   const inRepo=args=>run(git,["-C",repo,...args]);
@@ -261,20 +281,21 @@ export function prepareRelease(action,{git,gh,node,run,dir}) {
   const branch=`auto/release-v${action.version}-${Date.now()}`;
   inRepo(["checkout","--quiet","-B",branch,"origin/main"]);
   const notes=join(dir,`release-notes-${action.version}.md`);
-  try { run(node,[join(repo,"release","changelog.mjs"),"release",action.version,"--scope","Windows 전용","--notes",notes],{cwd:repo}); }
+  try { run(node,[join(repo,"release","changelog.mjs"),"release",action.version,"--notes",notes],{cwd:repo}); }
   catch (error) {
     if (/변경이 없습니다/u.test(String(error.stderr||error.message))) return {state:"nothing_to_release"};
     throw error;
   }
   inRepo(["add","CHANGELOG.md","README.md"]);
-  inRepo(["-c","user.name=snetdori","-c","user.email=snetdori@users.noreply.github.com","commit","--quiet","-m",
-    `v${action.version} Windows 전용판 변경 기록 확정\n\nAgent-One 자동 출시가 만든 커밋입니다.`]);
+  const login=Object.keys(OWNERS).find(name=>OWNERS[name]===side);
+  inRepo(["-c",`user.name=${login}`,"-c",`user.email=${login}@users.noreply.github.com`,"commit","--quiet","-m",
+    `v${action.version} 변경 기록 확정\n\nAgent-One 자동 출시가 만든 커밋입니다.`]);
   inRepo(["push","--quiet","-u","origin",branch]);
-  const body=[`Agent-One 자동 출시가 만든 v${action.version} Windows 전용판 변경 기록입니다.`,"",
+  const body=[`Agent-One 자동 출시가 만든 v${action.version} 변경 기록입니다.`,"",
     `포함한 PR: ${action.changes.map(n=>"#"+n).join(", ")}`,
     action.urgent.length ? `release:now 요청: ${action.urgent.map(n=>"#"+n).join(", ")}` : "하루 한 번 묶음 출시입니다.","",
-    "검수와 양 OS 검사가 통과하면 Agent-One이 병합하고, 병합 커밋의 패키지를 격리 폴더에서 확인한 뒤 서명해 게시합니다."].join("\n");
-  const url=run(gh,["pr","create","--repo",REPO,"--base","main","--head",branch,"--title",`v${action.version} Windows 전용판 변경 기록 확정`,"--body",body]).trim();
+    "검수와 양 OS 검사가 통과하면 Agent-One이 병합합니다. 병합 커밋으로 Windows와 Mac이 각자 자기 판을 확인하고 서명해 게시합니다. 서로 게시를 요청하지 않습니다."].join("\n");
+  const url=run(gh,["pr","create","--repo",REPO,"--base","main","--head",branch,"--title",`v${action.version} 변경 기록 확정`,"--body",body]).trim();
   const pr=Number(url.match(/\/pull\/(\d+)/u)?.[1]);
   if (!pr) throw new Error("Release PR number is unknown");
   run(gh,["pr","edit",String(pr),"--repo",REPO,"--add-label",LABELS.release]);
@@ -326,7 +347,7 @@ export function apply(plan,state,ctx) {
         next.release=null;
       } else if (action.type==="release_publish") {
         const result=publish({...action,notes:state.release?.notes});
-        if (result.state==="waiting") next.release={...state.release,stage:"publish",commit:action.commit};
+        if (result.state==="waiting") next.release={...state.release,stage:"publish",version:action.version,commit:action.commit,pr:action.pr};
         else if (result.state==="published") {
           for (const number of state.release?.urgent||[]) {
             try { run(gh,["issue","edit",String(number),"--repo",REPO,"--remove-label",LABELS.now]); } catch { /* label already removed */ }
@@ -379,9 +400,15 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
     const run=(file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:10*60_000,maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"],...options});
     const here=dirname(fileURLToPath(import.meta.url));
     const publish=action=>{
-      if (side!=="windows") return {state:"waiting"};
-      const script=join(here,"..","..","release","autopilot-publish-windows.ps1");
       const settings=JSON.parse(readFileSync(join(dirname(statePath),"settings.json"),"utf8").replace(/^﻿/u,""));
+      if (side==="mac") {
+        // Mac은 자기 키로 Mac 전용판을 낸다. 키 경로는 업데이트 설정의 macReleaseKey(공개키 파일)다.
+        const raw=run(process.execPath,[join(here,"..","..","release","autopilot-publish-macos.mjs"),"--version",action.version,"--commit",action.commit,
+          "--work-root",join(dirname(statePath),"autopilot-release"),"--gh",gh,"--ssh-keygen",settings.sshKeygen||"/usr/bin/ssh-keygen",
+          "--key",settings.macReleaseKey||"",...(action.notes ? ["--notes",action.notes] : [])],{timeout:50*60_000});
+        return JSON.parse(raw.trim().split(/\r?\n/u).at(-1));
+      }
+      const script=join(here,"..","..","release","autopilot-publish-windows.ps1");
       const raw=run(process.env.AGENT_ONE_PWSH||"pwsh",["-NoProfile","-NonInteractive","-File",script,"-Version",action.version,"-Commit",action.commit,
         "-WorkRoot",join(dirname(statePath),"autopilot-release"),"-Gh",gh,"-SshKeygen",settings.sshKeygen,"-NodePath",settings.node,
         "-OrcaPath",orca,...(action.notes ? ["-NotesFile",action.notes] : [])],{timeout:50*60_000});

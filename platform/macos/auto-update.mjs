@@ -1,4 +1,4 @@
-// Mac에서 한 시간마다 서명된 새 공동 정식판을 확인하고, 일하는 봇이 없을 때 설치판을 업그레이드한다.
+// Mac에서 한 시간마다 서명된 새 Mac 정식판을 확인하고, 일하는 봇이 없을 때 설치판을 업그레이드한다. GitHub 자동 처리도 1분마다 돌린다.
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {existsSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,rmSync,statSync,writeFileSync} from "node:fs";
@@ -7,10 +7,11 @@ import {dirname,isAbsolute,join} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
 
 const REPO="YoonWoo87/Agent-One";
-// 공동 정식판의 체크섬 서명 키. release/allowed_signers의 agent-one-release와 같아야 한다.
+// Mac 정식판(Mac 전용판과 예전 공동판)의 체크섬 서명 키. release/allowed_signers의 agent-one-release와 같아야 한다.
 export const SIGNER="agent-one-release";
 export const TRUSTED_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHn7G4LeyRqhrfYVcSNIsShzpXHfVLkVTxHyILVQ7vXb";
-const TAG=/^agent-one-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
+// Mac 전용판과 예전 공동판. Windows 전용판은 받지 않는다.
+const TAG=/^agent-one-(?:macos-arm64-)?v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const HEX=/^[a-f0-9]{64}$/u;
 // 앞선 실행이 비정상 종료해 남은 잠금은 이 시간이 지나면 풀어 준다.
 const STALE_LOCK=3*3600_000;
@@ -23,10 +24,10 @@ function writeJson(path,data) {
   renameSync(path+".tmp",path);
 }
 
-// 공개된 정식판 중 가장 높은 공동 정식판을 고른다. 같은 번호가 둘이면 어느 것도 믿지 않는다.
+// 공개된 정식판 중 가장 높은 Mac 정식판을 고른다. 같은 번호가 둘이면 어느 것도 믿지 않는다.
 export function latestTag(tags) {
   const rows=tags.filter(tag=>TAG.test(tag)).map(tag=>({tag,version:version(tag)})).sort((a,b)=>compare(b.version,a.version));
-  if (!rows.length) throw new Error("No stable joint release found");
+  if (!rows.length) throw new Error("No stable Mac release found");
   if (rows[1] && !compare(rows[0].version,rows[1].version)) throw new Error("Ambiguous release version");
   return rows[0].tag;
 }
@@ -45,7 +46,7 @@ function quiet(run,orca,installRoot) {
   } catch { return false; }
 }
 
-// 지금 설치된 커밋의 공동 정식판 태그를 찾는다. 자동 업데이트를 켤 때 시작점으로 기록한다.
+// 지금 설치된 커밋의 Mac 정식판 태그를 찾는다. 자동 업데이트를 켤 때 시작점으로 기록한다.
 export function baseline({installRoot,gh,run}) {
   const selected=readFileSync(join(installRoot,"selected"),"utf8").trim();
   if (!HEX.test(selected)) throw new Error("Invalid installed release selection");
@@ -175,7 +176,8 @@ export function setup({installRoot,config,launchers,gh,orca,node=process.execPat
   if (!readJson(appliedPath)?.tag) writeJson(appliedPath,baseline({installRoot,gh,run}));
   const start=readJson(appliedPath);
   const settingsPath=join(stateDir,"settings.json");
-  writeJson(settingsPath,{installRoot,config,launchers,gh,orca,node,sshKeygen:"/usr/bin/ssh-keygen",tar:"/usr/bin/tar"});
+  // 손으로 넣은 설정(macReleaseKey, autopilot, agentOneRepo)은 다시 켜도 남긴다.
+  writeJson(settingsPath,{...readJson(settingsPath),installRoot,config,launchers,gh,orca,node,sshKeygen:"/usr/bin/ssh-keygen",tar:"/usr/bin/tar"});
   // 실행할 때마다 지금 고른 판본의 이 파일을 쓴다. 그래서 업데이트 도구도 서명된 새 판본과 함께 바뀐다.
   const runner=join(stateDir,"run");
   writeFileSync(runner,`#!/bin/sh\nroot=${shellQuote(installRoot)}\nselected=$(cat "$root/selected") || exit 1\n`
@@ -197,11 +199,50 @@ export function setup({installRoot,config,launchers,gh,orca,node=process.execPat
   return {state:"enabled",label,plist,settings:settingsPath,baseline:start};
 }
 
+const autopilotLabel=config=>"com.agent-one.autopilot."+createHash("sha256").update(config).digest("hex").slice(0,8);
+
+// GitHub 자동 처리를 1분마다 돌리는 로그인 항목을 한 번 만든다. 업데이트 확인 때마다 불러도 이미 있으면 그대로 둔다.
+// launchd는 앞선 실행이 끝나기 전에 같은 항목을 다시 시작하지 않으므로 게시가 길어도 겹치지 않는다.
+export function ensureAutopilot({settingsPath,settings,home=homedir(),uid=process.getuid?.(),run}) {
+  if (settings.autopilot==="off") return {state:"off"};
+  const label=autopilotLabel(settings.config);
+  const plist=join(home,"Library","LaunchAgents",label+".plist");
+  if (existsSync(plist)) return {state:"present",label};
+  const runner=join(dirname(settingsPath),"autopilot");
+  writeFileSync(runner,`#!/bin/sh\nroot=${shellQuote(settings.installRoot)}\nselected=$(cat "$root/selected") || exit 1\n`
+    +`exec ${shellQuote(settings.node)} "$root/releases/$selected/platform/macos/auto-update.mjs" autopilot ${shellQuote(settingsPath)}\n`,{mode:0o700});
+  mkdirSync(dirname(plist),{recursive:true});
+  writeFileSync(plist,`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>${label}</string>
+<key>ProgramArguments</key><array><string>${plistEscape(runner)}</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>${plistEscape([...new Set([dirname(settings.gh),dirname(settings.node),dirname(settings.orca),"/usr/bin","/bin","/usr/sbin","/sbin"])].join(":"))}</string></dict>
+<key>StartInterval</key><integer>60</integer><key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>${plistEscape(join(dirname(settingsPath),"autopilot.log"))}</string>
+<key>StandardErrorPath</key><string>${plistEscape(join(dirname(settingsPath),"autopilot.log"))}</string>
+</dict></plist>\n`,{mode:0o600});
+  try { run("/bin/launchctl",["bootstrap",`gui/${uid}`,plist]); }
+  catch (error) { rmSync(plist,{force:true}); throw error; }
+  return {state:"enabled",label,plist};
+}
+
+// 지금 고른 판본의 감시기를 mac으로 한 번 돌린다. 비서 봇을 찾지 못하면 알림 없이 병합과 출시만 한다.
+export function autopilotArgs({settingsPath,settings,botsRoot=join(homedir(),".orca","bots")}) {
+  const selected=readFileSync(join(settings.installRoot,"selected"),"utf8").trim();
+  if (!HEX.test(selected)) throw new Error("Invalid installed release selection");
+  const script=join(settings.installRoot,"releases",selected,"packages/runtime/github-autopilot.mjs");
+  return [script,join(dirname(settingsPath),"autopilot.json"),"mac",settings.gh,settings.orca,secretaryBot(botsRoot)||"-",settings.git||"/usr/bin/git",
+    ...(settings.agentOneRepo ? [settings.agentOneRepo] : [])];
+}
+
 export function remove({config,home=homedir(),uid=process.getuid?.(),run}) {
   const label="com.agent-one.updater."+createHash("sha256").update(config).digest("hex").slice(0,8);
   const plist=join(home,"Library","LaunchAgents",label+".plist");
   try { run("/bin/launchctl",["bootout",`gui/${uid}`,plist]); } catch {}
   rmSync(plist,{force:true});
+  const pilot=join(home,"Library","LaunchAgents",autopilotLabel(config)+".plist");
+  try { run("/bin/launchctl",["bootout",`gui/${uid}`,pilot]); } catch {}
+  rmSync(pilot,{force:true});
   return {state:"disabled",label};
 }
 
@@ -213,8 +254,14 @@ if (process.argv[1] && realpathSync(process.argv[1])===realpathSync(fileURLToPat
     let result;
     try { result=await checkOnce({settings,stateDir,run}); }
     catch (error) { result={status:"failed",error:error.message}; process.exitCode=1; }
+    try { result.autopilot=ensureAutopilot({settingsPath:rest[0],settings,run}).state; }
+    catch (error) { result.autopilot=`failed: ${error.message}`; }
     writeJson(join(stateDir,"result.json"),{at:new Date().toISOString(),...result});
     console.log(JSON.stringify(result));
+  } else if (action==="autopilot" && rest.length===1) {
+    const settings=JSON.parse(readFileSync(rest[0],"utf8"));
+    if (settings.autopilot!=="off")
+      execFileSync(settings.node,autopilotArgs({settingsPath:rest[0],settings}),{stdio:["ignore","inherit","inherit"],timeout:60*60_000});
   } else if (action==="setup" && rest.length===3) {
     const [installRoot,config,launchers]=rest, settings=JSON.parse(readFileSync(config,"utf8"));
     const gh=settings.githubExecutable || execFileSync("/bin/sh",["-lc","command -v gh"],{encoding:"utf8"}).trim();
@@ -222,7 +269,7 @@ if (process.argv[1] && realpathSync(process.argv[1])===realpathSync(fileURLToPat
   } else if (action==="remove" && rest.length===1) {
     console.log(JSON.stringify(remove({config:rest[0],run})));
   } else {
-    console.error("Usage: auto-update.mjs setup <install-root> <private-config> <launcher-directory> | remove <private-config> | run <settings>");
+    console.error("Usage: auto-update.mjs setup <install-root> <private-config> <launcher-directory> | remove <private-config> | run <settings> | autopilot <settings>");
     process.exitCode=2;
   }
 }

@@ -39,7 +39,8 @@ const sessionModules = ["profiles/orca-session-policy.md", "packages/orca-adapte
 const optionalModules = [...sessionModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/orca-adapter/named-worker.mjs",
   "packages/runtime/orca-wait-command-hook.mjs", "packages/runtime/receive-github-review.mjs", "packages/runtime/registered-item-replies.mjs",
   "packages/runtime/trial-turns.mjs", "packages/runtime/work-capacity.mjs", "packages/profile-binding/team-agents.mts", "packages/profile-binding/team-sync.mts",
-  "packages/runtime/update-briefing.mjs", "platform/macos/auto-update.mjs", "packages/runtime/github-autopilot.mjs"];
+  "packages/runtime/update-briefing.mjs", "platform/macos/auto-update.mjs", "packages/runtime/github-autopilot.mjs",
+  "release/autopilot-publish-macos.mjs", "release/changelog.mjs"];
 const sharedPaths = git(["ls-tree", "-r", "--name-only", sharedCommit, "--",
   ...sharedModules, ...optionalModules, "profiles/roles"]).toString("utf8").split("\n")
   .filter((path) => sharedModules.includes(path) || optionalModules.includes(path)

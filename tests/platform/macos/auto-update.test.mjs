@@ -6,15 +6,16 @@ import {copyFileSync,existsSync,mkdirSync,mkdtempDisposableSync,readdirSync,read
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {checkOnce,latestTag,secretaryBot,setup,TRUSTED_KEY} from "../../../platform/macos/auto-update.mjs";
+import {autopilotArgs,checkOnce,ensureAutopilot,latestTag,secretaryBot,setup,TRUSTED_KEY} from "../../../platform/macos/auto-update.mjs";
 
 const sshKeygen=[ "/usr/bin/ssh-keygen", "C:/Windows/System32/OpenSSH/ssh-keygen.exe" ].find(path=>existsSync(path));
 const OLD="a".repeat(40), NEW="b".repeat(40);
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 
-test("the newest joint release is picked and Windows-only or ambiguous tags are not trusted",()=>{
+test("the newest Mac release is picked and Windows-only or ambiguous tags are not trusted",()=>{
   assert.equal(latestTag(["agent-one-v1.1.16","agent-one-windows-x64-v1.1.20","agent-one-v1.2.0","agent-one-v1.1.9"]),"agent-one-v1.2.0");
-  assert.throws(()=>latestTag(["agent-one-windows-x64-v1.1.20"]),/No stable joint release/u);
+  assert.equal(latestTag(["agent-one-v1.1.23","agent-one-windows-x64-v1.1.25","agent-one-macos-arm64-v1.1.24"]),"agent-one-macos-arm64-v1.1.24");
+  assert.throws(()=>latestTag(["agent-one-windows-x64-v1.1.20"]),/No stable Mac release/u);
   assert.equal(latestTag(["agent-one-v1.2.0","agent-one-v01.3.0"]),"agent-one-v1.2.0");
   assert.ok(readFileSync(new URL("../../../release/allowed_signers",import.meta.url),"utf8").includes(`agent-one-release namespaces="agent-one-release" ${TRUSTED_KEY}`));
 });
@@ -197,4 +198,26 @@ test("when Orca is closed only a running non-viewer Agent-One process blocks the
   const other=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
   t.after(()=>other.remove());
   assert.equal((await checkOnce(world(other.path,{orcaDown:true}).base)).status,"installed");
+});
+
+test("the GitHub autopilot LaunchAgent is written once and runs the selected release as mac",t=>{
+  const folder=mkdtempDisposableSync(join(tmpdir(),"pilot-"));
+  t.after(()=>folder.remove());
+  const digest="2".repeat(64), install=join(folder.path,"install"), updater=join(folder.path,"updater"), calls=[];
+  mkdirSync(join(install,"releases",digest),{recursive:true});
+  mkdirSync(updater);
+  writeFileSync(join(install,"selected"),digest+"\n");
+  const settings={installRoot:install,config:join(folder.path,"config.json"),gh:"/opt/bin/gh",orca:"/opt/bin/orca",node:"/opt/bin/node",agentOneRepo:"/src/Agent-One"};
+  const settingsPath=join(updater,"settings.json");
+  const run=(file,args)=>{ calls.push([file,...args]); return ""; };
+  const first=ensureAutopilot({settingsPath,settings,home:folder.path,uid:501,run});
+  assert.equal(first.state,"enabled");
+  assert.match(readFileSync(first.plist,"utf8"),/<integer>60<\/integer>/u);
+  assert.match(readFileSync(join(updater,"autopilot"),"utf8"),/auto-update\.mjs" autopilot /u);
+  assert.equal(ensureAutopilot({settingsPath,settings,home:folder.path,uid:501,run}).state,"present");
+  assert.equal(calls.filter(call=>call[1]==="bootstrap").length,1);
+  assert.equal(ensureAutopilot({settingsPath,settings:{...settings,autopilot:"off"},home:folder.path,uid:501,run}).state,"off");
+  const args=autopilotArgs({settingsPath,settings,botsRoot:join(folder.path,"no-bots")});
+  assert.equal(args[0],join(install,"releases",digest,"packages/runtime/github-autopilot.mjs"));
+  assert.deepEqual(args.slice(1),[join(updater,"autopilot.json"),"mac","/opt/bin/gh","/opt/bin/orca","-","/usr/bin/git","/src/Agent-One"]);
 });
