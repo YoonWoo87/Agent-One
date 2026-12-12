@@ -93,7 +93,8 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
     assert.equal(fixture.tasks.length,5);
     assert.equal(fixture.handoffAttempts.length,5);
 
-    fixture.handoff(replacementRepair.assignmentId).closed=true;
+    const closeBeforeDelivery=id=>fixture.interruptBeforeNative("task-create",()=>{ fixture.handoff(id).closed=true; });
+    closeBeforeDelivery(replacementRepair.assignmentId);
     const closedRoute={...routeOnly,assignmentId:"closed-route",instructions:"Try the alternate marker reader",
       reassessment:"The goal requires the marker. The writer is sound, so the reader is now checked."};
     assert.equal((await execute("assign_rework",closedRoute)).state,"blocked");
@@ -116,7 +117,7 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
 
     fixture.reply(separateRoute.assignmentId,{},undefined,"blocked");
     await execute("collect_role",separateRoute);
-    fixture.handoff(separateRoute.assignmentId).closed=true;
+    closeBeforeDelivery(separateRoute.assignmentId);
     const candidateRace={...separateRoute,assignmentId:"candidate-race",supersedes:separateRoute.assignmentId,
       instructions:"Read the marker directly",separateChat:false,
       reassessment:"The goal requires the marker. Both tools failed, so the bytes are read directly."};

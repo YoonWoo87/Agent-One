@@ -13,6 +13,8 @@ const item={itemNumber:integer,expectedVersion:integer};
 const purpose={
   criteria:{type:"array",items:string,description:"This goal's requiredTestIds that the work serves. Required for specialist roles; a replacement assignment inherits them. Put work that serves none of them in a separate Item."},
   reassessment:{type:"string",maxLength:1000,description:"Needed after two repairs of the same criterion without a pass: the source that requires the failing step, why earlier repairs failed and what is different now."},
+  tier:{enum:["light","standard","deep"],description:"Difficulty that guides which team agent the PM starts with. Defaults to standard. Independent of the project's importance."},
+  tierReason:{type:"string",maxLength:300,description:"Required for deep: the one question to resolve and what the standard attempt found."},
 };
 const assignmentRequest=(properties,options={})=>({
   ...object(properties),
@@ -24,6 +26,7 @@ const tools={
   advance_item:["producer","Manage progress in the original Item chat. Pass its current version and executable next actions. Only a linked live one-shot event can start a wait; use an empty wakeId if absent. Record attempts, missing evidence and the prerequisite. When the cause needs an authorized specialist, supply remediation for a goal registered in this chat. Agent-One assigns it once and links the verified reply back to this Item. When an explicit owner decision is the remaining prerequisite, use approvalQuestion to post Needs you in the original Item. Otherwise recovery_queued wakes this chat for diagnosis. On item_changed reread the Item.",{...object(progressFields),properties:{...progressFields,
     failedFollowupId:{type:"string",maxLength:128,description:"Exact original ID of a failed handoff or a handoff whose execution cannot be proven. Use an empty wakeId and omit remediation and approvalQuestion. Agent-One checks the recovery turn without resending the external operation."},
     approvalQuestion:{type:"string",maxLength:139,description:"One line ending in ? asking the owner to approve a specific next step. Include the exact scope in prerequisite. Omit when work can proceed without approval. Use an empty wakeId and omit remediation."},
+    approvalReview:{type:"string",maxLength:500,description:"Needed when the owner already answered a question on this Item: why none of those answers covers this step. Bundle every remaining decision into this one question."},
     externalBlock:{...object({evidenceId:string,owner:string}),description:"The latest native Item event must be an owner comment containing exactly the compact JSON produced by JSON.stringify({state:\"external_block_confirmed\",itemUid,owner,missing,prerequisite}) in that order. Pass its native event ID. Applicable only when the original chat is idle and there is no active worker, wake, owner decision or verified registered wait."},
     undeliveredLinks:object({...candidate,links:{type:"array",minItems:2,maxItems:2,
       items:object({assignmentId:string,successorId:string,messageId:string,replyId:string})}}),
@@ -48,6 +51,8 @@ const tools={
   })],
   reassign_role:["producer","After collecting a blocked/incomplete handoff, choose a repair or a different authorized PM. Supply the resolved input and a new stable assignment ID. If only the owner can resolve it, report the specific decision in the original chat. Never mark it complete.",assignmentRequest({...assignment,role:string,skill:string,instructions:string,supersedes:string})],
   assign_rework:["producer","Link a failed observation on the current candidate to a specialist repair assignment. Identical rework returns duplicate with the original assignment ID and recorded outcome. Reuse the original ID to collect new replies.",assignmentRequest({...assignment,role:string,skill:string,instructions:string,candidateSha256:string,evidenceId:string,supersedes:string})],
+  link_followup:["producer","Record that a later finished assignment already covered an earlier specialist assignment that was blocked or never delivered, so the earlier one no longer holds the goal open. The goal and revision must match and the successor must serve the same criteria. Independent OT results need a retest instead.",
+    object({...assignment,successorId:string,reason:string})],
   wait_role:["producer","Wait briefly for the assigned bot in its original Orca chat. If it finished without a verified reply, act on blocked_no_wake. Use the original assignment ID if a verified reply later arrives.",object(assignment)],
   collect_role:["producer","On a native reply wake, collect by original assignment ID. Read the blocker and choose supported rework, redistribution or an owner decision. Review inline files; submit only verified originals, then ask wiki to re-query their exact edition and dispatch independent OT.",object(assignment)],
   propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],

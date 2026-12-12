@@ -1,0 +1,213 @@
+// 회수하지 않은 회신, 뒤늦은 후속 연결, 끊긴 대화와 공급자 변경에서 업무가 이어지는지 확인한다.
+import assert from "node:assert/strict";
+import {mkdtempDisposableSync,realpathSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {DatabaseSync} from "node:sqlite";
+import test from "node:test";
+import {createFormalWorkflowFixture} from "./formal-workflow-fixture.mjs";
+
+async function open(t) {
+  const directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"assignment-continuity-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic continuity");
+  const runtime=fixture.open(fixture.origin);
+  t.after(()=>{runtime.close(); directory.remove();});
+  const call=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"release",revision:1,objective:"Release the feature",requiredTestIds:["works","looks-right"]};
+  await call("register_chat_goal",{...goal,chatId:fixture.origin});
+  const job=(id,extra={},role="software_pm")=>({...fixture.job(goal,role,id),...extra});
+  const at=id=>({goalId:goal.goalId,revision:1,assignmentId:id});
+  const status=async()=>(await call("goal_status",{goalId:goal.goalId})).unfinished;
+  const link=(id,successorId,reason="The later repair fixed the same receiver")=>call("link_followup",{...at(id),successorId,reason});
+  const sql=(statement,...values)=>{
+    using db=new DatabaseSync(join(directory.path,"runtime.sqlite"));
+    return db.prepare(statement).run(...values);
+  };
+  return {fixture,call,goal,job,at,status,link,sql};
+}
+
+test("a reply that reached the mailbox counts without collect_role",async t=>{
+  const {fixture,call,goal,job,status}=await open(t);
+  await call("assign_role",job("first"));
+  assert.deepEqual((await status()).map(({assignmentId,state})=>({assignmentId,state})),[{assignmentId:"first",state:"no_reply"}]);
+  fixture.reply("first");
+  assert.deepEqual(await status(),[]);
+  const [first]=(await call("goal_status",{goalId:goal.goalId})).assignments;
+  assert.equal(first.replied,1);
+  assert.equal(fixture.tasks[0].status,"completed");
+  assert.equal(fixture.handoffAttempts.length,1);
+});
+
+test("finish collects arrived replies and names what is still open",async t=>{
+  const {fixture,call,goal,job}=await open(t);
+  const {candidate}=await call("submit",{...goal,files:[{path:"result.txt",base64:Buffer.from("done").toString("base64")}]});
+  await call("assign_role",job("answered"));
+  await call("assign_role",job("open",{separateChat:true}));
+  fixture.reply("answered");
+  const result=await call("finish",{...candidate,unresolved:0});
+  assert.equal(result.reason,"role-outputs");
+  assert.deepEqual(result.assignments,["open"]);
+  assert.equal(result.details[0].state,"no_reply");
+  fixture.reply("open");
+  assert.notEqual((await call("finish",{...candidate,unresolved:0})).reason,"role-outputs");
+});
+
+test("a finished later assignment closes an earlier blocked one only with proof",async t=>{
+  const {fixture,call,job,at,status,link}=await open(t);
+  await call("assign_role",job("blocked"));
+  await assert.rejects(link("blocked","later"),/two specialist assignments/);
+  await call("assign_role",job("later",{separateChat:true}));
+  await assert.rejects(link("blocked","later"),/may still be working/);
+  fixture.reply("blocked",{},undefined,"blocked");
+  await call("collect_role",at("blocked"));
+  await assert.rejects(link("blocked","later"),/finished result from the successor/);
+  fixture.reply("later");
+  await call("collect_role",at("later"));
+  await assert.rejects(link("later","blocked"),/later assignment/);
+  await assert.rejects(link("blocked","later"," "),/State in reason/);
+  assert.deepEqual((await status()).map(row=>[row.assignmentId,row.state]),[["blocked","blocked"]]);
+  assert.equal((await link("blocked","later")).state,"linked");
+  assert.equal((await link("blocked","later")).state,"linked");
+  assert.deepEqual(await status(),[]);
+  assert.equal((await call("collect_role",at("blocked"))).state,"stale");
+  await assert.rejects(call("reassign_role",job("again",{supersedes:"blocked"})),/Invalid predecessor/);
+});
+
+test("a successor with other criteria, another role or no stated criteria cannot be linked",async t=>{
+  const {fixture,call,goal,job,at,link,sql}=await open(t);
+  await call("assign_role",job("blocked"));
+  fixture.reply("blocked",{},undefined,"blocked");
+  await call("assign_role",job("screens",{criteria:["looks-right"],separateChat:true}));
+  fixture.reply("screens");
+  await call("goal_status",{goalId:goal.goalId});
+  await assert.rejects(link("blocked","screens"),/does not serve these criteria: works/);
+  await call("assign_role",job("review",{},"audit_pm"));
+  fixture.reply("review",{},undefined,"blocked");
+  await call("collect_role",at("review"));
+  await call("assign_role",job("own",{separateChat:true}));
+  fixture.reply("own");
+  await call("collect_role",at("own"));
+  await assert.rejects(link("review","own"),/same role/);
+  sql("UPDATE runtime_assignment SET body=json_remove(body,'$.criteria') WHERE assignment='blocked'");
+  await assert.rejects(link("blocked","own"),/names no criteria/);
+  await call("assign_role",fixture.job(goal,"ot"));
+  fixture.reply("ot",{},undefined,"blocked");
+  await call("collect_role",at("ot"));
+  await assert.rejects(link("ot","screens"),/independent OT result/);
+});
+
+test("a handoff that was never delivered is replaced and cannot be sent afterwards",async t=>{
+  const {fixture,call,job,at,status}=await open(t);
+  await call("assign_role",job("first"));
+  fixture.reply("first");
+  await call("collect_role",at("first"));
+  fixture.interruptBeforeNative("task-create",()=>{ fixture.handoff("first").closed=true; });
+  const stuck=await call("assign_role",job("stuck",{continueFrom:"first"}));
+  assert.equal(stuck.state,"blocked");
+  assert.match(stuck.reason,/reassign_role/);
+  assert.equal((await status())[0].state,"never_sent");
+  assert.equal((await call("reassign_role",job("replacement",{supersedes:"stuck"}))).state,"sent");
+  assert.equal(fixture.tasks.find(task=>JSON.parse(task.spec).assignment==="stuck").status,"blocked");
+  assert.equal(fixture.handoff("replacement").spec.previousWork.assignmentId,"first");
+  fixture.handoff("first").closed=false;
+  assert.equal((await call("collect_role",at("stuck"))).state,"stale");
+  assert.equal(fixture.handoff("stuck"),undefined);
+  fixture.reply("replacement");
+  assert.deepEqual(await status(),[]);
+});
+
+test("a closed chat continues in a new chat with the specialist's handoff",async t=>{
+  const {fixture,call,job,at}=await open(t);
+  await call("assign_role",job("first"));
+  const first=fixture.handoff("first");
+  assert.equal(first.spec.handoffFile,"handoff/first.md");
+  assert.equal(first.spec.previousWork,undefined);
+  fixture.reply("first");
+  const sent=JSON.parse(fixture.mail.at(-1).body);
+  fixture.mail.at(-1).body=JSON.stringify({...sent,handoff:"Branch work/receiver. Next: run the receiver test.",files:[{path:"a",base64:"AAAA"}]});
+  await call("collect_role",at("first"));
+  first.closed=true;
+  assert.equal((await call("assign_role",job("second",{continueFrom:"first"}))).state,"sent");
+  const second=fixture.handoff("second");
+  assert.notEqual(second.id,first.id);
+  assert.equal(second.spec.newChat,"closed");
+  assert.deepEqual(second.spec.previousWork,{assignmentId:"first",instructions:"Release the feature",handoffFile:"handoff/first.md",
+    disposition:"ready",handoff:"Branch work/receiver. Next: run the receiver test."});
+  fixture.reply("second");
+  await call("collect_role",at("second"));
+  await call("assign_role",job("third"));
+  assert.equal(fixture.handoff("third").spec.newChat,undefined);
+  assert.equal(fixture.handoff("third").spec.previousWork,undefined);
+});
+
+test("a changed provider opens a new chat and an unchanged one keeps the conversation",async t=>{
+  const {fixture,call,job,at,sql}=await open(t);
+  await call("assign_role",job("first"));
+  fixture.reply("first");
+  await call("collect_role",at("first"));
+  fixture.provider("claude");
+  sql("UPDATE runtime_assignment SET snapshot=json_set(snapshot,'$.observed.provider','codex') WHERE assignment='first'");
+  await call("assign_role",job("second",{continueFrom:"first"}));
+  const second=fixture.handoff("second");
+  assert.equal(second.spec.newChat,"provider_changed");
+  assert.equal(second.spec.previousWork.assignmentId,"first");
+  assert.match(second.spec.previousWork.handoff,/Observed in the synthetic project/);
+  fixture.reply("second");
+  await call("collect_role",at("second"));
+  await call("assign_role",job("third",{continueFrom:"second"}));
+  assert.equal(fixture.handoff("third").spec.newChat,undefined);
+});
+
+test("work whose chat ended without a reply can move to a successor, running work cannot",async t=>{
+  const {fixture,call,job,at}=await open(t);
+  await call("assign_role",job("first"));
+  await assert.rejects(call("reassign_role",job("second",{supersedes:"first"})),/Collect a blocked or incomplete handoff/);
+  fixture.handoff("first").closed=true;
+  assert.equal((await call("reassign_role",job("second",{supersedes:"first"}))).state,"sent");
+  const {spec}=fixture.handoff("second");
+  assert.equal(spec.newChat,"ended_without_reply");
+  assert.equal(spec.previousWork.disposition,"no_reply");
+  assert.equal(spec.previousWork.handoffFile,"handoff/first.md");
+  fixture.reply("first");
+  assert.equal((await call("collect_role",at("first"))).state,"stale");
+});
+
+test("a chain of replacements carries the card of the last assignment that answered",async t=>{
+  const {fixture,call,job,at}=await open(t);
+  await call("assign_role",job("first"));
+  fixture.reply("first",{},undefined,"blocked");
+  const sent=JSON.parse(fixture.mail.at(-1).body);
+  fixture.mail.at(-1).body=JSON.stringify({...sent,handoff:"Branch work/a. Next: step 3."});
+  await call("collect_role",at("first"));
+  await call("reassign_role",job("second",{supersedes:"first"}));
+  // The second assignment continued in the first chat, which then closed without its reply.
+  fixture.handoff("first").closed=true;
+  assert.equal((await call("reassign_role",job("third",{supersedes:"second"}))).state,"sent");
+  const {spec}=fixture.handoff("third");
+  assert.equal(spec.newChat,"ended_without_reply");
+  assert.equal(spec.previousWork.assignmentId,"first");
+  assert.equal(spec.previousWork.handoff,"Branch work/a. Next: step 3.");
+});
+
+test("independent OT never receives the specialist's earlier work",async t=>{
+  const {fixture,call,goal,at}=await open(t);
+  await call("assign_role",fixture.job(goal,"ot"));
+  fixture.reply("ot",{},undefined,"blocked");
+  await call("collect_role",at("ot"));
+  await call("reassign_role",{...fixture.job(goal,"ot","retest"),supersedes:"ot"});
+  const {spec}=fixture.handoff("retest");
+  assert.equal(spec.previousWork,undefined);
+  assert.equal(spec.handoffFile,undefined);
+});
+
+test("the tier is recorded and deep work states its question",async t=>{
+  const {fixture,call,goal,job}=await open(t);
+  await assert.rejects(call("assign_role",job("deep",{tier:"deep"})),/State in tierReason/);
+  await assert.rejects(call("assign_role",job("deep",{tier:"max"})),/Invalid assignment tier/);
+  const tierReason="Which lock blocks the writer? The standard attempt ruled out the index.";
+  await call("assign_role",job("deep",{tier:"deep",tierReason}));
+  await call("assign_role",job("plain",{separateChat:true}));
+  assert.equal(fixture.handoff("deep").spec.tierReason,tierReason);
+  assert.deepEqual((await call("goal_status",{goalId:goal.goalId})).assignments.map(({assignment,tier})=>[assignment,tier]),
+    [["deep","deep"],["plain","standard"]]);
+});

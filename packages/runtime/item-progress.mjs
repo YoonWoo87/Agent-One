@@ -54,6 +54,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_external_intent (
     scope TEXT NOT NULL,item TEXT NOT NULL,version INTEGER NOT NULL,request TEXT NOT NULL,PRIMARY KEY(scope,item)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_question (
+    scope TEXT NOT NULL,item TEXT NOT NULL,question TEXT NOT NULL,review TEXT,asked_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_turn_page (
     scope TEXT NOT NULL,chat TEXT NOT NULL,cursor TEXT NOT NULL, PRIMARY KEY(scope,chat)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_recovery (
@@ -101,6 +103,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_item_repair') WHERE name='superseded_by'").get())
       db.exec("ALTER TABLE runtime_item_repair ADD COLUMN superseded_by TEXT");
   });
+  const askedQuestions=db.prepare("SELECT question,review FROM runtime_item_question WHERE scope=? AND item=? ORDER BY rowid");
   const getBlock = db.prepare("SELECT version,details FROM runtime_item_block WHERE scope=? AND item=?");
   const clearBlock = db.prepare("DELETE FROM runtime_item_block WHERE scope=? AND item=? AND version<=?");
   const saveBlock = db.prepare(`INSERT INTO runtime_item_block VALUES(?,?,?,?)
@@ -1085,7 +1088,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     } catch { return result("repair_unconfirmed"); }
   }
 
-  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock},ending=false) {
+  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock},ending=false) {
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
     if (!isWorking(item.status) && !["waiting","planned"].includes(item.status)) return rejected(item,"item_state_changed");
@@ -1142,12 +1145,19 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (wakeId || remediation!==undefined) return rejected(item,"approval_conflicting_route");
       if (!attempts.length || !text(missing) || !text(prerequisite))
         return rejected(item,"approval_requires_blocker");
+      if (approvalReview!==undefined && (!text(approvalReview) || !approvalReview.isWellFormed() || approvalReview.length>500))
+        return rejected(item,"invalid_approval_review");
+      const asked=askedQuestions.all(scope,item.uid);
+      const compact=value=>value.trim().replace(/\s+/gu," ");
+      if (asked.length && (!approvalReview || asked.some(({review})=>review && compact(review)===compact(approvalReview))))
+        return {...rejected(item,"approval_review_required"),previousQuestions:asked.map(({question})=>question),
+          detail:"The owner already answered questions on this Item. Read those answers. If one covers this step, proceed. Otherwise state in approvalReview why none covers it, and put every remaining decision in this one question and its prerequisite."};
     }
     const {activeWorkers,unknown}=await observeDispatches(item);
     if (remediation !== undefined) {
       if (wakeId || item.status==="waiting" || !attempts.length || !text(missing) || !text(prerequisite))
         return rejected(item,"repair_requires_blocker");
-      const {goalId,revision,role,skill,instructions,criteria,reassessment,taskTitle,continueFrom,supersedes,registerOperation}=remediation ?? {};
+      const {goalId,revision,role,skill,instructions,criteria,reassessment,tier,tierReason,taskTitle,continueFrom,supersedes,registerOperation}=remediation ?? {};
       if (![goalId,role,skill].every(text) || !Number.isSafeInteger(revision) || revision<1 ||
           typeof instructions!=="string" || !instructions.trim() || !instructions.isWellFormed() || instructions.length>4000)
         return rejected(item,"invalid_repair");
@@ -1159,7 +1169,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           ![registerOperation.requestId,registerOperation.operationId].every(value=>typeof value==="string" && safeId.test(value)) ||
           (registerOperation.changeRef!==undefined && (typeof registerOperation.changeRef!=="string" || !safeId.test(registerOperation.changeRef)))))
         return rejected(item,"invalid_operation_registration");
-      const plan={goalId,revision,role,skill,instructions,criteria,reassessment,taskTitle,continueFrom,supersedes,registerOperation};
+      const plan={goalId,revision,role,skill,instructions,criteria,reassessment,tier,tierReason,taskTitle,continueFrom,supersedes,registerOperation};
       if (!repairRoute?.({...plan,chatId,botId})) return rejected(item,"repair_route_unverified");
       if (supersedes!==undefined && (!validArchiveReference(supersedes) || role!=="ot" || continueFrom!==undefined ||
           !canFollowLinkedOt(item,plan)))
@@ -1291,9 +1301,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (unknown) return rejected(item,"activity_unverified");
     if (approvalQuestion !== undefined) {
       const comment=["확인한 시도",...attempts.map(value=>"- "+value),
+        ...(approvalReview ? ["앞선 답변으로 진행할 수 없는 이유 — "+approvalReview] : []),
         "확인되지 않은 근거 — "+missing,"승인이 필요한 범위 — "+prerequisite].join("\n").trim();
       const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion);
       if (moved.error) return moved.error;
+      db.prepare("INSERT INTO runtime_item_question VALUES(?,?,?,?,?)").run(scope,item.uid,approvalQuestion,approvalReview ?? null,Date.now());
       retireContinued.run(scope,item.uid,item.version);
       return {state:"needs_you",approvalQuestion,...summary(moved.item)};
     }

@@ -430,6 +430,18 @@ $results=foreach($role in $names.Keys){
         if($waitPolicy -ne 'installed'){throw ('Agent-One secretary waiting policy could not be installed. '+($unprepared -join '; '))}
     }
 
+    # 팀원 파일은 비서 봇의 등급표를 쓰고, 소유자가 고친 파일은 유지한다.
+    $team=@()
+    $teamBuilder=Join-Path $release 'packages/profile-binding/team-agents.mts'
+    if(Test-Path -LiteralPath $teamBuilder -PathType Leaf){
+        $teamArgs=@()
+        $tierFile=Join-Path $homes[$selected.secretary.id] 'guides/providers.json'
+        if(Test-Path -LiteralPath $tierFile -PathType Leaf){$teamArgs+='--tiers='+(Confirm-PlainPath $tierFile $false).FullName}
+        $built=& $NodePath $teamBuilder @teamArgs $botHome $role | ConvertFrom-Json
+        if($LASTEXITCODE -ne 0 -or $null -eq $built){throw "Could not prepare the team agents for $role"}
+        $team=@($built.agents)
+    }
+
     $tool=$toolBindings[$role].name
     $available=[Collections.Generic.List[string]]::new()
     $unavailable=[Collections.Generic.List[string]]::new()
@@ -485,7 +497,7 @@ $results=foreach($role in $names.Keys){
         $available.Add($id)
     }
     [pscustomobject]@{role=$role;bot=$bot.name;provider=$bot.agent;instructions=$soulState.instructions;ownTool=$tool;waitPolicy=$waitPolicy;
-        sessionPolicy=$soulState.sessionPolicy;
+        sessionPolicy=$soulState.sessionPolicy;team=$team;
         skills=$available.ToArray();unavailableSkills=$unavailable.ToArray()
         unpreparedProviders=$unprepared.ToArray()}
 }
@@ -499,6 +511,7 @@ if(!$results.unavailableSkills){
             'wait_role','collect_role','replace_candidate','propose_experience','withdraw_experience')
         $mcpText=[IO.File]::ReadAllText((Join-Path $release 'packages/runtime/mcp.mjs'))
         if($mcpText -match '(?m)^\s*reassign_role:'){ $producerTools+='reassign_role' }
+        if($mcpText -match '(?m)^\s*link_followup:'){ $producerTools+='link_followup' }
         if(Test-Path -LiteralPath (Join-Path $release 'packages/runtime/item-progress.mjs') -PathType Leaf){
             $producerTools+=@('advance_item','item_progress','resume_item_wait')
             if($mcpText -match '(?m)^\s*bind_formal_item:'){
