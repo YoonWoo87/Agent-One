@@ -1,0 +1,98 @@
+// 공식 수락이 없어도 하루 한 번, 새로 보관된 닫힌 Item·체크포인트를 도서관봇 전용 대화에 위키 정리(PROMOTE)로 맡긴다.
+import { randomUUID } from "node:crypto";
+
+export const curationSubject = "도서관 위키 정리";
+const local = ["--environment", "local", "--json"];
+const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
+const day = 24 * 3600_000;
+// 한 번에 맡기는 보관본 수. 남은 것은 다음 날 이어서 맡긴다.
+const perRequest = 30;
+// Orca를 부른 뒤 다시 확인하기까지 기다리는 시간.
+const recheck = 10 * 60_000;
+
+export function curationMessage(rows, date) {
+  return [
+    `PROMOTE ${date} 정기 정리: 아래는 지난 정리 뒤 새로 보관된 판본이다. library-wiki 스킬의 PROMOTE 절차를 따른다.`,
+    "각 판본을 read_original(revision 1)로 읽고 SCHEMA.md의 Save Filter를 적용한다. 통과한 결정·실패·개념은 wiki_write로 기존 노트를 먼저 고치고, 없으면 새로 만든 뒤 컬렉션 index.md와 overview.md를 갱신한다.",
+    "통과하지 못한 판본은 쓰지 않는다. 컬렉션 log.md에 7일 안의 lint 기록이 없으면 LINT도 한다. 이 대화에서는 다른 일을 하지 않고, 끝나면 쓴 노트와 건너뛴 판본을 한 줄씩 적는다.",
+    "",
+    ...rows.map((row) => `- ${row.kind} · sourceId ${row.source} · ${row.files.join(", ")}`),
+  ].join("\n");
+}
+
+export function openLibraryCuration({ db, scope, call, librarianBot, enabled }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_library_curation(
+    scope TEXT PRIMARY KEY, chat TEXT, sent_at INTEGER NOT NULL DEFAULT 0,
+    requested_at INTEGER NOT NULL DEFAULT 0, pending_request TEXT, pending_message TEXT, pending_sources TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_library_curation_sent(
+    scope TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(scope, source)) STRICT;`);
+  db.prepare("INSERT INTO runtime_library_curation(scope) VALUES(?) ON CONFLICT DO NOTHING").run(scope);
+  const state = db.prepare("SELECT * FROM runtime_library_curation WHERE scope=?");
+  const update = (fields) => {
+    const keys = Object.keys(fields);
+    db.prepare(`UPDATE runtime_library_curation SET ${keys.map((key) => key + "=?").join(",")} WHERE scope=?`)
+      .run(...keys.map((key) => fields[key]), scope);
+  };
+  // 영수증은 보관 시작보다 늦게 올 수 있어 rowid 위치가 아니라 "이미 맡긴 보관 ID" 기록으로 아직 안 보낸 것을 고른다.
+  const unsent = db.prepare(`SELECT source,kind,request FROM runtime_checkpoints AS c
+    WHERE scope=? AND receipt IS NOT NULL AND revoked=0
+      AND NOT EXISTS (SELECT 1 FROM runtime_library_curation_sent AS s WHERE s.scope=c.scope AND s.source=c.source)
+    ORDER BY rowid LIMIT ?`);
+  const markSent = db.prepare("INSERT INTO runtime_library_curation_sent(scope, source) VALUES(?,?) ON CONFLICT DO NOTHING");
+
+  let nextCheck = 0;
+  // now는 시험에서 바꿔 넣는다. 맡길 것이 없거나 하루가 지나지 않았으면 Orca를 부르지 않는다.
+  async function tick(now = Date.now()) {
+    if (!enabled()) return { state: "idle" };
+    const bot = librarianBot();
+    if (!safeId.test(bot ?? "")) return { state: "idle" };
+    const saved = state.get(scope);
+    if (now - saved.sent_at < day) return { state: "idle" };
+    // 응답을 잃은 요청이 있으면 새 목록을 다시 계산하지 않고 같은 목록·같은 요청 ID로 다시 보낸다.
+    const pending = saved.pending_request && saved.pending_message && saved.pending_sources
+      ? { request: saved.pending_request, message: saved.pending_message, sources: JSON.parse(saved.pending_sources) } : null;
+    const rows = pending ? [] : unsent.all(scope, perRequest).map((row) => ({
+      source: row.source, kind: row.kind,
+      files: (JSON.parse(row.request)?.manifest?.files ?? []).map((file) => file.path),
+    }));
+    if ((!pending && !rows.length) || now < nextCheck) return { state: "idle" };
+    nextCheck = now + recheck;
+    const list = await call(["bot", "chats", "--bot", bot, ...local]);
+    if (!list?.ok || !Array.isArray(list.result?.chats)) return { state: "unavailable" };
+    const open = list.result.chats.filter((chat) => !chat.closed);
+    const chat = open.find((candidate) => candidate.id === saved.chat && candidate.title === curationSubject)
+      ?? open.filter((candidate) => candidate.title === curationSubject)
+        .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0];
+    if (!chat) {
+      // 바깥 프로그램은 봇의 새 대화를 열 수 없다. 도서관봇 Home Chat에 하루 한 번 전용 대화를 열어 달라고 부탁한다.
+      if (now - saved.requested_at < day) return { state: "waiting_for_chat" };
+      const home = open.find((candidate) => candidate.home);
+      if (!home || !safeId.test(home.id ?? "")) return { state: "unavailable" };
+      const reply = await call(["agent", "send", "orca_session_id:" + home.id, [
+        `Agent-One이 하루 한 번 위키 정리를 맡길 "${curationSubject}" 대화를 새로 열어 주세요. 이 대화에서는 다른 일을 하지 마세요.`,
+        "아래 명령을 한 번만 실행하세요. 이미 그 이름의 열린 대화가 있으면 실행하지 마세요. 첫 정리 목록은 그 대화로 따로 옵니다.",
+        "",
+        `orca orchestration send --to bot:${bot} --chat new --type handoff --subject '${curationSubject}' --body '정기 위키 정리 대화입니다. 정리 목록을 기다리세요.'`,
+      ].join("\n"), ...local]);
+      if (!reply?.ok) return { state: "unavailable" };
+      update({ requested_at: now });
+      return { state: "requested", home: home.id };
+    }
+    if (!safeId.test(chat.id ?? "")) return { state: "unavailable" };
+    // 응답을 잃어도 같은 요청 ID와 같은 목록으로 다시 보내 두 번 맡기지 않는다.
+    const sending = pending ?? {
+      request: randomUUID(), message: curationMessage(rows, new Date(now).toISOString().slice(0, 10)), sources: rows.map((row) => row.source),
+    };
+    if (!pending) update({ pending_request: sending.request, pending_message: sending.message, pending_sources: JSON.stringify(sending.sources) });
+    const reply = await call(["agent", "send", "orca_session_id:" + chat.id, sending.message, "--retry-request", sending.request, ...local]);
+    if (!reply?.ok) return { state: "unavailable" };
+    db.exec("BEGIN");
+    try {
+      for (const source of sending.sources) markSent.run(scope, source);
+      update({ chat: chat.id, sent_at: now, pending_request: null, pending_message: null, pending_sources: null });
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+    return { state: "sent", chat: chat.id, count: sending.sources.length };
+  }
+  return { tick };
+}

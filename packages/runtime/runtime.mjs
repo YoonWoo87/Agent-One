@@ -8,6 +8,7 @@ import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { openLibraryWiki } from "./library-wiki.mjs";
 import { openItemArchive } from "./item-archive.mjs";
+import { openLibraryCuration } from "./library-curation.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -306,6 +307,10 @@ export function openRuntime(config, directory, dependencies = {}) {
   const checkpointCapture = config.checkpointCapture !== false;
   const itemArchive = openItemArchive({db, scope, call:callOrca, capture:input=>checkpoints.capture(input),
     enabled:()=>checkpointCapture,secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
+  // 공식 수락이 드물어도 닫힌 Item과 체크포인트가 위키에 들어가도록 하루 한 번 도서관봇에게 정리를 맡긴다.
+  const libraryCuration = openLibraryCuration({db, scope, call:callOrca,
+    enabled:()=>checkpointCapture && Boolean(librarian && archive.wiki),
+    librarianBot:()=>{ try { const wiki=assignments.binding("wiki"); return Object.keys(wiki.skills ?? {}).includes("library-wiki") ? wiki.botId : undefined; } catch { return undefined; } }});
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
   ).get(scope, goal, revision);
@@ -821,6 +826,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
     await itemArchive.sweep().catch(() => console.error("Closed Items could not be archived"));
+    await libraryCuration.tick().catch(() => console.error("Library wiki curation could not be requested"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},
