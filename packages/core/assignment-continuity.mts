@@ -5,7 +5,7 @@ type Row={goal:string;revision:number;assignment:string;role:string;sending:numb
   reply:string|null;body:string;rowid?:number};
 
 export const handoffRule="Keep handoffFile in your bot home current after each finished step, and put the same text in the reply as handoff. "+
-  "Use at most 60 lines: goal and criteria, worktree and branch, finished work with evidence paths, decisions and why, remaining work, the next step and open questions. "+
+  "Use at most 60 lines: goal and criteria, worktree and branch, finished work with evidence paths, team members used and what they returned, decisions and why, remaining work, the next step and open questions. "+
   "Another provider or chat continues from it alone. Never write credentials in it.";
 export const handoffFile=(assignment:string)=>"handoff/"+assignment.replace(/[^\p{L}\p{N}._-]/gu,"_")+".md";
 
