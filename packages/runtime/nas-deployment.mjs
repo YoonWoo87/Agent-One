@@ -6,6 +6,7 @@ import {isAbsolute, join, parse} from "node:path";
 import {promisify} from "node:util";
 
 import {readTrialTurns} from "./trial-turns.mjs";
+import {wakeChat} from "./work-capacity.mjs";
 
 const matchesPattern=(pattern,value)=>typeof value==="string" && pattern.test(value);
 const run = promisify(execFile);
@@ -14,6 +15,11 @@ const shaPattern = /^[a-f0-9]{40}$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const routeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const local = ["--environment","local","--json"];
+// One NAS takes one deployment at a time, whichever project or Item sends it.
+const submittingWindow = 15*60_000;
+const staleRunningWindow = 2*60*60_000;
+const queueTurnWindow = 30*60_000;
+const queueForgetWindow = 24*60*60_000;
 export const trialSource="travel-signed-admin";
 const trialOperation="travel-item129-test-controller";
 const trialDomain="agent-one-travel-protected-reply.v1\0";
@@ -208,7 +214,7 @@ export async function runDeploymentCommand(route, action, input={}) {
 }
 
 export function openNasDeployment({dir, db, scope, orca, nativeSession, command=runDeploymentCommand,
-  trialStatus=runTrialStatus, makeId=()=>randomUUID().replaceAll("-",""), failureLimit=2}) {
+  trialStatus=runTrialStatus, makeId=()=>randomUUID().replaceAll("-",""), failureLimit=2, send, now=Date.now}) {
   if (!Number.isSafeInteger(failureLimit) || failureLimit<1) throw Error("Invalid deployment failure limit");
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_request (
     scope TEXT NOT NULL, project TEXT NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL,
@@ -229,6 +235,67 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
   const bindId = db.prepare("UPDATE runtime_nas_request SET nas_request_id=? WHERE scope=? AND project=? AND request_id=? AND nas_request_id IS NULL");
   const updateState = db.prepare("UPDATE runtime_nas_request SET last_state=?, last_reason=?, updated_at=? WHERE scope=? AND project=? AND request_id=? AND (last_state IS ? OR ?='recovery_required')");
   const list = db.prepare("SELECT * FROM runtime_nas_request WHERE scope=?");
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_queue (
+    scope TEXT NOT NULL, project TEXT NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL, chat TEXT NOT NULL,
+    candidate TEXT NOT NULL, nas TEXT NOT NULL, queued_at INTEGER NOT NULL, woken_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(project,item_uid,candidate)) STRICT`);
+  const markSubmitting = db.prepare("UPDATE runtime_nas_request SET updated_at=? WHERE scope=? AND project=? AND request_id=? AND last_state IS NULL");
+  const nasOf = (config,project) => typeof config[project]?.nas === "string" && config[project].nas ? config[project].nas : "nas";
+
+  // Every project's open request on the same NAS, other than this Item's own. Reads only stored states.
+  function storedBusy(config,route,item) {
+    const at=now();
+    for (const row of db.prepare("SELECT rowid,* FROM runtime_nas_request ORDER BY rowid").all()) {
+      if ((row.project===route.project && row.item_uid===item.uid) || nasOf(config,row.project)!==nasOf(config,route.project)) continue;
+      const adapter=adapterFor(row.project);
+      const running=adapter?.pending.includes(row.last_state) && (row.updated_at ?? 0)>at-staleRunningWindow;
+      const submitting=row.last_state===null && (row.updated_at ?? 0)>at-submittingWindow;
+      if (running || submitting) return row;
+    }
+  }
+  // Refreshes another request's state through its own registered route before trusting a stored one.
+  async function busyElsewhere(config,route,item) {
+    for (let row=storedBusy(config,route,item), seen=new Set(); row && !seen.has(row.rowid); row=storedBusy(config,route,item)) {
+      seen.add(row.rowid);
+      const other=Object.hasOwn(config,row.project) && config[row.project];
+      if (!other || !isAbsolute(other.readerRoot ?? "")) return row;
+      try {
+        const requestId=row.nas_request_id ?? row.request_id;
+        const result=parseDeploymentReply({...other,project:row.project,requestId,candidate:row.candidate},
+          await command({...other,project:row.project},"status",{requestId}));
+        if (!adapterFor(row.project).pending.includes(result.state) && result.state!=="absent") {
+          db.prepare("UPDATE runtime_nas_request SET last_state=?, last_reason=?, updated_at=? WHERE rowid=? AND last_state IS NOT 'recovery_required'")
+            .run(result.state,result.reason ?? null,now(),row.rowid);
+          continue;
+        }
+        // Only a confirmed running request extends its hold; an absent one expires with its window.
+        if (result.state!=="absent") db.prepare("UPDATE runtime_nas_request SET updated_at=? WHERE rowid=?").run(now(),row.rowid);
+      } catch { /* An unreadable request keeps its stored state. */ }
+      return row;
+    }
+  }
+  // Earlier waiters on the same NAS go first while their turn is still open.
+  function aheadInQueue(config,route,item,candidate) {
+    const at=now();
+    db.prepare("DELETE FROM runtime_nas_queue WHERE queued_at<?").run(at-queueForgetWindow);
+    const own=db.prepare("SELECT queued_at FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").get(route.project,item.uid,candidate);
+    return db.prepare("SELECT * FROM runtime_nas_queue WHERE nas=? ORDER BY queued_at,rowid").all(nasOf(config,route.project))
+      .find(row=>!(row.project===route.project && row.item_uid===item.uid) && (!own || row.queued_at<own.queued_at) &&
+        (row.woken_at===null || row.woken_at>at-queueTurnWindow));
+  }
+  function enqueue(config,route,item,candidate,queuedAt=now()) {
+    db.prepare(`INSERT INTO runtime_nas_queue(scope,project,item,item_uid,chat,candidate,nas,queued_at) VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT DO NOTHING`).run(scope,route.project,item.number,item.uid,item.chat.id,candidate,nasOf(config,route.project),queuedAt);
+    const nas=nasOf(config,route.project);
+    const own=db.prepare("SELECT rowid,queued_at FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").get(route.project,item.uid,candidate);
+    return db.prepare("SELECT count(*) AS n FROM runtime_nas_queue WHERE nas=? AND (queued_at<? OR queued_at=? AND rowid<?)")
+      .get(nas,own.queued_at,own.queued_at,own.rowid).n+1;
+  }
+  const busyState=(row,position)=>({state:"nas_busy",blockingProject:row.project,blockingItem:row.item,
+    blockingRequestId:row.nas_request_id ?? row.request_id,position,
+    next:"같은 NAS에서 다른 배포가 진행 중입니다. 다시 예약하지 마세요. 끝나면 Agent-One이 이 대화를 깨웁니다."});
+  const queuedState=(row,position)=>({state:"nas_queued",aheadProject:row.project,aheadItem:row.item,position,
+    next:"먼저 기다린 배포가 있습니다. 다시 예약하지 마세요. 차례가 오면 Agent-One이 이 대화를 깨웁니다."});
 
   async function registration() {
     try {
@@ -274,7 +341,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if ((row.last_state==="recovery_required" && !result.terminal) ||
         (row.last_state===result.state && (result.reason===undefined || row.last_reason===result.reason))) return;
     // A verified recovery requirement also wins over a competing refresh of the same row.
-    updateState.run(result.state,result.reason ?? null,Date.now(),scope,route.project,row.request_id,row.last_state,result.state);
+    updateState.run(result.state,result.reason ?? null,now(),scope,route.project,row.request_id,row.last_state,result.state);
   }
 
   async function inspect(route, row) {
@@ -346,7 +413,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (reason) return {state:reason,project:input.project,version:item.version};
     try {
       const base = await baseline(route);
-      const guard = await evaluateGuards(route, item);
+      const config = await registration();
+      const busy = await busyElsewhere(config,route,item);
+      const guard = await evaluateGuards(route, item) ?? (busy && busyState(busy));
       return {state:"connected",project:route.project,version:item.version,
         submissionEnabled:!guard && !item.question?.decisions?.length && route.anchoredSubmit === true && absoluteExecutable(route.python) &&
           (route.project !== "v3" || route.fixedRequestId === true),
@@ -379,6 +448,16 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (!proof || proof.itemUid !== item.uid || !isAbsolute(proof.localReport ?? "") || !isAbsolute(proof.checkout ?? "") ||
         (route.project === "travel" && !isAbsolute(proof.bundle ?? "")) ||
         (route.project === "v3" && route.fixedRequestId !== true)) return {state:"candidate_not_registered"};
+    // Only a registered candidate takes a place in line. Its turn is used up by this attempt, whatever its result.
+    const config = await registration();
+    const busy = await busyElsewhere(config,route,item);
+    if (busy) return busyState(busy,enqueue(config,route,item,input.candidate));
+    const ahead = aheadInQueue(config,route,item,input.candidate);
+    if (ahead) return queuedState(ahead,enqueue(config,route,item,input.candidate));
+    // Keeps the original place if another chat takes the NAS before this one reserves it.
+    const queuedAt = db.prepare("SELECT queued_at FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?")
+      .get(route.project,item.uid,input.candidate)?.queued_at;
+    db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").run(route.project,item.uid,input.candidate);
     const current = await baseline(route);
     if (proof.main !== current.main || proof.active !== current.active) return {state:"baseline_changed",...current};
     const latest = await binding(input);
@@ -395,7 +474,16 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       if (!existing) {
         const currentGuard=storedGuard(route,item);
         if (currentGuard) { db.exec("COMMIT"); return currentGuard; }
+        // Another chat may have reserved the NAS while this one read the baseline.
+        const busy=storedBusy(config,route,item);
+        if (busy) {
+          const position=enqueue(config,route,item,input.candidate,queuedAt);
+          db.exec("COMMIT");
+          return busyState(busy,position);
+        }
         insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,input.candidate,requestId,JSON.stringify(current));
+        markSubmitting.run(now(),scope,route.project,requestId);
+        db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").run(route.project,item.uid,input.candidate);
       }
       row=existing ?? byCandidate.get(scope,route.project,item.uid,input.candidate);
       db.exec("COMMIT");
@@ -504,7 +592,35 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       return route;
     });
   }
-  return {preflight,submit,status,replyRoutes,observeWait,trialRoutes,trialStatus};
+  // Wakes the first waiter on each free NAS once, and again if it has not submitted after its turn window.
+  async function reconcileQueue() {
+    const at=now();
+    db.prepare("DELETE FROM runtime_nas_queue WHERE queued_at<?").run(at-queueForgetWindow);
+    const waiting=db.prepare("SELECT * FROM runtime_nas_queue ORDER BY queued_at,rowid").all();
+    if (!waiting.length) return;
+    const config=await registration();
+    const handled=new Set();
+    for (const row of waiting) {
+      if (handled.has(row.nas)) continue;
+      if (row.woken_at!==null && row.woken_at>at-queueTurnWindow) { handled.add(row.nas); continue; }
+      // A waiter that let two turns pass, or whose chat could not be reached twice, leaves the line.
+      if (row.wakes>=2) {
+        db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=? AND wakes=?")
+          .run(row.project,row.item_uid,row.candidate,row.wakes);
+        continue;
+      }
+      handled.add(row.nas);
+      if (await busyElsewhere(config,{project:row.project},{uid:row.item_uid})) continue;
+      const text=["Agent-One: NAS가 비었습니다. 이 Item의 배포 차례입니다.",
+        `프로젝트 ${row.project}, Item ${row.item}, 후보 ${row.candidate}.`,
+        "nas_deploy_preflight로 기준을 다시 읽고 nas_deploy_submit을 한 번만 보내세요. 이 알림은 새 승인이 아닙니다."].join("\n");
+      const claim=()=>db.prepare("UPDATE runtime_nas_queue SET woken_at=?, wakes=wakes+1 WHERE project=? AND item_uid=? AND candidate=? AND woken_at IS ?")
+        .run(at,row.project,row.item_uid,row.candidate,row.woken_at).changes===1;
+      try { await wakeChat({orca,send},{chat:row.chat,text,begin:claim}); }
+      catch { /* The waiter is woken again after its turn window. */ }
+    }
+  }
+  return {preflight,submit,status,replyRoutes,observeWait,trialRoutes,trialStatus,reconcileQueue};
 }
 
 function initTrialOriginals(db) {

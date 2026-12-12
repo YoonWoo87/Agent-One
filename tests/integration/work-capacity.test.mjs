@@ -1,0 +1,111 @@
+// 공유 구독의 동시 배정 상한과 자리가 났을 때의 비서 대화 알림을 검증한다.
+import assert from "node:assert/strict";
+import test from "node:test";
+import {DatabaseSync} from "node:sqlite";
+import {openWorkCapacity} from "../../packages/runtime/work-capacity.mjs";
+
+function fixture(t) {
+  const db=new DatabaseSync(":memory:");
+  t.after(()=>db.close());
+  db.exec(`CREATE TABLE runtime_assignment(scope TEXT, goal TEXT, revision INTEGER, assignment TEXT,
+    chat TEXT, sending INTEGER, body TEXT)`);
+  const state={working:[],listOk:true,sent:[],clock:1_000_000};
+  const assign=(assignment,chat,tier)=>db.prepare("INSERT INTO runtime_assignment VALUES('s','g',1,?,?,1,?)")
+    .run(assignment,chat,JSON.stringify(tier ? {tier} : {}));
+  const orca=async args=>{
+    assert.deepEqual(args.slice(0,4),["agent","list","--state","working"]);
+    return state.listOk ? {ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId,state:"working"}))}} : {ok:false};
+  };
+  const send=async ({target,text,requestId,begin})=>{
+    if(!begin())return null;
+    state.sent.push({target,text});
+    return {ok:true,result:{receipt:{orcaSessionId:target.slice("orca_session_id:".length),requestId}}};
+  };
+  const capacity=openWorkCapacity({db,orca,send,now:()=>state.clock});
+  const request=(assignmentId,tier)=>({scope:"s",goalId:"g",revision:1,assignmentId,tier,chat:"secretary"});
+  return {db,state,assign,capacity,request};
+}
+
+test("three working assignment chats hold a fourth, and a free slot wakes the secretary once",async t=>{
+  const f=fixture(t);
+  for(const [id,chat] of [["a1","pm-1"],["a2","pm-2"],["a3","ot-1"]])f.assign(id,chat);
+  f.assign("old","pm-old");
+  f.state.working=["pm-1","pm-2","ot-1","secretary","unrelated"];
+  const held=await f.capacity.admit(f.request("a4"));
+  assert.equal(held.state,"capacity_full");
+  assert.equal(held.running,3);
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,0);
+  f.state.working=["pm-1","pm-2","secretary"];
+  await f.capacity.reconcile();
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,1);
+  assert.equal(f.state.sent[0].target,"orca_session_id:secretary");
+  assert.match(f.state.sent[0].text,/a4/);
+  assert.equal(await f.capacity.admit(f.request("a4")),undefined);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
+});
+
+test("only one deep assignment runs at a time, while standard work still starts",async t=>{
+  const f=fixture(t);
+  f.assign("d1","pm-deep","deep");
+  f.state.working=["pm-deep"];
+  assert.equal((await f.capacity.admit(f.request("d2","deep"))).state,"capacity_full");
+  assert.equal(await f.capacity.admit(f.request("s1","standard")),undefined);
+  f.state.working=[];
+  await f.capacity.reconcile();
+  assert.match(f.state.sent[0].text,/d2/);
+});
+
+test("an existing assignment, an unreadable Orca list or invalid input never holds work back",async t=>{
+  const f=fixture(t);
+  for(const id of ["a1","a2","a3"])f.assign(id,"pm-"+id);
+  f.state.working=["pm-a1","pm-a2","pm-a3"];
+  assert.equal(await f.capacity.admit(f.request("a1")),undefined);
+  assert.equal(await f.capacity.admit({...f.request("x"),goalId:undefined}),undefined);
+  f.state.listOk=false;
+  assert.equal(await f.capacity.admit(f.request("a9")),undefined);
+});
+
+test("a woken chat that does not resend is woken again after thirty minutes",async t=>{
+  const f=fixture(t);
+  for(const id of ["a1","a2","a3"])f.assign(id,"pm-"+id);
+  f.state.working=["pm-a1","pm-a2","pm-a3"];
+  await f.capacity.admit(f.request("a4"));
+  f.state.working=[];
+  await f.capacity.reconcile();
+  f.state.clock+=29*60_000;
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,1);
+  f.state.clock+=2*60_000;
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,2);
+  f.state.clock+=31*60_000;
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,2);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
+});
+
+test("two quick assignments cannot take the same last slot, and a reservation lapses once its chat would show",async t=>{
+  const f=fixture(t);
+  for(const id of ["a1","a2"])f.assign(id,"pm-"+id);
+  f.state.working=["pm-a1","pm-a2"];
+  const results=await Promise.all([f.capacity.admit(f.request("b1")),f.capacity.admit(f.request("b2"))]);
+  assert.deepEqual(results.map(result=>result?.state ?? "sent").sort(),["capacity_full","sent"]);
+  f.state.clock+=4*60_000;
+  assert.equal(await f.capacity.admit(f.request("b3")),undefined);
+});
+
+test("one free slot wakes only the first waiter until it resends or its turn lapses",async t=>{
+  const f=fixture(t);
+  for(const id of ["a1","a2","a3"])f.assign(id,"pm-"+id);
+  f.state.working=["pm-a1","pm-a2","pm-a3"];
+  for(const id of ["w1","w2","w3"])await f.capacity.admit(f.request(id));
+  f.state.working=["pm-a1","pm-a2"];
+  for(let tick=0;tick<4;tick++)await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,1);
+  assert.match(f.state.sent[0].text,/w1/);
+  // Another waiter cannot take the slot reserved for the woken one.
+  assert.equal((await f.capacity.admit(f.request("w2"))).state,"capacity_full");
+  assert.equal(await f.capacity.admit(f.request("w1")),undefined);
+});
