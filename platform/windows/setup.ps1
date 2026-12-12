@@ -121,7 +121,8 @@ function Initialize-PrivateConfig($Bindings,$Report){
     }
     if($libraryUpgrade){
         $written.librarianId=$Bindings.wiki.id
-        $written.checkpointCapture=[bool]$EnableLibraryCheckpoints -or ($inputs.checkpointCapture -is [bool] -and $inputs.checkpointCapture)
+        # 중간·종료 보관은 기본으로 켠다. 소유자 입력에 false를 적은 경우만 끈다.
+        $written.checkpointCapture=[bool]$EnableLibraryCheckpoints -or !($inputs.checkpointCapture -is [bool] -and !$inputs.checkpointCapture)
     }
     Write-PrivateConfig $written $false
 }
@@ -450,7 +451,7 @@ $results=foreach($role in $names.Keys){
             $text+='간단한 검색은 직접 처리하고, 여러 판본이나 상충 출처를 비교해야 하면 '+$names.wiki+
                 '에 라이브러리 ID와 질의를 전달한다. 판본·근거·한계와 원문 링크를 돌려받아 보고한다.'+[Environment]::NewLine
         }
-        if($libraryUpgrade -and $config.checkpointCapture -eq $true){
+        if($libraryUpgrade -and $config.checkpointCapture -ne $false){
             $text+='승인된 프로젝트에서 결정 확정과 중간 판본 수신 시, 다음 단계로 넘어가기 전에 허용된 요약·파일만 checkpoint로 보관한다. 같은 사건의 재시도에는 동일 ID를 사용하고 held 상태는 replay_checkpoint로 이어간다. 시험 로그 원문이나 다른 앱 자료는 자동 첨부하지 않는다.'+[Environment]::NewLine
         }
     } elseif($role -eq 'ot'){
@@ -591,6 +592,7 @@ if(!$results.unavailableSkills){
         $mcpText=[IO.File]::ReadAllText((Join-Path $release 'packages/runtime/mcp.mjs'))
         if($mcpText -match '(?m)^\s*reassign_role:'){ $producerTools+='reassign_role' }
         if($mcpText -match '(?m)^\s*link_followup:'){ $producerTools+='link_followup' }
+        if($mcpText -match '(?m)^\s*list_experiences:'){ $producerTools+='list_experiences' }
         if(Test-Path -LiteralPath (Join-Path $release 'packages/runtime/item-progress.mjs') -PathType Leaf){
             $producerTools+=@('advance_item','item_progress','resume_item_wait')
             if($mcpText -match '(?m)^\s*bind_formal_item:'){
@@ -645,7 +647,7 @@ if(!$results.unavailableSkills){
             if($switched.Count -or $skillChanges){Write-PrivateConfig $config $true}
         }
     }
-    if($libraryUpgrade -and $config.checkpointCapture -eq $true){$producerTools+=@('checkpoint','replay_checkpoint')}
+    if($libraryUpgrade -and $config.checkpointCapture -ne $false){$producerTools+=@('checkpoint','replay_checkpoint')}
     $librarianTools=@('search','read_original')
     if($mcpText -match '(?m)^\s*wiki_write:'){$librarianTools+=@('wiki_list','wiki_read','wiki_write')}
     foreach($check in @(@('producer',$producerTools),@('evaluator',$evaluatorTools))){

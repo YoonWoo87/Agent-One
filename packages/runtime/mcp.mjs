@@ -57,7 +57,8 @@ const tools={
   collect_role:["producer","On a native reply wake, collect by original assignment ID. Read the blocker and choose supported rework, redistribution or an owner decision. Review inline files; submit only verified originals, then dispatch independent OT on the archived edition. Ask wiki for past decisions, failures and project history, and when editions or sources must be compared.",object(assignment)],
   propose_experience:["producer","Propose a scoped lesson for the current candidate.",object({...candidate,role:string,id:string,statement:string})],
   verify_experience:["evaluator","Verify a scoped lesson against accepted evidence.",object({role:string,id:string,evidenceId:string})],
-  withdraw_experience:["producer","Withdraw an obsolete scoped lesson.",object({role:string,id:string,reason:string})],
+  withdraw_experience:["producer","Withdraw an obsolete scoped lesson. Also use it when the owner asks to stop using or to correct a lesson; propose the corrected lesson with a new ID.",object({role:string,id:string,reason:string})],
+  list_experiences:["producer","List the lessons a role keeps for this project with their state (candidate, verified, withdrawn) so the owner can review, correct or stop them.",object({role:string})],
   register_chat_goal:["producer","Register and bind this goal to the current secretary chat so assignments and the official report return here. Use this tool for requests originating in a secretary chat. If caller verification fails, keep the goal unregistered in that chat. For a new revision, provide approvalEventId for the owner's latest exact revisionProposal.confirmation comment on the original Item.",{
     ...object({...baseline,chatId:string}),properties:{...baseline,chatId:string,approvalEventId:string}}],
   register_goal:["producer","Record a standalone goal without a secretary-chat origin. For a request in the original secretary chat, use register_chat_goal.",object(baseline)],

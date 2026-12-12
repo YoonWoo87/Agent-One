@@ -192,6 +192,14 @@ function addToConfig(config: string, home: string, role: string, pins: Record<st
     changed = true;
   }
   if (!changed) return "unchanged";
-  writePrivate(config, data);
+  // 관리자 권한으로 도는 업데이트가 새 파일로 바꾸면 소유자가 Administrators로 바뀌어 런타임이 설정을 거부한다.
+  // 원래 파일에 그대로 써서 소유자와 권한을 지키고, 쓰다 실패하면 사본으로 되돌린다.
+  const original = readFileSync(config);
+  const backup = join(dirname(config), ".agent-one-" + randomUUID());
+  writeFileSync(backup, original, { mode: 0o600, flag: "wx" });
+  try {
+    try { writeFileSync(config, JSON.stringify(data, null, 2)); }
+    catch (error) { writeFileSync(config, original); throw error; }
+  } finally { rmSync(backup, { force: true }); }
   return "updated";
 }

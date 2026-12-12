@@ -9,7 +9,10 @@ export const SUBJECT="Agent-One GitHub 자동 처리";
 // 작성자별로 먼저 맡는 PC. 맡은 쪽이 이 시간 안에 표시를 남기지 않으면 다른 PC가 넘겨받는다.
 export const OWNERS=Object.freeze({snetdori:"windows",YoonWoo87:"mac"});
 export const TAKEOVER_AFTER=60*60_000;
-export const RELEASE_EVERY=24*3600_000;
+// 개발 초기에는 변경이 잦다. 출시 사이 최소 간격, 바로 낼 변경 개수, 변경이 이만큼 기다렸으면 개수와 상관없이 낸다.
+export const RELEASE_GAP=60*60_000;
+export const RELEASE_BATCH=3;
+export const RELEASE_WAIT=6*3600_000;
 // release:now로 출시를 시도한 뒤 다시 시도하기까지 기다리는 시간.
 export const URGENT_RETRY=30*60_000;
 // 병합이 실패한 같은 커밋을 다시 시도하기까지 기다리는 시간.
@@ -172,7 +175,7 @@ export function decide(snapshot,state,{side,now,repoPath}) {
   return {paused:null,actions};
 }
 
-// 하루 한 번 묶음 출시와 release:now 즉시 출시. 출시 PR도 일반 PR과 같은 검수와 검사를 거친다.
+// 변경 3개 이상이거나 가장 오래된 변경이 6시간 기다렸으면 묶음 출시(직전 출시와 1시간 간격), release:now는 즉시 출시. 출시 PR도 일반 PR과 같은 검수와 검사를 거친다.
 // 출시 PR은 보통 Windows가 만들고, 병합되면 두 OS가 각자 그 커밋으로 자기 판을 서명해 게시한다.
 export function decideRelease(snapshot,state,{side,now}) {
   const current=state.release;
@@ -210,7 +213,11 @@ export function decideRelease(snapshot,state,{side,now}) {
   // Mac은 Windows가 출시 PR을 만들 시간을 준다. 가장 늦은 변경이 병합되고 한 시간이 지나도 출시 PR이 없을 때만 직접 만든다.
   if (side!=="windows" && now-Math.max(...changes.map(pr=>pr.mergedAt))<TAKEOVER_AFTER) return [];
   const urgent=[...changes,...snapshot.issues,...snapshot.pulls].filter(x=>allowed(x.author) && x.labels.includes(LABELS.now)).map(x=>x.number);
-  const due=now-last.publishedAt>=RELEASE_EVERY && now-(state.lastReleaseCheck||0)>=RELEASE_EVERY;
+  const oldest=Math.min(...changes.map(pr=>pr.mergedAt));
+  // Mac은 Windows보다 한 시간 늦게 같은 조건을 본다.
+  const at=side==="windows" ? now : now-TAKEOVER_AFTER;
+  const due=at-last.publishedAt>=RELEASE_GAP && now-(state.lastReleaseCheck||0)>=RELEASE_GAP &&
+    (changes.length>=RELEASE_BATCH || at-oldest>=RELEASE_WAIT);
   const retryUrgent=urgent.length && now-(state.lastReleaseCheck||0)>=URGENT_RETRY;
   if (!retryUrgent && !due) return [];
   return [{type:"release_prepare",version:nextVersion(snapshot.releases),changes:changes.map(pr=>pr.number),urgent}];

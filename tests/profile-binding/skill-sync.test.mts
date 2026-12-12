@@ -1,7 +1,7 @@
 // 설치·업그레이드 때 역할의 고정 스킬이 새로 설치한 것과 같게 봇과 개인 설정에 맞춰지는지 확인한다.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,9 +44,13 @@ test("a first install places every role skill, links it and records it in this b
   const { home, config, state } = setup();
   const next = release(join(dirname(home), "r1"), { "library-wiki": "a", "obsidian-markdown": "b" });
   const calls: string[] = [];
+  const before = statSync(config, { bigint: true }).ino;
   const result = await syncRoleSkills({ home, role: "wiki", release: next, config, state, stage: stager(calls) });
   assert.deepEqual(result.skills, [{ id: "library-wiki", state: "installed" }, { id: "obsidian-markdown", state: "installed" }]);
   assert.equal(result.config, "updated");
+  // 설정 파일을 새 파일로 바꾸지 않고 그 자리에 써서 소유자와 권한이 그대로 남는다.
+  assert.equal(statSync(config, { bigint: true }).ino, before);
+  assert.deepEqual(readdirSync(dirname(config)).filter((name) => name.startsWith(".agent-one-")), []);
   for (const folder of ["skills", ".agents/skills", ".claude/skills"]) {
     assert.equal(readFileSync(join(home, folder, "library-wiki", "SKILL.md"), "utf8"), body("library-wiki", "a"));
   }

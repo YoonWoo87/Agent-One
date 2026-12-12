@@ -7,6 +7,7 @@ import { activeDrain } from "./update-drain.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { openLibraryWiki } from "./library-wiki.mjs";
+import { openItemArchive } from "./item-archive.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -301,7 +302,10 @@ export function openRuntime(config, directory, dependencies = {}) {
         && archiveReceiptMatches(record.request, archive.sink, record.receipt));
     },
   });
-  const checkpointCapture = config.checkpointCapture === true;
+  // 중간·종료 보관은 기본으로 켠다. 소유자가 설정에 false를 적은 경우만 끈다.
+  const checkpointCapture = config.checkpointCapture !== false;
+  const itemArchive = openItemArchive({db, scope, call:callOrca, capture:input=>checkpoints.capture(input),
+    enabled:()=>checkpointCapture,secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
   ).get(scope, goal, revision);
@@ -524,9 +528,38 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (!skill) return {};
     return {libraryPromotion:{goalId,revision,assignmentId:"wiki-promote-r"+revision,role:"wiki",skill,
       taskTitle:"도서관 위키 정리",
-      instructions:"PROMOTE: 이 목표의 보관 판본과 아직 위키에 반영하지 않은 체크포인트를 read_original로 읽고 SCHEMA.md의 Save Filter를 적용한다. "
+      instructions:"PROMOTE: 이 목표의 보관 판본과 아직 위키에 반영하지 않은 체크포인트(닫힌 Item 기록인 item_closed 포함)를 read_original로 읽고 SCHEMA.md의 Save Filter를 적용한다. "
         +"통과한 결정·실패·개념은 wiki_write로 기존 노트를 먼저 고치고, 없으면 새로 만든 뒤 컬렉션 index.md와 overview.md를 갱신한다. "
         +"컬렉션 log.md에 7일 안의 lint 기록이 없으면 LINT도 하고 결과를 회신한다. 회신에는 쓴 노트 경로와 건너뛴 판본·이유를 적는다."}};
+  }
+  // 같은 요구 판본에서 실패했다가 수정 후보에서 통과한 시험을 담당 PM의 검증된 경험으로 남긴다. 모델을 부르지 않는다.
+  function recordLessons(candidate) {
+    const role=formalProofFor(candidate)?.pm?.role;
+    if (!role) return [];
+    let botId;
+    try { ({botId}=assignments.binding(role)); } catch { return []; }
+    const history=db.prepare(`SELECT c.hash,e.value FROM core_candidate c JOIN core_evidence e ON c.sequence=e.candidate
+      WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? ORDER BY c.sequence,e.id`)
+      .all(ownerId,projectId,candidate.goalId,candidate.revision).map(entry=>({hash:entry.hash,evidence:JSON.parse(entry.value)}));
+    const passed=new Map(history.filter(entry=>entry.hash===candidate.candidateSha256 && entry.evidence.verdict==="PASS")
+      .map(entry=>[entry.evidence.testId,entry.evidence]));
+    const failed=new Map(history.filter(entry=>entry.hash!==candidate.candidateSha256 && entry.evidence.verdict==="FAIL"
+      && passed.has(entry.evidence.testId)).map(entry=>[entry.evidence.testId,entry.evidence]));
+    const flat=value=>String(value ?? "").replace(/\s+/gu," ").trim().slice(0,240);
+    const identity={ownerId,roleId:role,botId};
+    const recorded=[];
+    for (const [testId,fail] of failed) {
+      const pass=passed.get(testId);
+      const id="lesson-"+sha256(Buffer.from(JSON.stringify([candidate.goalId,candidate.revision,testId]))).slice(0,32);
+      const statement=["시험 "+flat(testId)+"에서 실패했던 점: "+flat(fail.observed),
+        fail.expected ? "기대: "+flat(fail.expected) : "","고친 뒤 통과: "+flat(pass.observed)].filter(Boolean).join(" · ");
+      try {
+        experiences.propose(producer,identity,{...identity,id,state:"candidate",scope:{kind:"project",projectId},statement,source:candidate});
+        experiences.verify(evaluator,{...identity,id},pass.id);
+        recorded.push({role,id,testId});
+      } catch { /* 경험 기록 실패는 수락을 막지 않는다. */ }
+    }
+    return recorded;
   }
   async function collectArrived(goalId,revision) {
     for (const {a,result} of await assignments.collectArrived(goalId,revision)) await items.noteRepairCollected(a,result);
@@ -600,6 +633,10 @@ export function openRuntime(config, directory, dependencies = {}) {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
       if (!assignments.isHistoricalStalePm(input)) await items.noteRepairCollected(input,result);
       return result;
+    }
+    if (action==="list_experiences" && role==="producer") {
+      const {botId}=assignments.binding(input.role);
+      return {experiences:experiences.listCurrent(producer,{ownerId,roleId:input.role,botId})};
     }
     if (["propose_experience","verify_experience","withdraw_experience"].includes(action)) {
       const {botId}=assignments.binding(input.role);
@@ -748,12 +785,13 @@ export function openRuntime(config, directory, dependencies = {}) {
           return ot?.verdict;
         });
       if (decision.state!=="accepted") return {...decision,...recordFinishProgress(candidate,decision.reason)};
+      const lessons=recordLessons(candidate);
       const origin=originFor(goalId,revision);
       const report=origin
         ? await recoverNativeChatReport(ledger,producer,candidate,origin.chatId,callOrca)
         : await recoverReportMail(ledger,producer,candidate,{...config.report,ownerId,projectId},callOrca);
       const progress=report.delivery==="verified" ? recordFinishProgress(candidate) : {};
-      return {decision,report,links:links(current.request),formalProof:formalProofFor(candidate),...progress,
+      return {decision,report,links:links(current.request),formalProof:formalProofFor(candidate),...progress,...(lessons.length ? {lessons} : {}),
         ...libraryPromotion(goalId,revision)};
     }
     throw new Error("Action unavailable to this role");
@@ -782,6 +820,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await capacity.reconcile().catch(() => console.error("Assignment capacity waits could not be read"));
     await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
+    await itemArchive.sweep().catch(() => console.error("Closed Items could not be archived"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},

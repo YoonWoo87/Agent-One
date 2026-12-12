@@ -89,6 +89,17 @@ export class ExperienceLedger {
       .filter((record) => matchesExperienceScope(record, actor, profile, roleReuse));
   }
 
+  // 소유자가 기억을 열람·정정·사용 금지할 수 있도록 이 프로젝트에서 만든 경험의 최신 상태를 모두 돌려준다.
+  listCurrent(actor: CoreActor, profile: ProfileIdentity): readonly ExperienceRecord[] {
+    this.#authorize(actor, profile, "read");
+    return this.#db.prepare(`SELECT entry.value FROM experience_revision AS entry
+      WHERE entry.owner=? AND entry.role=? AND entry.bot=? AND entry.origin_project=? AND entry.revision=(
+        SELECT max(newer.revision) FROM experience_revision AS newer
+        WHERE newer.owner=entry.owner AND newer.role=entry.role AND newer.bot=entry.bot AND newer.id=entry.id
+      ) ORDER BY entry.id`).all(profile.ownerId, profile.roleId, profile.botId, actor.projectId)
+      .map(({ value }) => this.#read(value));
+  }
+
   #current(actor: CoreActor, key: ExperienceKey) {
     const row = this.#db.prepare(`SELECT revision,origin_project,proposed_by,value FROM experience_revision
       WHERE owner=? AND role=? AND bot=? AND id=? ORDER BY revision DESC LIMIT 1`)

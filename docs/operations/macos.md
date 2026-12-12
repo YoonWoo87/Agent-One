@@ -121,7 +121,7 @@ orca bot tools add "$LAUNCHERS/evaluator" --name agent-one-ot --bot "$OT_BOT"
 "$LAUNCHERS/viewer"
 ```
 
-도서관봇을 사용하는 프로젝트는 개인 설정에 비서·OT와 다른 `librarianId`를 지정하고 해당 봇에 `"$LAUNCHERS/librarian"`을 등록합니다. 이 도구는 `search`, `read_original`을 제공합니다. 위키 층을 지원하는 설치판은 `wiki_list`, `wiki_read`, `wiki_write`도 제공하며, 도서관봇은 도서관 루트의 `wiki/projects/<프로젝트>` 폴더에만 노트를 씁니다([위키 설계](../plan/library-wiki.md)). 사용자 동의 범위에서 `"checkpointCapture": true`를 설정하면 비서가 결정·중간 산출물을 제출 전에 보존할 수 있고, 기록된 관리 시험의 PASS·FAIL 요약은 자동으로 보관합니다.
+도서관봇을 사용하는 프로젝트는 개인 설정에 비서·OT와 다른 `librarianId`를 지정하고 해당 봇에 `"$LAUNCHERS/librarian"`을 등록합니다. 이 도구는 `search`, `read_original`을 제공합니다. 위키 층을 지원하는 설치판은 `wiki_list`, `wiki_read`, `wiki_write`도 제공하며, 도서관봇은 도서관 루트의 `wiki/projects/<프로젝트>` 폴더에만 노트를 씁니다([위키 설계](../plan/library-wiki.md)). 중간·종료 보관은 기본으로 켜져 있습니다. 비서가 결정·중간 산출물을 제출 전에 보존할 수 있고, 기록된 관리 시험의 PASS·FAIL 요약과 비서가 닫은 Item의 설명·완료 기준·기록은 자동으로 보관합니다. 끄려면 개인 설정에 `"checkpointCapture": false`를 적습니다.
 
 뷰어는 설정한 IPv4 루프백 포트에만 바인딩한다. 별도 터미널에서 기존 Serve와 충돌하지 않는 승인된 사설 HTTPS 포트를 연결한다. 예시 포트가 이미 사용 중이면 적용을 중지한다.
 
