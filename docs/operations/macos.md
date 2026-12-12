@@ -85,6 +85,18 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 설치판은 신규 설치와 같은 세션 정책을 현재 연결된 봇과 로컬 Codex에 적용한다. 이미 등록한 MCP와 뷰어 런처 주소, 개인 설정과 SQLite를 그대로 쓴다. 적용이 끝나면 `selected`, `sessionPolicy`, `codexRecents`를 확인한다. `team`에는 역할 봇마다 팀원 파일과 SOUL 팀 운영 구간의 결과가 있다. 사용자가 쓴 SOUL 본문은 그대로 두고, 팀 운영 절과 직전 판 이후 바뀐 지침 문단을 표시 구간 하나로 끝에 붙인다. 사용자가 그 구간을 고쳤으면 유지한다. `briefing`에는 업데이트 브리핑 결과가 있다. 새 판본을 고르면 설치한 커밋의 공동 정식판 태그를 GitHub에서 찾아, 비서 봇의 "Agent-One 업데이트 소식" 대화에 바뀐 점 브리핑을 판본마다 한 번 맡긴다. 소식 대화가 없으면 비서 Home Chat에 대화를 열어 달라고 한 번 부탁한다. 상태는 개인 설정 폴더의 `briefing.json`에 남는다. `gh`는 PATH의 것을 쓰며, 다른 경로는 개인 설정의 `githubExecutable`에 적는다. 브리핑이 실패해도 고른 판본은 그대로이고 `briefing.state`가 `unconfirmed`로 나온다. 기존 프로세스는 진행 중인 작업을 마친 뒤 서비스별로 다시 연결한다. `"$LAUNCHERS/doctor"`와 동일 대화 ID 재사용, Codex 미확인 후보와 구역·읽음 상태 보존을 확인한다. 서명된 이전 판본으로 되돌릴 때는 검증한 그 판본의 패키지를 현재 준비 스크립트에서 같은 `--upgrade` 명령으로 선택한다.
 
+## 자동 업데이트
+
+자동 업데이트를 켜면 한 시간마다 새 공동 정식판(`agent-one-v…`)을 확인한다. Windows 전용 정식판은 받지 않는다. 체크섬 서명을 고정된 `agent-one-release` 키로 확인하고, Mac 배포 파일 해시와 패키지 매니페스트 해시·커밋을 대조한다. 일하는 봇이 없을 때만 위의 `--upgrade` 명령을 그 판본의 준비 스크립트로 실행하며, 끝나면 비서가 업데이트 브리핑을 한다. 같은 판본의 업그레이드가 실패하면 다시 시도하지 않는다. 사용자가 이전 판본으로 되돌리면 그 판본에 머문다.
+
+자동 업데이트가 들어 있는 판본을 위 절차로 한 번 설치한 뒤, 프로젝트의 개인 설정마다 한 번 실행한다. `gh`는 로그인되어 있어야 하며, PATH에 없으면 개인 설정의 `githubExecutable`에 절대 경로를 적는다.
+
+```sh
+node "$INSTALL/releases/$(cat "$INSTALL/selected")/platform/macos/auto-update.mjs" setup "$INSTALL" "$CONFIG" "$LAUNCHERS"
+```
+
+켤 때 지금 설치된 커밋의 공동 정식판 태그를 시작점(`updater/last-applied.json`)으로 적는다. 정식판이 아닌 빌드를 쓰고 있으면 자동으로 바꾸지 않고 `held_untagged_install`로 머문다. 정식판을 위 절차로 설치한 뒤 다시 `setup`하면 이어서 동작한다. 같은 설치 폴더를 여러 프로젝트가 함께 쓰면, 먼저 업그레이드한 프로젝트가 판본을 바꾼 뒤 다른 프로젝트도 자기 설정으로 같은 판본의 `--upgrade`를 실행한다. Orca가 꺼져 있으면 뷰어가 아닌 Agent-One 실행이 없을 때를 조용한 때로 본다. 개인 설정 폴더의 `updater`에 설정과 실행 파일이 생기고, `~/Library/LaunchAgents`에 `com.agent-one.updater.…` 로그인 항목이 등록된다. 실행할 때마다 지금 고른 판본의 업데이트 도구를 쓰므로 도구도 새 판본과 함께 바뀐다. 결과는 `updater/result.json`, 기록은 `updater/update.log`에 남는다. 끄려면 `auto-update.mjs remove "$CONFIG"`를 실행한다. 자동 업데이트가 없는 이전 판본으로 되돌리면 실행 파일이 매시간 실패만 남기므로, 그때는 먼저 끈다. SQLite 백업과 격리 설치 시험은 Windows와 달리 하지 않으며, 수동 `--upgrade`와 같다.
+
 ## 운영 활성화
 
 매니페스트의 Orca 버전은 패키지를 준비한 버전입니다. 버전이 바뀌면 현재 로컬 CLI의 지원 옵션에서 같은 세션과 Run을 가리키는 호출 형식을 선택합니다. `doctor`로 런타임 도달과 보고 수신함을 확인합니다. 필요한 명령 계약을 확인할 수 없는 Orca 작업은 보류합니다.

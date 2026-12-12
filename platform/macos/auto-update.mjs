@@ -1,0 +1,228 @@
+// Mac에서 한 시간마다 서명된 새 공동 정식판을 확인하고, 일하는 봇이 없을 때 설치판을 업그레이드한다.
+import {execFileSync} from "node:child_process";
+import {createHash} from "node:crypto";
+import {existsSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,rmSync,statSync,writeFileSync} from "node:fs";
+import {homedir} from "node:os";
+import {dirname,isAbsolute,join} from "node:path";
+import {fileURLToPath,pathToFileURL} from "node:url";
+
+const REPO="YoonWoo87/Agent-One";
+// 공동 정식판의 체크섬 서명 키. release/allowed_signers의 agent-one-release와 같아야 한다.
+export const SIGNER="agent-one-release";
+export const TRUSTED_KEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHn7G4LeyRqhrfYVcSNIsShzpXHfVLkVTxHyILVQ7vXb";
+const TAG=/^agent-one-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
+const HEX=/^[a-f0-9]{64}$/u;
+// 앞선 실행이 비정상 종료해 남은 잠금은 이 시간이 지나면 풀어 준다.
+const STALE_LOCK=3*3600_000;
+
+const version=tag=>TAG.exec(tag)?.slice(1).map(Number);
+const compare=(a,b)=>a[0]-b[0] || a[1]-b[1] || a[2]-b[2];
+const readJson=path=>existsSync(path) ? JSON.parse(readFileSync(path,"utf8")) : null;
+function writeJson(path,data) {
+  writeFileSync(path+".tmp",JSON.stringify(data,null,2)+"\n",{mode:0o600});
+  renameSync(path+".tmp",path);
+}
+
+// 공개된 정식판 중 가장 높은 공동 정식판을 고른다. 같은 번호가 둘이면 어느 것도 믿지 않는다.
+export function latestTag(tags) {
+  const rows=tags.filter(tag=>TAG.test(tag)).map(tag=>({tag,version:version(tag)})).sort((a,b)=>compare(b.version,a.version));
+  if (!rows.length) throw new Error("No stable joint release found");
+  if (rows[1] && !compare(rows[0].version,rows[1].version)) throw new Error("Ambiguous release version");
+  return rows[0].tag;
+}
+
+// 일하는 봇이 하나라도 있거나 확인할 수 없으면 조용하지 않은 것으로 본다.
+// Orca가 꺼져 있으면 Windows처럼 뷰어가 아닌 Agent-One 실행이 남아 있는지만 본다.
+function quiet(run,orca,installRoot) {
+  try {
+    const reply=JSON.parse(run(orca,["agent","list","--state","working","--environment","local","--json"]));
+    return reply.ok===true && Array.isArray(reply.result?.agents) && reply.result.agents.length===0;
+  } catch {}
+  const lines=(args)=>{ try { return run("/usr/bin/pgrep",args).split("\n").filter(Boolean); } catch (error) { if (error.status===1) return []; throw error; } };
+  try {
+    if (lines(["-x","Orca"]).length) return false;
+    return !lines(["-fl",join(installRoot,"releases")]).some(line=>/operate\.mjs/u.test(line) && !/\sviewer(?:\s|$)/u.test(line));
+  } catch { return false; }
+}
+
+// 지금 설치된 커밋의 공동 정식판 태그를 찾는다. 자동 업데이트를 켤 때 시작점으로 기록한다.
+export function baseline({installRoot,gh,run}) {
+  const selected=readFileSync(join(installRoot,"selected"),"utf8").trim();
+  if (!HEX.test(selected)) throw new Error("Invalid installed release selection");
+  const commit=JSON.parse(readFileSync(join(installRoot,"releases",selected,"manifest.json"),"utf8")).commit;
+  const tags=run(gh,["api","--paginate",`repos/${REPO}/releases?per_page=100`,"--jq",
+    ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split(/\r?\n/u).filter(tag=>TAG.test(tag))
+    .sort((a,b)=>compare(version(b),version(a))).slice(0,20);
+  const tag=tags.find(tag=>run(gh,["api",`repos/${REPO}/commits/${tag}`,"--jq",".sha"]).trim()===commit) ?? null;
+  return {tag,commit};
+}
+
+// Windows 업데이트와 같은 방식으로 비서 봇을 찾는다. SOUL.md에 역할 ID가 적힌 봇이다.
+export function secretaryBot(botsRoot) {
+  if (!existsSync(botsRoot)) return null;
+  for (const name of readdirSync(botsRoot)) {
+    const soul=join(botsRoot,name,"SOUL.md"), bot=join(botsRoot,name,"bot.json");
+    if (existsSync(soul) && existsSync(bot) && /^Agent-One 역할 ID: secretary\s*$/mu.test(readFileSync(soul,"utf8")))
+      return JSON.parse(readFileSync(bot,"utf8")).id;
+  }
+  return null;
+}
+
+// run(file,args,options)은 명령의 표준 출력을 돌려준다. 시험에서는 가짜를 넣는다.
+export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey=TRUSTED_KEY,arch=process.arch,botsRoot=join(homedir(),".orca","bots")}) {
+  const lock=join(stateDir,"update.lock");
+  try { mkdirSync(lock); }
+  catch (error) {
+    if (error.code!=="EEXIST" || now-statSync(lock).mtimeMs<STALE_LOCK) return {status:"busy"};
+    rmSync(lock,{recursive:true,force:true});
+    try { mkdirSync(lock); } catch { return {status:"busy"}; }
+  }
+  let expanded;
+  try {
+    const root=settings.installRoot;
+    const selected=readFileSync(join(root,"selected"),"utf8").trim();
+    if (!HEX.test(selected)) throw new Error("Invalid installed release selection");
+    const current=JSON.parse(readFileSync(join(root,"releases",selected,"manifest.json"),"utf8")).commit;
+    const tags=run(settings.gh,["api","--paginate",`repos/${REPO}/releases?per_page=100`,"--jq",
+      ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split(/\r?\n/u).filter(Boolean);
+    const tag=latestTag(tags);
+    const metadata=JSON.parse(run(settings.gh,["release","view",tag,"--repo",REPO,"--json","targetCommitish,isDraft,isPrerelease,assets"]));
+    const commit=metadata.targetCommitish;
+    if (metadata.isDraft || metadata.isPrerelease || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Release is not bound to an exact stable commit");
+    if (run(settings.gh,["api",`repos/${REPO}/commits/${tag}`,"--jq",".sha"]).trim()!==commit) throw new Error("Release tag differs from its published target");
+    // 이 개인 설정에 마지막으로 적용한 정식판. 켤 때(setup) 기록하며, 정식판이 아닌 설치는 자동으로 바꾸지 않는다.
+    const appliedPath=join(stateDir,"last-applied.json"), last=readJson(appliedPath);
+    if (!last) return {status:"held_without_baseline",tag};
+    if (!last.tag) return {status:"held_untagged_install",tag,current};
+    if (compare(version(tag),version(last.tag))<0 || (tag===last.tag && commit!==last.commit))
+      throw new Error("Stable release regressed or its published target changed");
+    // 같은 설치 폴더를 쓰는 다른 프로젝트가 먼저 바꿨으면 이 설정에도 같은 판본의 --upgrade를 실행한다.
+    if (commit===current && last.tag===tag)
+      return {status:"current",tag,commit,briefing:await briefAgain({settings,root,selected,tag,run,botsRoot})};
+    if (last.tag===tag) return {status:"held_after_local_rollback",tag,current};
+    const attemptPath=join(stateDir,"last-attempt.json");
+    if (readJson(attemptPath)?.tag===tag) return {status:"held_after_activation_attempt",tag,current};
+
+    const short=commit.slice(0,7), archiveName=`Agent-One-macos-${arch}-${short}.tar.gz`, sums=`SHA256SUMS-${short}.txt`, signature=sums+".sig";
+    const files=[archiveName,sums,signature];
+    if (!files.every(name=>metadata.assets.filter(asset=>asset.name===name).length===1)) return {status:"no_mac_package",tag};
+    const cache=join(stateDir,"releases",`${tag}-${short}`);
+    if (!existsSync(cache)) {
+      const stage=join(stateDir,"releases",`.download-${now}`);
+      mkdirSync(stage,{recursive:true,mode:0o700});
+      try { run(settings.gh,["release","download",tag,"--repo",REPO,"--dir",stage,...files.flatMap(name=>["--pattern",name])]); }
+      catch (error) { rmSync(stage,{recursive:true,force:true}); throw error; }
+      renameSync(stage,cache);
+    }
+    const allowed=join(cache,"allowed-signers");
+    writeFileSync(allowed,`${SIGNER} namespaces="${SIGNER}" ${trustedKey}\n`);
+    try {
+      run(settings.sshKeygen,["-Y","verify","-f",allowed,"-I",SIGNER,"-n",SIGNER,"-s",join(cache,signature)],{input:readFileSync(join(cache,sums))});
+    } catch { throw new Error("Release checksum signature rejected"); }
+    const archive=join(cache,archiveName);
+    const listed=[...readFileSync(join(cache,sums),"utf8").matchAll(/^([a-f0-9]{64})[ \t]+\*?(\S+)\r?$/gmu)].filter(row=>row[2]===archiveName);
+    if (listed.length!==1 || createHash("sha256").update(readFileSync(archive)).digest("hex")!==listed[0][1]) throw new Error("Mac asset checksum rejected");
+    if (!quiet(run,settings.orca,root)) return {status:"verified_waiting_for_quiet_window",tag,current};
+
+    expanded=join(cache,`.install-${now}`);
+    mkdirSync(expanded,{mode:0o700});
+    run(settings.tar,["-xzf",archive,"-C",expanded]);
+    const distribution=join(expanded,"Agent-One");
+    const digest=readFileSync(join(distribution,"manifest.sha256"),"utf8").trim().split(/\s+/u)[0];
+    if (!HEX.test(digest)) throw new Error("Malformed Mac manifest checksum");
+    const manifestBytes=readFileSync(join(distribution,"package","manifest.json"));
+    if (createHash("sha256").update(manifestBytes).digest("hex")!==digest || JSON.parse(manifestBytes).commit!==commit)
+      throw new Error("Mac package manifest is not bound to the signed release");
+    if (readFileSync(join(root,"selected"),"utf8").trim()!==selected || !quiet(run,settings.orca,root))
+      return {status:"verified_waiting_for_quiet_window",tag,current};
+    writeJson(attemptPath,{tag,commit,previous:current,at:new Date(now).toISOString()});
+    const output=run(settings.node,[join(distribution,"release","prepare-macos-operations.mjs"),join(distribution,"package"),digest,
+      root,settings.config,settings.launchers,"--upgrade"]);
+    const prepared=JSON.parse(output.trim().split("\n").at(-1));
+    if (prepared.selected!==digest) throw new Error("The upgrade did not select the signed release");
+    writeJson(appliedPath,{tag,commit});
+    rmSync(attemptPath,{force:true});
+    return {status:"installed",tag,commit,previous:current,briefing:prepared.briefing};
+  } finally {
+    if (expanded) rmSync(expanded,{recursive:true,force:true});
+    rmSync(lock,{recursive:true,force:true});
+  }
+}
+
+// 업그레이드 때 브리핑이 실패했거나 비서가 소식 대화를 아직 열지 않았으면 다음 확인 때 다시 맡긴다.
+async function briefAgain({settings,root,selected,tag,run,botsRoot}) {
+  const module=join(root,"releases",selected,"packages/runtime/update-briefing.mjs");
+  const statePath=join(dirname(settings.config),"briefing.json");
+  if (!existsSync(module) || readJson(statePath)?.briefed===tag) return undefined;
+  const botId=secretaryBot(botsRoot);
+  if (!botId) return {state:"skipped",reason:"secretary bot is not found"};
+  try {
+    const {deliverBriefing}=await import(pathToFileURL(module));
+    return deliverBriefing({statePath,toTag:tag,botId,orca:settings.orca,gh:settings.gh,run,platform:"mac"});
+  } catch (error) { return {state:"unconfirmed",reason:error.message}; }
+}
+
+const plistEscape=value=>value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+const shellQuote=value=>"'"+value.replaceAll("'","'\"'\"'")+"'";
+
+// 자동 업데이트를 켠다. 개인 설정 폴더 안 updater 폴더에 설정과 실행 파일을 두고, 로그인 항목으로 한 시간마다 실행한다.
+export function setup({installRoot,config,launchers,gh,orca,node=process.execPath,home=homedir(),uid=process.getuid?.(),run}) {
+  for (const path of [installRoot,config,launchers,gh,orca,node]) if (!path || !isAbsolute(path)) throw new Error("Use absolute paths: "+path);
+  const stateDir=join(dirname(config),"updater");
+  mkdirSync(stateDir,{recursive:true,mode:0o700});
+  // 이미 적용한 기록이 있으면 그대로 둔다. 처음 켤 때만 지금 설치를 시작점으로 적는다.
+  const appliedPath=join(stateDir,"last-applied.json");
+  if (!readJson(appliedPath)?.tag) writeJson(appliedPath,baseline({installRoot,gh,run}));
+  const start=readJson(appliedPath);
+  const settingsPath=join(stateDir,"settings.json");
+  writeJson(settingsPath,{installRoot,config,launchers,gh,orca,node,sshKeygen:"/usr/bin/ssh-keygen",tar:"/usr/bin/tar"});
+  // 실행할 때마다 지금 고른 판본의 이 파일을 쓴다. 그래서 업데이트 도구도 서명된 새 판본과 함께 바뀐다.
+  const runner=join(stateDir,"run");
+  writeFileSync(runner,`#!/bin/sh\nroot=${shellQuote(installRoot)}\nselected=$(cat "$root/selected") || exit 1\n`
+    +`exec ${shellQuote(node)} "$root/releases/$selected/platform/macos/auto-update.mjs" run ${shellQuote(settingsPath)}\n`,{mode:0o700});
+  const label="com.agent-one.updater."+createHash("sha256").update(config).digest("hex").slice(0,8);
+  const plist=join(home,"Library","LaunchAgents",label+".plist");
+  mkdirSync(dirname(plist),{recursive:true});
+  writeFileSync(plist,`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>${label}</string>
+<key>ProgramArguments</key><array><string>${plistEscape(runner)}</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>${plistEscape([...new Set([dirname(gh),dirname(node),dirname(orca),"/usr/bin","/bin","/usr/sbin","/sbin"])].join(":"))}</string></dict>
+<key>StartInterval</key><integer>3600</integer><key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>${plistEscape(join(stateDir,"update.log"))}</string>
+<key>StandardErrorPath</key><string>${plistEscape(join(stateDir,"update.log"))}</string>
+</dict></plist>\n`,{mode:0o600});
+  try { run("/bin/launchctl",["bootout",`gui/${uid}`,plist]); } catch {}
+  run("/bin/launchctl",["bootstrap",`gui/${uid}`,plist]);
+  return {state:"enabled",label,plist,settings:settingsPath,baseline:start};
+}
+
+export function remove({config,home=homedir(),uid=process.getuid?.(),run}) {
+  const label="com.agent-one.updater."+createHash("sha256").update(config).digest("hex").slice(0,8);
+  const plist=join(home,"Library","LaunchAgents",label+".plist");
+  try { run("/bin/launchctl",["bootout",`gui/${uid}`,plist]); } catch {}
+  rmSync(plist,{force:true});
+  return {state:"disabled",label};
+}
+
+if (process.argv[1] && realpathSync(process.argv[1])===realpathSync(fileURLToPath(import.meta.url))) {
+  const run=(file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:600_000,stdio:[options.input ? "pipe" : "ignore","pipe","pipe"],...options});
+  const [action,...rest]=process.argv.slice(2);
+  if (action==="run" && rest.length===1) {
+    const settings=JSON.parse(readFileSync(rest[0],"utf8")), stateDir=dirname(rest[0]);
+    let result;
+    try { result=await checkOnce({settings,stateDir,run}); }
+    catch (error) { result={status:"failed",error:error.message}; process.exitCode=1; }
+    writeJson(join(stateDir,"result.json"),{at:new Date().toISOString(),...result});
+    console.log(JSON.stringify(result));
+  } else if (action==="setup" && rest.length===3) {
+    const [installRoot,config,launchers]=rest, settings=JSON.parse(readFileSync(config,"utf8"));
+    const gh=settings.githubExecutable || execFileSync("/bin/sh",["-lc","command -v gh"],{encoding:"utf8"}).trim();
+    console.log(JSON.stringify(setup({installRoot,config,launchers,gh,orca:settings.orcaExecutable,run})));
+  } else if (action==="remove" && rest.length===1) {
+    console.log(JSON.stringify(remove({config:rest[0],run})));
+  } else {
+    console.error("Usage: auto-update.mjs setup <install-root> <private-config> <launcher-directory> | remove <private-config> | run <settings>");
+    process.exitCode=2;
+  }
+}
