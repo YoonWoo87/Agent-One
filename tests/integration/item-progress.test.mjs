@@ -568,7 +568,8 @@ test("Failed recovery turns retain their lineage across restarts and retry with 
   const request={...noWake,failedFollowupId:"external-attempt-1"};
   assert.equal((await f.call("advance_item",request)).state,"recovery_queued");
   assert.equal((await f.call("advance_item",request)).state,"recovery_queued");
-  f.recoveryOutcome=index=>({status:index===1 ? "refused" : "done",outcome:index===0 ? "success" : "failure"});
+  // 성공이 사이에 끼어 실패가 네 번 연속되지 않으면 계속 다시 시도한다.
+  f.recoveryOutcome=index=>({status:index===1 ? "refused" : "done",outcome:index%3===0 ? "success" : "failure"});
   await f.reconcile();
   for (const [n,delay] of [30,60,120,240,480,960,1920,3600,3600].entries()) {
     t.mock.timers.tick(30_000);
@@ -592,6 +593,44 @@ test("Failed recovery turns retain their lineage across restarts and retry with 
   assert.equal(status.state,"followup_checking");
   assert.equal(status.failedFollowupId,"external-attempt-1");
   assert.equal(status.requestId,f.deliveries.at(-1).requestId);
+});
+
+test("Four consecutive failed recovery turns in one chat stop the retries and leave a visible blocker",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await f.call("advance_item",noWake);
+  await f.reconcile();
+  f.recoveryOutcome=()=>({status:"done",outcome:"failure"});
+  for (let step=0; step<12; step++) { t.mock.timers.tick(60*60_000); await f.reconcile(); }
+  assert.equal(f.deliveries.length,4);
+  assert.equal(f.item.status,"waiting");
+  assert.match(f.item.wait.text,/^Agent-One 막힘 · 대화 실행이 연속 실패해/u);
+  assert.match(f.writes.at(-1).body,/chat_turn_failed/u);
+  // 외부 막힘으로 남아 같은 대화를 다시 깨우지 않는다.
+  f.restart();
+  for (let step=0; step<4; step++) { t.mock.timers.tick(60*60_000); await f.reconcile(); }
+  assert.equal(f.deliveries.length,4);
+  { using db=f.openDatabase(); assert.equal(db.prepare("SELECT count(*) n FROM runtime_item_hold").get().n,0); }
+});
+
+test("An Item parked as planned before the update is checked once at once so the secretary can close or resume it",async t => {
+  const f=fixture(t);
+  f.turn="done";
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"blocked_no_wake");
+  // 예전 판본은 메모 없이 예정으로만 남겼고 확인 기록도 없었다.
+  f.item.status="planned"; f.item.wait=null;
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  { using db=f.openDatabase(); db.exec("DELETE FROM runtime_item_hold"); }
+  f.restart();
+  await f.reconcile();
+  const asked=()=>f.deliveries.filter(delivery=>delivery.text.includes("blocked_before_update"));
+  assert.equal(asked().length,1);
+  assert.match(asked()[0].text,/complete_existing_item/u);
+  // 같은 판본에서는 다시 묻지 않는다.
+  { using db=f.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); }
+  await f.reconcile();
+  await f.reconcile();
+  assert.equal(asked().length,1);
 });
 
 test("A successful recovery with no Item progress remains tracked and uncertain admissions use only their original ID",async t => {
