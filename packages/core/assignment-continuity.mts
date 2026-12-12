@@ -35,8 +35,9 @@ export function openAssignmentFollowups(db:DatabaseSync,scope:string) {
   const successorOf=(row:Row)=>linked.get(scope,row.goal,row.revision,row.assignment)?.successor as string|undefined;
 
   // The later assignment must have finished work that covers the earlier criteria.
-  function link(prior:Row|undefined,next:Row|undefined,reason:unknown,finished:(row:Row)=>boolean) {
-    if (!prior || !next || prior.assignment===next.assignment || prior.role==="ot" || next.role==="ot")
+  // An assignment for an earlier candidate is settled by the same role's finished work on the current candidate.
+  function link(prior:Row|undefined,next:Row|undefined,reason:unknown,finished:(row:Row)=>boolean,earlierCandidate=false) {
+    if (!prior || !next || prior.assignment===next.assignment || ((prior.role==="ot" || next.role==="ot") && !earlierCandidate))
       throw Error("Specify two specialist assignments of this goal. An independent OT result needs its own retest.");
     if (prior.role!==next.role) throw Error("The successor must have the same role. Use reassign_role to move the work to another role.");
     if (typeof reason!=="string" || !reason.isWellFormed() || !reason.trim() || reason.length>500)
@@ -46,13 +47,12 @@ export function openAssignmentFollowups(db:DatabaseSync,scope:string) {
     if (existing) throw Error("Assignment already linked to "+existing);
     const position=(row:Row)=>Number(order.get(scope,row.goal,row.revision,row.assignment)?.rowid);
     if (position(next)<=position(prior)) throw Error("The successor must be a later assignment");
-    if (prior.sending && prior.reply===null) throw Error("Collect the earlier assignment first. Its specialist may still be working.");
-    if (prior.reply!==null && finished(prior)) throw Error("The earlier assignment already finished");
+    if (!earlierCandidate && prior.sending && prior.reply===null) throw Error("Collect the earlier assignment first. Its specialist may still be working.");
+    if (!earlierCandidate && prior.reply!==null && finished(prior)) throw Error("The earlier assignment already finished");
     if (next.reply===null || !finished(next)) throw Error("Collect a finished result from the successor first");
     const criteria=(row:Row)=>(JSON.parse(row.body) as {criteria?:string[]}).criteria;
-    const before=criteria(prior);
-    if (!Array.isArray(before) || !before.length) throw Error("The earlier assignment names no criteria. Use reassign_role with supersedes.");
-    const missing=before.filter(id=>!criteria(next)?.includes(id));
+    // Assignments from releases before criteria, and OT, name none. The same role and the reason then decide.
+    const missing=(criteria(prior) ?? []).filter(id=>!criteria(next)?.includes(id));
     if (missing.length) throw Error("The successor does not serve these criteria: "+missing.join(", "));
     insert.run(scope,prior.goal,prior.revision,prior.assignment,next.assignment,reason.trim(),Date.now());
     return {state:"linked",assignmentId:prior.assignment,successorId:next.assignment};

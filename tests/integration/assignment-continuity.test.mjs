@@ -73,7 +73,7 @@ test("a finished later assignment closes an earlier blocked one only with proof"
   await assert.rejects(call("reassign_role",job("again",{supersedes:"blocked"})),/Invalid predecessor/);
 });
 
-test("a successor with other criteria, another role or no stated criteria cannot be linked",async t=>{
+test("a successor with other criteria or another role cannot be linked, and older rows rely on the role",async t=>{
   const {fixture,call,goal,job,at,link,sql}=await open(t);
   await call("assign_role",job("blocked"));
   fixture.reply("blocked",{},undefined,"blocked");
@@ -89,11 +89,31 @@ test("a successor with other criteria, another role or no stated criteria cannot
   await call("collect_role",at("own"));
   await assert.rejects(link("review","own"),/same role/);
   sql("UPDATE runtime_assignment SET body=json_remove(body,'$.criteria') WHERE assignment='blocked'");
-  await assert.rejects(link("blocked","own"),/names no criteria/);
+  // Assignments from releases before criteria name none, so the same role and the reason decide.
+  assert.equal((await link("blocked","own")).state,"linked");
   await call("assign_role",fixture.job(goal,"ot"));
   fixture.reply("ot",{},undefined,"blocked");
   await call("collect_role",at("ot"));
   await assert.rejects(link("ot","screens"),/independent OT result/);
+});
+
+test("work for an earlier candidate is settled by the same role's finished work on the current one",async t=>{
+  const {fixture,call,goal,job,at,status,link}=await open(t);
+  const files=text=>[{path:"result.txt",base64:Buffer.from(text).toString("base64")}];
+  const {candidate}=await call("submit",{...goal,files:files("first")});
+  await call("assign_role",job("early"));
+  await call("assign_role",{...fixture.job(goal,"ot","early-ot"),separateChat:true});
+  await call("replace_candidate",{...goal,previousCandidateSha256:candidate.candidateSha256,files:files("second")});
+  fixture.reply("early");
+  assert.equal((await call("collect_role",at("early"))).state,"stale");
+  assert.deepEqual((await status()).map(row=>[row.assignmentId,row.state]),[["early","earlier_candidate"],["early-ot","earlier_candidate"]]);
+  await call("assign_role",job("late",{separateChat:true}));
+  await assert.rejects(link("early","late"),/finished result from the successor/);
+  fixture.reply("late");
+  await call("collect_role",at("late"));
+  assert.equal((await link("early","late")).state,"linked");
+  await assert.rejects(link("early-ot","late"),/same role/);
+  assert.deepEqual((await status()).map(row=>row.assignmentId),["early-ot"]);
 });
 
 test("a handoff that was never delivered is replaced and cannot be sent afterwards",async t=>{

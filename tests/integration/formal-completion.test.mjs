@@ -114,7 +114,8 @@ test("each project requires its own verified formal PM and independent OT",async
         currentChat=fixture.handoff(currentOt.assignmentId).id;
         decision=await recordOt(currentChat,"ot-replacement-evidence");
       }
-      fixture.reply(currentOt.assignmentId,{candidate_id:candidate.candidateSha256,verdict:"PASS",evidence_refs:decision.evidenceIds});
+      // A note after the exact hash does not hide which candidate was evaluated.
+      fixture.reply(currentOt.assignmentId,{candidate_id:candidate.candidateSha256+" (reviewed: synthetic result files)",verdict:"PASS",evidence_refs:decision.evidenceIds});
       assert.equal((await produce("collect_role",currentOt)).outputReview.state,"present");
       if (project==="가계부") {
         const uncertain=fixture.job(baseline,"ot","zz-uncertain");

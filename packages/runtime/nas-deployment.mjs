@@ -243,6 +243,8 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (!Number.isSafeInteger(input.itemNumber) || input.itemNumber < 1) throw Error("Invalid Orca Item number");
     const response = await orca(["bot","item","show",String(input.itemNumber),...local]);
     const item = response?.ok && response.result?.item;
+    if (item && item.number === input.itemNumber && item.chat?.id && item.chat.id !== nativeSession)
+      throw Error("Use the original authenticated Orca secretary chat. Item "+item.number+" belongs to another chat, and its deployment requests stay with it. Continue the work in a new Item from this chat.");
     if (!item || item.number !== input.itemNumber || item.chat?.id !== nativeSession || item.chat.gone ||
         !item.owner?.botId || item.assignee?.botId !== item.owner.botId) throw Error("Use the original authenticated Orca secretary chat");
     const config = await registration();
