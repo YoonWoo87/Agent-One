@@ -126,3 +126,62 @@ test("closed Item records keep recent history within the size limit and are byte
   assert.match(text, /299$/mu);
   assert.equal(renderClosedItem(closed(7, 9), long), text);
 });
+
+test("closed Item header fields are bounded so the whole file stays within the size limit", () => {
+  const huge = "가".repeat(400_000);
+  const item = closed(8, 2, { title: huge, description: huge, doneMeans: huge, closeNote: huge, chat: { id: "c", title: huge },
+    links: Array.from({ length: 500 }, (_, index) => ({ kind: "pr", ref: huge + index })) });
+  const text = renderClosedItem(item, events(8));
+  assert.ok(Buffer.byteLength(text) <= 900 * 1024);
+  assert.match(text, /외 480건/u);
+  assert.match(text, /소유자 · status/u);
+});
+
+test("one unarchivable Item is skipped and recorded while later Items keep being archived", async () => {
+  const scratch = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "agent-one-item-archive-poison-"));
+  const storage = createFilesystemArchivePort({ ownerId: "owner", kind: "owner-nas", sinkId: "sink", root: scratch.path }, "owner");
+  const attempts = { poison: 0 };
+  const archive = { ...storage, capture: (request, files) => {
+    // 한 Item의 파일만 계속 예외를 낸다. NAS 중단(held 반환)과 다른 Item 고유의 실패다.
+    if (request.manifest.files.some(({ path }) => path === "item-1.md")) { attempts.poison++; throw new Error("Invalid checkpoint file"); }
+    return storage.capture(request, files);
+  } };
+  const items = [1, 2, 3, 4, 5].map((number) => ({ item: closed(number, 1), events: events(number) }));
+  // Item 9는 기록이 끝없이 이어져 끝까지 읽을 수 없다.
+  const endless = { item: closed(9, 1), events: events(9) };
+  items.splice(1, 0, endless);
+  const orca = fakeOrca(items);
+  const base = orca.call;
+  const call = async (args) => {
+    if (args[2] === "show" && args[3] === "9") {
+      orca.calls.push(args.join(" "));
+      return { ok: true, result: { item: endless.item, events: events(9), nextCursor: "c" + orca.calls.length } };
+    }
+    return base(args);
+  };
+  let now = 1797001000000;
+  const realNow = Date.now;
+  Date.now = () => now;
+  const runtime = openRuntime(profiled(scratch.path), scratch.path, { archive, environment: "windows-native", callOrca: call, updatePending: () => false });
+  try {
+    const found = async (number) => (await runtime.execute("producer", "search", { libraryId: "library", text: `할 일 ${number}` })).results
+      .some((result) => result.source.file === `item-${number}.md`);
+    // 첫 확인: Item 1은 예외, Item 9는 영구 실패로 기록하고 다음 Item(2)까지 보관한다.
+    await runtime.reconcileWakes();
+    assert.equal(await found(2), true);
+    assert.equal(await found(1), false);
+    for (let round = 0; round < 5; round++) { now += 11 * 60_000; await runtime.reconcileWakes(); }
+    for (const number of [2, 3, 4, 5]) assert.equal(await found(number), true, `Item ${number} archived`);
+    assert.equal(await found(1), false);
+    assert.equal(await found(9), false);
+    // 반복 실패한 Item은 판본이 바뀔 때까지 더 읽지도 시도하지도 않는다.
+    assert.equal(attempts.poison, 3);
+    const shows = orca.calls.filter((entry) => entry.includes(" show 9")).length;
+    now += 11 * 60_000;
+    await runtime.reconcileWakes();
+    assert.equal(orca.calls.filter((entry) => entry.includes(" show 9")).length, shows);
+  } finally {
+    Date.now = realNow;
+    runtime.close();
+  }
+});

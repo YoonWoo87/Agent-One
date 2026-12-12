@@ -7,11 +7,15 @@ const sweepInterval = 10 * 60_000;
 // 한 번에 많이 읽지 않는다. 남은 Item은 다음 확인 때 이어서 보관한다.
 const pagesPerSweep = 3, capturesPerSweep = 3, eventPages = 40;
 const maxBytes = 900 * 1024, maxEventText = 8000;
+// 머리글(제목·설명 등)도 크기를 제한해 어떤 Item이든 전체 파일이 maxBytes 안에 들어가게 한다.
+const maxLineText = 1000, maxDescription = 60_000, maxLinks = 20;
+// 같은 Item 판본에서 예외가 이만큼 반복되면 영구 실패로 보고 건너뛴다.
+const maxStrikes = 3;
 export const itemArchiveKind = "item_closed";
 
 const when = (ms) => Number.isSafeInteger(ms) && ms > 0 ? new Date(ms).toISOString() : "";
-const line = (value) => String(value ?? "").replace(/\s+/gu, " ").trim();
 const clip = (value, limit) => value.length > limit ? value.slice(0, limit) + " …(생략)" : value;
+const line = (value) => clip(String(value ?? "").replace(/\s+/gu, " ").trim(), maxLineText);
 
 function actorLabel(actor, names) {
   if (actor?.kind === "bot") return names.get(actor.botId) ?? "봇 " + String(actor.botId ?? "").slice(0, 8);
@@ -42,12 +46,13 @@ export function renderClosedItem(item, events) {
     ...(item.chat?.title ? [`- 원래 대화: ${line(item.chat.title)}`] : []),
     ...(item.doneMeans ? [`- 완료 기준: ${line(item.doneMeans)}`] : []),
     ...(item.closeNote ? [`- 닫는 메모: ${line(item.closeNote)}`] : []),
-    ...(item.links?.length ? [`- 연결: ${item.links.map((link) => line(link.kind) + ":" + line(link.ref)).join(", ")}`] : []),
+    ...(item.links?.length ? [`- 연결: ${item.links.slice(0, maxLinks).map((link) => line(link.kind) + ":" + line(link.ref)).join(", ")}`
+      + (item.links.length > maxLinks ? ` 외 ${item.links.length - maxLinks}건` : "")] : []),
     `- Item 판본: ${item.version}`,
     "",
     "## 설명",
     "",
-    String(item.description ?? "").trim() || "(없음)",
+    clip(String(item.description ?? "").trim(), maxDescription) || "(없음)",
     "",
     "## 기록",
     "",
@@ -76,28 +81,46 @@ export function openItemArchive({ db, scope, call, secretaryBot, capture, enable
   const record = db.prepare(`INSERT INTO runtime_item_archive VALUES(?,?,?,?,?)
     ON CONFLICT(scope,item) DO UPDATE SET version=excluded.version,source=excluded.source,item_number=excluded.item_number
     WHERE excluded.version>runtime_item_archive.version`);
+  // 크기 초과처럼 같은 판본으로는 다시 해도 실패하는 Item은 판본이 바뀔 때까지 건너뛴다.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_archive_skipped(
+    scope TEXT NOT NULL, item TEXT NOT NULL, item_number INTEGER NOT NULL, version INTEGER NOT NULL, reason TEXT NOT NULL,
+    PRIMARY KEY(scope,item)) STRICT;`);
+  const skippedVersion = db.prepare("SELECT version FROM runtime_item_archive_skipped WHERE scope=? AND item=?");
+  const markSkipped = db.prepare(`INSERT INTO runtime_item_archive_skipped VALUES(?,?,?,?,?)
+    ON CONFLICT(scope,item) DO UPDATE SET version=excluded.version,reason=excluded.reason,item_number=excluded.item_number`);
+  const strikes = new Map();
   let nextSweep = 0;
 
   async function events(number) {
     const all = [];
-    let after;
+    let after, first;
     for (let page = 0; page < eventPages; page++) {
       const reply = await call(["bot", "item", "show", String(number), ...(after ? ["--after", after] : []), ...local]);
       const view = reply?.ok && reply.result;
       if (!view || !Array.isArray(view.events) || view.item?.number !== number) return null;
       all.push(...view.events);
       if (!view.nextCursor || view.nextCursor === after) return { item: view.item, events: all };
+      if (page === 0) first = view.item;
       after = view.nextCursor;
     }
-    return null;
+    // 기록이 너무 길어 끝까지 읽을 수 없으면 같은 판본으로는 계속 실패한다.
+    return { tooLong: true, item: first };
+  }
+
+  function skip(item, reason) {
+    markSkipped.run(scope, item.uid, item.number, item.version, reason);
+    console.error(`Closed Item ${item.number} was skipped for archiving: ${reason}`);
+    return "unarchivable";
   }
 
   async function archiveItem(listed) {
     const read = await events(listed.number);
     const item = read?.item;
+    if (read?.tooLong && item?.uid === listed.uid && item.version === listed.version && item.status === "done") return skip(item, "history_too_long");
     // 목록과 상세 사이에 다시 열렸거나 바뀌었으면 다음 확인으로 미룬다.
     if (!item || item.uid !== listed.uid || item.status !== "done" || item.version !== listed.version) return "skipped";
     const text = renderClosedItem(item, read.events);
+    if (Buffer.byteLength(text) > maxBytes) return skip(item, "too_large");
     const result = await capture({
       goalId: "item-" + item.uid, revision: 1, kind: itemArchiveKind, checkpointId: "v" + item.version,
       files: [{ path: `item-${item.number}.md`, base64: Buffer.from(text).toString("base64") }],
@@ -114,7 +137,7 @@ export function openItemArchive({ db, scope, call, secretaryBot, capture, enable
     const bot = secretaryBot();
     if (!safeId.test(bot ?? "")) return { state: "idle" };
     let cursor, captured = 0;
-    const outcome = { archived: 0, held: 0 };
+    const outcome = { archived: 0, held: 0, unarchivable: 0, failed: 0 };
     for (let page = 0; page < pagesPerSweep && captured < capturesPerSweep; page++) {
       const reply = await call(["bot", "item", "list", "--bot", bot, "--status", "done", "--limit", "50",
         ...(cursor ? ["--cursor", cursor] : []), ...local]);
@@ -124,6 +147,7 @@ export function openItemArchive({ db, scope, call, secretaryBot, capture, enable
         if (listed?.owner?.botId !== bot || !safeId.test(listed.uid ?? "") || !validArchiveReference("item-" + listed.uid)
           || !Number.isSafeInteger(listed.number) || listed.number < 1 || !Number.isSafeInteger(listed.version)) continue;
         if ((archived.get(scope, listed.uid)?.version ?? 0) >= listed.version) continue;
+        if ((skippedVersion.get(scope, listed.uid)?.version ?? 0) >= listed.version) continue;
         captured++;
         try {
           const state = await archiveItem(listed);
@@ -131,7 +155,16 @@ export function openItemArchive({ db, scope, call, secretaryBot, capture, enable
           // NAS가 닫혀 있으면 더 쌓지 않고 다음 확인 때 같은 바이트로 이어서 보관한다.
           if (state === "held") return { state: "held", ...outcome };
         } catch {
-          return { state: "held", ...outcome };
+          // 한 Item의 예외는 NAS 중단과 구분한다. 그 Item만 넘기고 다음 Item을 계속 보관하며,
+          // 같은 판본에서 반복되면 판본이 바뀔 때까지 건너뛴다.
+          const key = listed.uid + ":" + listed.version;
+          const count = (strikes.get(key) ?? 0) + 1;
+          strikes.set(key, count);
+          outcome.failed++;
+          if (count >= maxStrikes) {
+            markSkipped.run(scope, listed.uid, listed.number, listed.version, "repeated_error");
+            outcome.unarchivable++;
+          }
         }
       }
       cursor = reply.result.nextCursor;
@@ -140,5 +173,6 @@ export function openItemArchive({ db, scope, call, secretaryBot, capture, enable
     return { state: "checked", ...outcome };
   }
 
-  return { sweep, archivedCount: () => db.prepare("SELECT count(*) AS count FROM runtime_item_archive WHERE scope=?").get(scope).count };
+  return { sweep, skippedCount: () => db.prepare("SELECT count(*) AS count FROM runtime_item_archive_skipped WHERE scope=?").get(scope).count,
+    archivedCount: () => db.prepare("SELECT count(*) AS count FROM runtime_item_archive WHERE scope=?").get(scope).count };
 }
