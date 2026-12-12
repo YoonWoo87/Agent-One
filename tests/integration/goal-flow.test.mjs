@@ -141,6 +141,9 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     const result=await producer("finish",{...b.candidate,unresolved:0});
     assert.equal(result.report.delivery,"unknown");
     assert.match(result.report.chatReply,/^Agent-One 공식 수락 /);
+    // 처음 후보에서 실패하고 고친 후보에서 통과한 독립 시험은 담당 PM의 검증된 경험이 된다.
+    assert.deepEqual(result.lessons.map(({role,testId})=>({role,testId})),[{role:"software_pm",testId:"ot:reopen"}]);
+    const autoLesson=result.lessons[0].id;
     assert.deepEqual({...result.libraryPromotion,instructions:undefined},{goalId:goal.goalId,revision:goal.revision,
       assignmentId:"wiki-promote-r"+goal.revision,role:"wiki",skill:"library-wiki",taskTitle:"도서관 위키 정리",instructions:undefined});
     assert.match(result.libraryPromotion.instructions,/^PROMOTE: /);
@@ -188,11 +191,15 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     const next={...goal,goalId:"next"};
     await producer("register_goal",next);
     await producer("assign_role",{...job,goalId:next.goalId});
-    assert.equal(JSON.parse(chats.at(-1).body).profile.experiences[0].id,"reopen");
+    assert.deepEqual(JSON.parse(chats.at(-1).body).profile.experiences.map(e=>e.id).sort(),[autoLesson,"reopen"].sort());
+    assert.match(JSON.parse(chats.at(-1).body).profile.experiences.find(e=>e.id===autoLesson).statement,/^시험 ot:reopen에서 실패했던 점: .* 고친 뒤 통과: /);
     await producer("withdraw_experience",{...lesson,reason:"Superseded by a new contract"});
     await producer("assign_role",{...job,goalId:next.goalId,assignmentId:"again"});
     assert.equal(handoffs.at(-1).id,chats.at(-1).id);
-    assert.deepEqual(JSON.parse(handoffs.at(-1).body).profile.experiences,[]);
+    assert.deepEqual(JSON.parse(handoffs.at(-1).body).profile.experiences.map(e=>e.id),[autoLesson]);
+    // 소유자가 기억을 볼 때는 철회한 경험도 상태와 함께 보인다.
+    assert.deepEqual((await producer("list_experiences",{role:"software_pm"})).experiences.map(({id,state})=>({id,state})).sort((x,y)=>x.id<y.id?-1:1),
+      [{id:autoLesson,state:"verified"},{id:"reopen",state:"withdrawn"}].sort((x,y)=>x.id<y.id?-1:1));
     const view=rt.viewer(async()=>({ownerId:"owner",projectId:"project",principalId:"secretary"}));
     assert.equal(await (await view(new Request(a.links[0]))).text(),"lost");
     assert.equal(await (await view(new Request(b.links[0]))).text(),"saved");

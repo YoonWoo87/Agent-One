@@ -1,7 +1,8 @@
 // 승인된 업무 체크포인트의 고정 원본과 보관 영수증을 관리한다.
 import { archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 
-const kinds = new Set(["decision", "interim", "test_finished"]);
+// item_closed는 비서가 닫은 Orca Item의 결과 기록이다.
+const kinds = new Set(["decision", "interim", "test_finished", "item_closed"]);
 const maxBytes = 1024 * 1024;
 const fingerprint = (value) => sha256(Buffer.from(JSON.stringify(value)));
 const validId = (value) => validArchiveReference(value) && value.length <= 128;
