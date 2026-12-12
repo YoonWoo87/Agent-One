@@ -1,4 +1,4 @@
-﻿# 설치된 판본이 업데이트 뒤 할 일을 맡는다. 훅, 팀원과 SOUL 팀 구간, 업데이트 스크립트를 판본에 맞추고 판본과 다른 로컬 파일을 기록하며, 비서에게 바뀐 점 브리핑을 맡긴다.
+﻿# 설치된 판본이 업데이트 뒤 할 일을 맡는다. 훅, 팀원과 SOUL 팀 구간, 업데이트 스크립트를 판본에 맞추고, 설치 스크립트를 맞춤 모드로 다시 실행해 새로 설치한 것과 같게 만들며, 비서에게 바뀐 점 브리핑을 맡긴다.
 param([Parameter(Mandatory)][string]$UpdaterRoot)
 $ErrorActionPreference='Stop'
 $settings=Get-Content -LiteralPath (Join-Path $UpdaterRoot 'settings.json') -Raw | ConvertFrom-Json
@@ -65,7 +65,6 @@ try {
             if($Matches[1] -ceq 'secretary'){$secretary=$botDir.FullName}
         }
         $options=@('--backups='+(Join-Path (Split-Path -Parent $settings.privateConfig) 'soul-backups'))
-        $options+='--config='+$settings.privateConfig
         if($team.active -cmatch '^[a-f0-9]{64}$' -and (Test-Path -LiteralPath (Join-Path $settings.installRoot "releases\$($team.active)"))){
             $options+='--baseline='+(Join-Path $settings.installRoot "releases\$($team.active)")
         }
@@ -175,4 +174,38 @@ try {
         }
     }
 } catch {$failures.Add('update interval: '+$_.Exception.Message)}
+# 8. 새로 설치한 것과 같은 결과가 되도록 이 판본의 설치 스크립트를 맞춤 모드로 한 번 다시 실행한다.
+# 도구 연결, 훅, SOUL, 스킬과 역할 설정이 모두 같은 코드로 맞춰진다. 소유자가 고친 연결·스킬은 그대로 두고 기록한다.
+try {
+    $done=Read-Receipt 'setup-result.json'
+    if($done.active -cne $active -or $done.state -cne 'reconciled'){
+        $managerDir=Join-Path (Split-Path -Parent $settings.installRoot) "Distribution\managers\$active"
+        $source=Get-ChildItem (Join-Path $UpdaterRoot 'releases\*\.install-*\Agent-One\manifest.sha256') -Force -ErrorAction SilentlyContinue |
+            Where-Object {(Get-Content -LiteralPath $_.FullName -Raw).Trim().StartsWith($active)} | Select-Object -First 1
+        if($source){
+            # 서명을 확인한 배포본에서 이 판본의 설치 스크립트를 관리자 폴더에 채운다. 이미 있는 파일은 그대로 둔다.
+            $null=New-Item -ItemType Directory -Path $managerDir -Force
+            foreach($file in Get-ChildItem -Path (Join-Path $source.Directory.FullName 'platform\windows\*') -Include '*.ps1','*.mjs' -File){
+                $target=Join-Path $managerDir $file.Name
+                if(!(Test-Path -LiteralPath $target)){Copy-Item -LiteralPath $file.FullName -Destination $target}
+            }
+        }
+        $setup=Join-Path $managerDir 'setup.ps1'
+        $shell=if($pwsh){$pwsh}else{(Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source}
+        if(!(Test-Path -LiteralPath $setup) -or !(Test-Path -LiteralPath (Join-Path $managerDir 'stage-skills.mjs')) -or !$shell){
+            Write-Receipt 'setup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state='setup_unavailable'})
+        } else {
+            $raw=& $shell -NoProfile -NonInteractive -File $setup -Root $settings.installRoot -ConfigPath $settings.privateConfig `
+                -NodePath $settings.node -OrcaPath $settings.orca -Manager (Join-Path $managerDir 'manage.ps1') -Reconcile
+            $code=$LASTEXITCODE
+            $result=try {($raw | Select-Object -Last 1) | ConvertFrom-Json} catch {$null}
+            # 스킬을 받지 못한 채 끝난 맞춤(skills_pending)은 끝난 것이 아니다. 기록하지 않아야 다음 실행이 같은 판본을 다시 받는다.
+            $pending=@($result.roles | ForEach-Object {$_.unavailableSkills} | Where-Object {$_ -is [string] -and $_} | Sort-Object -Unique)
+            $state=if($code -ne 0 -or !$result){'failed'}elseif($result.status -ceq 'skills_pending' -or $pending.Count){'skills_pending'}else{'reconciled'}
+            Write-Receipt 'setup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state=$state;status=$result.status;pendingSkills=$pending;kept=$result.kept})
+            if($state -ceq 'skills_pending'){throw ('Setup reconcile left skills pending: '+($pending -join ', '))}
+            if($state -cne 'reconciled'){throw 'Setup reconcile failed'}
+        }
+    }
+} catch {$failures.Add('setup: '+$_.Exception.Message)}
 if($failures.Count){throw ($failures -join '; ')}

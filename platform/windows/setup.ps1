@@ -20,7 +20,9 @@ param(
     [string]$PortResolver,
     [securestring]$ViewerPassword, # Existing callers can still pass this; no password is used.
     [switch]$VerifyViewer,
-    [switch]$EnableLibraryCheckpoints
+    [switch]$EnableLibraryCheckpoints,
+    # 업데이트 뒤 같은 설치를 다시 맞춘다. 봇을 새로 요청하지 않고, 소유자가 고친 도구 연결과 스킬은 그대로 두고 기록한다.
+    [switch]$Reconcile
 )
 $ErrorActionPreference='Stop'
 if(!$IsWindows){throw 'Windows is required'}
@@ -155,6 +157,15 @@ function Get-ToolBinding($Bot,[string]$Tool){
     $current=Invoke-Orca @('bot','tools','--bot',$Bot.id)
     @($current.own | Where-Object name -CEQ $Tool)
 }
+# 저장소 밖에서 손으로 만든 예전 실행기(~/.orca/agent-one-launchers/operate.cjs)인지 본다.
+# 이 실행기는 버전 고정 없는 PowerShell을 찾으려고 만든 것이며, 지금은 start-mcp.ps1이 같은 일을 한다.
+function Test-LegacyLauncher($Binding,[string]$Mode){
+    # 경로에 공백이 있을 수 있고(C:\Program Files\nodejs\node.exe) 따옴표로 감싸여 있을 수도 있다.
+    $node='(?:"[^"\r\n]*[\\/]node\.exe"|''[^''\r\n]*[\\/]node\.exe''|[^"''\r\n]*?[\\/]node\.exe)'
+    $launcher='[\\/]\.orca[\\/]agent-one-launchers[\\/]operate\.cjs'
+    $script='(?:"[^"\r\n]*'+$launcher+'"|''[^''\r\n]*'+$launcher+'''|[^"''\r\n]*?'+$launcher+')'
+    @($Binding).Count -eq 1 -and !$Binding.remote -and $Binding.detail -cmatch ('^'+$node+' '+$script+' '+[regex]::Escape($Mode)+'$')
+}
 function Confirm-ToolBinding($Binding,[string]$Mode,[string]$BotId){
     $suffix=' -Action Operate -Root '+$Root+
         ' -NodePath '+$NodePath+' -OrcaPath '+$OrcaPath+' -ConfigPath '+$ConfigPath+' -Mode '+$Mode
@@ -209,6 +220,15 @@ if(@($names.Values | Sort-Object -Unique).Count -ne $names.Count -or
 # Where each provider discovers project skills in the bot home.
 $roleAgents=@{codex='.agents/skills';claude='.claude/skills';antigravity='.agents/skills'}
 $selected=Get-SetupBots
+$kept=[Collections.Generic.List[string]]::new()
+$migrated=[Collections.Generic.List[string]]::new()
+if($Reconcile){
+    # 아직 봇이 없는 역할은 이번 맞춤에서 빼고 기록한다. 새 봇은 소유자가 설치 때 승인한다.
+    foreach($role in @($names.Keys | Where-Object {!$selected.ContainsKey($_)})){
+        $names.Remove($role)
+        $kept.Add('role without a bot: '+$role)
+    }
+}
 Confirm-RoleProviders $RoleProviders $selected
 if(@($selected.Values.id | Where-Object {$_} | Sort-Object -Unique).Count -ne $selected.Count){
     throw 'Each role needs a different local bot'
@@ -226,7 +246,9 @@ foreach($role in $selected.Keys){
     }
     foreach($binding in $owned){
         if($binding.name -cin $registeredModes.Keys){
-            Confirm-ToolBinding $binding $registeredModes[$binding.name] $bot.id
+            if(Test-LegacyLauncher $binding $registeredModes[$binding.name]){continue}
+            try {Confirm-ToolBinding $binding $registeredModes[$binding.name] $bot.id}
+            catch {if(!$Reconcile){throw}; $kept.Add('tool '+$binding.name+': '+$_.Exception.Message)}
         }
     }
 }
@@ -323,8 +345,20 @@ $toolBindings=@{
 if($libraryUpgrade -and $config.librarianId){$toolBindings.wiki=@{name='agent-one-library';mode='librarian'}}
 
 Confirm-PlainTree $OrcaBots
-if(!$SkillStage){
+$managedStage=!$SkillStage
+if($managedStage){
     $SkillStage=Join-Path (Split-Path -Parent $ConfigPath) ('skills-'+$installed.active)
+}
+if($managedStage -and (Test-Path -LiteralPath $SkillStage)){
+    # 스킬을 모두 받은 준비 폴더만 다시 쓴다. 받기에 실패했거나 끝나지 않은 폴더는 지우고 새로 받는다.
+    Confirm-PlainTree $SkillStage
+    $earlierStage=Join-Path $SkillStage 'manifest.json'
+    $complete=Test-Path -LiteralPath $earlierStage -PathType Leaf
+    if($complete){
+        $earlierLock=Read-JsonFile $earlierStage
+        $complete=!@($earlierLock.Values | Where-Object {$_.state -cne 'staged'}).Count
+    }
+    if(!$complete){Remove-Item -LiteralPath $SkillStage -Recurse -Force}
 }
 if(!(Test-Path -LiteralPath $SkillStage)){
     Confirm-PlainTree (Split-Path -Parent $SkillStage)
@@ -333,6 +367,21 @@ if(!(Test-Path -LiteralPath $SkillStage)){
 }
 Confirm-PlainTree $SkillStage
 $lock=Read-JsonFile (Join-Path $SkillStage 'manifest.json')
+# 앞선 설치판들이 준비한 스킬 파일 해시. 이 해시와 같은 파일은 Agent-One이 넣은 것이므로 새 판본으로 바꿔도 된다.
+$delivered=@{}
+foreach($earlier in Get-ChildItem -LiteralPath (Split-Path -Parent $SkillStage) -Directory -Filter 'skills-*' -ErrorAction SilentlyContinue){
+    $earlierManifest=Join-Path $earlier.FullName 'manifest.json'
+    if(!(Test-Path -LiteralPath $earlierManifest -PathType Leaf)){continue}
+    $earlierLock=[IO.File]::ReadAllText($earlierManifest) | ConvertFrom-Json -AsHashtable
+    foreach($skillId in $earlierLock.Keys){
+        # 받지 못한 스킬의 항목에는 파일 목록이 없다.
+        if($earlierLock[$skillId].files -isnot [Collections.IDictionary]){continue}
+        foreach($entry in @($earlierLock[$skillId].files.GetEnumerator())){
+            if(!$delivered.Contains("$skillId/$($entry.Key)")){$delivered["$skillId/$($entry.Key)"]=[Collections.Generic.List[string]]::new()}
+            $delivered["$skillId/$($entry.Key)"].Add($entry.Value)
+        }
+    }
+}
 $homes=@{}
 foreach($folder in Get-ChildItem -LiteralPath $OrcaBots -Directory -Force){
     if(($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) -or !(Test-Path -LiteralPath (Join-Path $folder.FullName 'bot.json'))){continue}
@@ -357,7 +406,16 @@ foreach($role in $names.Keys){
     if(!$tool){continue}
     $mode=$toolBindings[$role].mode
     $binding=$own
-    if($binding){Confirm-ToolBinding $binding $mode $selected[$role].id}
+    if($binding -and (Test-LegacyLauncher $binding $mode)){
+        # 예전 실행기를 지우고 아래에서 설치판의 표준 연결로 다시 등록한다. 등록이 실패하면 예전 연결을 되돌린다.
+        $null=Invoke-Orca @('bot','tools','rm',$tool,'--bot',$selected[$role].id)
+        $legacy=$binding.detail
+        $binding=$null
+    } else {$legacy=$null}
+    if($binding){
+        try {Confirm-ToolBinding $binding $mode $selected[$role].id}
+        catch {if(!$Reconcile){throw}; $kept.Add('tool '+$tool+': '+$_.Exception.Message)}
+    }
     if(!$binding){
         $shellPath=if($bootstrapLaunch){$windowsShell}else{$pwsh}
         $commandArgs=@($shellPath,$bootstrap,$Manager,$Root,$NodePath,$OrcaPath,$ConfigPath)
@@ -365,8 +423,16 @@ foreach($role in $names.Keys){
         $managerArgs=if($bootstrapLaunch){'"'+$bootstrap+'" -Manager "'+$Manager+'"'}else{'"'+$Manager+'"'}
         $command='"'+$shellPath+'" -NoProfile -NonInteractive -File '+$managerArgs+' -Action Operate -Root "'+$Root+
             '" -NodePath "'+$NodePath+'" -OrcaPath "'+$OrcaPath+'" -ConfigPath "'+$ConfigPath+'" -Mode '+$mode
-        $null=Invoke-Orca @('bot','tools','add',$command,'--name',$tool,'--bot',$selected[$role].id)
-        Confirm-ToolBinding (Get-ToolBinding $selected[$role] $tool) $mode $selected[$role].id
+        try {
+            $null=Invoke-Orca @('bot','tools','add',$command,'--name',$tool,'--bot',$selected[$role].id)
+            Confirm-ToolBinding (Get-ToolBinding $selected[$role] $tool) $mode $selected[$role].id
+        } catch {
+            if($legacy -and !(Get-ToolBinding $selected[$role] $tool)){
+                $null=Invoke-Orca @('bot','tools','add',$legacy,'--name',$tool,'--bot',$selected[$role].id)
+            }
+            throw
+        }
+        if($legacy){$migrated.Add('tool '+$tool+': replaced the local launcher with the installed binding')}
     }
 }
 
@@ -457,6 +523,7 @@ $results=foreach($role in $names.Keys){
     $unavailable=[Collections.Generic.List[string]]::new()
     foreach($skill in $roles[$role].skills){
         $id=$skill.source
+        $ownerEdited=$false
         $pin=$lock[$id]
         if($id -cnotmatch '^[a-z0-9][a-z0-9-]+$' -or !$catalog.Contains($id) -or $pin.state -ne 'staged' -or
            $pin.revision -cne $catalog[$id].revision -or !$pin.files.Contains('SKILL.md')){
@@ -474,10 +541,18 @@ $results=foreach($role in $names.Keys){
             }
             if(Get-Item -LiteralPath (Join-Path $destination $file) -Force -ErrorAction SilentlyContinue){
                 $to=Resolve-PackageFile $destination $file
-                if((Hash-File (Confirm-PlainPath $to $false).FullName) -ne $pin.files[$file]){
-                    throw "The bot already has different bytes at the $id skill path"
+                $current=Hash-File (Confirm-PlainPath $to $false).FullName
+                # 앞선 설치판이 넣은 판본이면 새 고정 판본으로 바꾼다. 소유자가 고친 파일만 막는다.
+                if($current -ne $pin.files[$file] -and $current -cnotin $delivered["$id/$file"]){
+                    if(!$Reconcile){throw "The bot already has different bytes at the $id skill path"}
+                    $ownerEdited=$true
                 }
             }
+        }
+        if($ownerEdited){
+            $kept.Add('skill '+$id+' on '+$role+': owner edited files are kept')
+            $available.Add($id)
+            continue
         }
         foreach($file in $pin.files.Keys){
             $to=Resolve-PackageFile $destination $file -CreateParent
@@ -558,14 +633,37 @@ if(!$results.unavailableSkills){
                 $entry.model='default'
                 $entry.effort='default'
             }
-            if($switched.Count){Write-PrivateConfig $config $true}
+            # 새로 설치한 것과 같게, 역할에 새로 들어온 스킬과 판본이 바뀐 스킬을 역할 항목에 맞춘다.
+            $skillChanges=0
+            foreach($result in $results){
+                $entry=@($config.roleProfiles | Where-Object roleId -CEQ $result.role)[0]
+                if(!$entry){continue}
+                if($entry.skills -isnot [Collections.IDictionary]){$entry.skills=@{}}
+                foreach($skill in $result.skills){
+                    $source=Join-Path $homes[$selected[$result.role].id] ('skills/'+$skill+'/SKILL.md')
+                    $hash=Hash-File $source
+                    if($hash -cne $lock[$skill].files['SKILL.md']){continue}
+                    if(!$entry.skills.Contains($skill) -or $entry.skills[$skill].sha256 -cne $hash){
+                        $entry.skills[$skill]=@{path=$source;sha256=$hash}
+                        $skillChanges++
+                    }
+                }
+            }
+            if($switched.Count -or $skillChanges){Write-PrivateConfig $config $true}
         }
     }
     if($libraryUpgrade -and $config.checkpointCapture -ne $false){$producerTools+=@('checkpoint','replay_checkpoint')}
-    Test-SetupMcp 'producer' $producerTools
-    Test-SetupMcp 'evaluator' $evaluatorTools
-    if($toolBindings.wiki){
-        Test-SetupMcp 'librarian' @('search','read_original')
+    $librarianTools=@('search','read_original')
+    if($mcpText -match '(?m)^\s*wiki_write:'){$librarianTools+=@('wiki_list','wiki_read','wiki_write')}
+    foreach($check in @(@('producer',$producerTools),@('evaluator',$evaluatorTools))){
+        if($Reconcile -and !$mcpLaunchers.ContainsKey($check[0])){$kept.Add('mcp '+$check[0]+': not checked, kept binding');continue}
+        Test-SetupMcp $check[0] $check[1]
+    }
+    if($toolBindings.wiki -and $Reconcile -and !$mcpLaunchers.ContainsKey('librarian')){
+        $kept.Add('mcp librarian: not checked, kept binding')
+        $readiness.librarianMcp='kept'
+    } elseif($toolBindings.wiki){
+        Test-SetupMcp 'librarian' $librarianTools
         $readiness.librarianMcp='verified'
     }
     $readiness.producerMcp='verified'
@@ -615,4 +713,4 @@ console.log(JSON.stringify(result));
     } catch {$codexRecents=@{state='unconfirmed'}}
 }
 if($results.instructions -ccontains 'preserved_custom'){$status='waiting_for_role_instructions_review'}
-[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results);codexRecents=$codexRecents} | ConvertTo-Json -Depth 8 -Compress
+[pscustomobject]@{status=$status;active=$installed.active;doctor=$doctor;readiness=$readiness;roles=@($results);codexRecents=$codexRecents;kept=@($kept);migrated=@($migrated)} | ConvertTo-Json -Depth 8 -Compress

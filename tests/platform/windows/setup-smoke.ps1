@@ -159,6 +159,7 @@ switch($args[0..1] -join ' '){
 }
 $selector=$args[[array]::IndexOf($args,'--bot')+1]
 $path=Join-Path $PSScriptRoot ($selector+'.json')
+if($args[2] -eq 'rm'){Remove-Item -LiteralPath $path}
 if($args[2] -eq 'add'){
     if(Test-Path $path){throw 'Duplicate tool registration'}
     @{name=$args[5];detail=$args[3].Replace('"','');remote=$false} | ConvertTo-Json -Compress | Set-Content $path
@@ -420,10 +421,47 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     try {$null=& $setup @options -VerifyViewer} catch {$refused=$_.Exception.Message -like '*capability list*'}
     finally {Remove-Item Env:AGENT_ONE_FIXTURE_DENY_MCP}
     if(!$refused){throw 'The setup accepted a broken MCP'}
+    # 업데이트 뒤 맞춤: 앞선 판본이 넣은 스킬은 새 판본으로 바뀌고, 소유자가 고친 스킬은 남는다.
+    $quantSkill=Join-Path $bots 'quant_pm/skills/tdd/SKILL.md'
+    Write-Text $quantSkill ('---'+[Environment]::NewLine+'name: tdd'+[Environment]::NewLine+'description: 앞선 판본'+[Environment]::NewLine+'---')
+    $older=Join-Path $scratch.FullName 'skills-older'
+    Write-Text (Join-Path $older 'manifest.json') (@{tdd=@{state='staged';revision=('9'*40);files=@{'SKILL.md'=(Get-FileHash $quantSkill).Hash.ToLowerInvariant()}}} | ConvertTo-Json -Depth 5)
+    $auditSkill=Join-Path $bots 'audit_pm/skills/tdd/SKILL.md'
+    Write-Text $auditSkill '소유자가 고친 스킬'
+    $refused=$false
+    try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*different bytes*'}
+    if(!$refused){throw 'A first-time setup overwrote an owner edited skill'}
+    # 저장소 밖에서 만든 예전 실행기 연결은 설치판의 표준 연결로 바뀐다.
+    $legacy=[pscustomobject]@{name='agent-one';detail=($NodePath.Replace('\','/')+' C:/Users/owner/.orca/agent-one-launchers/operate.cjs producer');remote=$false}
+    Write-Text $registered ($legacy | ConvertTo-Json -Compress)
+    $reconciled=& $setup @options -Reconcile | ConvertFrom-Json
+    if(([IO.File]::ReadAllText($registered) | ConvertFrom-Json).detail -cne ($installedBinding | ConvertFrom-Json).detail -or
+        @($reconciled.migrated).Count -ne 1){
+        throw 'Reconcile did not replace the local launcher with the installed binding'
+    }
+    if((Get-FileHash $quantSkill).Hash.ToLowerInvariant() -cne $fingerprint -or [IO.File]::ReadAllText($auditSkill) -cne '소유자가 고친 스킬' -or
+        @($reconciled.kept | Where-Object {$_ -like 'skill tdd on audit_pm*'}).Count -ne 1 -or @($reconciled.roles).Count -ne 8){
+        throw 'Reconcile did not update the delivered skill or did not keep the owner edit'
+    }
+    Write-Text $auditSkill ([IO.File]::ReadAllText($skill))
     [IO.File]::AppendAllText($skill,'tampered')
     $refused=$false
     try {$null=& $setup @options} catch {$refused=$_.Exception.Message -like '*bytes differ*'}
     if(!$refused){throw 'A changed staged skill was accepted'}
+    # 받기에 실패한 스킬 준비 폴더는 다시 쓰지 않는다. 다음 실행이 새로 준비하고, 받지 못했으면 skills_pending으로 알린다.
+    $activeSelection=([IO.File]::ReadAllText((Join-Path $runtime 'installation.json')) | ConvertFrom-Json).active
+    $managedStage=Join-Path (Split-Path -Parent $config) ('skills-'+$activeSelection)
+    Write-Text (Join-Path $managedStage 'manifest.json') (@{tdd=@{state='download_failed'}} | ConvertTo-Json -Depth 3)
+    Write-Text (Join-Path $managedStage 'stale.txt') '받기에 실패한 준비 폴더'
+    $managedOptions=$options.Clone()
+    $managedOptions.Remove('SkillStage')
+    $retried=& $setup @managedOptions -Reconcile | ConvertFrom-Json
+    $retriedLock=[IO.File]::ReadAllText((Join-Path $managedStage 'manifest.json')) | ConvertFrom-Json
+    if(Test-Path -LiteralPath (Join-Path $managedStage 'stale.txt')){throw 'A skill stage with a failed download was reused'}
+    # 다른 점검이 status를 바꿀 수 있으므로 받지 못한 스킬은 역할 결과에서 본다.
+    if(@($retried.roles | ForEach-Object {$_.unavailableSkills}) -cnotcontains 'tdd' -or $retriedLock.tdd.state -eq 'download_failed' -or $retriedLock.tdd.state -eq 'staged'){
+        throw 'A skill stage with a failed download was not prepared again'
+    }
 } finally {
     $resolved=(Resolve-Path -LiteralPath $scratch.FullName).Path
     if($resolved -ne $scratch.FullName -or (Split-Path -Parent $resolved) -ne ([IO.Path]::GetTempPath().TrimEnd('\'))){

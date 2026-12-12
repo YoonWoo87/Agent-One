@@ -11,6 +11,24 @@ function Get-SetupBots {
             $result[$role]=$matches[0]
         }
     }
+    if($Reconcile){
+        # 맞춤 모드에서는 이름을 바꾼 봇도 SOUL에 적힌 역할 ID로 찾는다.
+        foreach($folder in Get-ChildItem -LiteralPath $OrcaBots -Directory -Force -ErrorAction SilentlyContinue){
+            $soul=Join-Path $folder.FullName 'SOUL.md'; $meta=Join-Path $folder.FullName 'bot.json'
+            if(($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) -or !(Test-Path -LiteralPath $soul -PathType Leaf) -or
+                !(Test-Path -LiteralPath $meta -PathType Leaf)){continue}
+            $marker=[regex]::Match([IO.File]::ReadAllText($soul),'(?m)^Agent-One 역할 ID: ([a-z_]+)\s*$')
+            if(!$marker.Success){continue}
+            $role=$marker.Groups[1].Value
+            if(!$names.Contains($role) -or $result.ContainsKey($role)){continue}
+            $id=([IO.File]::ReadAllText($meta) | ConvertFrom-Json).id
+            $matches=@($inventory | Where-Object id -CEQ $id)
+            if($matches.Count -eq 1 -and !$matches[0].paused){
+                $result[$role]=$matches[0]
+                $names[$role]=$matches[0].name
+            }
+        }
+    }
     return $result
 }
 
