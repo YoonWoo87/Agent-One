@@ -16,6 +16,14 @@ const defaultWaitLifetime = 30 * 24 * 60 * 60 * 1000; // Orca one-shot event wit
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const local = ["--environment","local","--json"];
 const isWorking = status => status === "in_progress" || status === "working";
+// 막힌 Item은 Orca에서 '예정' 대신 이 메모를 단 '대기'로 보인다. 런타임 안에서는 예전처럼 차단(planned)으로 다룬다.
+const blockedNote = /^Agent-One 막힘 · /u;
+const asParked = item => item?.status==="waiting" && blockedNote.test(item.wait?.text ?? "") ?
+  {...item,status:"planned",wait:undefined,blockedWait:item.wait} : item;
+const holdNote = prerequisite => ("Agent-One 막힘 · "+String(prerequisite).replace(/\s+/gu," ").trim()).slice(0,150).toWellFormed()+
+  " · Agent-One이 1시간마다 다시 확인";
+// 1시간마다 확인하고, 두 번 연속 그대로면 사용자에게 묻도록 비서를 깨운다.
+const holdInterval = 60*60_000, holdLimit = 2;
 const text = value => typeof value === "string" && value.trim() && value.isWellFormed() && value.length <= 500;
 const list = value => Array.isArray(value) && value.length <= 10 && value.every(text);
 const linked = (item,id) => item.links.find(link => link.kind === "automation" && link.ref === id);
@@ -24,8 +32,9 @@ const rejected = (item,reason) => ({state:"rejected",reason,...summary(item),ite
 const compareGoalIds = (a,b) => a.goalId === b.goalId ? 0 : a.goalId < b.goalId ? -1 : 1;
 const approvalOptions = ["승인","보류"];
 const ownerCloseWords = new Set(["닫기","닫아","닫아줘","닫아 주세요","종료","완료 처리","close"]);
-const setItem = (item,status,bodyFlag,wakeId,approvalQuestion) =>
-  ["bot","item","set",item.uid,"--expected-version",String(item.version),"--status",status,
+const setItem = (item,status,bodyFlag,wakeId,approvalQuestion,note) =>
+  ["bot","item","set",item.uid,"--expected-version",String(item.version),"--status",note ? "waiting" : status,
+    ...(note ? ["--note",note] : []),
     ...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),
     ...(approvalQuestion ? ["--ask",approvalQuestion,...approvalOptions.flatMap(label=>["--option",label])] : []),...local];
 const workInProgress = item => item.links.filter(link => link.kind==="dispatch" && link.state==="working");
@@ -57,6 +66,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     scope TEXT NOT NULL,item TEXT NOT NULL,version INTEGER NOT NULL,request TEXT NOT NULL,PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_question (
     scope TEXT NOT NULL,item TEXT NOT NULL,question TEXT NOT NULL,review TEXT,asked_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_hold (
+    scope TEXT NOT NULL,item TEXT NOT NULL,version INTEGER NOT NULL,item_number INTEGER NOT NULL,bot TEXT NOT NULL,chat TEXT NOT NULL,
+    checks INTEGER NOT NULL DEFAULT 0,next_check INTEGER NOT NULL,PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_turn_page (
     scope TEXT NOT NULL,chat TEXT NOT NULL,cursor TEXT NOT NULL, PRIMARY KEY(scope,chat)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_recovery (
@@ -148,6 +160,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       SELECT max(a.rowid) FROM runtime_item_recovery a WHERE a.scope=b.scope AND a.item=b.item AND a.accepted=1)
     WHERE b.scope=? AND b.rowid>? AND b.version>r.version ORDER BY b.rowid LIMIT 8`);
   let parkedCursor=0, nextParkedCheck=0;
+  const saveHold=db.prepare(`INSERT INTO runtime_item_hold VALUES(?,?,?,?,?,?,0,?) ON CONFLICT(scope,item) DO UPDATE SET
+    version=excluded.version,item_number=excluded.item_number,bot=excluded.bot,chat=excluded.chat,checks=0,next_check=excluded.next_check
+    WHERE excluded.version>runtime_item_hold.version`);
+  const dueHolds=db.prepare("SELECT * FROM runtime_item_hold WHERE scope=? AND next_check<=? ORDER BY next_check LIMIT 8");
   const getRepair=db.prepare("SELECT * FROM runtime_item_repair WHERE scope=? AND item=? AND checkpoint=?");
   const saveRepair=db.prepare(`INSERT INTO runtime_item_repair(scope,item,item_number,bot,chat,checkpoint,assignment,details,plan)
     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
@@ -474,7 +490,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function recoveryItem(job) {
     const reply = await call(["bot","item","show",String(job.item_number),...local]);
-    const item = reply?.ok && reply.result?.item;
+    const item = asParked(reply?.ok && reply.result?.item);
     if (item?.number===job.item_number && Number.isSafeInteger(item.version) && Array.isArray(item.links)) return item;
   }
 
@@ -690,11 +706,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (now<nextDiscovery) return;
     nextDiscovery=now+60_000;
     const bot=secretary().botId;
-    const page=await call(["bot","item","list","--bot",bot,"--status","in_progress,planned","--limit","16",
+    const page=await call(["bot","item","list","--bot",bot,"--status","in_progress,planned,waiting","--limit","16",
       ...(discoveryAfter ? ["--cursor",discoveryAfter] : []),...local]);
     if (!page?.ok || page.result?.botId!==bot || !Array.isArray(page.result.items)) { discoveryAfter=undefined; return; }
     discoveryAfter=page.result.nextCursor;
-    for (const item of page.result.items) {
+    for (const listed of page.result.items) {
+      const item=asParked(listed);
       const job={bot,chat:item.chat?.id,item:item.uid};
       if (item.owner?.botId!==bot || !safeId.test(job.chat ?? "") || !safeId.test(item.uid ?? "") || !positiveInteger(item.number) ||
           !positiveInteger(item.version) || !Array.isArray(item.links) ||
@@ -708,10 +725,40 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
   }
 
+  // 막힌 Item을 모델 없이 1시간마다 대조한다. 바뀐 것이 없으면 횟수만 세고, 두 번째에 비서를 깨워 사용자에게 묻게 한다.
+  async function reconcileHolds(now) {
+    for (const hold of dueHolds.all(scope,now)) {
+      const drop=()=>db.prepare("DELETE FROM runtime_item_hold WHERE scope=? AND item=? AND version=?").run(scope,hold.item,hold.version);
+      try {
+        const item=await recoveryItem({item_number:hold.item_number});
+        if (!item) { db.prepare("UPDATE runtime_item_hold SET next_check=? WHERE scope=? AND item=?").run(now+holdInterval,scope,hold.item); continue; }
+        // 댓글만 늘어도 판본이 오른다. 막힘 대기가 그대로면 판본만 따라가고 횟수는 이어서 센다.
+        if (item.uid!==hold.item || item.status!=="planned" || !item.blockedWait || item.question || item.version<hold.version) { drop(); continue; }
+        const checks=hold.checks+1;
+        if (checks<holdLimit) {
+          db.prepare("UPDATE runtime_item_hold SET checks=?,next_check=?,version=? WHERE scope=? AND item=? AND version=?")
+            .run(checks,now+holdInterval,item.version,scope,hold.item,hold.version);
+          continue;
+        }
+        const block=getBlock.get(scope,item.uid);
+        const details=JSON.stringify({...(block?.version===item.version ? JSON.parse(block.details) : {}),
+          reason:"blocked_unchanged",checks,
+          nextAction:"이 Item은 막힌 뒤 1시간마다 두 번 확인했지만 그대로입니다. 지금 풀 수 있는 원인이면 바로 진행하세요. "+
+            "아니면 advance_item의 approvalQuestion으로 계속 기다릴지 사용자에게 물으세요. 승인은 계속 대기, 보류는 멈춤입니다. "+
+            "질문 앞 설명에 막힌 원인, 담당, 닫기나 다른 방법 같은 선택지를 적으세요."});
+        transaction(()=>{
+          drop();
+          queueRecovery.run(scope,item.uid,followupPrefix+"hold:"+item.lastEventId,item.version,item.number,hold.bot,hold.chat,details,randomUUID());
+        });
+      } catch { /* 읽지 못한 확인은 횟수에 넣지 않는다. */ }
+    }
+  }
+
   async function reconcile() {
     await queueFormalWakes();
     const now = Date.now();
     await discoverIdleItems(now).catch(()=>{});
+    await reconcileHolds(now).catch(()=>{});
     await reconcileParked(now);
     await reconcileFollowupTurns(now);
     const pending = db.prepare(`SELECT r.* FROM runtime_item_recovery r WHERE r.scope=? AND r.accepted=0 AND r.turn_status IS NULL AND r.checked_at<=? AND r.not_before<=?
@@ -741,7 +788,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
             ["해결 작업의 원래 배정 ID, 전달 근거와 회신을 확인하세요. 전달 여부가 불분명하면 원래 요청의 결과부터 조회하세요. 확정된 실패의 원인을 기록하고 해결 방법이나 담당자를 바꿔 배정하세요. 원인이 해결되면 advance_item으로 원래 목표를 이어가세요."] : []),
           ...(job.checkpoint.includes(":work:") ?
             ["이전 차단 이후 연결된 전문 작업 결과의 원본을 읽고 그 결과로 실행할 수 있는 다음 조치를 진행하세요."] : []),
-          ...(job.checkpoint.startsWith(followupPrefix) ?
+          ...(job.checkpoint.startsWith(followupPrefix) && !job.checkpoint.startsWith(followupPrefix+"hold:") ?
             ["실패한 후속 요청의 원래 ID와 직전 복구 요청의 결과를 대조하세요. 결과를 알 수 없으면 원래 요청부터 조회하세요. 실패 원인을 확인한 뒤 실행 방법이나 담당자를 바꿔 원래 목표를 이어가고, 조치와 근거를 Item에 기록하세요."] : []),
           "막힌 단계가 목표의 완료 기준에 꼭 필요한지부터 판단하세요. 프로젝트 규칙이나 사용자 지시에 근거가 없는 조건이면 그 단계를 빼고 원래 목표로 돌아가세요.",
           "원래 목표·요청과 승인 범위를 대조하고, 막힌 단계의 원인 해결과 독립적으로 할 수 있는 일을 모두 확인하세요.",
@@ -788,7 +835,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
     if (!Number.isSafeInteger(itemNumber) || itemNumber < 1) throw Error("Invalid Orca Item number");
     const result = await call(["bot","item","show",String(itemNumber),...(after ? ["--after",after] : []),...local]);
-    const view = result?.ok === true && result.result;
+    const view = result?.ok === true && result.result && {...result.result,item:asParked(result.result.item)};
     const item = view?.item;
     if (!item || item.number !== itemNumber || !safeId.test(item.uid ?? "") ||
         !Number.isSafeInteger(item.version) || !Array.isArray(item.links) || !Array.isArray(view.events))
@@ -799,14 +846,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return view;
   }
 
-  async function move(item,status,bodyFlag,body,wakeId,approvalQuestion) {
+  async function move(item,status,bodyFlag,body,wakeId,approvalQuestion,note) {
     let response;
     try {
-      response = await call(setItem(item,status,bodyFlag,wakeId,approvalQuestion),bodyFlag ? Buffer.from(body) : undefined);
+      response = await call(setItem(item,status,bodyFlag,wakeId,approvalQuestion,note),bodyFlag ? Buffer.from(body) : undefined);
     } catch {
       // An uncertain write is never replayed automatically.
     }
-    const receipt = response?.ok && response.result?.item;
+    const raw = response?.ok && response.result?.item;
+    const receipt = asParked(raw);
     const eventId = response?.result?.eventId;
     const reachedStatus = status === "in-progress" ? isWorking(receipt?.status) : receipt?.status === status.replace("-","_");
     const decisions=receipt?.question?.decisions;
@@ -817,7 +865,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       approvalOptions.every((label,index)=>decision.replies[index]?.label===label));
     if (receipt?.uid === item.uid && reachedStatus && receipt.version > item.version &&
         itemEventId.test(eventId ?? "") && receipt.lastEventId === eventId &&
-        questionPosted && (status !== "waiting" || receipt.wait?.text === body)) return {item:receipt};
+        questionPosted && (status !== "waiting" || receipt.wait?.text === body) && (!note || raw.wait?.text === note)) return {item:receipt};
     if (approvalQuestion && !response?.error && itemEventId.test(item.lastEventId ?? "")) {
       const history=await show(item.number,item.lastEventId).catch(()=>undefined);
       if (history && confirmsApproval(item,history,body,approvalQuestion)) return {item:history.item};
@@ -913,11 +961,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       ...(followup?.turn_status==="followup_unconfirmed" ? followupState(followup) : {})};
     const comment=["차단됨 (blocked_no_wake)",...details.attempts.map(value=>"- "+value),
       "확인되지 않은 근거 — "+details.missing,"필요한 선행 조건 — "+details.prerequisite].join("\n");
-    const moved=await move(item,"planned","--comment-file",comment);
+    const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,holdNote(details.prerequisite));
     if (moved.error) return moved.error;
     const movedItem=moved.item;
     transaction(()=>{
       saveBlock.run(scope,item.uid,movedItem.version,JSON.stringify(details));
+      saveHold.run(scope,item.uid,movedItem.version,item.number,item.owner.botId,item.chat.id,Date.now()+holdInterval);
       if (recovery?.version===item.version && !recovery.submitted)
         queueRecovery.run(scope,item.uid,recovery.checkpoint,movedItem.version,item.number,item.owner.botId,item.chat.id,
           recovery.details,recovery.transport);
@@ -1378,10 +1427,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       return {state:"external_block_pending",...summary(item)};
     }
     if (externalBlock && await observeProtectedWait?.(item)) return rejected(item,"external_block_unverified");
-    const moved = await move(item,!externalBlock && turn==="working" && isWorking(item.status) ? "in-progress" : "planned","--comment-file",comment);
+    const parking = externalBlock || turn!=="working" || !isWorking(item.status);
+    const moved = await move(item,parking ? "planned" : "in-progress","--comment-file",comment,undefined,undefined,
+      parking ? holdNote(externalBlock ? `${externalBlock.owner}: ${prerequisite}` : prerequisite) : undefined);
     if (moved.error) return moved.error;
     transaction(()=>{
       saveBlock.run(scope,item.uid,moved.item.version,encoded);
+      // 소유자가 외부 담당을 확인한 차단은 이미 사용자가 아는 일이라 다시 묻지 않는다.
+      if (parking && !externalBlock) saveHold.run(scope,item.uid,moved.item.version,item.number,item.owner.botId,nativeSession,Date.now()+holdInterval);
       if (externalBlock) {
         db.prepare("DELETE FROM runtime_item_external_intent WHERE scope=? AND item=? AND version=?").run(scope,item.uid,item.version);
         retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);

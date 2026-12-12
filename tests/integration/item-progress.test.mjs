@@ -101,7 +101,7 @@ function fixture(t,legacyItemCompletions) {
         const status = arg("--status");
         const from = item.status;
         item.status = status.replace("-", "_");
-        item.wait = status === "waiting" ? {text:bytes.toString(),at:Date.now()} : null;
+        item.wait = status === "waiting" ? {text:args.includes("--note") ? arg("--note") : bytes.toString(),at:Date.now()} : null;
         item.question=null;
         if (status==="needs-you" || status==="done") {
           const at=Date.now(), actor={kind:"bot",botId,chatId};
@@ -220,6 +220,12 @@ function fixture(t,legacyItemCompletions) {
   });
 }
 
+// 막힌 Item은 Orca에서 Agent-One 막힘 메모가 달린 대기로 보인다.
+function assertParked(item) {
+  assert.equal(item.status,"waiting");
+  assert.match(item.wait.text,/^Agent-One 막힘 · .+ · Agent-One이 1시간마다 다시 확인$/u);
+}
+
 test("A finished idle Item parks after restart even when its working link is stale",async t => {
   const f=fixture(t);
   f.turn="done";
@@ -230,10 +236,46 @@ test("A finished idle Item parks after restart even when its working link is sta
   f.restart();
   const status=await f.call("item_progress",{itemNumber});
   assert.equal(status.state,"blocked_no_wake");
-  assert.equal(f.item.status,"planned");
+  assertParked(f.item);
   assert.equal(f.item.links[0].latest,"last-dispatch");
   assert.match(f.writes[0].body,/blocked_no_wake/);
   assert.equal(f.deliveries.length,0);
+});
+
+test("A parked Item is checked hourly without the model and the secretary asks the owner after two unchanged checks",async t => {
+  const f=fixture(t);
+  f.turn="done";
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"blocked_no_wake");
+  assertParked(f.item);
+  const due=()=>{ using db=f.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); };
+  const asked=()=>f.deliveries.filter(delivery=>delivery.text.includes("blocked_unchanged"));
+  const hold=()=>{ using db=f.openDatabase(); return db.prepare("SELECT checks FROM runtime_item_hold").get(); };
+  await f.reconcile();
+  assert.equal(hold().checks,0);
+  due();
+  await f.reconcile();
+  assert.equal(hold().checks,1);
+  assert.equal(asked().length,0);
+  due();
+  await f.reconcile();
+  assert.equal(hold(),undefined);
+  assert.equal(asked().length,1);
+  assert.match(asked()[0].text,/approvalQuestion/u);
+  assert.doesNotMatch(asked()[0].text,/실패한 후속 요청/u);
+
+  // 막힌 채 댓글만 붙은 Item은 계속 세고, 진행 중으로 돌아간 Item은 확인을 멈춘다.
+  for (const [change,kept] of [[item=>{item.version++;},true],[item=>{item.version++;item.status="in_progress";item.wait=null;},false]]) {
+    const changed=fixture(t);
+    changed.turn="done";
+    await changed.call("item_progress",{itemNumber});
+    change(changed.item);
+    { using db=changed.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); }
+    await changed.reconcile();
+    { using db=changed.openDatabase();
+      const row=db.prepare("SELECT checks,version FROM runtime_item_hold").get();
+      assert.deepEqual(row && {...row},kept ? {checks:1,version:changed.item.version} : undefined); }
+    assert.equal(changed.deliveries.filter(delivery=>delivery.text.includes("blocked_unchanged")).length,0);
+  }
 });
 
 test("An ending turn preserves a current worker and an open question",async t => {
@@ -274,7 +316,7 @@ for (const [name,change] of Object.entries({
   delete f.automation.on;
   change(f);
   assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
-  assert.equal(f.item.status,"planned");
+  assertParked(f.item);
 });
 
 test("An ending turn leaves the Item unchanged when its wake cannot be read",async t => {
@@ -343,7 +385,7 @@ test("An ending turn parks work mentioned only in a plan",async t => {
   assert.equal((await f.call("advance_item",{...noWake,nextActions:["Perform the authorized read"]})).state,"continue");
   assert.equal(f.item.status,"in_progress");
   assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
-  assert.equal(f.item.status,"planned");
+  assertParked(f.item);
 });
 
 test("A late idle write does not overwrite a newer dispatch",async t => {
@@ -898,7 +940,7 @@ test("A confirmed external blocker is visible without queuing another diagnostic
   f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
   const result=await f.call("advance_item",{...noWake,externalBlock});
   assert.equal(result.state,"blocked_no_wake");
-  assert.equal(f.item.status,"planned");
+  assertParked(f.item);
   assert.deepEqual((await f.call("item_progress",{itemNumber})).externalBlock,externalBlock);
   const writes=f.writes.length;
   assert.deepEqual(await f.call("advance_item",{...noWake,expectedVersion:f.item.version,externalBlock}),result);
@@ -1521,7 +1563,7 @@ test("external hold: an unrelated specialist completion does not reopen a confir
   f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
   const result=await f.call("advance_item",{...noWake,externalBlock});
   assert.equal(result.state,"blocked_no_wake");
-  assert.equal(f.item.status,"planned");
+  assertParked(f.item);
   t.mock.timers.tick(31_000);
   f.item.links=[{kind:"dispatch",ref:"another-check",latest:"report-2",state:"completed",settledAt:Date.now(),
     report:{body:"A separate verification is finished; registration is still refused."}}];
@@ -1543,7 +1585,7 @@ test("external hold: a legitimate linked active wake excludes external planned t
   f.item.links[0].active=false;
   const parked=await f.call("advance_item",{...noWake,externalBlock});
   assert.equal(parked.state,"blocked_no_wake");
-  assert.equal(f.item.status,"planned");
+  assertParked(f.item);
 });
 
 test("Stop applies a verified owner hold after the requesting turn without another handoff",async t=>{
@@ -1560,7 +1602,7 @@ test("Stop applies a verified owner hold after the requesting turn without anoth
   assert.deepEqual(f.writes,[]);
   f.beforeShow=undefined;
   await f.finishTurn();
-  assert.equal(f.item.status,"planned");
+  assertParked(f.item);
   assert.deepEqual((await f.call("item_progress",{itemNumber})).externalBlock,externalBlock);
 });
 
