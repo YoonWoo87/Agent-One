@@ -51,7 +51,7 @@ const names = {
     evaluator: ["inspect","evidence","ot","verify_experience","read_project_progress"],
     librarian: ["search","read_original"],
 };
-if (config.checkpointCapture !== false && config.librarianId) names.producer.push("checkpoint", "replay_checkpoint");
+if (config.checkpointCapture !== false) names.producer.push("checkpoint", "replay_checkpoint");
 if (mode === "doctor") {
     console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable"}));
 } else {
@@ -65,7 +65,7 @@ if (mode === "doctor") {
     Write-Text (Join-Path $source 'packages/library/checkpoints.mjs') '// 이 배포 시험의 체크포인트 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/assignments.mjs') '// 이 배포 시험의 역할 배정 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/item-progress.mjs') '// 이 배포 시험의 Item 전환 지원 표식이다.'
-    Write-Text (Join-Path $source 'packages/runtime/mcp.mjs') "const tools = {`n  reassign_role: true,`n  link_followup: true,`n  bind_formal_item: true,`n  read_project_progress: true,`n};"
+    Write-Text (Join-Path $source 'packages/runtime/mcp.mjs') "const tools = {`n  reassign_role: true,`n  link_followup: true,`n  list_experiences: true,`n  bind_formal_item: true,`n  read_project_progress: true,`n};"
     Copy-Item -LiteralPath (Join-Path $repo 'packages/runtime/orca-wait-command-hook.mjs') -Destination (Join-Path $source 'packages/runtime')
     Write-Text (Join-Path $source 'packages/profile-binding/team-agents.mts') ([IO.File]::ReadAllText((Join-Path $repo 'packages/profile-binding/team-agents.mts')))
     Write-Text (Join-Path $source 'packages/profile-binding/team-sync.mts') ([IO.File]::ReadAllText((Join-Path $repo 'packages/profile-binding/team-sync.mts')))
