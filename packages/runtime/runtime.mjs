@@ -3,6 +3,7 @@ import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
 import { openNasDeployment } from "./nas-deployment.mjs";
 import { openWorkCapacity } from "./work-capacity.mjs";
+import { activeDrain } from "./update-drain.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
@@ -83,7 +84,9 @@ export function openRuntime(config, directory, dependencies = {}) {
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
     nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
-  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake});
+  // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
+  const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
+  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending});
   // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
   const admitAssignment = input => capacity.admit({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
     tier:input.tier,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
@@ -727,6 +730,8 @@ export function openRuntime(config, directory, dependencies = {}) {
   const reconcileRegisteredReplies = watchRegisteredItemReplies(directory, db, callOrca, nasDeployment.replyRoutes,
     {routes:nasDeployment.trialRoutes,read:nasDeployment.trialStatus});
   async function reconcileWakes() {
+    // These checks wake chats. They wait until the pending update is installed, then run again on the next tick.
+    if (updatePending()) return;
     await assignments.reconcileWakes();
     // Observe already reserved chat reports on the existing viewer host, including after a restart.
     const waiting=db.prepare(`SELECT c.goal AS goalId,c.revision,c.hash AS candidateSha256,o.chat AS chatId
@@ -747,7 +752,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
   }
-  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:items.reconcileTurn,
+  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       const revoked = transaction(() => {
