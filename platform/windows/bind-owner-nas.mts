@@ -15,6 +15,12 @@ export type WindowsOwnerNasBinding = LibraryScope & {
   credentialRef: string;
   smbAccount: string;
 };
+// A library kept in a folder on this PC instead of a NAS, chosen at installation.
+export type WindowsOwnerLocalBinding = LibraryScope & {
+  location: "local";
+  sinkId: string;
+  localRoot: string;
+};
 type ConnectionFailure = { state: "unknown" | "denied"; reason: string };
 type WindowsOwnerArchivePort = FilesystemArchivePort & {
   probe(): Promise<{ state: "ready" } | ConnectionFailure>;
@@ -39,14 +45,51 @@ function uncParts(root: string): string[] | undefined {
   return parts;
 }
 
+function localParts(root: string): boolean {
+  if (typeof root !== "string" || !/^[A-Za-z]:\\/u.test(root) || !root.isWellFormed()
+    || win32.normalize(root) !== root || root.length < 4 || root.endsWith("\\")) return false;
+  return root.slice(3).split("\\").every((part) => part && !/[<>:"/|?*\u0000-\u001f\u007f]|^[ ]|[. ]$/u.test(part)
+    && !/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$/iu.test(part.split(".", 1)[0].trimEnd()));
+}
+
+function bindWindowsOwnerLocal(
+  caller: LibraryScope, configured: Readonly<WindowsOwnerLocalBinding>,
+): BoundaryResult<WindowsOwnerArchivePort> {
+  const { ownerId, libraryId, sinkId, localRoot } = configured;
+  if (ownerId !== caller.ownerId || libraryId !== caller.libraryId || !validArchiveReference(sinkId)) {
+    return { kind: "denied", reason: "The Windows local library is outside the authorized scope" };
+  }
+  if (!localParts(localRoot)) return { kind: "denied", reason: "An explicit local library directory is required" };
+  if (process.platform !== "win32") return { kind: "unsupported", reason: "Windows local library verification is required" };
+  const archive = createFilesystemArchivePort({ ownerId, sinkId, root: localRoot, kind: "owner-local" }, ownerId);
+
+  async function probe(): Promise<{ state: "ready" } | ConnectionFailure> {
+    try {
+      const entry = await lstat(localRoot);
+      if (!entry.isDirectory() || entry.isSymbolicLink()
+        || (await realpath(localRoot)).toLowerCase() !== localRoot.toLowerCase()) {
+        return { state: "denied", reason: "The Windows local library differs from the configured path" };
+      }
+    } catch {
+      return { state: "unknown", reason: "Windows local library could not be verified" };
+    }
+    return { state: "ready" };
+  }
+  return { kind: "ok", value: guardedPort(ownerId, archive, probe) };
+}
+
 // Select the binding from trusted local settings after authenticating the owner and authorizing their library.
 export function bindWindowsOwnerNas(
-  caller: LibraryScope, configured: Readonly<WindowsOwnerNasBinding> | undefined,
+  caller: LibraryScope, configured: Readonly<WindowsOwnerNasBinding | WindowsOwnerLocalBinding> | undefined,
 ): BoundaryResult<WindowsOwnerArchivePort> {
   if (![caller.ownerId, caller.libraryId].every(validArchiveReference)) {
     return { kind: "denied", reason: "An authenticated owner and authorized library are required" };
   }
   if (!configured) return { kind: "unknown", reason: "No Windows NAS binding is configured" };
+  if ("location" in configured && configured.location === "local") return bindWindowsOwnerLocal(caller, configured);
+  if ("location" in configured && configured.location !== "nas") {
+    return { kind: "denied", reason: "Choose nas or local as the library location" };
+  }
   const { ownerId, libraryId, sinkId, uncRoot, credentialRef, smbAccount } = configured;
   if (ownerId !== caller.ownerId || libraryId !== caller.libraryId
     || ![sinkId, credentialRef, smbAccount].every(validArchiveReference)) {
@@ -89,6 +132,13 @@ export function bindWindowsOwnerNas(
     return { state: "ready" };
   }
 
+  return { kind: "ok", value: guardedPort(ownerId, archive, probe) };
+}
+
+// Every storage access first confirms the owner and the configured location.
+function guardedPort(
+  ownerId: OwnerId, archive: FilesystemArchivePort, probe: WindowsOwnerArchivePort["probe"],
+): WindowsOwnerArchivePort {
   async function check(request: ArchiveRequest): Promise<Exclude<ArchiveResult, { state: "verified" }> | undefined> {
     if (request?.manifest?.ownerId !== ownerId || !validArchiveReference(request.requestRef)) {
       return { state: "denied", reason: "Archive request is invalid for the owner binding" };
@@ -99,7 +149,7 @@ export function bindWindowsOwnerNas(
     return { state: "unknown", requestRef: request.requestRef, reason: connection.reason };
   }
 
-  return { kind: "ok", value: {
+  return {
     sink: archive.sink,
     probe,
     async lookup(request) {
@@ -117,5 +167,5 @@ export function bindWindowsOwnerNas(
       if (await check(snapshot)) return undefined;
       return archive.readOriginal(snapshot, originalReceipt, path);
     },
-  } };
+  };
 }

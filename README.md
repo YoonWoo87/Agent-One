@@ -118,7 +118,7 @@ flowchart TD
     d --> e(["🎉 사용 시작"])
 ```
 
-1. **준비합니다.** Orca와 사용할 AI 에이전트(Codex, Claude 또는 Gemini용 Antigravity), 본인의 NAS 공유 폴더와 Tailscale 연결을 준비합니다. 지원되는 도구 버전은 운영서와 함께 확인합니다. [호환 기록](release/compatibility.json)과 [공급자별 확인 범위](docs/compat/providers.md)를 참고합니다.
+1. **준비합니다.** Orca와 사용할 AI 에이전트(Codex, Claude 또는 Gemini용 Antigravity), 본인의 NAS 공유 폴더(NAS가 없으면 이 PC의 폴더)와 Tailscale 연결을 준비합니다. 지원되는 도구 버전은 운영서와 함께 확인합니다. [호환 기록](release/compatibility.json)과 [공급자별 확인 범위](docs/compat/providers.md)를 참고합니다.
 2. **운영체제에 맞는 파일을 받습니다.** Agent-One 본체 정식판에서 Windows x64는 ZIP, Apple Silicon Mac(arm64)은 `.tar.gz`를 받습니다. 같은 페이지의 안내에 따라 서명과 파일 해시를 확인한 뒤 압축을 풉니다. [정식판 목록](https://github.com/YoonWoo87/Agent-One/releases)
 3. **내 PC에 연결합니다.** Windows는 압축 안의 `platform/windows/setup.ps1` 절차를 따라 봇, 보고 수신함, NAS, 뷰어를 설정합니다. Orca에 새 봇 생성 카드가 뜨면 내용을 보고 승인합니다. Mac은 동봉된 운영서의 준비 명령과 `doctor`로 연결을 확인한 뒤, 비서와 검사 봇에 각자의 도구를 등록합니다.
 4. **작은 일부터 맡겨 봅니다.** 위의 준비물 목록처럼 확인할 조건이 분명한 요청을 비서에게 보냅니다. Orca 채팅에 결과가 돌아오는지 보고, 파일 링크까지 직접 열어 봅니다.
@@ -177,7 +177,7 @@ Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLit
 
 - **파일 검색.** 비서에게 프로젝트와 파일 이름 또는 검색어를 알려 주세요. 보관이 확인된 파일의 이름과 원본 ID를 찾을 수 있고, 색인이 준비된 작은 텍스트 파일은 본문도 검색합니다. 도서관 역할을 설정했다면 여러 판본이나 근거의 비교를 맡길 수 있습니다.
 - **중간 보관.** 프로젝트에서 켜면 비서가 승인된 결정이나 중간 파일을 보관할 수 있고, Agent-One에 기록한 관리 시험의 통과·실패 요약도 남습니다. Windows 설정에는 `-EnableLibraryCheckpoints`, macOS 개인 설정에는 `checkpointCapture`를 사용합니다. [Windows 운영서](docs/operations/windows.md) · [macOS 운영서](docs/operations/macos.md)
-- **파일 위치.** 사용자가 설정한 NAS 폴더 아래의 `.agent-one-archive-v1`에 원본·첨부·보관 기록이 저장됩니다. Windows 파일 탐색기에서는 개인 설정의 `nas.uncRoot`를 열고, Mac에서는 연결해 둔 SMB 공유 폴더를 엽니다.
+- **파일 위치.** 설치할 때 고른 도서관 위치(NAS 폴더 또는 이 PC 폴더) 아래의 `.agent-one-archive-v1`에 원본·첨부·보관 기록이 저장됩니다. NAS를 고른 경우 Windows 파일 탐색기에서는 개인 설정의 `nas.uncRoot`를 열고, Mac에서는 연결해 둔 SMB 공유 폴더를 엽니다. 이 PC 폴더를 고른 경우 `nas.localRoot`를 엽니다. 설정 방법은 [Windows 운영서](docs/operations/windows.md#도서관-저장-위치-선택)와 [macOS 운영서](docs/operations/macos.md#개인-설정)에 있습니다.
 
 ## 버전과 문서
 
