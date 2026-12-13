@@ -53,7 +53,7 @@ function latestWorkResult(item) {
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
-  repairRoute,assignRepair,checkPurpose,observeRepair,canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
+  repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
   sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
@@ -207,6 +207,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     LEFT JOIN runtime_item_recovery ended ON ended.scope=p.scope AND ended.item=p.item AND ended.checkpoint=p.checkpoint||':ended'
     WHERE p.scope=? AND p.item=? AND p.bot=? AND p.chat=? AND p.assigned=1 AND p.collected=0 AND p.superseded_by IS NULL
       AND coalesce(r.accepted,0)=0 AND coalesce(ended.accepted,0)=0 ORDER BY p.rowid`);
+  // runtime_origin은 런타임이 만든다. 이 모듈만 여는 경우에는 묶인 목표가 없는 것으로 본다.
+  const itemGoals=uid=>{
+    try {
+      return db.prepare(`SELECT DISTINCT o.goal,o.revision FROM runtime_formal_item_goal f
+        JOIN runtime_origin o ON o.scope=f.scope AND o.goal=f.goal WHERE f.scope=? AND f.item=?`).all(scope,uid);
+    } catch { return []; }
+  };
   const repairAssignments=item=>activeRepairs.all(scope,item.uid,item.owner.botId,item.chat.id).map(row=>row.assignment);
   let repairCursor=0;
 
@@ -1041,6 +1048,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           worker.liveness==="exited" || worker.terminalState==="released") continue;
       if (worker.liveness==="live" && worker.terminalState==="active") activeWorkers.push(id);
       else unknown=true;
+    }
+    // 정식 Item에 묶인 목표의 PM·검수 배정이 아직 진행 중이면 막힘이 아니라 진행 중이다.
+    if (pendingAssignments && observePending) {
+      const goals=itemGoals(item.uid);
+      for (const assignment of pendingAssignments(goals)) {
+        const state=await observePending(assignment);
+        if (state==="active" || state==="replied") activeWorkers.push(assignment.assignmentId);
+        else if (state==="unknown") unknown=true;
+      }
     }
     return {activeWorkers,unknown};
   }
