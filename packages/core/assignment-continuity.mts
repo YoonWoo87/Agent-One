@@ -10,6 +10,10 @@ export const handoffRule="Keep handoffFile in your bot home current after each f
 export const workspaceRule="Make git worktrees inside the project's checkout on this computer at .worktrees/<name>, and keep designs, evidence, deploy preparation and scratch files at .agent-one/<assignment>/ in the same checkout. "+
   "List both folders in that repository's .git/info/exclude. Never create work folders at a drive root or a shared short path such as C:\\wt, and give team members and workers the same locations. "+
   "When the assignment ends and its branch is merged or its candidate recorded, remove the worktree with git worktree remove.";
+export const itemRule="The secretary tracks this assignment on its own Orca Item. Do not open a new Item for it. "+
+  "If you already opened an Item in this chat for this assignment, mark it done with a one-line evidence comment right after you send the reply. "+
+  "Do not leave it waiting for the secretary's review, merge or deployment: rework or a next stage comes as a new assignment. "+
+  "Put follow-up ideas and later review lists in the reply as proposals for the secretary, not in a parked Item.";
 export const handoffFile=(assignment:string)=>"handoff/"+assignment.replace(/[^\p{L}\p{N}._-]/gu,"_")+".md";
 
 const clip=(value:string,max:number)=>value.length>max ? value.slice(0,max).toWellFormed()+" …(truncated)" : value;

@@ -7,7 +7,7 @@ import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
-import { handoffFile, handoffRule, workspaceRule, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
+import { handoffFile, handoffRule, workspaceRule, itemRule, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { teamRule } from "../profile-binding/team-agents.mts";
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
@@ -527,7 +527,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const handoff=formalPmRoles.includes(a.role) ? {handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,...(team && {teamRule:team})} : {};
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
-      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,
+      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
       ...(otEvaluation && {otManifest,otEvaluation}),profile:JSON.parse(snapshot),returnFormat});
     requireCurrentInput();
