@@ -74,7 +74,15 @@ function fixture(t,legacyItemCompletions) {
       case "orchestration inbox": return ok({messages:state.mail});
       case "orchestration task-update": return ok({task:{id:arg("--id"),status:arg("--status")}});
       case "agent read": return ok({state:"done",entries:state.trace ?? []});
-      case "agent show": return ok({orcaSessionId:chatId,places:[{kind:"chat",orcaSessionId:chatId,hostId:"local",state:state.secretaryState ?? state.turn}]});
+      case "agent show": {
+        const asked=args[2].replace("orca_session_id:","");
+        if (asked!==chatId) {
+          // 다른 대화는 시험이 chatStates에 적은 것만 안다. 적지 않은 대화는 조회가 실패한다.
+          if (!state.chatStates || !(asked in state.chatStates)) return {ok:false,error:{code:"chat_not_found"}};
+          return ok({orcaSessionId:asked,places:[{kind:"chat",orcaSessionId:asked,hostId:"local",state:state.chatStates[asked]}]});
+        }
+        return ok({orcaSessionId:chatId,places:[{kind:"chat",orcaSessionId:chatId,hostId:"local",state:state.secretaryState ?? state.turn}]});
+      }
       case "orchestration worker-show": {
         const dispatchId=arg("--dispatch");
         if (state.workers.get(dispatchId)===null) return {ok:false,error:{code:"dispatch_not_found"}};
@@ -103,6 +111,10 @@ function fixture(t,legacyItemCompletions) {
         item.status = status.replace("-", "_");
         item.wait = status === "waiting" ? {text:args.includes("--note") ? arg("--note") : bytes.toString(),at:Date.now()} : null;
         item.question=null;
+        if (status==="in-progress" && bytes?.length) {
+          // 상태를 바꾸지 않는 메모도 Orca는 코멘트 사건으로 남긴다.
+          state.events.push({id:"e"+(item.version+1),kind:"commented",actor:{kind:"bot",botId,chatId},data:{text:bytes.toString()},at:Date.now()});
+        }
         if (status==="needs-you" || status==="done") {
           const at=Date.now(), actor={kind:"bot",botId,chatId};
           const eventId="e"+(++item.version), context=status==="needs-you" ? bytes.toString().trim() : bytes.toString();
@@ -1792,4 +1804,151 @@ test("An existing unbound goal cannot acquire an approval through another Item",
   await assert.rejects(f.call("goal_status",{goalId:goal.goalId,proposedRevision:next}),/original bound Item/);
   await assert.rejects(f.call("submit",{...next,files:[{path:"proof.txt",base64:"b2s="}]}),/verified owner approval/);
   assert.equal((await f.call("goal_status",goal)).goal.revision,1);
+});
+
+// AO-137-AUTH-01: 원본 비서 대화를 쓸 수 없을 때 같은 소유자의 후속 비서 대화로 정식 결속이 없는 Item을 옮긴다.
+const originChat="synthetic-origin-chat";
+function strandedItem(t,{chat={id:originChat},chatState="done",closed=true}={}) {
+  const f=fixture(t);
+  f.item.chat=chat;
+  f.chatStates=chatState ? {[originChat]:chatState} : {};
+  const actor={kind:"bot",botId,chatId:originChat};
+  f.events.push({id:"e1",kind:"commented",actor,data:{text:"이 Item을 완료로 닫을까요?",ask:{questions:[{prompt:"이 Item을 완료로 닫을까요?"}]}},at:Date.now()});
+  if (closed) {
+    f.events.push({id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"닫기",answers:"e1"},at:Date.now()});
+    f.events.push({id:"e3",kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+  }
+  return f;
+}
+
+test("AO-137-AUTH-01: a stranded unbound Item moves to the authenticated follow-up chat and then closes through the official API",async t => {
+  const f=strandedItem(t);
+  const before=structuredClone(f.events);
+  await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
+  await assert.rejects(f.call("complete_existing_item",{itemNumber,expectedVersion:8}),/outside the authenticated secretary chat/);
+  assert.deepEqual(f.writes,[]);
+
+  const moved=await f.call("transfer_item_chat",{itemNumber,expectedVersion:8});
+  assert.equal(moved.state,"transferred");
+  assert.equal(moved.fromChat,originChat);
+  assert.equal(moved.toChat,chatId);
+  assert.equal(moved.version,f.item.version);
+  assert.equal(f.writes.length,1);
+  assert.match(f.writes[0].body,/^Agent-One Item 대화 이전 /u);
+  assert.ok(f.writes[0].body.includes(originChat) && f.writes[0].body.includes(chatId));
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual(f.events.slice(0,before.length),before);
+
+  assert.equal((await f.call("item_progress",{itemNumber})).itemNumber,itemNumber);
+  const done=await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version});
+  assert.equal(done.state,"completed");
+  assert.equal(f.item.status,"done");
+  // item_progress가 멈춘 Item을 Planned로 두는 기존 동작이 사이에 끼므로 첫 기록과 마지막 기록만 본다.
+  assert.equal(f.writes[0].status,"in-progress");
+  assert.equal(f.writes.at(-1).status,"done");
+
+  // 같은 이전을 다시 요청해도 기록을 더 쓰지 않는다.
+  f.item.status="in_progress";
+  f.restart();
+  const writesBefore=f.writes.length;
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:f.item.version})).state,"transferred");
+  assert.equal(f.writes.length,writesBefore);
+  assert.equal((await f.call("item_progress",{itemNumber})).itemNumber,itemNumber);
+});
+
+test("AO-137-AUTH-01: the transfer survives a restart but never follows the Item to a third chat",async t => {
+  const f=strandedItem(t);
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:8})).state,"transferred");
+  f.restart();
+  assert.equal((await f.call("item_progress",{itemNumber})).itemNumber,itemNumber);
+  f.item.chat={id:"synthetic-third-chat"};
+  await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
+});
+
+test("AO-137-AUTH-01: a gone original chat needs no turn lookup",async t => {
+  const f=strandedItem(t,{chat:{id:originChat,gone:true},chatState:null});
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:8})).state,"transferred");
+  assert.equal((await f.call("item_progress",{itemNumber})).itemNumber,itemNumber);
+});
+
+test("AO-137-AUTH-01: transfer is refused unless the same bot, an idle original chat and the owner's close answer all hold",async t => {
+  const cases={
+    "another bot owns the Item":[f=>{ f.item.owner={botId:"other-bot"}; f.item.assignee={kind:"bot",botId:"other-bot"}; },"item_bot_mismatch"],
+    "another bot is assigned":[f=>{ f.item.assignee={kind:"bot",botId:"other-bot"}; },"item_bot_mismatch"],
+    "the assignee is not a bot":[f=>{ f.item.assignee={kind:"owner"}; },"item_bot_mismatch"],
+    "the original chat still works":[f=>{ f.chatStates[originChat]="working"; },"origin_chat_active"],
+    "the original chat cannot be observed":[f=>{ f.chatStates={}; },"origin_chat_unverified"],
+    "no close answer exists":[f=>{ f.events.length=1; },"transfer_not_approved"],
+    "the owner reopened it afterwards":[f=>{ f.events.push({id:"e4",kind:"commented",actor:{kind:"owner"},data:{text:"열어 두기",answers:"e1"},at:Date.now()}); },"transfer_not_approved"],
+    "another bot asked the question":[f=>{ f.events[0].actor={kind:"bot",botId:"other-bot",chatId:originChat}; },"transfer_not_approved"],
+    "another chat asked the question":[f=>{ f.events[0].actor={kind:"bot",botId,chatId:"synthetic-third-chat"}; },"transfer_not_approved"],
+    "a worker is still running":[f=>{ f.item.links.push({kind:"dispatch",state:"working",ref:"still-active"}); },"active_worker"],
+    "the Item is already done":[f=>{ f.item.status="done"; },"item_state_changed"],
+    "the Item moved on":[f=>{ f.item.version=9; f.item.lastEventId="e9"; },"item_changed"],
+    "the Item is already in this chat":[f=>{ f.item.chat={id:chatId}; },"chat_unchanged"],
+  };
+  for (const [name,[mutate,reason]] of Object.entries(cases)) await t.test(name,async t=>{
+    const f=strandedItem(t);
+    mutate(f);
+    const result=await f.call("transfer_item_chat",{itemNumber,expectedVersion:8});
+    assert.equal(result.reason,reason);
+    assert.deepEqual(f.writes,[]);
+    if (reason!=="chat_unchanged") await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
+  });
+});
+
+test("AO-137-AUTH-01: a formally bound Item is never transferred",async t => {
+  const f=fixture(t);
+  assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("bound-goal")]})).state,"bound");
+  f.item.chat={id:originChat};
+  f.chatStates={[originChat]:"done"};
+  const result=await f.call("transfer_item_chat",{itemNumber,expectedVersion:8});
+  assert.equal(result.reason,"formal_binding_exists");
+  assert.deepEqual(f.writes,[]);
+});
+
+test("AO-137-AUTH-01: a lost transfer record writes no authority",async t => {
+  const f=strandedItem(t);
+  f.beforeWrite=item=>{ item.version++; };
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"item_changed");
+  f.beforeWrite=undefined;
+  await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
+});
+
+test("AO-137-AUTH-01: a transfer whose acknowledgment was lost is confirmed from the Item record, not written twice",async t => {
+  const f=strandedItem(t);
+  f.loseWrite=true;
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"write_unconfirmed");
+  f.loseWrite=false;
+  assert.equal(f.writes.length,1);
+  await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
+  f.restart();
+  const retried=await f.call("transfer_item_chat",{itemNumber,expectedVersion:f.item.version});
+  assert.equal(retried.state,"transferred");
+  assert.equal(f.writes.length,1);
+  assert.equal(f.events.filter(event=>/^Agent-One Item 대화 이전 /u.test(event.data?.text ?? "")).length,1);
+  assert.equal((await f.call("item_progress",{itemNumber})).itemNumber,itemNumber);
+});
+
+test("AO-137-AUTH-01: a transfer that failed before any write is retried with the same record text",async t => {
+  const f=strandedItem(t);
+  f.beforeWrite=item=>{ item.version++; };
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"item_changed");
+  f.beforeWrite=undefined;
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:f.item.version})).state,"transferred");
+  assert.equal(f.writes.length,1);
+});
+
+test("AO-137-AUTH-01: a transferred Item uses this chat everywhere and cannot be taken by another chat or formally bound",async t => {
+  const f=strandedItem(t,{chat:{id:originChat,gone:true},chatState:null});
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:8})).state,"transferred");
+  // 원본 대화가 없어도 진행 확인은 이 대화를 기준으로 하므로 활동 미확인으로 멈추지 않는다.
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"in_progress");
+  assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:f.item.version,goals:[target("late-goal")]})).reason,"item_transferred");
+  {
+    using db=f.openDatabase();
+    db.prepare("UPDATE runtime_item_chat_transfer SET to_chat='synthetic-second-chat'").run();
+  }
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:f.item.version})).reason,"transferred_elsewhere");
+  await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
 });
