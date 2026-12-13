@@ -38,6 +38,21 @@ test("the secretary cannot launch workers for a formal review or mark the Item d
   assert.match(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"collaboration.spawn_agent"}),/PM/);
 });
 
+test("only the secretary is kept from closing its own Item directly",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"agent-one-role-"));
+  const hook=(role,cmd)=>{
+    if(role)writeFileSync(join(dir.path,"SOUL.md"),"# SOUL\n\nAgent-One 역할 ID: "+role+"\n");
+    return secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:cmd}},dir.path);
+  };
+  assert.match(hook(undefined,"orca bot item done 170"),/complete_formal_item/);
+  assert.match(hook("secretary","orca bot item set 170 --status done"),/complete_formal_item/);
+  for(const role of ["ot","wiki","technical_research"]){
+    assert.equal(hook(role,"orca bot item done 170"),null,role);
+    assert.equal(hook(role,"orca bot item set 170 --status done --comment closed"),null,role);
+    assert.match(hook(role,"orca bot item set 170 --status waiting"),/advance_item/,role);
+  }
+});
+
 test("a model check-in is scheduled at most two hours ahead",()=>{
   const now=Date.parse("2026-12-12T12:00:00+09:00");
   const hook=command=>secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command}},undefined,now);

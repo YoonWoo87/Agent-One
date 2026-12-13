@@ -58,6 +58,12 @@ function lateCheckIn(command,now) {
     "사용자 결정을 기다릴 때는 예약하지 말고, 외부 일정 때문에 더 기다려야 하면 advance_item에 차단 사유와 재개 조건을 남기세요.";
 }
 
+// 비서만 정식 완료 경로로 닫는다. 검수·도서관·조사 봇은 회신을 마친 자기 Item을 직접 닫는다.
+function roleOf(home) {
+  try { return readFileSync(join(home,"SOUL.md"),"utf8").match(/^Agent-One 역할 ID: ([a-z_]+)/mu)?.[1]; }
+  catch { return undefined; }
+}
+
 // Install in managed non-PM workspaces. PMs can delegate from their own workspaces.
 export function secretaryPolicy(input,home,now=Date.now()) {
   // Antigravity names the same event and tool input differently from Codex and Claude Code.
@@ -86,7 +92,7 @@ export function secretaryPolicy(input,home,now=Date.now()) {
       || directHelper)
       return "정식 업무는 등록된 PM에게 assign_role로 맡기고 원래 배정의 회신을 확인하세요.";
     const item=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+bot\s+item\s+(done|set)\b(.*)/iu);
-    if(item && (item[1].toLowerCase()==="done" || /(?:^|\s)--status(?:=|\s+)done(?:\s|$)/iu.test(item[2])))
+    if(item && (home===undefined || [undefined,"secretary"].includes(roleOf(home))) && (item[1].toLowerCase()==="done" || /(?:^|\s)--status(?:=|\s+)done(?:\s|$)/iu.test(item[2])))
       return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 운영자가 정확한 기존 Item을 승인했거나 소유자가 닫을지 묻는 질문에 '닫기'로 답한 경우 complete_existing_item을 사용하세요.";
   }
   return null;
