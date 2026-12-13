@@ -91,6 +91,7 @@ function fixture(t,legacyItemCompletions) {
       case "automations show":
         if (state.readError) throw Error("automation lookup failed");
         return ok({automation:structuredClone(automation)});
+      case "automations list": return ok({automations:structuredClone(state.automationList ?? [])});
       case "automations runs": return ok({runs:structuredClone(state.runs),nextCursor:state.nextCursor});
       case "agent send":
         assert.equal(arg("--retry-request"),state.deliveries[0].requestId);
@@ -389,6 +390,33 @@ test("An unconfirmed repair observation preserves its in-progress Item at turn e
   assert.equal((await f.call("advance_item",{...noWake,remediation})).state,"repair_assigned");
   assert.equal((await f.finishTurn())[0].state,"activity_unverified");
   assert.equal(f.item.status,"in_progress");
+});
+
+// PM에게 맡긴 일이 진행 중인데 비서 차례가 끝났다고 막힘으로 표시하면 안 된다.
+for (const pm of ["working","waiting-on-own-wake","idle"]) test("An ending turn keeps a formal Item whose PM assignment is "+pm,async t => {
+  const f=fixture(t), goalId="formal-pm-work", revision=1;
+  assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]})).state,"bound");
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  const sent=await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",
+    criteria:["proof"],instructions:"Build the signed bundle"});
+  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+  // Orca 대화 기록에 배정문이 들어가 있어 담당 대화를 찾을 수 있다.
+  const handoff=f.handoff();
+  f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body}];
+  f.turn="done";
+  f.chatStates={[workerChat]:pm==="working" ? "working" : "done"};
+  if (pm==="waiting-on-own-wake") f.automationList=[{id:"pm-build-wait",enabled:true,once:{by:Date.now()+600_000},
+    bot:{botId:workerBot,runsIn:"chat",chat:{sessionId:workerChat}}}];
+  const [result]=await f.finishTurn();
+  if (pm==="idle") {
+    assert.equal(result.state,"blocked_no_wake");
+    assertParked(f.item);
+    return;
+  }
+  assert.equal(result.state,"in_progress");
+  assert.deepEqual(result.activeWorkers,["build-1"]);
+  assert.equal(f.item.status,"in_progress");
+  assert.equal(f.writes.length,0);
 });
 
 test("An ending turn parks work mentioned only in a plan",async t => {

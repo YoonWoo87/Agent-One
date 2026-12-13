@@ -1075,6 +1075,39 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     return currentGoal() ? state : "stale";
   }
+  // 보냈지만 아직 회신 전인 배정 가운데 최근 것만 본다. 오래된 배정이 차례 종료 확인 시간을 쓰지 않게 한다.
+  function pendingAssignments(goals,limit=3) {
+    const rows=[];
+    for (const {goal,revision} of goals) {
+      const open=new Set(unfinished(goal,revision));
+      rows.push(...db.prepare(`SELECT rowid,goal,revision,assignment FROM runtime_assignment
+        WHERE scope=? AND goal=? AND revision=? AND sending=1 AND reply IS NULL`).all(scope,goal,revision)
+        .filter(row=>open.has(row.assignment)));
+    }
+    return rows.sort((a,b)=>b.rowid-a.rowid).slice(0,limit)
+      .map(row=>({goalId:row.goal,revision:row.revision,assignmentId:row.assignment}));
+  }
+  // 담당 봇 대화가 실행 중이거나 회신이 도착했으면 그 배정은 아직 살아 있는 작업이다.
+  async function observePending(a) {
+    try {
+      const row=get(a);
+      if (!row?.sending || row.reply!==null || binding(row.role).botId!==row.bot) return "idle";
+      try { if (!currentAssignment(row,baseline(a))) return "idle"; } catch { return "idle"; }
+      const chat=await findChat(row);
+      if (!chat) return "idle";
+      const reply=await mailboxReply(row,chat);
+      if (reply?.body || reply?.conflict) return "replied";
+      const view=await call(["agent","show","orca_session_id:"+chat,"--environment","local","--json"]);
+      if (!view?.ok || view.result?.orcaSessionId!==chat || !Array.isArray(view.result.places)) return "unknown";
+      if (view.result.places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working")) return "active";
+      // 빌드·검사를 기다리며 자기 대화에 깨움 예약을 걸어 둔 담당 봇도 작업 중이다.
+      const wakes=await call(["automations","list","--json"]);
+      if (!wakes?.ok || !Array.isArray(wakes.result?.automations)) return "unknown";
+      const now=Date.now();
+      return wakes.result.automations.some(wake=>wake?.enabled===true && wake.bot?.botId===row.bot && wake.bot.runsIn==="chat" &&
+        wake.bot.chat?.sessionId===chat && wake.once && (!Number.isFinite(wake.once.by) || wake.once.by>now)) ? "active" : "idle";
+    } catch { return "unknown"; }
+  }
   async function collect(a) {
     baseline(a);
     let row=get(a);
@@ -1304,5 +1337,5 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
   }
   return {assign,checkPurpose,collect,collectArrived,linkFollowup,wait,list,unfinished,unfinishedDetails,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
-    isHistoricalStalePm:a=>historicalStalePm(get(a)),canContinue,verifyCoordinatorTerminal,linkUndelivered,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask};
+    pendingAssignments,observePending,isHistoricalStalePm:a=>historicalStalePm(get(a)),canContinue,verifyCoordinatorTerminal,linkUndelivered,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask};
 }
