@@ -7,6 +7,9 @@ type Row={goal:string;revision:number;assignment:string;role:string;sending:numb
 export const handoffRule="Keep handoffFile in your bot home current after each finished step, and put the same text in the reply as handoff. "+
   "Use at most 60 lines: goal and criteria, worktree and branch, finished work with evidence paths, team members used and what they returned, decisions and why, remaining work, the next step and open questions. "+
   "Another provider or chat continues from it alone. Never write credentials in it.";
+export const workspaceRule="Make git worktrees inside the project's checkout on this computer at .worktrees/<name>, and keep designs, evidence, deploy preparation and scratch files at .agent-one/<assignment>/ in the same checkout. "+
+  "List both folders in that repository's .git/info/exclude. Never create work folders at a drive root or a shared short path such as C:\\wt, and give team members and workers the same locations. "+
+  "When the assignment ends and its branch is merged or its candidate recorded, remove the worktree with git worktree remove.";
 export const handoffFile=(assignment:string)=>"handoff/"+assignment.replace(/[^\p{L}\p{N}._-]/gu,"_")+".md";
 
 const clip=(value:string,max:number)=>value.length>max ? value.slice(0,max).toWellFormed()+" …(truncated)" : value;
