@@ -98,10 +98,11 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     provider TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, started_at INTEGER, ended_at INTEGER,
     first_measured_at INTEGER NOT NULL, measured_at INTEGER NOT NULL,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;`);
+  // 아직 한 번도 재지 않은 배정을 먼저 고른다. 최근 배정을 다시 재느라 오래된 배정이 48시간 밀리지 않게 한다.
   const due = db.prepare(`SELECT a.goal,a.revision,a.assignment,a.role,a.chat,u.first_measured_at
     FROM runtime_assignment a LEFT JOIN runtime_assignment_usage u USING(scope,goal,revision,assignment)
     WHERE a.scope=? AND a.chat IS NOT NULL AND a.reply IS NOT NULL AND (u.first_measured_at IS NULL OR ?-u.first_measured_at<?)
-    ORDER BY a.rowid DESC LIMIT ?`);
+    ORDER BY u.first_measured_at IS NOT NULL, a.rowid DESC LIMIT ?`);
   const save = db.prepare(`INSERT INTO runtime_assignment_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(scope,goal,revision,assignment) DO UPDATE SET provider=excluded.provider,input=excluded.input,output=excluded.output,
       cache_read=excluded.cache_read,cache_write=excluded.cache_write,started_at=excluded.started_at,ended_at=excluded.ended_at,

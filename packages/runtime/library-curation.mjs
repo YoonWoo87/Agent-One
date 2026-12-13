@@ -1,5 +1,6 @@
 // 공식 수락이 없어도 하루 한 번, 새로 보관된 닫힌 Item·체크포인트를 도서관봇 전용 대화에 위키 정리(PROMOTE)로 맡긴다.
 import { randomUUID } from "node:crypto";
+import { sendLocal } from "./receive-github-review.mjs";
 
 export const curationSubject = "도서관 위키 정리";
 const local = ["--environment", "local", "--json"];
@@ -20,12 +21,15 @@ export function curationMessage(rows, date) {
   ].join("\n");
 }
 
-export function openLibraryCuration({ db, scope, call, librarianBot, enabled }) {
+export function openLibraryCuration({ db, scope, call, librarianBot, enabled, send = (input) => sendLocal(input, call) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_library_curation(
     scope TEXT PRIMARY KEY, chat TEXT, sent_at INTEGER NOT NULL DEFAULT 0,
     requested_at INTEGER NOT NULL DEFAULT 0, pending_request TEXT, pending_message TEXT, pending_sources TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_library_curation_sent(
     scope TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(scope, source)) STRICT;`);
+  // v1.1.27 표에는 제출 표시가 없다. 처음 보내는 요청과 다시 보내는 요청을 구분하려고 더한다.
+  if (!db.prepare("PRAGMA table_info(runtime_library_curation)").all().some((column) => column.name === "pending_submitted"))
+    db.exec("ALTER TABLE runtime_library_curation ADD COLUMN pending_submitted INTEGER NOT NULL DEFAULT 0");
   db.prepare("INSERT INTO runtime_library_curation(scope) VALUES(?) ON CONFLICT DO NOTHING").run(scope);
   const state = db.prepare("SELECT * FROM runtime_library_curation WHERE scope=?");
   const update = (fields) => {
@@ -83,13 +87,27 @@ export function openLibraryCuration({ db, scope, call, librarianBot, enabled }) 
     const sending = pending ?? {
       request: randomUUID(), message: curationMessage(rows, new Date(now).toISOString().slice(0, 10)), sources: rows.map((row) => row.source),
     };
-    if (!pending) update({ pending_request: sending.request, pending_message: sending.message, pending_sources: JSON.stringify(sending.sources) });
-    const reply = await call(["agent", "send", "orca_session_id:" + chat.id, sending.message, "--retry-request", sending.request, ...local]);
+    if (!pending) update({ pending_request: sending.request, pending_message: sending.message, pending_sources: JSON.stringify(sending.sources),
+      pending_submitted: 0 });
+    // --retry-request는 이미 Orca에 들어간 요청을 다시 낼 때만 쓴다. 처음에는 요청 ID를 붙여 직접 보낸다.
+    const target = "orca_session_id:" + chat.id;
+    let reply;
+    if (saved.pending_submitted && pending) {
+      reply = await call(["agent", "send", target, sending.message, "--retry-request", sending.request, ...local]);
+      // Orca가 그 요청을 받은 적이 없다고 하면 다음 확인 때 같은 ID로 처음처럼 보낸다.
+      if (reply?.error?.code === "retry_not_replayable" && reply.error.data?.effectsApplied === false) {
+        update({ pending_submitted: 0 });
+        nextCheck = now;
+      }
+    } else {
+      reply = await send({ target, text: sending.message, requestId: sending.request,
+        begin: () => { update({ pending_submitted: 1 }); return true; } });
+    }
     if (!reply?.ok) return { state: "unavailable" };
     db.exec("BEGIN");
     try {
       for (const source of sending.sources) markSent.run(scope, source);
-      update({ chat: chat.id, sent_at: now, pending_request: null, pending_message: null, pending_sources: null });
+      update({ chat: chat.id, sent_at: now, pending_request: null, pending_message: null, pending_sources: null, pending_submitted: 0 });
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     return { state: "sent", chat: chat.id, count: sending.sources.length };
