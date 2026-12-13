@@ -201,7 +201,7 @@ for skill in .agents/skills/*/; do
 done
 ```
 
-Claude 봇의 기본 모델과 추론 강도를 고정하려면 봇 작업 폴더의 `.claude/settings.json`에 `"model": "sonnet"`과 `"effortLevel": "medium"`을 추가한다. 이미 있는 훅과 다른 설정은 유지한다.
+Claude 봇의 기본 모델과 추론 강도를 고정하려면 봇 작업 폴더의 `.claude/settings.json`에 `"model": "sonnet"`과 `"effortLevel": "medium"`을 추가한다. 이미 있는 훅과 다른 설정은 유지한다. 응답 언어 `"language": "korean"`은 설치와 업데이트 때 Agent-One이 모든 역할 봇에 넣는다. 소유자가 다른 언어를 적어 두었으면 그대로 둔다.
 
 한 턴에 최대 8개를 확인하고 다음 턴에는 이전 페이지에 이어서 처리한다. 판본 전환 시 비서 훅을 새 해시로 다시 등록한다. Codex에서 해당 훅의 신뢰 상태를 확인하고 비서 대화에서 직접 대기 명령이 거부되는지 확인한다. GitHub 검토 댓글이 macOS 비서가 소유한 Item을 깨우는 구성에서는 [검토 수신 도구와 등록 절차](github-review-receipt.md)를 사용하고, 원래 대화가 있는 호스트의 영수증을 확인한다.
 

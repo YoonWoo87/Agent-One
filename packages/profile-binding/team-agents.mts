@@ -51,7 +51,7 @@ export const teams:Record<string,Member[]>={
   ],
 };
 
-const answer="마지막 답은 10줄 이내로 쓴다. 결과, 근거 파일 경로, 확인하지 못한 점을 적고 긴 로그나 원문은 붙이지 않는다. 받은 범위를 벗어난 일이 필요하면 하지 말고 이유를 적는다. 키, 토큰, 인증 파일은 읽거나 출력하지 않는다.";
+const answer="마지막 답은 한국어로 10줄 이내로 쓴다. 결과, 근거 파일 경로, 확인하지 못한 점을 적고 긴 로그나 원문은 붙이지 않는다. 받은 범위를 벗어난 일이 필요하면 하지 말고 이유를 적는다. 키, 토큰, 인증 파일은 읽거나 출력하지 않는다.";
 const digest=(text:string)=>createHash("sha256").update(text).digest("hex");
 const seal=(body:string)=>`# agent-one-team ${digest(body)}\n${body}`;
 
@@ -64,7 +64,8 @@ export function teamRule(role:string) {
   return `Work with your team subagents in this chat. Send code or log searches to ${scout} before you read many files yourself, `+
     `give an edit whose scope is fixed to ${builder}, and have ${reviewer} review your change before you reply. `+
     "Doing a multi-step task alone is the exception. An instruction to finish the work in this chat means no extra Orca worker; subagents stay in this chat. "+
-    "In the handoff, name the members you used and what each returned, or why none fit.";
+    "In the handoff, name the members you used and what each returned, or why none fit. "+
+    "답변, 진행 안내, 인계는 팀원 결과가 영어여도 한국어로 쓴다.";
 }
 
 export function readTiers(file?:string):Tiers {
