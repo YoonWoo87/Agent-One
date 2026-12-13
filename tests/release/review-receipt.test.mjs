@@ -38,7 +38,7 @@ test("the secretary cannot launch workers for a formal review or mark the Item d
   assert.match(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"collaboration.spawn_agent"}),/PM/);
 });
 
-test("only the secretary is kept from closing its own Item directly",()=>{
+test("the secretary and an unknown role are kept from closing their own Item directly",()=>{
   using dir=mkdtempDisposableSync(join(tmpdir(),"agent-one-role-"));
   const hook=(role,cmd)=>{
     if(role)writeFileSync(join(dir.path,"SOUL.md"),"# SOUL\n\nAgent-One 역할 ID: "+role+"\n");
@@ -50,6 +50,40 @@ test("only the secretary is kept from closing its own Item directly",()=>{
     assert.equal(hook(role,"orca bot item done 170"),null,role);
     assert.equal(hook(role,"orca bot item set 170 --status done --comment closed"),null,role);
     assert.match(hook(role,"orca bot item set 170 --status waiting"),/advance_item/,role);
+  }
+});
+
+test("a role outside the closing list cannot close its own Item directly",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"agent-one-role-"));
+  const hook=(role,cmd)=>{
+    writeFileSync(join(dir.path,"SOUL.md"),"# SOUL\n\nAgent-One 역할 ID: "+role+"\n");
+    return secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:cmd}},dir.path);
+  };
+  // 알 수 없는 값, 비서를 닮은 값, PM 역할은 허용 목록에 없으므로 막힌다.
+  for(const role of ["foo","secretary_x","secretary2","software_pm","audit_pm","ui_ux_pm","quant_pm"]){
+    assert.match(hook(role,"orca bot item done 170"),/complete_formal_item/,role);
+    assert.match(hook(role,"orca bot item set 170 --status=done"),/complete_formal_item/,role);
+  }
+});
+
+test("a closing role cannot force-close an Item with an open PR, live worker or wait",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"agent-one-role-"));
+  const hook=(role,cmd)=>{
+    writeFileSync(join(dir.path,"SOUL.md"),"# SOUL\n\nAgent-One 역할 ID: "+role+"\n");
+    return secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:cmd}},dir.path);
+  };
+  for(const role of ["ot","wiki","technical_research"]){
+    for(const command of [
+      "orca bot item done 170 --force --reason 'open PR'",
+      "orca bot item done 170 --reason 'open PR' --force",
+      "orca bot item done 170 --force=true --reason x",
+      "orca bot item set 170 --status done --force --reason x",
+      "orca bot item set 170 --status=done --force",
+      '"C:\\Program Files\\Orca\\orca.exe" bot item done 170 --force --reason "x"',
+    ])assert.match(hook(role,command),/--force/,role+" "+command);
+    // 같은 역할의 평범한 닫기는 계속 허용된다.
+    assert.equal(hook(role,"orca bot item done 170 --note 'forced nothing' --reason x"),null,role);
+    assert.equal(hook(role,"orca bot item done 170"),null,role);
   }
 });
 
