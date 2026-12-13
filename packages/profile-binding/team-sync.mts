@@ -1,4 +1,4 @@
-// 설치판이 바뀔 때 역할 봇의 팀원 파일과 SOUL의 팀 운영 구간을 새 판본 기준으로 맞춘다.
+// 설치판이 바뀔 때 역할 봇의 팀원 파일, SOUL의 팀 운영 구간, Claude 응답 언어 설정을 새 판본 기준으로 맞춘다.
 import {createHash,randomUUID} from "node:crypto";
 import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {isAbsolute,join} from "node:path";
@@ -58,16 +58,45 @@ export function syncSoul(soulPath:string,role:string,template:string,baseline?:s
   return {state:current ? "updated" : "added",changed:changed.length};
 }
 
+// Claude Code puts this setting into every turn's system prompt, so the reply language survives a
+// conversation summary and English tool output. A language the owner already chose is kept.
+export function syncReplyLanguage(home:string,language="korean") {
+  const dir=join(home,".claude"), path=join(dir,"settings.json");
+  const dirStat=lstatSync(dir,{throwIfNoEntry:false});
+  if (dirStat && !dirStat.isDirectory()) return {state:"preserved_custom"};
+  const stat=lstatSync(path,{throwIfNoEntry:false});
+  if (stat && !stat.isFile()) return {state:"preserved_custom"};
+  let settings:Record<string,unknown>={}, bom=false;
+  if (stat) {
+    const raw=readFileSync(path);
+    bom=raw[0]===0xef && raw[1]===0xbb && raw[2]===0xbf;
+    try { settings=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(bom ? 3 : 0))); }
+    catch { return {state:"preserved_custom"}; }
+    if (!settings || typeof settings!=="object" || Array.isArray(settings)) return {state:"preserved_custom"};
+    if (typeof settings.language==="string" && settings.language.trim())
+      return {state:settings.language===language ? "verified" : "preserved_custom",language:settings.language};
+  }
+  mkdirSync(dir,{recursive:true});
+  const temporary=path+"."+randomUUID()+".tmp";
+  try {
+    writeFileSync(temporary,Buffer.concat([bom ? Buffer.from([0xef,0xbb,0xbf]) : Buffer.alloc(0),
+      Buffer.from(JSON.stringify({...settings,language},null,2)+"\n","utf8")]),{flag:"wx"});
+    renameSync(temporary,path);
+  } finally { rmSync(temporary,{force:true}); }
+  return {state:stat ? "updated" : "added",language};
+}
+
 export function syncRoleTeam({home,role,release,baseline,backups,tiers}:{home:string;role:string;release:string;baseline?:string;backups?:string;tiers?:string}) {
   if (!isAbsolute(home) || !isAbsolute(release)) throw Error("Use absolute bot and release paths");
   const team=installTeam(home,role,readTiers(tiers));
+  const language=syncReplyLanguage(home).state;
   const template=join(release,"profiles","roles",role,"SOUL.template.md");
-  if (!existsSync(template)) return {role,team,soul:"no_template"};
+  if (!existsSync(template)) return {role,team,language,soul:"no_template"};
   if (backups) mkdirSync(backups,{recursive:true,mode:0o700});
   const name=home.split(/[\\/]/u).filter(Boolean).at(-1);
   const backup=backups ? join(backups,`${name}-SOUL-before-${release.split(/[\\/]/u).filter(Boolean).at(-1)!.slice(0,8)}.md`) : undefined;
   const base=baseline ? join(baseline,"profiles","roles",role,"SOUL.template.md") : undefined;
-  return {role,team,soul:syncSoul(join(home,"SOUL.md"),role,template,base,backup).state};
+  return {role,team,language,soul:syncSoul(join(home,"SOUL.md"),role,template,base,backup).state};
 }
 
 if (import.meta.main) {

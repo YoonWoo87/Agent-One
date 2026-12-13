@@ -1,10 +1,10 @@
 // 판본이 바뀔 때 팀원 파일과 SOUL의 팀 운영 구간이 사용자 본문을 지키며 맞춰지는지 확인한다.
 import assert from "node:assert/strict";
-import {existsSync,mkdirSync,mkdtempDisposableSync,readFileSync,realpathSync,writeFileSync} from "node:fs";
+import {existsSync,mkdirSync,mkdtempDisposableSync,readFileSync,readdirSync,realpathSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {syncRoleTeam,syncSoul} from "../../packages/profile-binding/team-sync.mts";
+import {syncReplyLanguage,syncRoleTeam,syncSoul} from "../../packages/profile-binding/team-sync.mts";
 
 const scratch=()=>mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"team-sync-"));
 const template=(rule:string)=>`# 개발 PM\n\n## 핵심 규칙\n\n${rule}\n\n## 팀원 활용\n\n팀원에게 맡긴다.\n\n## 인계 카드\n\n카드를 쓴다.\n\n## 반환 계약\n\n짧게 답한다.\n`;
@@ -79,4 +79,51 @@ test("the owner's encoding, trailing spaces and own sections are respected",()=>
   const text=readFileSync(path,"utf8");
   assert.doesNotMatch(text,/팀원에게 맡긴다|카드를 쓴다/u);
   assert.match(text,/바뀐 규칙이다/u);
+});
+
+test("every role bot gets a Claude reply language that survives summaries, and the owner's choice stays",()=>{
+  using dir=scratch();
+  const home=join(dir.path,"bot"), settings=join(home,".claude","settings.json");
+  mkdirSync(home);
+  const next=release(dir.path,"b".repeat(64),"바뀐 규칙이다.");
+  assert.equal(syncRoleTeam({home,role:"software_pm",release:next}).language,"added");
+  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean"});
+  assert.equal(syncReplyLanguage(home).state,"verified");
+
+  // Existing model, effort and hooks stay, and a BOM is kept.
+  const existing={model:"sonnet",effortLevel:"medium",hooks:{PreToolUse:[]}};
+  writeFileSync(settings,"\uFEFF"+JSON.stringify(existing));
+  assert.equal(syncReplyLanguage(home).state,"updated");
+  const raw=readFileSync(settings,"utf8");
+  assert.ok(raw.startsWith("\uFEFF"));
+  assert.deepEqual(JSON.parse(raw.slice(1)),{...existing,language:"korean"});
+  assert.deepEqual(readdirSync(join(home,".claude")).filter(name=>name.endsWith(".tmp")),[]);
+
+  // A language the owner chose and a file that is not JSON are left alone.
+  writeFileSync(settings,JSON.stringify({language:"english"}));
+  assert.equal(syncReplyLanguage(home).state,"preserved_custom");
+  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"english"});
+  writeFileSync(settings,"{ not json");
+  assert.equal(syncReplyLanguage(home).state,"preserved_custom");
+  assert.equal(readFileSync(settings,"utf8"),"{ not json");
+});
+
+test("every role template keeps the reply language rule, so updates carry it into installed SOULs",()=>{
+  const roles=join(import.meta.dirname,"..","..","profiles","roles");
+  for (const role of readdirSync(roles)) {
+    const text=readFileSync(join(roles,role,"SOUL.template.md"),"utf8");
+    assert.match(text,/## 응답 언어\n\n소유자가 보는 글은 소유자가 지정한 언어로 쓴다\. 지정이 없으면 한국어다\./u,role);
+    assert.match(text,/대화 요약을 이어 받은 직후/u,role);
+  }
+  // A SOUL written from an older template gains the rule in the managed block.
+  using dir=scratch();
+  const home=join(dir.path,"bot"); mkdirSync(home);
+  writeFileSync(join(home,"SOUL.md"),"# 개발 PM\n\n## 팀원 활용\n\n내 방식이다.\n\n## 인계 카드\n\n내 카드다.\n");
+  const old=join(dir.path,"old"), oldDir=join(old,"profiles","roles","software_pm");
+  mkdirSync(oldDir,{recursive:true});
+  const current=readFileSync(join(roles,"software_pm","SOUL.template.md"),"utf8").replace(/\r\n/gu,"\n");
+  writeFileSync(join(oldDir,"SOUL.template.md"),current.replace(/## 응답 언어\n\n[^\n]+\n\n/u,""));
+  const result=syncRoleTeam({home,role:"software_pm",release:join(roles,"..",".."),baseline:old});
+  assert.equal(result.soul,"added");
+  assert.match(readFileSync(join(home,"SOUL.md"),"utf8"),/## 바뀐 운영 기준\n\n소유자가 보는 글은 소유자가 지정한 언어로 쓴다/u);
 });
