@@ -311,7 +311,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   // 배정 대화의 실제 토큰·시간을 공급자 기록 파일에서 읽는다. 모델을 부르지 않는다.
   const usageMeter = openUsageMeter({db, scope, ...(dependencies.callOrca && {files:dependencies.transcriptFiles ?? (()=>[])})});
   // 공식 수락이 드물어도 닫힌 Item과 체크포인트가 위키에 들어가도록 하루 한 번 도서관봇에게 정리를 맡긴다.
-  const libraryCuration = openLibraryCuration({db, scope, call:callOrca,
+  const libraryCuration = openLibraryCuration({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
     enabled:()=>checkpointCapture && Boolean(librarian && archive.wiki),
     librarianBot:()=>{ try { const wiki=assignments.binding("wiki"); return Object.keys(wiki.skills ?? {}).includes("library-wiki") ? wiki.botId : undefined; } catch { return undefined; } }});
   const eventFor = (goal, revision) => db.prepare(

@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { curationSubject, openLibraryCuration } from "../../packages/runtime/library-curation.mjs";
 
 const day = 24 * 3600_000;
+// 처음 보내는 직접 전송을 가짜 Orca 호출로 기록한다. 시험이 같은 모양으로 요청 ID를 읽게 한다.
+const viaCall = (call) => async (input) => input.begin() ? call(["agent", "send", input.target, input.text, "--retry-request", input.requestId]) : null;
 const bot = "bot_wiki";
 
 function setup() {
@@ -24,7 +26,7 @@ function setup() {
     throw Error("unexpected " + args.join(" "));
   };
   let enabled = true;
-  const curation = openLibraryCuration({ db, scope: "s", call, librarianBot: () => bot, enabled: () => enabled });
+  const curation = openLibraryCuration({ db, scope: "s", call, send: viaCall(call), librarianBot: () => bot, enabled: () => enabled });
   return { db, add, calls, orca, curation, disable: () => { enabled = false; } };
 }
 
@@ -84,7 +86,7 @@ test("a lost send reuses the same request ID and does not advance", async () => 
     ids.push(args[args.indexOf("--retry-request") + 1]);
     return ids.length === 1 ? { ok: false } : { ok: true, result: {} };
   };
-  const curation = openLibraryCuration({ db, scope: "s", call, librarianBot: () => bot, enabled: () => true });
+  const curation = openLibraryCuration({ db, scope: "s", call, send: viaCall(call), librarianBot: () => bot, enabled: () => true });
   assert.equal((await curation.tick(10 * day)).state, "unavailable");
   assert.deepEqual(await curation.tick(10 * day + 11 * 60_000), { state: "sent", chat: "curate1", count: 1 });
   assert.equal(ids.length, 2);
@@ -126,7 +128,7 @@ test("a lost send is retried with the same request ID and the same list even if 
     sends.push({ id: args[args.indexOf("--retry-request") + 1], message: args[3] });
     return sends.length === 1 ? { ok: false } : { ok: true, result: {} };
   };
-  const curation = openLibraryCuration({ db, scope: "s", call, librarianBot: () => bot, enabled: () => true });
+  const curation = openLibraryCuration({ db, scope: "s", call, send: viaCall(call), librarianBot: () => bot, enabled: () => true });
   assert.equal((await curation.tick(10 * day)).state, "unavailable");
   add("b");
   assert.deepEqual(await curation.tick(10 * day + 11 * 60_000), { state: "sent", chat: "curate1", count: 1 });
@@ -136,4 +138,24 @@ test("a lost send is retried with the same request ID and the same list even if 
   assert.notEqual(sends[2].id, sends[0].id);
   assert.match(sends[2].message, /sourceId b · b\.md$/u);
   assert.doesNotMatch(sends[2].message, /sourceId a/u);
+});
+
+test("a retry Orca never received is sent again directly with the same request ID", async () => {
+  const { db, add } = setup();
+  add("a");
+  const chats = [{ id: "curate1", closed: false, title: curationSubject }];
+  const direct = [], retries = [];
+  const call = async (args) => {
+    if (args[1] === "chats") return { ok: true, result: { chats } };
+    retries.push(args[args.indexOf("--retry-request") + 1]);
+    return { ok: false, error: { code: "retry_not_replayable", data: { reason: "receipt_absent", effectsApplied: false } } };
+  };
+  // 첫 직접 전송은 Orca에 닿기 전에 끊긴다.
+  const send = async (input) => { input.begin(); direct.push(input.requestId); return direct.length === 1 ? null : { ok: true, result: {} }; };
+  const curation = openLibraryCuration({ db, scope: "s", call, send, librarianBot: () => bot, enabled: () => true });
+  assert.equal((await curation.tick(10 * day)).state, "unavailable");
+  assert.equal((await curation.tick(10 * day + 11 * 60_000)).state, "unavailable");
+  assert.deepEqual(await curation.tick(10 * day + 11 * 60_000 + 5000), { state: "sent", chat: "curate1", count: 1 });
+  assert.equal(retries.length, 1);
+  assert.deepEqual(direct, [retries[0], retries[0]]);
 });
