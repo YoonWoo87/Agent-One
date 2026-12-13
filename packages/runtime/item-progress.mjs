@@ -90,7 +90,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     PRIMARY KEY(scope,goal)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_existing_item_completion (
     item TEXT PRIMARY KEY NOT NULL, scope TEXT NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL,
-    version INTEGER NOT NULL, closing TEXT NOT NULL, receipt TEXT) STRICT`);
+    version INTEGER NOT NULL, closing TEXT NOT NULL, receipt TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_chat_transfer (
+    scope TEXT NOT NULL, item TEXT NOT NULL, bot TEXT NOT NULL, from_chat TEXT NOT NULL, to_chat TEXT NOT NULL,
+    item_number INTEGER NOT NULL, version INTEGER NOT NULL, recorded_at INTEGER NOT NULL,
+    record TEXT NOT NULL, after_event TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,item)) STRICT`);
   transaction(()=>{
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_formal_item') WHERE name='item_number'").get())
       db.exec("ALTER TABLE runtime_formal_item ADD COLUMN item_number INTEGER");
@@ -208,6 +212,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   const formalItem = db.prepare("SELECT * FROM runtime_formal_item WHERE item=?");
   const existingItem = db.prepare("SELECT * FROM runtime_existing_item_completion WHERE item=?");
+  const chatTransfer = db.prepare("SELECT * FROM runtime_item_chat_transfer WHERE item=? AND scope=?");
+  // 쓰기 전에 예약하고 Item 기록을 확인한 뒤에만 확정한다. 확정 전에는 어떤 권한도 주지 않는다.
+  const reserveTransfer = db.prepare(`INSERT INTO runtime_item_chat_transfer(scope,item,bot,from_chat,to_chat,item_number,version,recorded_at,record,after_event)
+    VALUES(?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(scope,item) DO UPDATE SET bot=excluded.bot,from_chat=excluded.from_chat,to_chat=excluded.to_chat,
+      item_number=excluded.item_number,version=excluded.version,recorded_at=excluded.recorded_at,record=excluded.record,after_event=excluded.after_event
+    WHERE runtime_item_chat_transfer.confirmed=0`);
+  const confirmTransfer = db.prepare("UPDATE runtime_item_chat_transfer SET confirmed=1,version=? WHERE scope=? AND item=? AND confirmed=0");
   const goalBindings = db.prepare("SELECT goal AS goalId, pm_role AS pmRole, project_ref AS projectRef FROM runtime_formal_item_goal WHERE scope=? AND item=?");
   const goalItem = db.prepare("SELECT item, pm_role AS pmRole, project_ref AS projectRef FROM runtime_formal_item_goal WHERE scope=? AND goal=?");
   const clearClosing = db.prepare("UPDATE runtime_formal_item SET closing_version=NULL,closing=NULL WHERE item=? AND scope=? AND closing_version=?");
@@ -215,6 +227,16 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const boundGoals = item => goalBindings.all(scope,item.uid).sort(compareGoalIds);
   const formalPMFor = goalId => goalItem.get(scope,goalId)?.pmRole;
   const formalProjectFor = goalId => goalItem.get(scope,goalId)?.projectRef;
+  // 원본 대화를 쓸 수 없어 소유자 닫기 승인 뒤 이 대화로 옮긴 Item은, Orca가 아직 원본 대화를 가리켜도 같은 대화 경로로 본다.
+  const transferredHere = item => {
+    const moved=item?.uid && chatTransfer.get(item.uid,scope);
+    return moved?.confirmed===1 && moved.bot===secretary().botId && moved.to_chat===nativeSession && moved.from_chat===item.chat?.id;
+  };
+  const adoptedFrom = item => {
+    const moved=item?.uid && chatTransfer.get(item.uid,scope);
+    return moved?.confirmed===1 && moved.bot===secretary().botId && moved.to_chat===nativeSession ? moved.from_chat : undefined;
+  };
+  const inThisChat = item => item.chat?.id===nativeSession && !item.chat?.gone || transferredHere(item);
   const sameFormalRoute = (item,bound) => bound?.scope===scope && bound.bot===item.owner.botId && bound.chat===nativeSession;
 
   function requireBoundGoalOrigin(goalId,origin) {
@@ -265,6 +287,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       throw Error("Specify distinct formal goal IDs, their project references and their responsible PM roles");
     const {item} = await show(itemNumber);
     if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    if (chatTransfer.get(item.uid,scope)) return rejected(item,"item_transferred");
     if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
     const targets = goals.map(({goalId,pmRole,projectRef})=>({goalId,pmRole,projectRef})).sort(compareGoalIds);
     return transaction(()=>{
@@ -382,14 +405,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   // 비서가 이 대화에서 올린 질문에 소유자가 닫기로 답했으면 운영자 승인으로 본다. 그 답이 소유자의 마지막 행동이어야 한다.
   // 답할 때 Orca가 소유자 이름으로 남기는 상태 전환(cause answer)은 따로 세지 않는다.
-  async function ownerClosed(item) {
+  // 이전된 Item의 질문은 원본 대화가 올렸으므로 이전 원장이 가리키는 원본 대화도 질문한 대화로 본다.
+  async function ownerClosed(item,{read=show,askChats=[nativeSession,...(adoptedFrom(item) ? [adoptedFrom(item)] : [])]}={}) {
     const asked=new Set();
     let lastOwner, after;
     for (let page=0; page<50; page++) {
-      const view=await show(item.number,after);
+      const view=await read(item.number,after);
       if (view.item.uid!==item.uid || view.item.version!==item.version) return false;
       for (const event of view.events) {
-        if (event?.actor?.kind==="bot" && event.actor.botId===item.owner.botId && event.actor.chatId===nativeSession &&
+        if (event?.actor?.kind==="bot" && event.actor.botId===item.owner.botId && askChats.includes(event.actor.chatId) &&
           event.kind==="commented" && event.data?.ask) asked.add(event.id);
         if (event?.actor?.kind==="owner" && !(event.kind==="status" && event.data?.cause==="answer")) lastOwner=event;
       }
@@ -432,7 +456,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!moved.error) {
       const completed=moved.item;
       if (completed.owner?.botId!==item.owner.botId || completed.assignee?.botId!==item.owner.botId ||
-          completed.chat?.id!==nativeSession || completed.chat?.gone) return rejected(completed,"legacy_completion_unverified");
+          !inThisChat(completed)) return rejected(completed,"legacy_completion_unverified");
       return recordExistingCompletion(completed,item.version);
     }
     if (moved.error.itemStatus==="done") {
@@ -440,6 +464,60 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (current?.item.uid===item.uid && current.item.status==="done") return recoverExistingCompletion(current.item);
     }
     return moved.error;
+  }
+
+  // 원본 비서 대화를 쓸 수 없을 때, 소유자가 닫기로 답한 정식 결속 없는 Item만 같은 봇의 이 대화로 옮긴다.
+  async function transferChat({itemNumber,expectedVersion}) {
+    const {item}=await lookup(itemNumber);
+    const botId=secretary().botId, from=item.chat?.id;
+    if (item.owner?.botId!==botId || item.assignee?.botId!==botId || typeof from!=="string" || !safeId.test(from))
+      return rejected(item,"item_bot_mismatch");
+    if (from===nativeSession) return rejected(item,"chat_unchanged");
+    const prior=chatTransfer.get(item.uid,scope);
+    const done=()=>({state:"transferred",...summary(item),fromChat:from,toChat:nativeSession});
+    if (prior?.confirmed===1)
+      // 이미 이전된 Item을 다른 대화가 가로채지 못한다.
+      return prior.bot===botId && prior.from_chat===from && prior.to_chat===nativeSession ? done() : rejected(item,"transferred_elsewhere");
+    const retry=prior?.bot===botId && prior.from_chat===from && prior.to_chat===nativeSession ? prior : undefined;
+    // 이전 기록은 Orca에 남았는데 확정 전에 끊겼다면 같은 기록을 다시 쓰지 않고 확정한다.
+    if (retry && await transferRecorded(item,retry).catch(()=>false)) {
+      confirmTransfer.run(item.version,scope,item.uid);
+      return done();
+    }
+    if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
+    if (existingItem.get(item.uid)) return rejected(item,"legacy_completion_pending");
+    if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
+    if (workInProgress(item).length || activeRepairs.all(scope,item.uid,botId,from).length) return rejected(item,"active_worker");
+    if (!item.chat.gone) {
+      const turn=await observeTurn(from);
+      if (turn==="working") return rejected(item,"origin_chat_active");
+      if (turn!=="idle") return rejected(item,"origin_chat_unverified");
+    }
+    if (!await ownerClosed(item,{read:lookup,askChats:[from]}).catch(()=>false)) return rejected(item,"transfer_not_approved");
+    const status=isWorking(item.status) ? "in-progress" : "planned";
+    try { await call.prepare?.(setItem(item,status,"--comment-file")); }
+    catch { return rejected(item,"transfer_unavailable"); }
+    const record=retry?.record ?? "Agent-One Item 대화 이전 "+randomUUID()+" · 원본 대화 "+from+" · 후속 대화 "+nativeSession+
+      " · 같은 봇 · 소유자가 닫기로 답함 · 원본 대화는 진행 중이 아님";
+    reserveTransfer.run(scope,item.uid,botId,from,nativeSession,item.number,item.version,Date.now(),record,item.lastEventId ?? "");
+    const moved=await move(item,status,"--comment-file",record);
+    if (moved.error) return moved.error;
+    confirmTransfer.run(moved.item.version,scope,item.uid);
+    return {state:"transferred",...summary(moved.item),fromChat:from,toChat:nativeSession};
+  }
+
+  async function transferRecorded(item,row) {
+    let after=row.after_event || undefined;
+    for (let page=0; page<50; page++) {
+      const view=await lookup(item.number,after);
+      if (view.item.uid!==item.uid) return false;
+      if (view.events.some(event=>event?.kind==="commented" && event.actor?.kind==="bot" && event.actor.botId===row.bot &&
+          event.actor.chatId===row.to_chat && event.data?.text===row.record)) return true;
+      if (!view.nextCursor) return false;
+      after=view.nextCursor;
+    }
+    return false;
   }
 
   async function recoverExistingCompletion(item) {
@@ -889,7 +967,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
   }
 
-  async function show(itemNumber, after) {
+  async function lookup(itemNumber, after) {
     if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
     if (!Number.isSafeInteger(itemNumber) || itemNumber < 1) throw Error("Invalid Orca Item number");
     const result = await call(["bot","item","show",String(itemNumber),...(after ? ["--after",after] : []),...local]);
@@ -898,10 +976,16 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!item || item.number !== itemNumber || !safeId.test(item.uid ?? "") ||
         !Number.isSafeInteger(item.version) || !Array.isArray(item.links) || !Array.isArray(view.events))
       throw Error("Orca Item lookup unavailable");
-    const botId = secretary().botId;
-    if (item.owner?.botId !== botId || item.assignee?.botId !== botId || item.chat?.id !== nativeSession || item.chat?.gone)
-      throw Error("Orca Item outside the authenticated secretary chat");
     return view;
+  }
+
+  async function show(itemNumber, after) {
+    const view = await lookup(itemNumber,after);
+    const {item} = view, botId = secretary().botId;
+    if (item.owner?.botId !== botId || item.assignee?.botId !== botId || !inThisChat(item))
+      throw Error("Orca Item outside the authenticated secretary chat");
+    // 이전된 Item은 이후 모든 경로에서 이 대화의 Item으로 다룬다.
+    return transferredHere(item) ? {...view,item:{...item,chat:{id:nativeSession}}} : view;
   }
 
   async function move(item,status,bodyFlag,body,wakeId,approvalQuestion,note) {
@@ -1599,6 +1683,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,formalPMFor,formalProjectFor,
+  return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,transferChat,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }
