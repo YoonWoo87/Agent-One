@@ -1073,6 +1073,23 @@ test("A confirmed external blocker is visible without queuing another diagnostic
   assert.equal(f.deliveries.length,0);
 });
 
+// 소유자가 확인 버튼으로 답하면 Orca가 그 뒤에 소유자 이름의 진행 중 전환을 남긴다(Item 179).
+for (const [after,accepted] of [[{kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"}},true],
+  [{kind:"commented",actor:{kind:"bot",botId},data:{text:"later note"}},false]])
+  test("An owner confirmation followed by "+(accepted ? "its answer status" : "another event")+(accepted ? " parks the Item" : " is not current"),async t => {
+    const f=fixture(t);
+    f.turn="done";
+    const externalBlock={evidenceId:"e8",owner:"Agent-One"};
+    f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}},
+      {id:"e9",...after});
+    f.item.version=9; f.item.lastEventId="e9";
+    const result=await f.call("advance_item",{...noWake,expectedVersion:9,externalBlock});
+    if (accepted) {
+      assert.equal(result.state,"blocked_no_wake");
+      assertParked(f.item);
+    } else assert.equal(result.reason,"external_block_unverified");
+  });
+
 test("A collected blocked repair wakes BISEO with the exact reason and remains redesignable",async t => {
   const f=fixture(t),goalId="blocked-report",revision=1;
   await f.call("register_chat_goal",{goalId,revision,objective:"Recover evidence",requiredTestIds:["proof"],chatId});

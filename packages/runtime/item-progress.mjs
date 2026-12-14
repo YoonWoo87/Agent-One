@@ -1340,15 +1340,19 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const prior=recorded?.version===item.version && item.status==="planned" && JSON.parse(recorded.details);
       const expected={state:"blocked_no_wake",attempts,missing,prerequisite,userAction:"none",externalBlock};
       if (prior && JSON.stringify(prior)===JSON.stringify(expected)) return {...prior,...summary(item)};
-      if (externalBlock.evidenceId!==item.lastEventId) return rejected(item,"external_block_unverified");
+      // 소유자가 답하면 Orca가 소유자 이름으로 진행 중 전환(cause answer)을 바로 뒤에 남긴다. 그 전환만 따라온 경우는 같은 확인으로 본다.
+      const next="e"+(BigInt(externalBlock.evidenceId.slice(1))+1n);
+      if (externalBlock.evidenceId!==item.lastEventId && next!==item.lastEventId) return rejected(item,"external_block_unverified");
       const previous="e"+(BigInt(externalBlock.evidenceId.slice(1))-1n);
       const history=await show(item.number,previous).catch(()=>null);
       if (!history) return rejected(item,"external_history_unavailable");
-      const event=history.events?.[0];
+      const [event,resumed]=history.events ?? [];
+      const answered=history.events?.length===2 && resumed?.id===next && resumed.kind==="status" &&
+        resumed.actor?.kind==="owner" && resumed.data?.cause==="answer";
       const confirmation=JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,
         owner:externalBlock.owner,missing,prerequisite});
       if (!text(missing) || !text(prerequisite) || history?.item.uid!==item.uid || history.item.version!==item.version ||
-          history.item.lastEventId!==externalBlock.evidenceId || history.nextCursor || history.events.length!==1 ||
+          history.item.lastEventId!==item.lastEventId || history.nextCursor || !(history.events.length===1 || answered) ||
           event?.id!==externalBlock.evidenceId || event.kind!=="commented" || event.actor?.kind!=="owner" ||
           event.data?.ask || event.data?.text!==confirmation)
         return rejected(item,"external_block_unverified");
