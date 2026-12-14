@@ -92,7 +92,15 @@ export function publishMac({version,commit,workRoot,gh,sshKeygen,key,notesFile,d
   if (sha(join(check,archiveName))!==digest) throw new Error("Uploaded package differs");
   verify(join(check,sumsName));
   if (ghJson(["release","view",tag,"--repo",repo,"--json","targetCommitish"]).targetCommitish!==commit) throw new Error("Draft points at another commit");
-  run(gh,["release","edit",tag,"--repo",repo,"--draft=false","--latest=false",...(discussion ? ["--discussion-category",discussion] : [])]);
+  // 게시판 글은 판본마다 하나다. 서명·확인 사이에 다른 OS가 먼저 글을 열었으면 열지 않는다. 글 때문에 출시가 막히지 않게 실패하면 글 없이 게시한다.
+  const announced=discussion && [`agent-one-v${version}`,`agent-one-windows-x64-v${version}`].some(other=>{
+    try { return !!run(gh,["api",`repos/${repo}/releases/tags/${other}`,"--jq",'.discussion_url // ""']).trim(); } catch { return false; }
+  });
+  const publishArgs=["release","edit",tag,"--repo",repo,"--draft=false","--latest=false"];
+  if (discussion && !announced) {
+    try { run(gh,[...publishArgs,"--discussion-category",discussion]); }
+    catch { run(gh,publishArgs); }
+  } else run(gh,publishArgs);
   const tagCommit=run(gh,["api",`repos/${repo}/commits/${tag}`,"--jq",".sha"]).trim();
   if (tagCommit!==commit) throw new Error(`Published tag points at ${tagCommit}`);
   const url=run(gh,["release","view",tag,"--repo",repo,"--json","url","--jq",".url"]).trim();

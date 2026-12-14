@@ -67,6 +67,15 @@ test("a verified Mac package is signed, re-checked and published as the Mac-only
   assert.equal(result.state,"published");
   const edit=gh.calls.find(call=>call[1]==="release" && call[2]==="edit");
   assert.deepEqual(edit.slice(-2),["--discussion-category","Announcements"]);
+  // 게시판 글을 열지 못해도 글 없이 게시한다.
+  const second=setup(t).options;
+  const other=fake(second.workRoot);
+  assert.equal(publishMac({...second,discussion:"Announcements",run:(file,args,options)=>{ if (args.includes("--discussion-category")) throw new Error("denied"); return other.run(file,args,options); }}).state,"published");
+  assert.ok(other.isPublished());
+  // 다른 OS가 그사이 글을 열었으면 열지 않는다.
+  const third=setup(t).options, late=fake(third.workRoot);
+  publishMac({...third,discussion:"Announcements",run:(file,args,options)=>args[1]?.endsWith?.("releases/tags/agent-one-windows-x64-v1.1.24") ? "https://github.com/YoonWoo87/Agent-One/discussions/9\n" : late.run(file,args,options)});
+  assert.ok(!late.calls.some(call=>call.includes("--discussion-category")));
   assert.equal(result.tag,"agent-one-macos-arm64-v1.1.24");
   assert.ok(gh.isPublished());
   const create=gh.calls.find(call=>call[1]==="release" && call[2]==="create");
