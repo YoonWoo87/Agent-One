@@ -11,7 +11,7 @@ export const IDENTITY="agent-one-release";
 const sha=path=>createHash("sha256").update(readFileSync(path)).digest("hex");
 
 // run(file,args,options)은 표준 출력을 돌려준다. 시험에서는 가짜를 넣는다.
-export function publishMac({version,commit,workRoot,gh,sshKeygen,key,notesFile,repo="YoonWoo87/Agent-One",tar="/usr/bin/tar",run}) {
+export function publishMac({version,commit,workRoot,gh,sshKeygen,key,notesFile,discussion,repo="YoonWoo87/Agent-One",tar="/usr/bin/tar",run}) {
   if (!/^\d+\.\d+\.\d+$/u.test(version||"") || !/^[0-9a-f]{40}$/u.test(commit||"")) throw new Error("Use an exact version and commit");
   if (!key || !existsSync(key)) throw new Error("Mac release key is not set. Put the public key path in macReleaseKey of the updater settings.json");
   const tag=`agent-one-macos-arm64-v${version}`, short=commit.slice(0,7);
@@ -92,7 +92,15 @@ export function publishMac({version,commit,workRoot,gh,sshKeygen,key,notesFile,r
   if (sha(join(check,archiveName))!==digest) throw new Error("Uploaded package differs");
   verify(join(check,sumsName));
   if (ghJson(["release","view",tag,"--repo",repo,"--json","targetCommitish"]).targetCommitish!==commit) throw new Error("Draft points at another commit");
-  run(gh,["release","edit",tag,"--repo",repo,"--draft=false","--latest=false"]);
+  // 게시판 글은 판본마다 하나다. 서명·확인 사이에 다른 OS가 먼저 글을 열었으면 열지 않는다. 글 때문에 출시가 막히지 않게 실패하면 글 없이 게시한다.
+  const announced=discussion && [`agent-one-v${version}`,`agent-one-windows-x64-v${version}`].some(other=>{
+    try { return !!run(gh,["api",`repos/${repo}/releases/tags/${other}`,"--jq",'.discussion_url // ""']).trim(); } catch { return false; }
+  });
+  const publishArgs=["release","edit",tag,"--repo",repo,"--draft=false","--latest=false"];
+  if (discussion && !announced) {
+    try { run(gh,[...publishArgs,"--discussion-category",discussion]); }
+    catch { run(gh,publishArgs); }
+  } else run(gh,publishArgs);
   const tagCommit=run(gh,["api",`repos/${repo}/commits/${tag}`,"--jq",".sha"]).trim();
   if (tagCommit!==commit) throw new Error(`Published tag points at ${tagCommit}`);
   const url=run(gh,["release","view",tag,"--repo",repo,"--json","url","--jq",".url"]).trim();
@@ -101,12 +109,12 @@ export function publishMac({version,commit,workRoot,gh,sshKeygen,key,notesFile,r
 }
 
 if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSync(process.argv[1])) {
-  // 사용법: autopilot-publish-macos.mjs --version X.Y.Z --commit <sha> --work-root <폴더> --gh <gh> --ssh-keygen <경로> --key <공개키> [--notes <파일>]
+  // 사용법: autopilot-publish-macos.mjs --version X.Y.Z --commit <sha> --work-root <폴더> --gh <gh> --ssh-keygen <경로> --key <공개키> [--notes <파일>] [--discussion-category <게시판 분류>]
   const args=process.argv.slice(2), option=name=>{ const i=args.indexOf(name); return i>=0 ? args[i+1] : undefined; };
   const run=(file,list,options={})=>execFileSync(file,list,{encoding:"utf8",timeout:20*60_000,maxBuffer:256*1024*1024,stdio:[options.input ? "pipe" : "ignore","pipe","pipe"],...options});
   try {
     const result=publishMac({version:option("--version"),commit:option("--commit"),workRoot:option("--work-root"),gh:option("--gh"),
-      sshKeygen:option("--ssh-keygen")||"/usr/bin/ssh-keygen",key:option("--key"),notesFile:option("--notes"),run});
+      sshKeygen:option("--ssh-keygen")||"/usr/bin/ssh-keygen",key:option("--key"),notesFile:option("--notes"),discussion:option("--discussion-category"),run});
     process.stdout.write(JSON.stringify(result)+"\n");
   } catch (error) { process.stderr.write(String(error.stderr||error.message)); process.exitCode=1; }
 }

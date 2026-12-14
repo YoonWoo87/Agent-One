@@ -4,7 +4,7 @@ import {mkdtempSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {LABELS,SUBJECT,TAKEOVER_AFTER,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
+import {LABELS,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -259,4 +259,21 @@ test("Mac prepares a release PR only when Windows has not done it within an hour
 test("a publish that is still waiting keeps its version and PR even when it followed the other PC",()=>{
   const waited=apply({actions:[{type:"release_publish",version:"1.1.24",commit:HEAD,pr:40}]},initialState(NOW),{gh:"gh",run:()=>"",now:NOW,publish:()=>({state:"waiting"})});
   assert.deepEqual(waited.state.release,{stage:"publish",version:"1.1.24",commit:HEAD,pr:40});
+});
+
+test("a release opens one update-board post per version, in the update category when it exists",()=>{
+  const board=({categories,siblingUrl="",enabled=true})=>(file,args)=>{
+    if (args[1]==="graphql") return JSON.stringify({data:{repository:{hasDiscussionsEnabled:enabled,discussionCategories:{nodes:categories.map(name=>({name}))}}}});
+    if (args[1].endsWith("agent-one-v1.2.0")) throw new Error("404");
+    return args[1].endsWith("macos-arm64-v1.2.0") ? siblingUrl : "";
+  };
+  assert.equal(announceCategory({gh:"gh",run:board({categories:["General","Announcements","업데이트 소식"]}),version:"1.2.0"}),"업데이트 소식");
+  assert.equal(announceCategory({gh:"gh",run:board({categories:["General","Announcements"]}),version:"1.2.0"}),"Announcements");
+  assert.equal(announceCategory({gh:"gh",run:board({categories:["Announcements"],siblingUrl:"https://github.com/YoonWoo87/Agent-One/discussions/7"}),version:"1.2.0"}),null);
+  assert.equal(announceCategory({gh:"gh",run:board({categories:["Announcements"],enabled:false}),version:"1.2.0"}),null);
+  // 게시 단계는 고른 분류를 받는다.
+  let seen;
+  apply({actions:[{type:"release_publish",version:"1.2.0",commit:"e".repeat(40),pr:31}]},{...initialState(NOW),release:{stage:"publish",version:"1.2.0",commit:"e".repeat(40),pr:31}},
+    {gh:"gh",run:board({categories:["Announcements"]}),now:NOW,publish:action=>{ seen=action.discussion; return {state:"waiting"}; }});
+  assert.equal(seen,"Announcements");
 });
