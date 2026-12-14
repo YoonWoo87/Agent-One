@@ -25,11 +25,12 @@ function fixture(t, {v3Nas}={}) {
     v2:{...common,approved:{...proof(items[126],v2Candidate),...proof(items[126],v2Next),...proof(items[128],otherV2)}},
     v3:{...common,fixedRequestId:true,approved:proof(items[127],v3Candidate),...(v3Nas ? {nas:v3Nas} : {})},
   }));
-  const state = {requests:new Map(),submits:[],sent:[],clock:1_000_000,ids:0};
+  const state = {requests:new Map(),submits:[],rowStatesAtSubmit:[],sent:[],clock:1_000_000,ids:0};
   const command = async (route,action,parameters) => {
     if (action==="baseline") return {main:base,active:base};
     if (action==="submit") {
       state.submits.push(route.project);
+      state.rowStatesAtSubmit.push(db.prepare("SELECT last_state FROM runtime_nas_request WHERE request_id=?").get(parameters.requestId)?.last_state ?? null);
       state.requests.set(parameters.requestId,{project:route.project,candidate:parameters.candidate,status:"building"});
     }
     const request = state.requests.get(parameters.requestId);
@@ -47,7 +48,7 @@ function fixture(t, {v3Nas}={}) {
     orca:async args=>({ok:true,result:{item:structuredClone(items[Number(args[3])])}})});
   const v2 = {itemNumber:126,expectedVersion:3,project:"v2",candidate:v2Candidate};
   const v3 = {itemNumber:127,expectedVersion:5,project:"v3",candidate:v3Candidate};
-  return {state,open,v2,v3};
+  return {state,open,v2,v3,db};
 }
 
 test("a second project waits while the NAS builds, and its chat is woken once the first request settles",async t=>{
@@ -154,8 +155,24 @@ test("a submission the NAS never received is sent again under the same request I
   assert.equal(resent.state,"building");
   assert.equal(resent.requestId,"0".repeat(31)+"1");
   assert.equal(f.state.submits.length,2);
+  // 다시 보내는 순간에는 행이 실제로 다시 잡혀 있어야 한다(다른 프로세스가 같은 요청을 또 보내지 못한다).
+  assert.deepEqual(f.state.rowStatesAtSubmit,[null,null]);
   // 다시 보낸 뒤에는 원래 요청을 따라가고 또 보내지 않는다.
   f.state.clock+=16*60_000;
   assert.equal((await v2.submit(f.v2)).state,"building");
   assert.equal(f.state.submits.length,2);
+});
+
+test("a resend whose row claim updates no row is not sent",async t=>{
+  const f=fixture(t);
+  const v2=f.open("chat-v2");
+  const realSet=f.state.requests.set.bind(f.state.requests);
+  f.state.requests.set=()=>f.state.requests;
+  assert.equal((await v2.submit(f.v2)).state,"absent");
+  f.state.requests.set=realSet;
+  // 행 선점 UPDATE가 아무 행도 바꾸지 못하는 상황(다른 프로세스가 먼저 잡은 경우)을 만든다.
+  f.db.exec("CREATE TRIGGER skip_claim BEFORE UPDATE ON runtime_nas_request WHEN NEW.last_state IS NULL BEGIN SELECT RAISE(IGNORE); END");
+  f.state.clock+=16*60_000;
+  assert.equal((await v2.submit(f.v2)).state,"absent");
+  assert.equal(f.state.submits.length,1);
 });
