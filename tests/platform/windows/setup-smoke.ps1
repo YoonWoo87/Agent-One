@@ -479,6 +479,16 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     }
     foreach($skillHome in @($names.Keys | ForEach-Object {$role=$_; '.agents','.claude' | ForEach-Object {"$role/$_"}})){
         $role=$skillHome.Split('/')[0]
+        # 시험이 봇의 skills 폴더로 잇도록 바꾼 제공자 폴더 연결을 먼저 떼어 낸다. 남겨 두면 아래 재귀 삭제가 연결에서 "The parameter is incorrect"로 실패한다.
+        $discovery=Join-Path $bots ($skillHome+'/skills')
+        $discoveryLink=Get-Item -LiteralPath $discovery -Force -ErrorAction SilentlyContinue
+        if($discoveryLink.LinkType){
+            if($discoveryLink.LinkType -ne 'Junction' -or
+                [IO.Path]::GetFullPath([string]$discoveryLink.Target).TrimEnd('\') -ine [IO.Path]::GetFullPath((Join-Path $bots ($role+'/skills'))).TrimEnd('\')){
+                throw 'Unexpected skill folder link in the setup fixture'
+            }
+            [IO.Directory]::Delete($discovery,$false)
+        }
         $junction=Join-Path $bots ($skillHome+'/skills/tdd')
         $link=Get-Item -LiteralPath $junction -Force -ErrorAction SilentlyContinue
         if($link.LinkType){
