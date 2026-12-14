@@ -28,9 +28,11 @@ function fixture(t, {v3Nas,travelRejects}={}) {
     travel:{...common,nas:"other-nas",approved:{[travelCandidate]:{...proof(items[129],travelCandidate)[travelCandidate],bundle:dir.path+"/travel.bundle"}}},
     v3:{...common,fixedRequestId:true,approved:proof(items[127],v3Candidate),...(v3Nas ? {nas:v3Nas} : {})},
   }));
-  const state = {requests:new Map(),submits:[],rowStatesAtSubmit:[],sent:[],clock:1_000_000,ids:0,reject:travelRejects};
+  const state = {requests:new Map(),submits:[],rowStatesAtSubmit:[],sent:[],clock:1_000_000,ids:0,reject:travelRejects,travelIds:[]};
   const command = async (route,action,parameters) => {
     if (action==="baseline") return route.project==="travel" ? {main_sha:base,active_release:base} : {main:base,active:base};
+    if (action==="submit" && route.project==="travel") state.travelIds.push(parameters.requestId);
+    if (action==="status" && route.project==="travel" && state.statusDown) throw Error("status unavailable");
     if (action==="submit" && route.project==="travel" && state.reject)
       throw Object.assign(Error("Registered deployment command unavailable"),{exitCode:1,stdout:"",stderr:"Traceback\n"+state.reject});
     if (route.project==="travel") {
@@ -208,4 +210,28 @@ test("only a travel command that exits before printing its request ID counts as 
   assert.equal(presendRejection("travel",error("request_id="+"a".repeat(32)+"\n")),undefined);
   assert.equal(presendRejection("v2",error("")),undefined);
   assert.equal(presendRejection("travel",{exitCode:undefined,stdout:"",stderr:"x"}),undefined);
+});
+
+// 거절 판정은 접수 명령의 출력만 본 것이다. 같은 후보의 다음 접수는 같은 요청 ID를 써서 NAS가 두 번 배포하지 않게 한다.
+test("a resubmission after a rejection on this PC reuses the rejected request ID",async t=>{
+  const f=fixture(t,{travelRejects:"ValueError: Invalid optional local check"});
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  assert.equal(first.state,"submission_rejected");
+  assert.equal((await travel.submit(f.travel)).state,"submission_rejected");
+  f.state.reject=undefined;
+  const accepted=await travel.submit(f.travel);
+  assert.equal(accepted.state,"running");
+  assert.equal(accepted.requestId,first.requestId);
+  assert.deepEqual(f.state.travelIds,[first.requestId,first.requestId,first.requestId]);
+});
+
+test("a rejection whose NAS status cannot be read still reports the command error and keeps the request",async t=>{
+  const f=fixture(t,{travelRejects:"ValueError: Invalid optional local check"});
+  const travel=f.open("chat-travel");
+  f.state.statusDown=true;
+  const unconfirmed=await travel.submit(f.travel);
+  assert.equal(unconfirmed.state,"submission_unconfirmed");
+  assert.equal(unconfirmed.commandError,"ValueError: Invalid optional local check");
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_nas_request WHERE project='travel'").get().n,1);
 });

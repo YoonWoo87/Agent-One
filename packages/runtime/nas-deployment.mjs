@@ -249,6 +249,11 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     scope TEXT NOT NULL, project TEXT NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL, chat TEXT NOT NULL,
     candidate TEXT NOT NULL, nas TEXT NOT NULL, queued_at INTEGER NOT NULL, woken_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(project,item_uid,candidate)) STRICT`);
+  // 보내기 전에 거절돼 지운 요청의 ID. 같은 후보를 다시 접수할 때 같은 ID를 써서, 판정이 틀렸더라도 NAS가 두 번 배포하지 않게 한다.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_rejected (
+    scope TEXT NOT NULL, project TEXT NOT NULL, item_uid TEXT NOT NULL, candidate TEXT NOT NULL, request_id TEXT NOT NULL,
+    PRIMARY KEY(scope,project,item_uid,candidate)) STRICT`);
+  const rejectedId = db.prepare("SELECT request_id FROM runtime_nas_rejected WHERE scope=? AND project=? AND item_uid=? AND candidate=?");
   const markSubmitting = db.prepare("UPDATE runtime_nas_request SET updated_at=? WHERE scope=? AND project=? AND request_id=? AND last_state IS NULL");
   const nasOf = (config,project) => typeof config[project]?.nas === "string" && config[project].nas ? config[project].nas : "nas";
 
@@ -480,7 +485,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (latest.reason || latest.item.uid !== item.uid || latest.item.version !== item.version || latest.item.status !== item.status ||
         JSON.stringify(latest.route) !== JSON.stringify(route)) return {state:"item_changed",version:latest.item.version};
     if (latest.item.question?.decisions?.length) return {state:"decision_pending",version:latest.item.version};
-    const requestId = resending ?? makeId();
+    const requestId = resending ?? rejectedId.get(scope,route.project,item.uid,input.candidate)?.request_id ?? makeId();
     // Recheck and reserve under a database write lock, including across runtime processes.
     let existing;
     db.exec("BEGIN IMMEDIATE");
@@ -530,12 +535,21 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       if (reason) {
         // NAS에 닿지 않은 요청은 열린 요청으로 남기지 않는다. 그래야 원인을 고친 뒤 같은 후보로 다시 접수할 수 있다.
         const seen=await inspect(route,row);
-        if (seen.state==="absent" &&
-            db.prepare("DELETE FROM runtime_nas_request WHERE scope=? AND project=? AND request_id=? AND (last_state IS NULL OR last_state='absent') AND nas_request_id IS NULL")
-              .run(scope,route.project,requestId).changes===1)
-          return {state:"submission_rejected",reason,requestId,candidate:input.candidate,
+        if (seen.state==="absent") {
+          let removed;
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            removed=db.prepare("DELETE FROM runtime_nas_request WHERE scope=? AND project=? AND request_id=? AND (last_state IS NULL OR last_state='absent') AND nas_request_id IS NULL")
+              .run(scope,route.project,requestId).changes===1;
+            if (removed) db.prepare("INSERT OR REPLACE INTO runtime_nas_rejected(scope,project,item_uid,candidate,request_id) VALUES(?,?,?,?,?)")
+              .run(scope,route.project,item.uid,input.candidate,requestId);
+            db.exec("COMMIT");
+          } catch (failure) { db.exec("ROLLBACK"); throw failure; }
+          if (removed) return {state:"submission_rejected",reason,requestId,candidate:input.candidate,
             next:"NAS로 보내기 전에 이 PC에서 접수 명령이 거절됐습니다. NAS에는 아무 요청도 가지 않았습니다. reason의 원인을 고친 뒤 같은 후보로 다시 접수하세요."};
-        return seen;
+        }
+        // NAS에 없다는 확인을 받지 못했어도 접수 명령이 남긴 오류는 돌려준다. 요청은 그대로 남는다.
+        return {...seen,commandError:reason};
       }
       return inspect(route,row);
     }
