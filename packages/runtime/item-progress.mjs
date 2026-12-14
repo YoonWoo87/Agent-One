@@ -806,7 +806,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   }
 
   async function idleItem(job,item,now,registeredRequest=false) {
-    if (!item || !activeRecoveryRoute(job,item) || item.question || item.wait ||
+    // 이미 막힘으로 내린 Item은 1시간 확인이 맡는다. 여기서 다시 깨우면 비서가 또 막힘으로 내려 몇 분마다 반복된다.
+    if (!item || !activeRecoveryRoute(job,item) || item.question || item.wait || (item.blockedWait && !registeredRequest) ||
         item.snoozedUntil>now || !itemEventId.test(item.lastEventId) || hasActiveAutomation(item) ||
         item.links.some(link=>link.kind==="dispatch" && !["completed","failed","stopped","canceled","cancelled","abandoned"].includes(link.state))) return false;
     const block=getBlock.get(scope,item.uid);

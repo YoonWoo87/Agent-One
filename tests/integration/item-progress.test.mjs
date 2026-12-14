@@ -255,6 +255,21 @@ test("A finished idle Item parks after restart even when its working link is sta
   assert.equal(f.deliveries.length,0);
 });
 
+// 막힘으로 내려간 Item을 다시 "할 일 없음"으로 보고 비서를 깨우면, 비서가 다시 막힘으로 내리며 몇 분마다 반복된다(Item 179).
+test("A parked Item is left to the hourly check and does not wake the secretary as idle work",async t => {
+  const f=fixture(t);
+  await f.call("register_chat_goal",{goalId:"parked-goal",revision:1,objective:"Deploy",requiredTestIds:["proof"],chatId});
+  f.turn="done";
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"blocked_no_wake");
+  assertParked(f.item);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  for (const item of f.items) item.updatedAt=Date.now()-10*60_000;
+  await f.reconcile();
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.filter(delivery=>delivery.text.includes("no_active_work_or_wake")).length,0);
+});
+
 test("A parked Item is checked hourly without the model and the secretary asks the owner after two unchanged checks",async t => {
   const f=fixture(t);
   f.turn="done";
