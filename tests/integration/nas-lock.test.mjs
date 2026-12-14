@@ -133,3 +133,29 @@ test("a waiter that lets two turns pass leaves the line and the next waiter is w
   assert.deepEqual(f.state.sent.map(x=>x.target).at(-1),"orca_session_id:chat-v2b");
   assert.equal(f.state.sent.length,3);
 });
+
+// 제출 호출이 시간초과로 끊겨 NAS가 요청을 받지 못하면(absent) 그 요청이 다음 접수를 영원히 막았다(Item 153).
+test("a submission the NAS never received is sent again under the same request ID after its window",async t=>{
+  const f=fixture(t);
+  const command=f.state;
+  const v2=f.open("chat-v2");
+  // 첫 제출이 NAS에 닿기 전에 끊긴 상황: 행만 남고 NAS에는 요청이 없다.
+  const realSet=command.requests.set.bind(command.requests);
+  command.requests.set=()=>command.requests;
+  assert.equal((await v2.submit(f.v2)).state,"absent");
+  command.requests.set=realSet;
+  assert.equal(f.state.submits.length,1);
+  // 창 안에서는 다시 보내지 않는다.
+  assert.equal((await v2.submit(f.v2)).state,"absent");
+  assert.equal(f.state.submits.length,1);
+  assert.equal((await v2.preflight({project:"v2",itemNumber:126})).guard.state,"prior_request_unsettled");
+  f.state.clock+=16*60_000;
+  const resent=await v2.submit(f.v2);
+  assert.equal(resent.state,"building");
+  assert.equal(resent.requestId,"0".repeat(31)+"1");
+  assert.equal(f.state.submits.length,2);
+  // 다시 보낸 뒤에는 원래 요청을 따라가고 또 보내지 않는다.
+  f.state.clock+=16*60_000;
+  assert.equal((await v2.submit(f.v2)).state,"building");
+  assert.equal(f.state.submits.length,2);
+});

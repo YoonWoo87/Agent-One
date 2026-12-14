@@ -362,8 +362,8 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     return rows;
   }
 
-  function storedGuard(route,item) {
-    const updatedRows=itemRows(route,item);
+  function storedGuard(route,item,resending) {
+    const updatedRows=itemRows(route,item).filter(row=>row.request_id!==resending);
     const adapter=adapterFor(route.project);
     for (const row of updatedRows) {
       if (row.last_state==="recovery_required" || !adapter.terminal.includes(row.last_state))
@@ -391,7 +391,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     return undefined;
   }
 
-  async function evaluateGuards(route,item) {
+  async function evaluateGuards(route,item,resending) {
     const adapter=adapterFor(route.project);
     for (const [id,history] of Object.entries(route.history ?? {})) {
       if (history?.itemUid!==item.uid) continue;
@@ -403,9 +403,10 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         throw Error("Conflicting registered deployment history");
     }
     for (const row of itemRows(route,item)) {
-      if (row.last_state==="recovery_required" || !adapter.terminal.includes(row.last_state)) await inspect(route,row);
+      if (row.request_id!==resending && (row.last_state==="recovery_required" || !adapter.terminal.includes(row.last_state)))
+        await inspect(route,row);
     }
-    return storedGuard(route,item);
+    return storedGuard(route,item,resending);
   }
 
   async function preflight(input) {
@@ -432,12 +433,17 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (!["in_progress","working"].includes(item.status) || !matchesPattern(shaPattern,input.candidate))
       throw Error("An active Item and an exact candidate are required");
     let row = byCandidate.get(scope,route.project,item.uid,input.candidate);
+    let resending;
     if (row) {
       if (!matches(row,item)) throw Error("Existing request belongs to a different deployment binding");
-      return inspect(route,row);
+      const seen=await inspect(route,row);
+      // 제출 호출이 끝나지 않은 채 끊겨 NAS가 이 요청을 받지 못한 경우(absent)다. 기다린 뒤에도 없으면 같은 요청 ID로 다시 보낸다.
+      // 같은 ID라 NAS가 이미 받았더라도 두 번째 배포가 되지 않는다.
+      if (seen.state!=="absent" || row.nas_request_id || (row.updated_at ?? 0)>now()-submittingWindow) return seen;
+      resending=row.request_id;
     }
     if (item.question?.decisions?.length) return {state:"decision_pending",version:item.version};
-    const guard = await evaluateGuards(route, item);
+    const guard = await evaluateGuards(route, item, resending);
     if (guard) {
       row=byCandidate.get(scope,route.project,item.uid,input.candidate);
       if (row && matches(row,item)) return inspect(route,row);
@@ -464,15 +470,17 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (latest.reason || latest.item.uid !== item.uid || latest.item.version !== item.version || latest.item.status !== item.status ||
         JSON.stringify(latest.route) !== JSON.stringify(route)) return {state:"item_changed",version:latest.item.version};
     if (latest.item.question?.decisions?.length) return {state:"decision_pending",version:latest.item.version};
-    const requestId = makeId();
+    const requestId = resending ?? makeId();
     // Recheck and reserve under a database write lock, including across runtime processes.
     let existing;
     db.exec("BEGIN IMMEDIATE");
     try {
       existing=byCandidate.get(scope,route.project,item.uid,input.candidate);
       if (existing && !matches(existing,item)) throw Error("Existing request belongs to a different deployment binding");
-      if (!existing) {
-        const currentGuard=storedGuard(route,item);
+      const resend=resending!==undefined && existing?.request_id===resending && existing.last_state==="absent" && !existing.nas_request_id &&
+        (existing.updated_at ?? 0)<=now()-submittingWindow;
+      if (!existing || resend) {
+        const currentGuard=storedGuard(route,item,resend ? resending : undefined);
         if (currentGuard) { db.exec("COMMIT"); return currentGuard; }
         // Another chat may have reserved the NAS while this one read the baseline.
         const busy=storedBusy(config,route,item);
@@ -481,8 +489,14 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
           db.exec("COMMIT");
           return busyState(busy,position);
         }
-        insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,input.candidate,requestId,JSON.stringify(current));
-        markSubmitting.run(now(),scope,route.project,requestId);
+        if (resend) {
+          db.prepare("UPDATE runtime_nas_request SET last_state=NULL, baseline=?, updated_at=? WHERE rowid=?")
+            .run(JSON.stringify(current),now(),existing.rowid);
+          existing=undefined;
+        } else {
+          insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,input.candidate,requestId,JSON.stringify(current));
+          markSubmitting.run(now(),scope,route.project,requestId);
+        }
         db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").run(route.project,item.uid,input.candidate);
       }
       row=existing ?? byCandidate.get(scope,route.project,item.uid,input.candidate);
