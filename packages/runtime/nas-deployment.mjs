@@ -179,12 +179,22 @@ async function cliOutput(executable, argv, cwd, timeout, maxBuffer=262144) {
   let stdout;
   try { ({stdout} = await run(executable,argv,options)); }
   catch (error) {
-    if (!Number.isInteger(error.code) || !error.stdout) throw Error("Registered deployment command unavailable");
+    if (!Number.isInteger(error.code) || !error.stdout)
+      throw Object.assign(Error("Registered deployment command unavailable"),
+        {exitCode:error.code,stdout:String(error.stdout ?? ""),stderr:String(error.stderr ?? "")});
     ({stdout} = error);
   }
   const rows = stdout.trim().split(/\r?\n/u);
   try { return JSON.parse(rows.at(-1)); }
   catch { throw Error("Registered deployment command returned no structured receipt"); }
+}
+
+// 여행 접수 명령은 NAS로 보내기 직전에 request_id= 줄을 찍는다. 그 줄 없이 오류로 끝났으면 요청은 PC를 떠나지 않았다.
+export function presendRejection(project, error) {
+  if (project!=="travel" || !Number.isInteger(error?.exitCode) || typeof error.stdout!=="string" ||
+      /^request_id=/mu.test(error.stdout)) return undefined;
+  const line=String(error.stderr ?? "").trim().split(/\r?\n/u).map(value=>value.trim()).filter(Boolean).at(-1);
+  return (line ?? "exit "+error.exitCode).slice(0,300).toWellFormed();
 }
 
 export async function runDeploymentCommand(route, action, input={}) {
@@ -515,7 +525,18 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       const parsed = parseDeploymentReply({...route,requestId:row.nas_request_id ?? requestId,candidate:input.candidate},raw);
       recordState(route,row,parsed);
       return { ...parsed, requestId:row.nas_request_id ?? requestId,originalClientRequestId:requestId,candidate:input.candidate };
-    } catch {
+    } catch (error) {
+      const reason=presendRejection(route.project,error);
+      if (reason) {
+        // NAS에 닿지 않은 요청은 열린 요청으로 남기지 않는다. 그래야 원인을 고친 뒤 같은 후보로 다시 접수할 수 있다.
+        const seen=await inspect(route,row);
+        if (seen.state==="absent" &&
+            db.prepare("DELETE FROM runtime_nas_request WHERE scope=? AND project=? AND request_id=? AND (last_state IS NULL OR last_state='absent') AND nas_request_id IS NULL")
+              .run(scope,route.project,requestId).changes===1)
+          return {state:"submission_rejected",reason,requestId,candidate:input.candidate,
+            next:"NAS로 보내기 전에 이 PC에서 접수 명령이 거절됐습니다. NAS에는 아무 요청도 가지 않았습니다. reason의 원인을 고친 뒤 같은 후보로 다시 접수하세요."};
+        return seen;
+      }
       return inspect(route,row);
     }
   }

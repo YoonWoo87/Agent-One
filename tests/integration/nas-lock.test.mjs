@@ -5,17 +5,19 @@ import {mkdtempDisposableSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
-import {openNasDeployment} from "../../packages/runtime/nas-deployment.mjs";
+import {openNasDeployment, presendRejection} from "../../packages/runtime/nas-deployment.mjs";
 
+const travelCandidate = "e".repeat(40);
 const base = "b".repeat(40), v2Candidate = "a".repeat(40), v3Candidate = "c".repeat(40), v2Next = "d".repeat(40), otherV2 = "f".repeat(40);
 
-function fixture(t, {v3Nas}={}) {
+function fixture(t, {v3Nas,travelRejects}={}) {
   const dir = mkdtempDisposableSync(join(tmpdir(),"nas-lock-"));
   const db = new DatabaseSync(":memory:");
   t.after(() => {db.close(); dir.remove();});
   const items = {
     126:{uid:"item-v2",number:126,version:3,status:"in_progress",chat:{id:"chat-v2"},owner:{botId:"biseo"},assignee:{botId:"biseo"}},
     128:{uid:"item-v2b",number:128,version:1,status:"in_progress",chat:{id:"chat-v2b"},owner:{botId:"biseo"},assignee:{botId:"biseo"}},
+    129:{uid:"item-travel",number:129,version:2,status:"in_progress",chat:{id:"chat-travel"},owner:{botId:"biseo"},assignee:{botId:"biseo"}},
     127:{uid:"item-v3",number:127,version:5,status:"in_progress",chat:{id:"chat-v3"},owner:{botId:"biseo"},assignee:{botId:"biseo"}},
   };
   const proof = (item,candidate) => ({[candidate]:{itemUid:item.uid,main:base,active:base,
@@ -23,11 +25,20 @@ function fixture(t, {v3Nas}={}) {
   const common = {bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true};
   writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({
     v2:{...common,approved:{...proof(items[126],v2Candidate),...proof(items[126],v2Next),...proof(items[128],otherV2)}},
+    travel:{...common,nas:"other-nas",approved:{[travelCandidate]:{...proof(items[129],travelCandidate)[travelCandidate],bundle:dir.path+"/travel.bundle"}}},
     v3:{...common,fixedRequestId:true,approved:proof(items[127],v3Candidate),...(v3Nas ? {nas:v3Nas} : {})},
   }));
-  const state = {requests:new Map(),submits:[],rowStatesAtSubmit:[],sent:[],clock:1_000_000,ids:0};
+  const state = {requests:new Map(),submits:[],rowStatesAtSubmit:[],sent:[],clock:1_000_000,ids:0,reject:travelRejects};
   const command = async (route,action,parameters) => {
-    if (action==="baseline") return {main:base,active:base};
+    if (action==="baseline") return route.project==="travel" ? {main_sha:base,active_release:base} : {main:base,active:base};
+    if (action==="submit" && route.project==="travel" && state.reject)
+      throw Object.assign(Error("Registered deployment command unavailable"),{exitCode:1,stdout:"",stderr:"Traceback\n"+state.reject});
+    if (route.project==="travel") {
+      if (action==="submit") state.requests.set(parameters.requestId,{candidate:parameters.candidate,status:"running"});
+      const request=state.requests.get(parameters.requestId);
+      return {kind:"travel-delivery",nonce:parameters.requestId,request_id:parameters.requestId,
+        ...(request ? {sha:request.candidate,state:request.status} : {state:"absent"})};
+    }
     if (action==="submit") {
       state.submits.push(route.project);
       state.rowStatesAtSubmit.push(db.prepare("SELECT last_state FROM runtime_nas_request WHERE request_id=?").get(parameters.requestId)?.last_state ?? null);
@@ -48,7 +59,8 @@ function fixture(t, {v3Nas}={}) {
     orca:async args=>({ok:true,result:{item:structuredClone(items[Number(args[3])])}})});
   const v2 = {itemNumber:126,expectedVersion:3,project:"v2",candidate:v2Candidate};
   const v3 = {itemNumber:127,expectedVersion:5,project:"v3",candidate:v3Candidate};
-  return {state,open,v2,v3,db};
+  const travel = {itemNumber:129,expectedVersion:2,project:"travel",candidate:travelCandidate};
+  return {state,open,v2,v3,travel,db};
 }
 
 test("a second project waits while the NAS builds, and its chat is woken once the first request settles",async t=>{
@@ -175,4 +187,25 @@ test("a resend whose row claim updates no row is not sent",async t=>{
   f.state.clock+=16*60_000;
   assert.equal((await v2.submit(f.v2)).state,"absent");
   assert.equal(f.state.submits.length,1);
+});
+
+// 여행 접수 명령이 NAS로 보내기 전에 PC에서 거절되면(점검 보고서 형식 오류 등) 그 이유를 돌려주고 다음 접수를 막지 않는다(Item 153).
+test("a submission rejected on this PC before it is sent reports why and does not hold the next submission",async t=>{
+  const f=fixture(t,{travelRejects:"ValueError: Invalid optional local check"});
+  const travel=f.open("chat-travel");
+  const rejected=await travel.submit(f.travel);
+  assert.equal(rejected.state,"submission_rejected");
+  assert.equal(rejected.reason,"ValueError: Invalid optional local check");
+  assert.equal(f.state.requests.size,0);
+  assert.equal((await travel.preflight({project:"travel",itemNumber:129})).guard,undefined);
+  f.state.reject=undefined;
+  assert.equal((await travel.submit(f.travel)).state,"running");
+});
+
+test("only a travel command that exits before printing its request ID counts as rejected before sending",()=>{
+  const error=(stdout,stderr="Traceback\nValueError: bad")=>({exitCode:1,stdout,stderr});
+  assert.equal(presendRejection("travel",error("")),"ValueError: bad");
+  assert.equal(presendRejection("travel",error("request_id="+"a".repeat(32)+"\n")),undefined);
+  assert.equal(presendRejection("v2",error("")),undefined);
+  assert.equal(presendRejection("travel",{exitCode:undefined,stdout:"",stderr:"x"}),undefined);
 });
