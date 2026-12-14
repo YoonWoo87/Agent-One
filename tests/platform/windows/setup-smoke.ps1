@@ -434,6 +434,16 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     # 저장소 밖에서 만든 예전 실행기 연결은 설치판의 표준 연결로 바뀐다.
     $legacy=[pscustomobject]@{name='agent-one';detail=($NodePath.Replace('\','/')+' C:/Users/owner/.orca/agent-one-launchers/operate.cjs producer');remote=$false}
     Write-Text $registered ($legacy | ConvertTo-Json -Compress)
+    # Orca가 만든 Claude 봇처럼 제공자 스킬 폴더를 봇의 skills 폴더로 잇는 연결로 바꿔도 맞춤이 끝나야 한다.
+    foreach($agentFolder in '.claude','.agents'){
+        $orcaSkills=Join-Path $bots ('quant_pm/'+$agentFolder+'/skills')
+        foreach($entry in @(Get-ChildItem -LiteralPath $orcaSkills -Force -ErrorAction SilentlyContinue)){
+            if($entry.LinkType -ne 'Junction'){throw 'Unexpected file in the setup fixture skill folder'}
+            [IO.Directory]::Delete($entry.FullName,$false)
+        }
+        if(Test-Path -LiteralPath $orcaSkills){[IO.Directory]::Delete($orcaSkills,$false)}
+        $null=New-Item -Path $orcaSkills -ItemType Junction -Target (Join-Path $bots 'quant_pm/skills')
+    }
     $reconciled=& $setup @options -Reconcile | ConvertFrom-Json
     if(([IO.File]::ReadAllText($registered) | ConvertFrom-Json).detail -cne ($installedBinding | ConvertFrom-Json).detail -or
         @($reconciled.migrated).Count -ne 1){
@@ -469,6 +479,16 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     }
     foreach($skillHome in @($names.Keys | ForEach-Object {$role=$_; '.agents','.claude' | ForEach-Object {"$role/$_"}})){
         $role=$skillHome.Split('/')[0]
+        # 시험이 봇의 skills 폴더로 잇도록 바꾼 제공자 폴더 연결을 먼저 떼어 낸다. 남겨 두면 아래 재귀 삭제가 연결에서 "The parameter is incorrect"로 실패한다.
+        $discovery=Join-Path $bots ($skillHome+'/skills')
+        $discoveryLink=Get-Item -LiteralPath $discovery -Force -ErrorAction SilentlyContinue
+        if($discoveryLink.LinkType){
+            if($discoveryLink.LinkType -ne 'Junction' -or
+                [IO.Path]::GetFullPath([string]$discoveryLink.Target).TrimEnd('\') -ine [IO.Path]::GetFullPath((Join-Path $bots ($role+'/skills'))).TrimEnd('\')){
+                throw 'Unexpected skill folder link in the setup fixture'
+            }
+            [IO.Directory]::Delete($discovery,$false)
+        }
         $junction=Join-Path $bots ($skillHome+'/skills/tdd')
         $link=Get-Item -LiteralPath $junction -Force -ErrorAction SilentlyContinue
         if($link.LinkType){

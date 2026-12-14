@@ -1,6 +1,8 @@
 ﻿# 설치된 판본이 업데이트 뒤 할 일을 맡는다. 훅, 팀원과 SOUL 팀 구간, 업데이트 스크립트를 판본에 맞추고, 설치 스크립트를 맞춤 모드로 다시 실행해 새로 설치한 것과 같게 만들며, 비서에게 바뀐 점 브리핑을 맡긴다.
 param([Parameter(Mandatory)][string]$UpdaterRoot)
 $ErrorActionPreference='Stop'
+# 설치 스크립트와 Node 도구의 JSON 출력을 UTF-8로 읽는다. 기본 코드 페이지로 읽으면 한글이 들어간 결과를 해석하지 못한다.
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $settings=Get-Content -LiteralPath (Join-Path $UpdaterRoot 'settings.json') -Raw | ConvertFrom-Json
 $active=(Get-Content -LiteralPath (Join-Path $settings.installRoot 'installation.json') -Raw | ConvertFrom-Json).active
 if($active -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid active Agent-One manifest'}
