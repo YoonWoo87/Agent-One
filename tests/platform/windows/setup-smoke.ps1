@@ -434,6 +434,16 @@ function Assert-ProjectPortsAvailable { throw 'Should detect the legacy viewer b
     # 저장소 밖에서 만든 예전 실행기 연결은 설치판의 표준 연결로 바뀐다.
     $legacy=[pscustomobject]@{name='agent-one';detail=($NodePath.Replace('\','/')+' C:/Users/owner/.orca/agent-one-launchers/operate.cjs producer');remote=$false}
     Write-Text $registered ($legacy | ConvertTo-Json -Compress)
+    # Orca가 만든 Claude 봇처럼 제공자 스킬 폴더를 봇의 skills 폴더로 잇는 연결로 바꿔도 맞춤이 끝나야 한다.
+    foreach($agentFolder in '.claude','.agents'){
+        $orcaSkills=Join-Path $bots ('quant_pm/'+$agentFolder+'/skills')
+        foreach($entry in @(Get-ChildItem -LiteralPath $orcaSkills -Force -ErrorAction SilentlyContinue)){
+            if($entry.LinkType -ne 'Junction'){throw 'Unexpected file in the setup fixture skill folder'}
+            [IO.Directory]::Delete($entry.FullName,$false)
+        }
+        if(Test-Path -LiteralPath $orcaSkills){[IO.Directory]::Delete($orcaSkills,$false)}
+        $null=New-Item -Path $orcaSkills -ItemType Junction -Target (Join-Path $bots 'quant_pm/skills')
+    }
     $reconciled=& $setup @options -Reconcile | ConvertFrom-Json
     if(([IO.File]::ReadAllText($registered) | ConvertFrom-Json).detail -cne ($installedBinding | ConvertFrom-Json).detail -or
         @($reconciled.migrated).Count -ne 1){

@@ -26,6 +26,8 @@ param(
 )
 $ErrorActionPreference='Stop'
 if(!$IsWindows){throw 'Windows is required'}
+# Orca와 하위 스크립트의 JSON 출력을 UTF-8로 읽는다. 한국어 Windows 기본 코드 페이지(949)로 읽으면 한글 뒤 따옴표가 깨져 맞춤이 매번 실패한다.
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'release-files.ps1')
 . (Join-Path $PSScriptRoot 'setup-orca.ps1')
 . (Join-Path $PSScriptRoot 'setup-readiness.ps1')
@@ -563,6 +565,13 @@ $results=foreach($role in $names.Keys){
         foreach($agentFolder in @($roleAgents.Values | Sort-Object -Unique)){
             try {
                 $discovery=Join-Path $botHome $agentFolder
+                # Orca가 Claude 봇을 만들 때 이 폴더를 봇의 skills 폴더로 잇는 연결로 만든다. 그러면 스킬은 이미 보이므로 따로 잇지 않고 내용만 확인한다.
+                $orcaLink=Get-Item -LiteralPath $discovery -Force -ErrorAction SilentlyContinue
+                if($orcaLink.LinkType -eq 'Junction' -and [IO.Path]::GetFullPath([string]$orcaLink.Target).TrimEnd('\') -ieq [IO.Path]::GetFullPath((Join-Path $botHome 'skills')).TrimEnd('\')){
+                    Confirm-PlainTree (Split-Path -Parent $discovery)
+                    if((Hash-File (Join-Path $destination 'SKILL.md')) -cne $pin.files['SKILL.md']){throw "The Orca discovery path for $id points elsewhere"}
+                    continue
+                }
                 Confirm-PlainTree $discovery -Create
                 $link=Join-Path $discovery $id
                 if(!(Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue)){

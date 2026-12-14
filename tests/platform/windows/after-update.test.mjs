@@ -100,3 +100,23 @@ Write-Output ('{"status":"'+$mode+'","roles":[{"role":"software_pm","unavailable
   runAfterUpdate(setup, extra);
   assert.equal(calls(), 3);
 });
+
+test("After-Update reads a reconcile result with Korean text as UTF-8", { skip: !windows }, () => {
+  using dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "after-update-"));
+  const setup = fixture(dir);
+  const managers = join(dir.path, "Distribution", "managers", setup.active);
+  mkdirSync(managers, { recursive: true });
+  writeFileSync(join(managers, "stage-skills.mjs"), "// 시험용\n");
+  // 실제 설치 스크립트처럼 결과를 UTF-8로 쓴다. 한글은 코드로 만들어 스크립트 파일의 인코딩에 기대지 않는다.
+  writeFileSync(join(managers, "setup.ps1"), `param($Root,$ConfigPath,$NodePath,$OrcaPath,$Manager,[switch]$Reconcile)
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$kept=[string]::new([char[]]@(0xD55C,0xAE00,0x20,0xC5F0,0xACB0))
+Write-Output ('{"status":"waiting_for_viewer_verification","roles":[],"kept":["'+$kept+'"]}')
+`);
+  const bin = join(dir.path, "bin");
+  mkdirSync(bin);
+  copyFileSync(shell, join(bin, "pwsh.exe"));
+  runAfterUpdate(setup, { PATH: bin + ";" + process.env.PATH });
+  const result = readReceipt(setup, "setup-result.json");
+  assert.deepEqual([result.state, result.kept], ["reconciled", ["한글 연결"]]);
+});
