@@ -323,6 +323,24 @@ export function ensureLabels({gh,run}) {
   label(gh,run,LABELS.skip,"cccccc","Agent-One 자동 처리에서 제외합니다");
 }
 
+// 출시를 GitHub 게시판(Discussions)에 알릴 분류를 고른다. "업데이트 소식"이 있으면 그것, 없으면 기본 Announcements다.
+// 같은 번호의 다른 OS 판이 이미 글을 올렸으면 null을 돌려 판본마다 글이 하나만 생기게 한다. 초안을 게시할 때 이 분류로 글이 열린다.
+export const ANNOUNCE_CATEGORIES=["업데이트 소식","Announcements"];
+export function announceCategory({gh,run,version}) {
+  const [owner,name]=REPO.split("/");
+  const repository=JSON.parse(run(gh,["api","graphql","-f",`query=query{repository(owner:"${owner}",name:"${name}"){hasDiscussionsEnabled discussionCategories(first:50){nodes{name}}}}`]))
+    .data.repository;
+  if (!repository.hasDiscussionsEnabled) return null;
+  const category=ANNOUNCE_CATEGORIES.find(wanted=>repository.discussionCategories.nodes.some(node=>node.name===wanted));
+  if (!category) return null;
+  for (const sibling of [`agent-one-v${version}`,`agent-one-windows-x64-v${version}`,`agent-one-macos-arm64-v${version}`]) {
+    let url="";
+    try { url=run(gh,["api",`repos/${REPO}/releases/tags/${sibling}`,"--jq",".discussion_url // \"\""]).trim(); } catch { continue; }
+    if (url) return null;
+  }
+  return category;
+}
+
 // 계획을 실행한다. 한 단계가 실패하면 그 단계를 기록하고 다음 단계로 넘어가며, 같은 실패를 매분 반복하지 않는다.
 export function apply(plan,state,ctx) {
   const {gh,run,now,publish}=ctx;
@@ -360,7 +378,10 @@ export function apply(plan,state,ctx) {
         next.queue.push({kind:"release_failed",target:state.release.pr,text:`${action.reason}. 다음 출시 시점에 새 출시 PR을 만듭니다.`});
         next.release=null;
       } else if (action.type==="release_publish") {
-        const result=publish({...action,notes:state.release?.notes});
+        // 게시판 확인이 실패해도 출시는 막지 않는다.
+        let discussion=null;
+        try { discussion=announceCategory({gh,run,version:action.version}); } catch { /* best effort */ }
+        const result=publish({...action,notes:state.release?.notes,discussion});
         if (result.state==="waiting") next.release={...state.release,stage:"publish",version:action.version,commit:action.commit,pr:action.pr};
         else if (result.state==="published") {
           for (const number of state.release?.urgent||[]) {
@@ -419,13 +440,13 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
         // Mac은 자기 키로 Mac 전용판을 낸다. 키 경로는 업데이트 설정의 macReleaseKey(공개키 파일)다.
         const raw=run(process.execPath,[join(here,"..","..","release","autopilot-publish-macos.mjs"),"--version",action.version,"--commit",action.commit,
           "--work-root",join(dirname(statePath),"autopilot-release"),"--gh",gh,"--ssh-keygen",settings.sshKeygen||"/usr/bin/ssh-keygen",
-          "--key",settings.macReleaseKey||"",...(action.notes ? ["--notes",action.notes] : [])],{timeout:50*60_000});
+          "--key",settings.macReleaseKey||"",...(action.notes ? ["--notes",action.notes] : []),...(action.discussion ? ["--discussion-category",action.discussion] : [])],{timeout:50*60_000});
         return JSON.parse(raw.trim().split(/\r?\n/u).at(-1));
       }
       const script=join(here,"..","..","release","autopilot-publish-windows.ps1");
       const raw=run(process.env.AGENT_ONE_PWSH||"pwsh",["-NoProfile","-NonInteractive","-File",script,"-Version",action.version,"-Commit",action.commit,
         "-WorkRoot",join(dirname(statePath),"autopilot-release"),"-Gh",gh,"-SshKeygen",settings.sshKeygen,"-NodePath",settings.node,
-        "-OrcaPath",orca,...(action.notes ? ["-NotesFile",action.notes] : [])],{timeout:50*60_000});
+        "-OrcaPath",orca,...(action.notes ? ["-NotesFile",action.notes] : []),...(action.discussion ? ["-DiscussionCategory",action.discussion] : [])],{timeout:50*60_000});
       return JSON.parse(raw.trim().split(/\r?\n/u).at(-1));
     };
     const result=tick({statePath,side,gh,orca,botId:/^[0-9a-f-]{36}$/u.test(botId||"") ? botId : null,git,node:process.execPath,run,publish,repoPath});

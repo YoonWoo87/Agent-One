@@ -9,6 +9,8 @@ param(
     [Parameter(Mandatory)][string]$NodePath,
     [Parameter(Mandatory)][string]$OrcaPath,
     [string]$NotesFile,
+    # 주어지면 게시할 때 GitHub 게시판의 이 분류에 출시 글을 연다.
+    [string]$DiscussionCategory,
     [string]$KeyFile=(Join-Path $env:USERPROFILE '.ssh\agent-one-windows-release-ed25519.pub'),
     [string]$Repo='YoonWoo87/Agent-One',
     # 게시하지 않고 4단계(격리 설치·업데이트·되돌리기)까지만 확인한다.
@@ -129,7 +131,9 @@ if((Get-Sha (Join-Path $check $zipName)) -cne $digest){throw 'Uploaded package d
 Test-Signature (Join-Path $check $sumsName)
 $draft=Invoke-Gh release view $tag --repo $Repo --json targetCommitish | ConvertFrom-Json
 if($draft.targetCommitish -cne $Commit){throw 'Draft points at another commit'}
-Invoke-Gh release edit $tag --repo $Repo --draft=false --latest=false | Out-Null
+$publishArgs=@('release','edit',$tag,'--repo',$Repo,'--draft=false','--latest=false')
+if($DiscussionCategory){$publishArgs+=@('--discussion-category',$DiscussionCategory)}
+Invoke-Gh @publishArgs | Out-Null
 $tagCommit=(Invoke-Gh api "repos/$Repo/commits/$tag" --jq .sha | Out-String).Trim()
 if($tagCommit -cne $Commit){throw "Published tag points at $tagCommit"}
 $url=(Invoke-Gh release view $tag --repo $Repo --json url --jq .url | Out-String).Trim()

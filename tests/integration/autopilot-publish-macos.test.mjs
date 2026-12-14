@@ -63,8 +63,10 @@ function setup(t) {
 test("a verified Mac package is signed, re-checked and published as the Mac-only release",t=>{
   const {options}=setup(t);
   const gh=fake(options.workRoot);
-  const result=publishMac({...options,run:gh.run});
+  const result=publishMac({...options,discussion:"Announcements",run:gh.run});
   assert.equal(result.state,"published");
+  const edit=gh.calls.find(call=>call[1]==="release" && call[2]==="edit");
+  assert.deepEqual(edit.slice(-2),["--discussion-category","Announcements"]);
   assert.equal(result.tag,"agent-one-macos-arm64-v1.1.24");
   assert.ok(gh.isPublished());
   const create=gh.calls.find(call=>call[1]==="release" && call[2]==="create");
