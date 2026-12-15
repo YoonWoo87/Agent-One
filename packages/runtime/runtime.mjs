@@ -98,6 +98,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
     pendingAssignments:assignments.pendingAssignments,observePending:assignments.observePending,
+    capacityWaits:(goals,chat)=>capacity.waitingFor({scope,goals,chat}),
     observeProtectedWait:nasDeployment.observeWait,
     canContinueRepair:assignments.canContinue,linkUndelivered:assignments.linkUndelivered,linkedBlockedOt:assignments.linkedBlockedOt,
     recoverSettledHandoff:assignments.recoverSettledHandoff,

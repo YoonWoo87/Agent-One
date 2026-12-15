@@ -72,8 +72,11 @@ test("a woken chat that does not resend is woken again after thirty minutes",asy
   for(const id of ["a1","a2","a3"])f.assign(id,"pm-"+id);
   f.state.working=["pm-a1","pm-a2","pm-a3"];
   await f.capacity.admit(f.request("a4"));
+  const waits=(chat="secretary",goal="g",revision=1)=>f.capacity.waitingFor({scope:"s",goals:[{goal,revision}],chat});
+  assert.deepEqual([waits(),waits("other"),waits("secretary","other"),waits("secretary","g",2)],[["a4"],[],[],[]]);
   f.state.working=[];
   await f.capacity.reconcile();
+  assert.deepEqual(waits(),["a4"]);
   f.state.clock+=29*60_000;
   await f.capacity.reconcile();
   assert.equal(f.state.sent.length,1);
@@ -83,6 +86,7 @@ test("a woken chat that does not resend is woken again after thirty minutes",asy
   f.state.clock+=31*60_000;
   await f.capacity.reconcile();
   assert.equal(f.state.sent.length,2);
+  assert.deepEqual(waits(),[]);
   assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
 });
 
