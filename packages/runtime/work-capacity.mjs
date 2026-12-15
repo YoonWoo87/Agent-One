@@ -131,5 +131,11 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     }
   }
 
-  return {admit, reconcile, running};
+  // 이 대화로 자리 알림이 돌아올 배정이다. 포기했거나 잊은 행은 reconcile이 지운다.
+  function waitingFor({scope, goals, chat}) {
+    const find = db.prepare("SELECT assignment FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND chat=? AND requested_at>=? ORDER BY requested_at,rowid");
+    return goals.flatMap(({goal, revision}) => find.all(scope, goal, revision, chat, now() - forgetAfter).map(row=>row.assignment));
+  }
+
+  return {admit, reconcile, running, waitingFor};
 }

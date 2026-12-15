@@ -152,7 +152,7 @@ function fixture(t,legacyItemCompletions) {
     roleProfiles:[{...profile,roleId:"secretary",botId,displayName:"Secretary"},
       {...profile,roleId:"software_pm",botId:workerBot,displayName:"Repair",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:root.path},"owner");
-  const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca,sendItemRecovery};
+  const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca,sendItemRecovery,updatePending:()=>state.update};
   let runtime = openRuntime(config,root.path,deps);
   t.after(() => { runtime.close(); root.remove(); });
   return Object.assign(state,{
@@ -432,6 +432,34 @@ for (const pm of ["working","waiting-on-own-wake","idle"]) test("An ending turn 
   assert.deepEqual(result.activeWorkers,["build-1"]);
   assert.equal(f.item.status,"in_progress");
   assert.equal(f.writes.length,0);
+});
+
+// 자리를 기다리는 배정은 자리가 나면 Agent-One이 이 대화를 깨운다. 그 사이를 막힘으로 표시하면 안 된다(Item 153).
+test("An ending turn keeps a formal Item whose next assignment waits for a slot",async t => {
+  const f=fixture(t), goalId="formal-slot-wait", revision=1;
+  assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]})).state,"bound");
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  const request={goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"};
+  f.update={tag:"v9.9.9"};
+  assert.equal((await f.call("assign_role",request)).state,"update_pending");
+  f.update=undefined;
+  f.turn="done";
+  const [result]=await f.finishTurn();
+  assert.equal(result.state,"in_progress");
+  assert.deepEqual(result.waitingAssignments,["build-1"]);
+  assert.equal(f.writes.length,0);
+  // 할 일이 없는 Item으로 보고 먼저 깨우지도 않는다.
+  f.item.updatedAt=Date.now()-10*60_000;
+  await f.reconcile();
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+  // 기다리는 배정이 사라지면 전처럼 막힘으로 알린다.
+  const db=f.openDatabase();
+  db.exec("DELETE FROM runtime_capacity_wait");
+  db.close();
+  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
+  assertParked(f.item);
 });
 
 test("An ending turn parks work mentioned only in a plan",async t => {

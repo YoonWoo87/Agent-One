@@ -53,7 +53,7 @@ function latestWorkResult(item) {
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
-  repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
+  repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,capacityWaits=()=>[],canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
   sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
@@ -812,6 +812,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         item.links.some(link=>link.kind==="dispatch" && !["completed","failed","stopped","canceled","cancelled","abandoned"].includes(link.state))) return false;
     const block=getBlock.get(scope,item.uid);
     if (block?.version===item.version && JSON.parse(block.details).externalBlock || await observeProtectedWait?.(item)) return false;
+    // 동시 실행 자리가 나면 깨우므로 먼저 깨우지 않는다.
+    if (!registeredRequest && capacityWaits(itemGoals(item.uid),job.chat).length) return false;
     if (!registeredRequest && (!knownChat.get(scope,job.bot,job.chat) || !positiveInteger(item.updatedAt) ||
         now-item.updatedAt<90_000 || item.status==="planned" && !getBlock.get(scope,item.uid) &&
         !item.links.some(link=>link.kind==="dispatch"))) return false;
@@ -1100,6 +1102,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       return moved.error ?? {state:"waiting",...summary(moved.item)};
     }
     if (!waiting) {
+      // 동시 실행 자리를 기다리는 배정은 자리가 나면 이 대화를 깨우므로 막힘이 아니다.
+      const waitingAssignments=capacityWaits(itemGoals(item.uid),item.chat.id);
+      if (waitingAssignments.length) return {state:item.status,waitingAssignments,...summary(item)};
       // A wake that will still return to this chat keeps the Item in progress.
       let wakeUnknown=false;
       for (const {kind,ref,active} of item.links) {
