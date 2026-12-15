@@ -618,6 +618,15 @@ if(!$results.unavailableSkills){
             $evaluatorTools+='read_project_progress'
         }
         $evaluatorTools+='verify_experience'
+        # 판본의 mcp.mjs가 역할에 주는 도구를 모두 기대 목록에 넣는다. 손으로 적은 목록이 판본보다 늦으면 새 도구 하나로 맞춤이 매번 실패했다.
+        foreach($declared in [regex]::Matches($mcpText,'(?m)^\s*([a-z_]+):\["(producer|evaluator|both)"')){
+            $name=$declared.Groups[1].Value
+            $owner=$declared.Groups[2].Value
+            # 체크포인트 도구는 아래에서 체크포인트 수집이 켜졌을 때만 넣는다.
+            if($name -cin @('checkpoint','replay_checkpoint')){continue}
+            if($owner -cne 'evaluator' -and $producerTools -cnotcontains $name){$producerTools+=$name}
+            if($owner -cne 'producer' -and $evaluatorTools -cnotcontains $name){$evaluatorTools+=$name}
+        }
         if(!$config.Contains('roleProfiles')){
             $config.roleProfiles=@(foreach($result in $results){
                 $bot=$selected[$result.role]
