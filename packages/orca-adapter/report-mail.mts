@@ -23,15 +23,13 @@ function originalLinks(originals: readonly string[]) {
 function nativeReportMessages(dispatch: ReportDispatch) {
   const stored = JSON.parse(new TextDecoder().decode(dispatch.bytes));
   const originals: string[] = stored.originals ?? [];
-  const header = [
-    "Agent-One 공식 수락 " + dispatch.report.acceptanceRef,
-    stored.objective,
-    "후보 " + dispatch.report.candidateSha256,
-  ].join("\n");
-  const linked = [header, ...originalLinks(originals)].join("\n\n");
+  // 사용자에게는 수락 사실과 목표만 보이고, 수락 ID는 화면에 나오지 않는 주석으로만 남겨 도착 확인에 쓴다.
   const reference = dispatch.report.acceptanceRef;
-  return { linked, legacy: [header, ...originals].join("\n"),
-    block: [`<!-- Agent-One report ${reference} -->`, linked, `<!-- /Agent-One report ${reference} -->`].join("\n") };
+  const visible = [["Agent-One 공식 수락", stored.objective].join("\n"), ...originalLinks(originals)].join("\n\n");
+  const block = [`<!-- Agent-One report ${reference} -->`, visible, `<!-- /Agent-One report ${reference} -->`].join("\n");
+  // 이전 형식(ID·후보 해시를 본문에 표시)으로 이미 보낸 보고도 계속 인식한다.
+  const oldHeader = ["Agent-One 공식 수락 " + reference, stored.objective, "후보 " + dispatch.report.candidateSha256].join("\n");
+  return { linked: block, block, previous: [[oldHeader, ...originalLinks(originals)].join("\n\n"), [oldHeader, ...originals].join("\n")] };
 }
 
 function exactReportBlocks(text: string, block: string): string[] {
@@ -70,8 +68,8 @@ export async function recoverNativeChatReport(
   }
   const dispatch = ledger.claimReport(context, candidate, route);
   if (dispatch.action === "done") return { ...dispatch.report, delivery: "verified", receiptRef: dispatch.receiptRef };
-  const { linked: chatReply, legacy, block: chatReplyBlock } = nativeReportMessages(dispatch);
-  const expected = new Set([chatReply, legacy]);
+  const { linked: chatReply, block: chatReplyBlock, previous } = nativeReportMessages(dispatch);
+  const expected = new Set([chatReply, ...previous]);
   const trace = firstRead ?? result(await call(read).catch(() => undefined));
   const observed = Array.isArray(trace?.entries) && (!trace.orcaSessionId || trace.orcaSessionId === chatId)
     ? trace.entries.flatMap(entry => {

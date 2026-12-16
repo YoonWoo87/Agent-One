@@ -265,7 +265,7 @@ test("one Item closes only after all four bound project leads and independent OT
       reports.push({candidate,block:accepted.report.chatReplyBlock});
     }
     assert.equal((await complete()).missing.filter(row=>row.reason==="official_report_unverified").length,4);
-    fixture.confirmReport(reports[0].block.replace("후보 ","다른 후보 "));
+    fixture.confirmReport(reports[0].block.replace("Agent-One 공식 수락\n","Agent-One 공식 수락 (변조)\n"));
     await viewer.reconcileWakes();
     assert.equal((await complete()).missing.filter(row=>row.reason==="official_report_unverified").length,4);
     assert.equal(fixture.readyWakes.length,0);
