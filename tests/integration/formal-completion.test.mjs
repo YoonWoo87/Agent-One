@@ -269,7 +269,11 @@ test("one Item closes only after all four bound project leads and independent OT
     await viewer.reconcileWakes();
     assert.equal((await complete()).missing.filter(row=>row.reason==="official_report_unverified").length,4);
     assert.equal(fixture.readyWakes.length,0);
-    fixture.confirmReport(reports.map(({block})=>block).join("\n\n"));
+    // 수락 ID·후보 해시를 본문에 보이던 예전 블록으로 여러 목표를 한 응답에 보고한 경우도 도착으로 인식한다.
+    const legacyBlock=({candidate,block})=>block.replace(/^(<!-- Agent-One report (\S+) -->)\nAgent-One 공식 수락\n(.*)$/mu,
+      (_,open,ref,objective)=>`${open}\nAgent-One 공식 수락 ${ref}\n${objective}\n후보 ${candidate.candidateSha256}`);
+    assert.ok(reports.every(report=>legacyBlock(report)!==report.block));
+    fixture.confirmReport(reports.map((report,i)=>i%2 ? report.block : legacyBlock(report)).join("\n\n"));
     const assigned=fixture.item.assignee;
     fixture.item.assignee={...assigned,botId:"other-secretary"};
     await viewer.reconcileWakes();
