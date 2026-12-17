@@ -469,6 +469,30 @@ test("A goal links only to one open Item of this chat",async t => {
   await assert.rejects(f.call("register_chat_goal",{...goal,itemNumber:other.number}),/linked to another Item/);
 });
 
+// 실패한 등록은 아무 효과가 없어야 한다. 링크가 남으면 다른 대화의 PM 작업을 이 Item의 진행으로 세어 막힘을 숨긴다(PR 201 검수).
+const goalLinks=f=>{ using db=f.openDatabase(); return db.prepare("SELECT goal,item FROM runtime_item_goal_link").all().map(row=>({...row})); };
+
+test("A goal that began in another chat is not linked, and the failed call leaves no link",async t => {
+  const f=fixture(t), goal={goalId:"foreign-goal",revision:1,objective:"Review",requiredTestIds:["proof"],chatId};
+  assert.equal((await f.call("register_chat_goal",goal)).state,"registered");
+  {
+    using db=f.openDatabase();
+    db.prepare("UPDATE runtime_origin SET chat=? WHERE goal=?").run("ffffffff-0000-4000-8000-000000000000","foreign-goal");
+  }
+  await assert.rejects(f.call("register_chat_goal",{...goal,itemNumber}),/Origin changed/);
+  assert.deepEqual(goalLinks(f),[]);
+});
+
+test("A registration that fails on bad input leaves no link behind",async t => {
+  const f=fixture(t), goal={goalId:"bad-input-goal",revision:1,objective:"Review",requiredTestIds:[],chatId};
+  await assert.rejects(f.call("register_chat_goal",{...goal,itemNumber}),/Invalid goal baseline/);
+  assert.deepEqual(goalLinks(f),[]);
+  // 같은 ID를 바른 입력으로 등록하면 그때 묶인다.
+  const good={...goal,requiredTestIds:["proof"]};
+  assert.equal((await f.call("register_chat_goal",{...good,itemNumber})).state,"registered");
+  assert.equal(goalLinks(f).length,1);
+});
+
 test("An ending turn keeps a formal Item whose next assignment waits for a slot",async t => {
   const f=fixture(t), goalId="formal-slot-wait", revision=1;
   assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]})).state,"bound");

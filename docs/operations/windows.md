@@ -211,7 +211,7 @@ PM이 보조 작업을 분리할 필요가 있을 때 새 Orca 워커는 선택�
 
 첫 설정 명령은 선택한 봇 및 검증된 스킬로 아직 없는 roleProfiles를 생성합니다. 이때 모델과 effort 요청은 해당 봇의 기존 기본값을 따릅니다.
 
-정식 업무를 접수한 비서는 먼저 bind_formal_item으로 모든 프로젝트·목표 ID·담당 PM 역할을 묶는다. 그다음 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
+정식 업무를 접수한 비서는 먼저 bind_formal_item으로 모든 프로젝트·목표 ID·담당 PM 역할을 묶는다. 그다음 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 정식 업무가 아닌 Item은 `itemNumber`를 함께 넘기면 그 목표를 이 Item에 묶어 PM이 일하는 동안 막힘으로 표시하지 않는다. 목표의 원래 대화가 이 대화일 때만 묶이고, 등록이 실패하면 묶이지 않는다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
 
 업그레이드 전에 이미 접수했거나 운영자가 확인한 비정식 Item은 운영자가 실제 완료 근거를 확인한 뒤 비공개 `config.json`의 `legacyItemCompletions` 배열에 등록한다. 각 항목에 `itemUid`, `itemNumber`, `version`, `botId`, `chatId`를 Orca 조회 결과와 같게 적는다. 비서는 원래 대화에서 해당 버전으로 `complete_existing_item`을 호출한다. 버전이 바뀌면 운영자가 다시 확인한다. 소유자가 Item에서 직접 "닫기"라고 답했고 그것이 소유자의 마지막 행동이면, 설정 등록 없이 같은 승인으로 본다. 원본 비서 대화를 쓸 수 없게 되면(예: 구독 종료) 같은 봇의 후속 비서 대화에서 `transfer_item_chat`을 먼저 호출한다. 소유자가 그 Item에서 닫기로 답했고, 원본 대화가 작업 중이 아니며, 진행 중인 작업자와 정식 결속이 없을 때만 이 후속 대화로 옮기고 이전 사실을 Item에 기록한다. 그다음 `item_progress`와 `complete_existing_item`을 새 Item 판본으로 호출한다. 정식 업무로 묶인 Item은 `complete_formal_item`의 PM·독립 OT·원본 보관·보고 검증을 거친다. 업데이트를 설치하기 전에 열린 비서 대화는 시작할 때의 도구 목록을 계속 쓰므로, 새로 생긴 도구(예: `transfer_item_chat`)가 목록에 보이지 않으면 그 대화의 MCP 연결을 다시 하거나 새 비서 대화를 열어야 한다.
 

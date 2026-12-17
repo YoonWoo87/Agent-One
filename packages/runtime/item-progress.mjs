@@ -258,18 +258,23 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   }
 
   // 정식 Item이 아닌 Item도 목표를 묶어 두면, 차례 끝 점검이 그 목표의 PM 배정과 자리 대기를 진행 중으로 센다.
-  async function linkGoal({itemNumber,goalId,origin}) {
+  // 묶을 수 있는지만 검사하고, 쓰기는 돌려준 함수를 부를 때 한다. 등록이 성공한 뒤에만 부른다(실패한 등록이 링크를 남기면 안 된다).
+  async function checkGoalLink({itemNumber,goalId,origin}) {
     const {item}=await show(itemNumber);
     if (item.owner?.botId!==origin.botId || !inThisChat(item) || origin.chatId!==nativeSession || ["done","canceled","cancelled"].includes(item.status))
       throw Error("Link a goal only to an open Item of this secretary chat");
-    const formal=goalItem.get(scope,goalId);
-    if (formal) {
-      if (formal.item!==item.uid) throw Error("This goal is bound to another formal Item");
-      return;
-    }
-    const linked=db.prepare("SELECT item FROM runtime_item_goal_link WHERE scope=? AND goal=?").get(scope,goalId);
-    if (linked && linked.item!==item.uid) throw Error("This goal is linked to another Item");
-    db.prepare("INSERT OR IGNORE INTO runtime_item_goal_link VALUES(?,?,?)").run(scope,goalId,item.uid);
+    const check=() => {
+      const formal=goalItem.get(scope,goalId);
+      if (formal) {
+        if (formal.item!==item.uid) throw Error("This goal is bound to another formal Item");
+        return false;
+      }
+      const linked=db.prepare("SELECT item FROM runtime_item_goal_link WHERE scope=? AND goal=?").get(scope,goalId);
+      if (linked && linked.item!==item.uid) throw Error("This goal is linked to another Item");
+      return true;
+    };
+    check();
+    return () => { if (check()) db.prepare("INSERT OR IGNORE INTO runtime_item_goal_link VALUES(?,?,?)").run(scope,goalId,item.uid); };
   }
 
   function revisionRoute(goalId,origin) {
@@ -1728,5 +1733,5 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
   return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,transferChat,formalPMFor,formalProjectFor,
-    requireBoundGoalOrigin,requireGoalOpenForChange,linkGoal,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
+    requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }
