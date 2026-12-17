@@ -748,11 +748,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const failedTurnLimit=4, failedResults=new Set(["failure","interruption","refused"]);
   async function stopFailingChat(item,reason) {
     const details={state:"blocked_no_wake",attempts:["이 Item 대화의 복구 실행이 연속 "+failedTurnLimit+"번 실패했습니다 ("+reason+")"],
-      missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"이 대화의 모델·연결을 확인하거나 Item에 새 지시를 남기기",
+      missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"같은 공급자에 쓸 수 있는 모델로 이 대화의 모델을 바꾸거나, 같은 봇의 지금 대화에서 transfer_item_chat으로 Item을 옮기거나, Item에 새 지시를 남기기. 공급자 교체를 먼저 권하지 않는다",
       userAction:"required",externalBlock:{owner:"사용자",reason:"chat_turn_failed"}};
     const comment=["차단됨 (chat_turn_failed)",...details.attempts.map(value=>"- "+value),
       "확인되지 않은 근거 — "+details.missing,"필요한 선행 조건 — "+details.prerequisite].join("\n");
-    const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 대화 모델을 확인하거나 Item에 새 지시를 남기면 다시 진행");
+    const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 같은 공급자의 사용 가능한 모델로 대화 모델을 바꾸거나 다른 비서 대화로 옮기거나 Item에 새 지시를 남기면 다시 진행");
     if (moved.error) return;
     // 외부 막힘으로 기록해 소유자가 Item을 바꿀 때까지 같은 대화로 다시 보내지 않는다.
     saveBlock.run(scope,item.uid,moved.item.version,JSON.stringify(details));
