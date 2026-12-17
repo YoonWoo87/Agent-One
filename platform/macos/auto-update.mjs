@@ -221,11 +221,12 @@ export function setup({installRoot,config,launchers,gh,orca,node=process.execPat
 
 const autopilotLabel=config=>"com.agent-one.autopilot."+createHash("sha256").update(config).digest("hex").slice(0,8);
 
-// GitHub 자동 처리 주기(초). 1분 주기는 실행의 95% 이상이 할 일 없이 끝나서 3분으로 늘렸다. 병합·출시 지연은 CI 시간에 비해 작다.
-export const AUTOPILOT_INTERVAL=180;
+// GitHub 자동 처리가 깨어나는 주기(초). 1분 주기는 실행의 95% 이상이 할 일 없이 끝났다.
+// 감시기는 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 일이 이어지는 동안은 깨어날 때마다 읽는다.
+export const AUTOPILOT_INTERVAL=300;
 const intervalKey=seconds=>`<key>StartInterval</key><integer>${seconds}</integer>`;
 
-// GitHub 자동 처리를 3분마다 돌리는 로그인 항목을 한 번 만든다. 업데이트 확인 때마다 불러도 이미 있으면 그대로 둔다.
+// GitHub 자동 처리를 5분마다 깨우는 로그인 항목을 한 번 만든다. 업데이트 확인 때마다 불러도 이미 있으면 그대로 둔다.
 // 예전 주기의 항목은 감시기가 돌고 있지 않을 때만 새 주기로 다시 올린다. 게시 도중에 내리면 게시가 끊기기 때문이다.
 // launchd는 앞선 실행이 끝나기 전에 같은 항목을 다시 시작하지 않으므로 게시가 길어도 겹치지 않는다.
 export function ensureAutopilot({settingsPath,settings,home=homedir(),uid=process.getuid?.(),run}) {

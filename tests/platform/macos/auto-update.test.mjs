@@ -234,13 +234,13 @@ test("the GitHub autopilot LaunchAgent is written once and runs the selected rel
   const run=(file,args)=>{ calls.push([file,...args]); return ""; };
   const first=ensureAutopilot({settingsPath,settings,home:folder.path,uid:501,run});
   assert.equal(first.state,"enabled");
-  assert.match(readFileSync(first.plist,"utf8"),/<key>StartInterval<\/key><integer>180<\/integer>/u);
+  assert.match(readFileSync(first.plist,"utf8"),/<key>StartInterval<\/key><integer>300<\/integer>/u);
   assert.match(readFileSync(join(updater,"autopilot"),"utf8"),/auto-update\.mjs" autopilot /u);
   assert.equal(ensureAutopilot({settingsPath,settings,home:folder.path,uid:501,run}).state,"present");
   assert.equal(calls.filter(call=>call[1]==="bootstrap").length,1);
-  // 예전 1분 주기 항목은 감시기가 쉬고 있을 때만 3분으로 바꿔 다시 올린다.
+  // 예전 1분 주기 항목은 감시기가 쉬고 있을 때만 5분으로 바꿔 다시 올린다.
   const plistText=readFileSync(first.plist,"utf8");
-  writeFileSync(first.plist,plistText.replace("<integer>180</integer>","<integer>60</integer>"));
+  writeFileSync(first.plist,plistText.replace("<integer>300</integer>","<integer>60</integer>"));
   const busy=(file,args)=>{ calls.push([file,...args]); return args[0]==="print" ? "\tstate = running\n" : ""; };
   assert.equal(ensureAutopilot({settingsPath,settings,home:folder.path,uid:501,run:busy}).state,"interval_pending");
   assert.match(readFileSync(first.plist,"utf8"),/<integer>60<\/integer>/u);

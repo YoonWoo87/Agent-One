@@ -1,4 +1,4 @@
-// 두 담당자의 PR·이슈를 GitHub에서 3분마다 읽어 병합과 출시는 코드로 처리하고, 판단이 필요할 때만 비서를 깨운다.
+// 두 담당자의 PR·이슈를 GitHub에서 20분마다(일이 이어지는 동안은 5분마다) 읽어 병합과 출시는 코드로 처리하고, 판단이 필요할 때만 비서를 깨운다.
 import {execFileSync} from "node:child_process";
 import {existsSync,mkdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
@@ -20,6 +20,8 @@ export const RELEASE_WAIT=6*3600_000;
 export const URGENT_RETRY=30*60_000;
 // 병합이 실패한 같은 커밋을 다시 시도하기까지 기다리는 시간.
 export const MERGE_RETRY=15*60_000;
+// 예약 작업은 5분마다 돈다. 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 직전 확인에서 한 일이 있거나 보내지 못한 알림이 있으면 5분마다 읽는다.
+export const CHECK_EVERY=20*60_000;
 export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip"});
 const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
@@ -426,6 +428,8 @@ export function apply(plan,state,ctx) {
 export function tick(ctx) {
   const {statePath,side,now=Date.now(),run,gh}=ctx;
   let state=readState(statePath,now);
+  const busy=["pr","publish"].includes(state.release?.stage) || state.queue.length>0 || state.active===true;
+  if (!busy && Number.isFinite(state.lastRun) && now-state.lastRun<CHECK_EVERY) return {skipped:true};
   const snapshot=readSnapshot({gh,run});
   // 이 PC의 GitHub 계정. 같은 OS의 다른 담당자 PC와 일을 나누는 데 쓴다.
   const me=ctx.me ?? run(gh,["api","user","--jq",".login"]).trim();
@@ -434,7 +438,7 @@ export function tick(ctx) {
   const plan=decide(snapshot,state,{side,now,repoPath:ctx.repoPath,me});
   const applied=apply(plan,state,{...ctx,now,dir:dirname(statePath)});
   // 비서에게 보내지 못한 알림이 끝없이 쌓이지 않게 최근 것만 남긴다.
-  state={...applied.state,lastRun:now,paused:plan.paused,queue:applied.state.queue.slice(-50)};
+  state={...applied.state,lastRun:now,active:applied.results.length>0,paused:plan.paused,queue:applied.state.queue.slice(-50)};
   saveState(statePath,state);
   if (ctx.botId) {
     state=deliverWakes(state,{...ctx,dir:dirname(statePath),now});
