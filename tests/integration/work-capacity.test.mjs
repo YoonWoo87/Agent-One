@@ -90,6 +90,25 @@ test("a woken chat that does not resend is woken again after thirty minutes",asy
   assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
 });
 
+test("a held assignment counts as waiting for exactly twenty-four hours, and reconcile then drops it",async t=>{
+  const f=fixture(t);
+  for(const id of ["a1","a2","a3"])f.assign(id,"pm-"+id);
+  f.state.working=["pm-a1","pm-a2","pm-a3"];
+  await f.capacity.admit(f.request("a4"));
+  const day=24*60*60_000;
+  const waits=()=>f.capacity.waitingFor({scope:"s",goals:[{goal:"g",revision:1}],chat:"secretary"});
+  f.state.clock+=day-1;
+  assert.deepEqual(waits(),["a4"]);
+  f.state.clock+=1;
+  assert.deepEqual(waits(),["a4"]);
+  f.state.clock+=1;
+  assert.deepEqual(waits(),[]);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,1);
+  await f.capacity.reconcile();
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
+  assert.equal(f.state.sent.length,0);
+});
+
 test("two quick assignments cannot take the same last slot, and a reservation lapses once its chat would show",async t=>{
   const f=fixture(t);
   for(const id of ["a1","a2"])f.assign(id,"pm-"+id);

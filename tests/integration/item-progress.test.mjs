@@ -462,6 +462,73 @@ test("An ending turn keeps a formal Item whose next assignment waits for a slot"
   assertParked(f.item);
 });
 
+// 자리 대기는 24시간만 인정한다. 그보다 오래된 행은 reconcile이 지우기 전에도 Item을 붙잡지 않는다(PR 185 검수 권고).
+test("A slot wait older than twenty-four hours no longer keeps the Item in progress",async t => {
+  const f=fixture(t), goalId="formal-slot-wait-aged", revision=1;
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  f.update={tag:"v9.9.9"};
+  assert.equal((await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"})).state,"update_pending");
+  f.update=undefined;
+  f.turn="done";
+  const age=milliseconds=>{
+    const db=f.openDatabase();
+    db.prepare("UPDATE runtime_capacity_wait SET requested_at=?").run(Date.now()-milliseconds);
+    db.close();
+  };
+  age(24*60*60_000-60_000);
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  age(24*60*60_000+60_000);
+  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
+  assertParked(f.item);
+});
+
+// Item이 다른 대화로 옮겨지면 이 대화는 그 Item을 판정하지 않는다. 옛 대화 앞으로 쌓인 자리 대기가 새 대화의 Item 판정에 끼어들지 않는다(PR 185 검수 권고).
+// 정식 결속 Item은 대화 이전이 거절되고 이전된 Item은 정식 결속이 거절되므로, 자리 대기가 있는 Item이 이전되는 길은 Orca 쪽 대화 변경뿐이다.
+test("A slot wait recorded for this chat does not touch an Item that now belongs to another chat",async t => {
+  const f=fixture(t), goalId="formal-slot-wait-moved", revision=1;
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  f.update={tag:"v9.9.9"};
+  assert.equal((await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"})).state,"update_pending");
+  f.update=undefined;
+  f.turn="done";
+  assert.equal((await f.finishTurn())[0].waitingAssignments[0],"build-1");
+  const before=f.writes.length;
+  f.item.chat={id:"moved-chat"};
+  assert.deepEqual(await f.finishTurn(),[]);
+  assert.equal(f.writes.length,before);
+  await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
+  const db=f.openDatabase();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait WHERE chat=?").get(chatId).n,1);
+  db.close();
+});
+
+// 목표가 새 판본으로 바뀌면 예전 판본이 기다리던 자리는 이 Item을 붙잡지 않는다(PR 185 검수 권고).
+test("A slot wait left on an earlier goal revision does not keep the Item in progress",async t => {
+  const f=fixture(t), goalId="formal-slot-wait-revised", revision=1;
+  const goal={goalId,revision,objective:"Build and publish",requiredTestIds:["proof"]};
+  const next={...goal,revision:2,objective:"Build, publish and verify",requiredTestIds:["proof","verify"]};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  f.update={tag:"v9.9.9"};
+  assert.equal((await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"})).state,"update_pending");
+  f.update=undefined;
+  f.turn="done";
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  const review=(await f.call("goal_status",{goalId,proposedRevision:next})).revisionProposal;
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:review.confirmation}});
+  f.item.lastEventId="e8";
+  await f.call("register_chat_goal",{...next,chatId,approvalEventId:"e8"});
+  const db=f.openDatabase();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait WHERE revision=1").get().n,1);
+  db.close();
+  const [result]=await f.finishTurn();
+  assert.equal(result.state,"blocked_no_wake");
+  assert.equal(result.waitingAssignments,undefined);
+  assertParked(f.item);
+});
+
 test("An ending turn parks work mentioned only in a plan",async t => {
   const f=fixture(t);
   f.item.status="planned";
