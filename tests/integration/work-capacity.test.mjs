@@ -74,6 +74,16 @@ test("only one deep assignment runs at a time, while standard work still starts"
   assert.match(f.state.sent[0].text,/d2/);
 });
 
+// 수석연구원 배정은 책임연구원 배정과 어려운 일 자리 하나를 함께 쓴다.
+test("a critical assignment shares the single deep slot",async t=>{
+  const f=fixture(t);
+  f.assign("c1","pm-critical","critical");
+  f.state.working=["pm-critical"];
+  assert.equal((await f.capacity.admit(f.request("d1","deep"))).state,"capacity_full");
+  assert.equal((await f.capacity.admit(f.request("c2","critical"))).state,"capacity_full");
+  assert.equal(await f.capacity.admit(f.request("s1","standard")),undefined);
+});
+
 test("an existing assignment, an unreadable Orca list or invalid input never holds work back",async t=>{
   const f=fixture(t);
   for(const id of ["a1","a2","a3"])f.assign(id,"pm-"+id);

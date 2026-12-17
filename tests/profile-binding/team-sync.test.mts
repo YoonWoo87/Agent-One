@@ -4,7 +4,7 @@ import {existsSync,mkdirSync,mkdtempDisposableSync,readFileSync,readdirSync,real
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {syncReplyLanguage,syncRoleTeam,syncSoul} from "../../packages/profile-binding/team-sync.mts";
+import {leadPluginsOff,syncLeadModel,syncReplyLanguage,syncRoleTeam,syncSoul} from "../../packages/profile-binding/team-sync.mts";
 
 const scratch=()=>mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"team-sync-"));
 const template=(rule:string)=>`# 개발 PM\n\n## 핵심 규칙\n\n${rule}\n\n## 팀원 활용\n\n팀원에게 맡긴다.\n\n## 인계 카드\n\n카드를 쓴다.\n\n## 반환 계약\n\n짧게 답한다.\n`;
@@ -81,13 +81,53 @@ test("the owner's encoding, trailing spaces and own sections are respected",()=>
   assert.match(text,/바뀐 규칙이다/u);
 });
 
+// PM과 독립 검수는 책임연구원과 같은 모델로 일을 나누고 대조한다. 비서와 다른 봇의 모델은 건드리지 않는다.
+test("PMs run on the standard model, review on the deep model, and the secretary only gets the compaction window",()=>{
+  using dir=scratch();
+  const next=release(dir.path,"next","규칙"), pm=join(dir.path,"pm"), secretary=join(dir.path,"secretary"), table=join(dir.path,"providers.json");
+  for (const home of [pm,secretary]) {
+    mkdirSync(join(home,".claude"),{recursive:true});
+    writeFileSync(join(home,".claude","settings.json"),JSON.stringify({model:"sonnet",effortLevel:"medium"}));
+  }
+  assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"updated");
+  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
+  assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"verified");
+  assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"updated");
+  assert.deepEqual(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,language:"korean"});
+  assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"verified");
+  assert.equal(syncRoleTeam({home:secretary,role:"wiki",release:next}).model,"not_lead");
+  writeFileSync(table,JSON.stringify({providers:{claude:{standard:{model:"fixture-standard",effort:"medium"},deep:{model:"fixture-deep",effort:"high"}}}}));
+  assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next,tiers:table}).model,"updated");
+  assert.equal(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")).model,"fixture-standard");
+  assert.equal(syncRoleTeam({home:pm,role:"ot",release:next,tiers:table}).model,"updated");
+  assert.equal(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")).model,"fixture-deep");
+  const owned=join(pm,".claude","settings.json");
+  // 소유자가 정한 요약 시점, 연결 도구, 플러그인 값은 그대로 둔다.
+  writeFileSync(owned,JSON.stringify({model:"fixture-deep",autoCompactWindow:"auto",disableClaudeAiConnectors:false,bashOutputMaxChars:50_000,enabledPlugins:{"lseg@synced":true}}));
+  assert.equal(syncLeadModel(pm,"software_pm","fixture-deep").state,"updated");
+  const kept=JSON.parse(readFileSync(owned,"utf8"));
+  assert.equal(kept.autoCompactWindow,"auto");
+  assert.equal(kept.disableClaudeAiConnectors,false);
+  assert.equal(kept.bashOutputMaxChars,50_000);
+  assert.equal(kept.enabledPlugins["lseg@synced"],true);
+  assert.equal(kept.enabledPlugins["finance@synced"],false);
+  assert.equal(syncLeadModel(pm,"software_pm","fixture-deep").state,"verified");
+  // 퀀트 PM은 금융 데이터 플러그인을 쓰고, 개발 PM만 코드 분석 플러그인을 쓴다.
+  assert.ok(!leadPluginsOff.quant_pm.includes("lseg@synced"));
+  assert.ok(leadPluginsOff.quant_pm.includes("cloudflare@claude-plugins-official"));
+  assert.ok(!leadPluginsOff.software_pm.includes("understand-anything@understand-anything"));
+  assert.ok(leadPluginsOff.ui_ux_pm.includes("understand-anything@understand-anything"));
+  writeFileSync(join(pm,".claude","settings.json"),"{not json");
+  assert.equal(syncLeadModel(pm,"ot","opus").state,"preserved_custom");
+});
+
 test("every role bot gets a Claude reply language that survives summaries, and the owner's choice stays",()=>{
   using dir=scratch();
   const home=join(dir.path,"bot"), settings=join(home,".claude","settings.json");
   mkdirSync(home);
   const next=release(dir.path,"b".repeat(64),"바뀐 규칙이다.");
   assert.equal(syncRoleTeam({home,role:"software_pm",release:next}).language,"added");
-  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"sonnet",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false]))});
   assert.equal(syncReplyLanguage(home).state,"verified");
 
   // Existing model, effort and hooks stay, and a BOM is kept.
