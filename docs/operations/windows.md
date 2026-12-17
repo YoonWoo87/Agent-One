@@ -189,7 +189,7 @@ $reply=$request | & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.
 ($reply | ConvertFrom-Json).result
 ```
 
-결과의 `isError`를 확인합니다. 이 경로는 같은 서명판과 개인 설정을 쓰고, 셸 환경의 대화 ID를 신원으로 씁니다. Orca가 확인해 주는 MCP 경로보다 약하므로 신원이 필요한 도구에서만 씁니다. 독립 OT 봇은 `-Mode evaluator` 등록 명령을 씁니다. Mac은 [macOS 운영서](macos.md#전용-시험-비서의-원래-대화-등록)의 같은 절을 따릅니다.
+결과의 `isError`를 확인합니다. 이 경로는 같은 서명판과 개인 설정을 쓰고, 셸 환경의 대화 ID를 신원으로 씁니다. Orca가 확인해 주는 MCP 경로보다 약하므로 신원이 필요한 도구에서만 씁니다. 셸 환경 값은 Orca가 확인하지 않으므로, 그 셸에서 다른 대화 ID를 넣으면 다른 대화의 Item과 배정으로 인증이 통과합니다. 독립 OT 봇은 `-Mode evaluator` 등록 명령을 씁니다. Mac은 [macOS 운영서](macos.md#전용-시험-비서의-원래-대화-등록)의 같은 절을 따릅니다.
 
 ## 라이브러리 검색
 
