@@ -2,7 +2,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {isAbsolute,join} from "node:path";
-import {installTeam,leadRoles,readTiers} from "./team-agents.mts";
+import {explicitClaudeTiers,installTeam,leadRoles,readTiers} from "./team-agents.mts";
 
 const sections=["총괄과 배정","팀원 활용","인계 카드"];
 const hash=(text:string)=>createHash("sha256").update(text.replace(/\r\n/gu,"\n")).digest("hex");
@@ -106,7 +106,15 @@ export const leadPluginsOff:Record<string,string[]>={
   audit_pm:[...financePlugins,...buildPlugins,...analysisPlugins],
   ot:[...financePlugins,...buildPlugins,...analysisPlugins],
 };
-export function syncLeadModel(home:string,role:string,model:string) {
+// Agent-One이 마지막에 쓴 모델을 기억해, 소유자가 손으로 바꾼 값과 구분한다. 설정 파일에는 낯선 키를 넣지 않는다.
+const modelMarker=(dir:string)=>join(dir,"agent-one-model.json");
+function writtenModel(dir:string) {
+  try { const value=JSON.parse(readFileSync(modelMarker(dir),"utf8")).model; return typeof value==="string" ? value : undefined; }
+  catch { return undefined; }
+}
+// 소유자가 정한 모델은 그대로 둔다. 값이 없거나 Agent-One이 마지막에 쓴 값 그대로일 때만 기본값을 쓴다.
+// 독립 검수 봇(ot)은 소유자가 providers.json에 그 등급을 직접 적었을 때만 모델을 받아, 기본값으로 비용이 오르지 않는다.
+export function syncLeadModel(home:string,role:string,model:string,explicit=false) {
   const lead=leadRoles.includes(role);
   if (!lead && role!=="secretary") return {state:"not_lead"};
   const dir=join(home,".claude"), path=join(dir,"settings.json");
@@ -124,12 +132,16 @@ export function syncLeadModel(home:string,role:string,model:string) {
   }
   // 비서는 모델, 연결 도구, 플러그인을 그대로 두고 요약 시점만 맞춘다.
   if (!lead && settings.autoCompactWindow!==undefined) return {state:"verified"};
+  const current=typeof settings.model==="string" && settings.model.trim() ? settings.model : undefined;
+  const mayWrite=role!=="ot" || explicit;
+  const setModel=lead && mayWrite && (current===undefined || current!==model && current===writtenModel(dir));
+  const chosen=setModel ? model : current;
   const owned=settings.enabledPlugins && typeof settings.enabledPlugins==="object" && !Array.isArray(settings.enabledPlugins) ? settings.enabledPlugins as Record<string,unknown> : {};
   const enabledPlugins={...Object.fromEntries((leadPluginsOff[role] ?? []).map(id=>[id,false])),...owned};
-  const next=!lead ? {...settings,autoCompactWindow:leadCompactWindow} : {...settings,model,autoCompactWindow:settings.autoCompactWindow ?? leadCompactWindow,
+  const next=!lead ? {...settings,autoCompactWindow:leadCompactWindow} : {...settings,...(chosen!==undefined && {model:chosen}),autoCompactWindow:settings.autoCompactWindow ?? leadCompactWindow,
     disableClaudeAiConnectors:settings.disableClaudeAiConnectors ?? true,bashOutputMaxChars:settings.bashOutputMaxChars ?? leadOutputChars,enabledPlugins};
-  if (stat && settings.model===model && settings.autoCompactWindow!==undefined && settings.disableClaudeAiConnectors!==undefined && settings.bashOutputMaxChars!==undefined &&
-    leadPluginsOff[role].every(id=>id in owned)) return {state:"verified",model};
+  if (stat && !setModel && settings.autoCompactWindow!==undefined && settings.disableClaudeAiConnectors!==undefined && settings.bashOutputMaxChars!==undefined &&
+    leadPluginsOff[role].every(id=>id in owned)) return {state:"verified",...(chosen!==undefined && {model:chosen})};
   mkdirSync(dir,{recursive:true});
   const temporary=path+"."+randomUUID()+".tmp";
   try {
@@ -137,7 +149,12 @@ export function syncLeadModel(home:string,role:string,model:string) {
       Buffer.from(JSON.stringify(next,null,2)+"\n","utf8")]),{flag:"wx"});
     renameSync(temporary,path);
   } finally { rmSync(temporary,{force:true}); }
-  return {state:stat ? "updated" : "added",...(lead && {model})};
+  if (setModel) {
+    const markerTemporary=modelMarker(dir)+"."+randomUUID()+".tmp";
+    try { writeFileSync(markerTemporary,JSON.stringify({model})+"\n","utf8",{flag:"wx"}); renameSync(markerTemporary,modelMarker(dir)); }
+    finally { rmSync(markerTemporary,{force:true}); }
+  }
+  return {state:stat ? "updated" : "added",...(lead && chosen!==undefined && {model:chosen})};
 }
 
 export function syncRoleTeam({home,role,release,baseline,backups,tiers}:{home:string;role:string;release:string;baseline?:string;backups?:string;tiers?:string}) {
@@ -145,7 +162,7 @@ export function syncRoleTeam({home,role,release,baseline,backups,tiers}:{home:st
   const table=readTiers(tiers);
   const team=installTeam(home,role,table);
   const language=syncReplyLanguage(home).state;
-  const model=syncLeadModel(home,role,table.claude[leadModelTier(role)].model).state;
+  const model=syncLeadModel(home,role,table.claude[leadModelTier(role)].model,explicitClaudeTiers(tiers).has(leadModelTier(role))).state;
   const template=join(release,"profiles","roles",role,"SOUL.template.md");
   if (!existsSync(template)) return {role,team,language,model,soul:"no_template"};
   if (backups) mkdirSync(backups,{recursive:true,mode:0o700});

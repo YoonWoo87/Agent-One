@@ -114,6 +114,13 @@ export function readTiers(file?:string):Tiers {
   return tiers;
 }
 
+// 소유자가 providers.json에 직접 적은 Claude 등급. 기본값과 구분해 PM 모델을 올릴지 정하는 데 쓴다.
+export function explicitClaudeTiers(file?:string):Set<Tier> {
+  if (!file) return new Set();
+  const custom=JSON.parse(readFileSync(file,"utf8").replace(/^\uFEFF/u,"")).providers?.claude ?? {};
+  return new Set(tierNames.filter(tier=>custom[tier]!==undefined));
+}
+
 export function renderTeam(role:string,tiers:Tiers) {
   return (Object.hasOwn(teams,role) ? teams[role] : []).flatMap(member=>{
     const description=`${member.use} (${grades[member.tier]}, ${member.tier})`, prompt=member.work+"\n"+answer;

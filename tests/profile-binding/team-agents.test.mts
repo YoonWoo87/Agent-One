@@ -84,3 +84,12 @@ test("every PM team has one member of each grade and the rule names them by grad
   }
   assert.match(renderTeam("audit_pm",readTiers()).find(({path})=>path.endsWith("audit-chief.md"))!.text,/수석연구원, critical/u);
 });
+
+test("each PM template lets the 책임연구원 be used once, and the secretary names the basis a critical assignment needs",()=>{
+  const roles=join(import.meta.dirname,"..","..","profiles","roles");
+  const text=(role:string)=>readFileSync(join(roles,role,"SOUL.template.md"),"utf8");
+  for (const [role,prefix] of [["software_pm","dev"],["ui_ux_pm","ui"],["quant_pm","quant"],["audit_pm","audit"]])
+    assert.match(text(role),new RegExp(`선임연구원이 결론을 내지 못했을 때만 \`${prefix}-investigator\`\\(책임연구원\\)를 한 번 쓴다`,"u"),role);
+  assert.doesNotMatch(text("audit_pm"),/대조은/u);
+  assert.match(text("secretary"),/`tierBasis`/u);
+});
