@@ -1,6 +1,6 @@
 # GitHub 자동 처리
 
-두 담당자(`snetdori`, `YoonWoo87`)가 올린 PR과 이슈를 사람이 매번 승인하지 않아도 Agent-One이 병합, 서명, 게시까지 처리한다. 2026-12-12 Windows 담당자가 결정했고, 소유자의 동의는 [#125](https://github.com/YoonWoo87/Agent-One/issues/125)에서 받는다.
+두 담당자(`snetdori`, `YoonWoo87`)와 Windows 참여자 `rsk0305`가 올린 PR과 이슈를 사람이 매번 승인하지 않아도 Agent-One이 병합, 서명, 게시까지 처리한다. 2026-12-12 Windows 담당자가 결정했고, 소유자의 동의는 [#125](https://github.com/YoonWoo87/Agent-One/issues/125)에서 받는다.
 
 코드가 감시하고, 판단이 필요할 때만 비서를 깨운다. 감시는 [`github-autopilot.mjs`](../../packages/runtime/github-autopilot.mjs)가 GraphQL 질의 한 번으로 열린 PR, 최근 병합 PR, 열린 이슈, 릴리스를 읽고 할 일을 정한다. 모델은 호출하지 않는다.
 
@@ -12,17 +12,17 @@ Mac은 자동 업데이트가 `com.agent-one.autopilot.…` 로그인 항목을 
 
 ## 누가 맡는가
 
-- 작성자의 PC가 먼저 맡는다. `snetdori`는 Windows, `YoonWoo87`은 Mac이다.
-- 맡은 PC는 PR이나 이슈에 `<!-- agent-one-autopilot claim side=… -->` 표식이 든 댓글을 한 번 남긴다. 표식을 남긴 PC가 끝까지 맡는다.
+- 작성자의 PC가 먼저 맡는다. `snetdori`와 `rsk0305`는 Windows, `YoonWoo87`은 Mac이다. 각 PC는 `gh api user`로 읽은 자기 GitHub 계정으로 구분하므로 같은 OS의 PC가 여럿이어도 겹치지 않는다.
+- 맡은 PC는 PR이나 이슈에 `<!-- agent-one-autopilot claim side=… -->` 표식이 든 댓글을 한 번 남긴다. 표식을 가장 먼저 남긴 계정의 PC가 끝까지 맡는다.
 - 작성자의 PC가 1시간 동안 표식을 남기지 않으면 다른 PC가 넘겨받는다. 그래서 한쪽 PC가 꺼져 있어도 멈추지 않는다.
-- 두 담당자가 아닌 작성자, 포크, 초안, main이 아닌 PR은 처리하지 않는다.
+- 위 세 계정이 아닌 작성자, 포크, 초안, main이 아닌 PR은 처리하지 않는다. 위 세 계정이 아닌 계정으로 로그인한 PC는 아무것도 맡지 않는다.
 
 ## PR 병합 조건
 
 PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --match-head-commit <head>`로 일반 병합한다.
 
 1. Mac·Windows 필수 검사(`macos`, `windows`)가 있고, 모든 검사가 끝났고, 실패가 없다.
-2. 두 담당자 계정의 댓글에 `<!-- agent-one-review verdict=APPROVE head=<head> -->` 표식이 있다. 다른 커밋을 승인한 표식은 세지 않는다.
+2. 위 세 계정 중 하나의 댓글에 `<!-- agent-one-review verdict=APPROVE head=<head> -->` 표식이 있다. 다른 커밋을 승인한 표식은 세지 않는다.
 3. GitHub가 충돌 없음(`MERGEABLE`)으로 판정했다.
 
 검수는 그 변경을 만들지 않은 검수 봇이 한다. 검사가 통과했는데 승인 표식이 없으면 비서를 깨워 검수를 맡기게 한다. 검사 실패, 충돌, 수정 요청(`REQUEST_CHANGES`), 병합 실패도 비서를 깨워 같은 브랜치에서 고치게 한다. 비서를 깨우는 일은 PR, head 커밋, 사유마다 한 번뿐이다. 새 커밋이 올라오면 다시 판단한다. GitHub의 auto-merge 기능과 강제 푸시는 쓰지 않는다.
@@ -34,6 +34,8 @@ PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --ma
 자동 처리를 켠 뒤 두 담당자가 연 이슈는 비서에게 한 번 넘긴다. 비서는 분류하고, 수정이 필요하면 담당 PM에게 구현을 맡겨 `Closes #번호`가 든 PR을 올리게 하고, 결과를 이슈에 답글로 남긴다. 그 PR은 위 조건으로 병합된다. `auto:skip`, `release:now`, `auto:paused` 라벨이 붙은 이슈는 넘기지 않는다.
 
 ## 출시
+
+출시는 OS마다 서명 키를 가진 계정의 PC만 한다. Windows는 `snetdori`, Mac은 `YoonWoo87`이다(`RELEASERS`). `rsk0305`의 PC는 PR과 이슈만 맡고 출시 PR을 만들거나 게시하지 않는다. 서명 키와 `release/allowed_signers`는 바뀌지 않는다.
 
 두 OS는 서로에게 서명이나 게시를 요청하지 않는다. 출시 PR 하나가 병합되면 Windows와 Mac이 그 커밋으로 같은 번호의 자기 판을 각자 서명해 게시한다.
 
@@ -63,6 +65,6 @@ Windows 키는 Windows ssh-agent에, Mac 키는 macOS 키체인의 ssh-agent에 
 
 ## 멈추기
 
-- 양쪽 PC 모두: 두 담당자 중 한 명이 열린 이슈나 PR에 `auto:paused` 라벨을 붙인다. 라벨을 떼면 다시 돈다.
+- 모든 PC: 위 세 계정 중 한 명이 열린 이슈나 PR에 `auto:paused` 라벨을 붙인다. 라벨을 떼면 다시 돈다.
 - 이 PC만: `settings.json`에 `"autopilot": "off"`를 넣는다.
 - 특정 이슈만: `auto:skip` 라벨을 붙인다.
