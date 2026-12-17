@@ -48,6 +48,8 @@ export const teams:Record<string,Member[]>={
       work:"당시 시점에 알 수 있던 데이터만 사용하고 계산을 다시 실행할 수 있게 남긴다."},
     {name:"quant-verifier",tier:"standard",tools:run,use:"모델 결과를 별도 계산으로 다시 확인할 때 쓴다. 공식 독립 검수를 대신하지 않는다.",
       work:"원래 코드를 바꾸지 않는다. 핵심 수치를 다시 계산해 차이와 원인을 적는다."},
+    {name:"quant-investigator",tier:"deep",tools:run,use:"deep 배정이거나 standard 시도로 결론을 내지 못한 산식·모델 판단 하나에 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
+      work:"코드를 바꾸지 않는다. 근거 코드와 계산으로 판단하고, 확인하지 못한 것은 확인하지 못했다고 적는다."},
   ],
 };
 
