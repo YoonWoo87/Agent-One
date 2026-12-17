@@ -82,6 +82,8 @@ function Verify-Runtime($Manifest){
     $null=Confirm-PlainPath $script:OrcaPath $false
     $observedNode=((& $script:NodePath --version) -join '').TrimStart('v')
     if($LASTEXITCODE -ne 0 -or $observedNode -ne $Manifest.handoff.nodeVersion.TrimStart('v')){throw 'Node candidate version differs'}
+    # 봇 도구(MCP)를 켤 때마다 Orca를 한 번 더 띄우면 5초쯤 걸려 MCP 시작 제한(Codex 30초)을 잡아먹는다. 판 번호는 진단과 설치에서만 확인한다.
+    if($Action -eq 'Operate'){return}
     $observedOrca=((& $script:OrcaPath --version) -join '').Trim()
     if($LASTEXITCODE -ne 0 -or $observedOrca -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$'){throw 'Unable to identify the installed Orca CLI'}
     $script:observedOrcaVersion=$observedOrca

@@ -173,6 +173,24 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 & $Manager -Action Diagnose @Runtime
 ```
 
+## Codex 봇의 원래 대화 인증
+
+Claude 봇은 Orca가 봇 도구(MCP)에 대화 ID(`ORCA_AGENT_SESSION_ID`)를 넘겨줍니다. Orca 1.4.310 기준 Codex 봇의 일반 MCP에는 이 값이 오지 않아 `item_progress`처럼 원래 대화를 확인하는 도구가 `Use the authenticated Orca secretary chat` 오류로 거절됩니다([#98](https://github.com/YoonWoo87/Agent-One/issues/98), [#191](https://github.com/YoonWoo87/Agent-One/issues/191)). 이 확인을 끄면 한 봇 아래 여러 프로젝트 대화의 Item, 배정, 배포 승인이 섞이므로 끄지 않습니다.
+
+Codex는 대화의 셸 명령에는 대화 ID를 넘겨줍니다. Orca가 MCP에 신원을 넘겨줄 때까지, Codex 비서의 역할 지침에 아래 내용을 한 번 지정할 수 있습니다. 설치 담당자가 `$Command`를 그 봇의 `orca bot tools --bot <봇 ID> --json` 결과에 있는 `agent-one` 등록 명령 그대로 바꿉니다. 맨 앞의 `powershell.exe` 경로를 빼고 나머지 인자를 넣습니다.
+
+> 원래 대화를 확인하는 Agent-One 도구가 `Use the authenticated Orca secretary chat`로 거절되면, 지금 대화의 셸에서 아래 명령으로 같은 도구를 같은 인자로 한 번 호출한다. 대화 ID는 Orca가 셸에 준 환경을 그대로 쓰며, 다른 대화 ID를 직접 넣지 않는다. 또 실패하면 원래 오류를 보고한다.
+
+```powershell
+$Command=@('-NoProfile','-NonInteractive','-File','<등록된 start-mcp.ps1>','-Manager','<등록된 manage.ps1>','-Action','Operate',
+  '-Root','<설치 폴더>','-NodePath','<node.exe>','-OrcaPath','<orca.exe>','-ConfigPath','<개인 config.json>','-Mode','producer')
+$request=@{jsonrpc='2.0';id=1;method='tools/call';params=@{name='item_progress';arguments=@{itemNumber=12}}}|ConvertTo-Json -Depth 20 -Compress
+$reply=$request | & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" @Command | Select-Object -First 1
+($reply | ConvertFrom-Json).result
+```
+
+결과의 `isError`를 확인합니다. 이 경로는 같은 서명판과 개인 설정을 쓰고, 셸 환경의 대화 ID를 신원으로 씁니다. Orca가 확인해 주는 MCP 경로보다 약하므로 신원이 필요한 도구에서만 씁니다. 독립 OT 봇은 `-Mode evaluator` 등록 명령을 씁니다. Mac은 [macOS 운영서](macos.md#전용-시험-비서의-원래-대화-등록)의 같은 절을 따릅니다.
+
 ## 라이브러리 검색
 
 파일 검색이 필요할 때 비서의 `search` 도구에 현재 `libraryId`와 검색어를 전달합니다. 검색은 보관 영수증이 확인된 현재 프로젝트의 파일 이름과 원본 ID를 찾습니다. 색인을 갖춘 64 KiB 이하의 TXT, Markdown, CSV, JSON은 본문도 검색합니다. 기존 판본에 본문 색인이 없으면 파일 이름과 원본 ID를 검색할 수 있습니다. 해당 판본의 기존 제출값과 원본을 동일하게 재제출하면 NAS 영수증을 대조한 후 로컬 본문 색인을 채웁니다. 도구가 반환하는 링크는 같은 원문의 정확한 판본을 가리키며 철회한 판본은 검색에서도 빠집니다. `complete: false`이면 일부 원문을 확인하지 못했거나 요청 범위를 확인하지 못한 상태입니다.
