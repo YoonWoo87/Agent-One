@@ -53,7 +53,7 @@ function latestWorkResult(item) {
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
-  repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,capacityWaits=()=>[],canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
+  repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,capacityWaits=()=>[],unfinishedAssignments=()=>[],canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
   sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
@@ -1732,6 +1732,21 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,transferChat,formalPMFor,formalProjectFor,
+  // 닫기가 거부되면 묶인 목표에 끝나지 않은 배정이 남아 있는지 함께 알려, "승인 안 됨"이라는 이유 뒤의 실제 원인이 보이게 한다.
+  async function completeExistingExplained(input) {
+    const result=await completeExisting(input);
+    if (result?.state!=="rejected" || !["legacy_completion_not_approved","active_worker"].includes(result.reason)) return result;
+    let remaining=[];
+    try {
+      const {item}=await show(input.itemNumber);
+      remaining=itemGoals(item.uid).filter(({goal,revision})=>latestGoal(goal)?.revision===revision)
+        .flatMap(({goal,revision})=>unfinishedAssignments(goal,revision).map(detail=>({goalId:goal,revision,...detail})));
+    } catch { /* The plain rejection still stands when the Item cannot be read again. */ }
+    if (!remaining.length) return result;
+    const ids=remaining.map(entry=>entry.assignmentId).join(", ");
+    return {...result,unfinishedAssignments:remaining,
+      next:`이 Item의 목표에 끝나지 않은 배정이 남아 있습니다(${ids}). 각 항목의 next대로 collect_role로 회신을 모으거나, 보내지 못한 배정(never_sent)은 reassign_role(supersedes)로 다시 보낸 뒤 이 호출을 다시 하세요.`};
+  }
+  return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,transferChat,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

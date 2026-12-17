@@ -1767,6 +1767,27 @@ test("The owner's own close answer on the Item closes an existing Item, and only
   }
 });
 
+// 닫기가 거부될 때 이유만 "승인 안 됨"이면 실제로 남은 배정이 가려진다. 묶인 목표의 끝나지 않은 배정 ID와 다음 조치를 함께 돌려준다(Item 187).
+test("A rejected close names the unfinished assignments of the Item's linked goals and what to do next",async t => {
+  const f=fixture(t), goalId="close-reason-goal", revision=1;
+  const goal={goalId,revision,objective:"Review the model",requiredTestIds:["proof"],chatId,itemNumber};
+  assert.equal((await f.call("register_chat_goal",goal)).state,"registered");
+  const none=await f.call("complete_existing_item",{itemNumber,expectedVersion:8});
+  assert.equal(none.reason,"legacy_completion_not_approved");
+  assert.deepEqual(none.unfinishedAssignments ?? [],[]);
+  const sent=await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"review-1",skill:"tdd",
+    criteria:["proof"],instructions:"Review the model"});
+  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+  const result=await f.call("complete_existing_item",{itemNumber,expectedVersion:8});
+  assert.equal(result.state,"rejected");
+  assert.equal(result.reason,"legacy_completion_not_approved");
+  assert.deepEqual(result.unfinishedAssignments.map(({goalId,assignmentId,next})=>({goalId,assignmentId,hasNext:Boolean(next)})),
+    [{goalId,assignmentId:"review-1",hasNext:true}]);
+  assert.match(result.next,/review-1/u);
+  assert.match(result.next,/reassign_role|collect_role/u);
+  assert.deepEqual(f.writes,[]);
+});
+
 test("Formal Item reconciles the exact lost completion receipt and rejects outside done transitions",async t => {
   for (const source of ["outside","lost","wrong actor"]) await t.test(source,async t=>{
     const f=fixture(t);

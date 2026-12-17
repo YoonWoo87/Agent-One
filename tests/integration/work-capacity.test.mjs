@@ -46,6 +46,23 @@ test("three working assignment chats hold a fourth, and a free slot wakes the se
   assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
 });
 
+// 일하는 대화가 2개인데 capacity_full이 나오면 이유가 보여야 한다. 방금 보낸 배정(3분)과 깨워 둔 대화(30분)가 자리를 예약한다(Item 187).
+test("a full answer shows the slots reserved by a just-admitted assignment and a woken waiter, not only the working chats",async t=>{
+  const f=fixture(t);
+  for(const [id,chat] of [["a1","pm-1"],["a2","pm-2"]])f.assign(id,chat);
+  f.state.working=["pm-1","pm-2"];
+  assert.equal(await f.capacity.admit(f.request("a3")),undefined);
+  const held=await f.capacity.admit(f.request("a4"));
+  assert.equal(held.state,"capacity_full");
+  assert.equal(held.running,2);
+  assert.deepEqual(held.reserved,{admitted:1,woken:0});
+  assert.equal(held.counted,3);
+  assert.match(held.next,/예약/u);
+  // 3분이 지나면 보낸 배정의 예약이 풀리고, 그 배정이 일하지 않으면 자리가 난다.
+  f.state.clock+=3*60_000+1;
+  assert.equal(await f.capacity.admit(f.request("a4")),undefined);
+});
+
 test("only one deep assignment runs at a time, while standard work still starts",async t=>{
   const f=fixture(t);
   f.assign("d1","pm-deep","deep");
