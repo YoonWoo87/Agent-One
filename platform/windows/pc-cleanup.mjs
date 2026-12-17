@@ -1,7 +1,7 @@
 // NAS가 있는 Windows 소유자만 켜는 정리: 끝난 프로젝트 작업 사본과 작업물을 NAS에 보관·전체 복원 검증한 뒤 PC에서 지운다.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
@@ -37,6 +37,10 @@ function walk(root, visit, at = root) {
   }
 }
 
+// git은 긴 이름으로, 설정과 환경은 8.3 짧은 이름이나 다른 대소문자로 줄 수 있으므로 실제 경로로 같은 폴더인지 본다.
+const realFolder = (path) => { try { return realpathSync.native(path); } catch { return resolve(path); } };
+const sameFolder = (a, b) => realFolder(a).toLowerCase() === realFolder(b).toLowerCase();
+
 const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 export function newestChange(root) {
@@ -49,22 +53,29 @@ export function newestChange(root) {
 const git = (cwd, args) => execFileSync("git", ["-c", "core.quotepath=false", "-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const gitOk = (cwd, args) => { try { git(cwd, args); return true; } catch { return false; } };
 
+// tar 인자로 넘긴 경로는 Windows tar가 시스템 코드 페이지로 바꾸므로 그 코드 페이지에 없는 글자는 ?로 깨진다. 그래서 경로를 인자에 넣지 않는다.
+// 폴더는 실행 폴더(cwd)로, 보관 파일은 표준 입출력(-f -)으로 넘기고 폴더 안은 "."으로 묶는다.
+const runTar = (tar, args, { cwd, input, output }) => {
+  const stdio = [input ?? "ignore", output ?? "ignore", "pipe"];
+  const files = [input, output].filter((fd) => fd !== undefined);
+  try { execFileSync(tar, args, { cwd, stdio }); } finally { for (const fd of files) closeSync(fd); }
+};
+
 // 보관 → 다른 폴더에 전체 복원 → 모든 파일 해시 대조. 하나라도 다르면 보관본을 남기지 않고 실패한다.
 export function archiveFolder(source, destination, { tar = "tar" } = {}) {
   const manifest = [];
   walk(source, (path, name) => manifest.push({ path: name, bytes: statSync(path).size, sha256: sha256(path) }));
   mkdirSync(destination, { recursive: true });
-  const name = basename(source);
-  const archive = join(destination, name + ".tar.gz");
+  const archive = join(destination, basename(source) + ".tar.gz");
   const partial = archive + ".partial";
   rmSync(partial, { force: true });
   const excludes = [...skipped, skippedPrefix + "*"].flatMap((pattern) => ["--exclude", pattern]);
-  execFileSync(tar, ["-czf", partial, ...excludes, "-C", dirname(source), name], { stdio: ["ignore", "ignore", "pipe"] });
+  runTar(tar, ["-czf", "-", ...excludes, "."], { cwd: source, output: openSync(partial, "w") });
   const restore = mkdtempSync(join(tmpdir(), "ao-restore-"));
   try {
-    execFileSync(tar, ["-xzf", partial, "-C", restore], { stdio: ["ignore", "ignore", "pipe"] });
+    runTar(tar, ["-xzf", "-"], { cwd: restore, input: openSync(partial, "r") });
     const bad = manifest.filter((file) => {
-      const restored = join(restore, name, ...file.path.split("/"));
+      const restored = join(restore, ...file.path.split("/"));
       return !existsSync(restored) || sha256(restored) !== file.sha256;
     });
     if (bad.length) { rmSync(partial, { force: true }); throw new Error(`restore check failed for ${bad.length} of ${manifest.length} files`); }
@@ -86,7 +97,7 @@ export function findCandidates(project, retentionDays, now = Date.now()) {
     const listed = git(project.path, ["worktree", "list", "--porcelain"]).split(/\r?\n\r?\n/u);
     for (const block of listed) {
       const path = /^worktree (.+)$/mu.exec(block)?.[1];
-      if (!path || /^locked/mu.test(block) || resolve(dirname(path)) !== resolve(worktrees)) continue;
+      if (!path || /^locked/mu.test(block) || !sameFolder(dirname(path), worktrees)) continue;
       if (git(path, ["status", "--porcelain"]).trim()) continue;
       if (!gitOk(path, ["merge-base", "--is-ancestor", "HEAD", project.mainRef])) continue;
       if (newestChange(path) > cutoff) continue;

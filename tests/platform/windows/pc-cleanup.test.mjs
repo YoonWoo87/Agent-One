@@ -11,10 +11,10 @@ const day = 24 * 3600_000;
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const old = (path) => { const at = new Date(Date.now() - 30 * day); utimesSync(path, at, at); };
 
-function fixture(t) {
+function fixture(t, projectName = "프로젝트") {
   const root = mkdtempSync(join(tmpdir(), "ao-cleanup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = join(root, "프로젝트");
+  const repo = join(root, projectName);
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
   git(repo, "config", "user.email", "t@example.invalid"); git(repo, "config", "user.name", "t");
@@ -74,9 +74,9 @@ test("an archive is kept only after a full restore matches every file, and cache
   const path = addWorktree(repo, "merged");
   const receipt = archiveFolder(path, join(archiveRoot, "out"));
   assert.equal(receipt.state, "full_restore_verified");
-  const listed = execFileSync("tar", ["-tzf", receipt.archive], { encoding: "utf8" });
+  const listed = execFileSync("tar", ["-tzf", "-"], { encoding: "utf8", input: readFileSync(receipt.archive) });
   // tar 목록은 OS 코드 페이지로 나오므로 한글 이름은 매니페스트로 확인한다.
-  assert.match(listed, /merged\/logs\/[^\r\n]+\.log/u);
+  assert.match(listed, /logs\/[^\r\n]+\.log/u);
   assert.doesNotMatch(listed, /node_modules/u);
   const manifest = JSON.parse(readFileSync(join(archiveRoot, "out", "MANIFEST.json"), "utf8"));
   assert.ok(manifest.some((file) => file.path === "logs/결과.log"));
@@ -97,4 +97,26 @@ test("a run archives to the NAS root, removes what it archived, and waits a day 
   assert.equal(cleanup.due(), false);
   free = 10;
   assert.equal(cleanup.due(Date.now() + 2 * 3600_000), true);
+});
+
+// 8.3 짧은 이름으로 준 경로를 만든다. 짧은 이름을 끈 볼륨이면 원래 경로가 그대로 나온다.
+const shortName = (path) => process.platform === "win32"
+  ? execFileSync("cmd.exe", ["/d", "/c", `for %I in ("${path}") do @echo %~sI`], { encoding: "utf8", windowsVerbatimArguments: true }).trim()
+  : path;
+
+test("a worktree is picked even when the project path is given as a short 8.3 name", (t) => {
+  const { repo } = fixture(t, "long-project-folder-name");
+  addWorktree(repo, "merged");
+  const picked = findCandidates({ name: "p", path: shortName(repo), mainRef: "main" }, 7).map((c) => c.path.split(/[\\/]/u).at(-1));
+  assert.deepEqual(picked, ["merged"]);
+});
+
+test("an archive is verified when the folder name has characters no ANSI code page can hold", (t) => {
+  // 한글은 한국어 코드 페이지에서는 통과하므로, 어느 코드 페이지에도 없는 글자로 한 번 더 확인한다.
+  const { repo, archiveRoot } = fixture(t, "프로젝트-โปรเจกต์");
+  const path = addWorktree(repo, "ผลลัพธ์");
+  const receipt = archiveFolder(path, join(archiveRoot, "out"));
+  assert.equal(receipt.state, "full_restore_verified");
+  const manifest = JSON.parse(readFileSync(join(archiveRoot, "out", "MANIFEST.json"), "utf8"));
+  assert.ok(manifest.some((file) => file.path === "logs/결과.log"));
 });
