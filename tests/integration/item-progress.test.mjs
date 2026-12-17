@@ -1751,6 +1751,7 @@ test("The owner's own close answer on the Item closes an existing Item, and only
   const answered=id=>({id,kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
   const bot=(id,text,ask)=>({id,kind:"commented",actor:{kind:"bot",botId,chatId},data:{text,...(ask && {ask:{questions:[{prompt:text}]}})},at:Date.now()});
   const question=bot("e1","이 Item을 완료로 닫을까요?",true);
+  const both={...bot("e1","두 가지를 여쭙니다."),data:{text:"두 가지를 여쭙니다.",ask:{questions:[{prompt:"배포할까요?",options:[{label:"보류"},{label:"배포"}]},{prompt:"이 Item을 완료로 닫을까요?",options:[{label:"닫기"},{label:"열어 두기"}]}]}}};
   for (const [events,closes] of [
     [[question,owner("e2","닫기"),answered("e3"),bot("e4","확인했습니다.")],true],
     [[question,owner("e2","닫기 "),answered("e3"),owner("e4","열어 두기")],false],
@@ -1758,6 +1759,10 @@ test("The owner's own close answer on the Item closes an existing Item, and only
     [[bot("e1","메모"),owner("e2","닫기")],false],
     [[question,bot("e2","닫기")],false],
     [[question,owner("e2","닫기는 나중에"),answered("e3")],false],
+    // 여러 질문에 한 번에 답하면 Orca는 줄마다 "질문 → 답"을 적는다(Item 184).
+    [[both,owner("e2","배포할까요? → 보류\n이 Item을 완료로 닫을까요? → 닫기"),answered("e3")],true],
+    [[both,owner("e2","배포할까요? → 닫기\n이 Item을 완료로 닫을까요? → 열어 두기"),answered("e3")],false],
+    [[both,owner("e2","묻지 않은 질문? → 닫기"),answered("e3")],false],
   ]) {
     const f=fixture(t);
     f.events.push(...events);
@@ -1765,6 +1770,19 @@ test("The owner's own close answer on the Item closes an existing Item, and only
     assert.equal(closes ? result.state : result.reason,closes ? "completed" : "legacy_completion_not_approved");
     assert.equal(f.writes.length,closes ? 1 : 0);
   }
+});
+
+// 기록을 읽지 못한 것을 "승인 없음"으로 알리면 비서가 소유자에게 닫기를 다시 묻는다(Item 184).
+test("An unreadable Item history during an owner close is reported as a read failure, not a missing approval",async t => {
+  const f=fixture(t);
+  f.events.push({id:"e1",kind:"commented",actor:{kind:"bot",botId,chatId},data:{text:"닫을까요?",ask:{questions:[{prompt:"닫을까요?"}]}},at:Date.now()},
+    {id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"닫기",answers:"e1"},at:Date.now()});
+  let shows=0;
+  f.beforeShow=()=>{ if (++shows===2) throw Error("Orca timed out"); };
+  const unreadable=await f.call("complete_existing_item",{itemNumber,expectedVersion:8});
+  assert.equal(unreadable.reason,"owner_answer_unreadable");
+  assert.equal(f.writes.length,0);
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:8})).state,"completed");
 });
 
 test("Formal Item reconciles the exact lost completion receipt and rejects outside done transitions",async t => {
