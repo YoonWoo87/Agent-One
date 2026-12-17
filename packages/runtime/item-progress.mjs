@@ -997,7 +997,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           "막힌 단계가 목표의 완료 기준에 꼭 필요한지부터 판단하세요. 프로젝트 규칙이나 사용자 지시에 근거가 없는 조건이면 그 단계를 빼고 원래 목표로 돌아가세요.",
           "원래 목표·요청과 승인 범위를 대조하고, 막힌 단계의 원인 해결과 독립적으로 할 수 있는 일을 모두 확인하세요.",
           "별도로 해결할 수 있는 원인이면 이 대화의 등록 목표와 승인 역할로 advance_item의 remediation을 제출하세요. 같은 Item에 배정과 결과 확인이 연결됩니다. 독립 단계는 계속 진행하세요.",
-          "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 사용자의 구체적인 승인만 필요하면 advance_item의 approvalQuestion으로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
+          "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 사용자에게 보이는 UI 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일에 대한 소유자 결정만 필요하면 advance_item의 approvalQuestion으로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
         ]).join("\n");
         let receipt;
         if (job.submitted && job.payload===null) {
