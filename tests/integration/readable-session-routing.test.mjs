@@ -32,6 +32,7 @@ function fixture(directory) {
     const ok = result => ({ok:true,result});
     if (args[1]==="run-current") return ok({run:{id:config.report.runId,coordinator_handle:config.report.senderHandle}});
     if (args[1]==="task-create") {
+      if (controls.failTaskCreate) throw Error("Orca unavailable");
       const task={id:"task_fixture"+tasks.length,run_id:"run_fixture",
         task_title:arg("--task-title"),spec:Buffer.from(bytes).toString()};
       tasks.push(task);
@@ -217,5 +218,29 @@ test("legacy-and-concurrent-dispatch · UUID 제목의 기존 매핑은 방이 �
     assert.equal((await producer("collect_role",follow)).chat,original.chat);
     assert.equal(chats.length,1);
     assert.equal(JSON.parse((await producer("collect_role",job)).reply).requiredOutputs.user_journey,"first");
+  } finally { rt.close(); }
+});
+
+// task-create가 한 번 실패하면 배정이 never_sent로 남던 문제(Item 187). 같은 배정 ID로 다시 부르면 빠진 Task를 만들어 보낸다.
+test("lost-task-create · Task 생성이 실패한 배정은 같은 ID로 다시 불러 보내고 Task를 한 번만 만든다", async () => {
+  using scratch=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-routing-"));
+  const {open,dispatches,controls,tasks}=fixture(scratch.path);
+  const rt=open();
+  const producer=(name,args)=>rt.execute("producer",name,args);
+  try {
+    await producer("register_goal",goal);
+    controls.failTaskCreate=true;
+    const lost=await producer("assign_role",job);
+    assert.equal(lost.state,"unknown");
+    assert.match(lost.reason ?? "",/Task/u,"The result must say why nothing was sent: "+JSON.stringify(lost));
+    assert.equal(dispatches.length,0);
+    controls.failTaskCreate=false;
+    const retried=await producer("assign_role",job);
+    assert.equal(retried.state,"replied",JSON.stringify(retried));
+    assert.equal(tasks.length,1);
+    assert.equal(dispatches.length,1);
+    const again=await producer("assign_role",job);
+    assert.equal(again.state,"replied");
+    assert.equal(tasks.length,1,"A repeated call must not create another Task");
   } finally { rt.close(); }
 });

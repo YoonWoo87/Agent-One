@@ -572,7 +572,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       }
     } catch { /* Reconcile by immutable title and spec before any handoff. */ }
     if (a.supersedes) await retireUnsent(get({...a,assignmentId:a.supersedes}),a.assignmentId);
-    return collect(a);
+    // 방금 Task 생성을 시도했으므로 이 호출에서는 다시 만들지 않는다. 같은 ID로 다시 부를 때 만든다.
+    return collect(a,true);
   }
   // A handoff that never left Agent-One must not stay ready in Orca after its replacement.
   async function retireUnsent(row,successor) {
@@ -746,7 +747,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     await settleStoppedTask(a,row,stoppedTask.get(...key(a)));
     return stoppedTask.get(...key(a));
   }
-  async function deliver(a,row,recovery) {
+  async function deliver(a,row,recovery,noCreate) {
     senderArgs(row.sender);
     const current=await call(["orchestration","run-current","--environment","local","--full","--json"]);
     const run=current?.ok && current.result?.run;
@@ -754,14 +755,31 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         (nativeSession && run.id===config.report.runId && run.coordinator_handle!==row.sender) ||
         (!nativeSession && run.coordinator_handle!==terminalHandle)) return false;
     let task=row.native_task;
+    let missingTask=false;
     if (!task) {
       const list=await call(["orchestration","task-list","--environment","local","--run",row.run,"--full","--json"]);
       const hits=list?.ok && list.result.tasks.filter(t=>(t.task_title??t.title)===row.title && t.spec===row.body
         && (!t.run_id || t.run_id===row.run) && /^task_[a-z0-9]+$/i.test(t.id));
-      if (hits?.length!==1) return false;
-      task=hits[0].id;
+      // 제목과 내용이 같은 Task가 Orca에 없을 때만 만든다. 있으면 그것을 쓰고, 둘 이상이면 멈춘다.
+      if (hits?.length===0 && row.role!=="ot" && !recovery && !noCreate) missingTask=true;
+      else if (hits?.length!==1) return false;
+      else task=hits[0].id;
     }
     if (!currentAssignment(row,baseline(a))) return false;
+    // 처음 Task 생성이 실패하거나 응답을 잃어 native_task 없이 남은 배정은, 같은 배정 ID로 다시 부르면 여기서 만들어 이어 보낸다.
+    if (missingTask) {
+      const create=["orchestration","task-create","--environment","local",...senderArgs(row.sender),
+        "--run",row.run,"--task-title",row.title,"--spec-file","-","--full","--json"];
+      await call.prepare?.(create);
+      const created=await call(create,Buffer.from(row.body));
+      const made=created?.ok && created.result?.task;
+      if (!made || made.run_id!==row.run || !/^task_[a-z0-9]+$/i.test(made.id)) return false;
+      // 같은 배정을 동시에 이어받은 호출이 먼저 Task를 기록했으면 그 Task를 쓴다. 방금 만든 것은 쓰지 않는다.
+      const saved=db.prepare("UPDATE runtime_assignment SET native_task=? WHERE scope=? AND goal=? AND revision=? AND assignment=? AND native_task IS NULL")
+        .run(made.id,...key(a));
+      task=saved.changes ? made.id : get(a)?.native_task;
+      if (!task) return false;
+    }
     const route=await continuationChat(a,row);
     if (route.state) return route;
     const {chat}=route;
@@ -1108,7 +1126,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         wake.bot.chat?.sessionId===chat && wake.once && (!Number.isFinite(wake.once.by) || wake.once.by>now)) ? "active" : "idle";
     } catch { return "unknown"; }
   }
-  async function collect(a) {
+  // 아직 아무것도 보내지 못한 배정이 왜 unknown인지 알려 준다. Orca Task가 없으면 같은 ID로 다시 부르면 된다.
+  const unsentUnknown=row=>row.native_task ? {state:"unknown"}
+    : {state:"unknown",reason:"배정을 보내지 못했고 Orca Task도 확인되지 않았습니다. 같은 배정 ID로 한 번 더 부르세요. 그래도 같으면 reassign_role(supersedes)로 새 배정 ID를 보내세요."};
+  async function collect(a,justCreated) {
     baseline(a);
     let row=get(a);
     if (!row || binding(row.role).botId!==row.bot) throw Error("Assignment binding unavailable");
@@ -1132,8 +1153,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         return {state:settled ? "blocked" : "unknown",reason:stopped.reason,taskId:stopped.task,taskSettled:settled};
       }
       try {
-        const delivery=await deliver(a,row);
-        if (delivery!==true) return delivery || {state:"unknown"};
+        const delivery=await deliver(a,row,undefined,justCreated);
+        if (delivery!==true) return delivery || unsentUnknown(get(a) ?? row);
       } catch { /* Inspect chat after an uncertain send. */ }
       row=get(a);
     }
@@ -1163,7 +1184,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           await rememberChat(a,chat,null);
       }
     } catch { /* Incomplete history is never proof of completion. */ }
-    return {state:row.message?"sent":"unknown",message:row.message};
+    return row.message ? {state:"sent",message:row.message} : {...unsentUnknown(get(a) ?? row),message:row.message};
   }
   function list(goalId,revision) {
     return db.prepare(`SELECT a.assignment,a.role,a.native_task,a.message,a.chat,a.defect,a.supersedes,a.reply IS NOT NULL AS replied,
