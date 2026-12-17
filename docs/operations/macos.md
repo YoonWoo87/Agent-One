@@ -99,7 +99,7 @@ node "$INSTALL/releases/$(cat "$INSTALL/selected")/platform/macos/auto-update.mj
 
 ### GitHub 자동 처리와 Mac 전용판 게시
 
-자동 업데이트가 한 번 돌면 `com.agent-one.autopilot.…` 로그인 항목도 만든다. 이 항목은 1분마다 지금 고른 판본의 `github-autopilot.mjs`를 `mac`으로 실행해 PR 병합, 이슈 전달, Mac 전용판 게시를 한다. 상태는 `updater/autopilot.json`, 기록은 `updater/autopilot.log`에 남는다. 끄려면 `updater/settings.json`에 `"autopilot": "off"`를 넣는다. 작업 저장소 경로를 비서에게 알리려면 `agentOneRepo`를 넣는다.
+자동 업데이트가 한 번 돌면 `com.agent-one.autopilot.…` 로그인 항목도 만든다. 이 항목은 5분마다(할 일이 없으면 20분마다만 GitHub를 읽는다) 지금 고른 판본의 `github-autopilot.mjs`를 `mac`으로 실행해 PR 병합, 이슈 전달, Mac 전용판 게시를 한다. 상태는 `updater/autopilot.json`, 기록은 `updater/autopilot.log`에 남는다. 끄려면 `updater/settings.json`에 `"autopilot": "off"`를 넣는다. 작업 저장소 경로를 비서에게 알리려면 `agentOneRepo`를 넣는다.
 
 Mac 전용판을 암호 입력 없이 서명하려면 Mac 키를 키체인의 ssh-agent에 올리고, 공개키 파일 경로를 `updater/settings.json`의 `macReleaseKey`에 적는다.
 

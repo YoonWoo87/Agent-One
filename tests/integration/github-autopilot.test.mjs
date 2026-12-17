@@ -1,10 +1,10 @@
 // GitHub 자동 처리가 검수와 양 OS 검사가 같은 커밋에서 통과할 때만 병합하고, 판단이 필요한 일은 비서를 한 번만 깨우는지 확인한다.
 import assert from "node:assert/strict";
-import {mkdtempSync,readFileSync} from "node:fs";
+import {mkdtempSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {LABELS,OWNERS,RELEASERS,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
+import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -195,6 +195,33 @@ test("tick reads one snapshot, saves state and labels once",()=>{
   const saved=JSON.parse(readFileSync(join(dir,"autopilot.json"),"utf8"));
   assert.equal(saved.labels,true);
   assert.equal(saved.claims["7"],NOW);
+  assert.equal(saved.active,true);
+});
+
+// 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 일이 이어지거나 못 보낸 알림이 있으면 깨어날 때마다 읽는다.
+test("tick skips GitHub until twenty idle minutes pass, but keeps reading while work continues",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const statePath=join(dir,"autopilot.json");
+  const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[]},merged:{nodes:[]},issues:{nodes:[]},
+    releases:{nodes:[{tagName:"agent-one-windows-x64-v1.1.21",isDraft:false,isPrerelease:false,publishedAt:"2026-12-12T05:00:00Z",tagCommit:{oid:"c".repeat(40)}}]}}}};
+  const calls=[];
+  const run=(file,args)=>{ calls.push(args.slice(0,2).join(" ")); return args[1]==="graphql" ? JSON.stringify(raw) : ""; };
+  const go=(at,extra={})=>{
+    writeFileSync(statePath,JSON.stringify({...initialState(NOW-3600_000),labels:true,lastRun:NOW,active:false,...extra}));
+    calls.length=0;
+    return tick({statePath,side:"windows",now:at,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})});
+  };
+  assert.deepEqual(go(NOW+CHECK_EVERY-1),{skipped:true});
+  assert.deepEqual(calls,[]);
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).lastRun,NOW);
+  assert.equal(go(NOW+CHECK_EVERY).skipped,undefined);
+  assert.ok(calls.includes("api graphql"));
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).active,false);
+  for (const extra of [{active:true},{release:{stage:"pr",pr:9,version:"1.1.22"}},{release:{stage:"publish",version:"1.1.22",commit:"d".repeat(40)}},{queue:[{text:"x"}]}]) {
+    go(NOW+5*60_000,extra);
+    assert.ok(calls.includes("api graphql"),JSON.stringify(extra));
+  }
+  assert.deepEqual(go(NOW+5*60_000,{release:{stage:"failed",version:"1.1.22",commit:"d".repeat(40),main:"m".repeat(40)}}),{skipped:true});
 });
 
 test("a comment quoting both review markers is not an approval",()=>{
