@@ -17,7 +17,7 @@ const defaults:Tiers={
 const maxTurns:Record<Tier,number>={light:15,standard:40,deep:60,critical:60};
 // 사용자에게 보이는 직급. 연구원은 찾기, 선임연구원은 정해진 일, 책임연구원은 어려운 판단, 수석연구원은 특별히 어려운 판단 하나를 맡는다.
 export const grades:Record<Tier,string>={light:"연구원",standard:"선임연구원",deep:"책임연구원",critical:"수석연구원"};
-// 일을 나누고 대조하는 역할은 책임연구원과 같은 모델로 일한다.
+// 일을 나누고 대조하는 역할. 모델은 team-sync.mts의 leadModelTier가 정한다.
 export const leadRoles=["software_pm","ui_ux_pm","quant_pm","audit_pm","ot"];
 const look="Read, Grep, Glob", run=look+", Bash", build=run+", Edit, Write";
 

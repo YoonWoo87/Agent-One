@@ -86,9 +86,11 @@ export function syncReplyLanguage(home:string,language="korean") {
   return {state:stat ? "updated" : "added",language};
 }
 
-// PM과 독립 검수는 직접 일하지 않고 나누고 대조하므로 책임연구원(deep)과 같은 모델을 쓴다. 다른 모델이 필요하면
-// 비서 홈의 guides/providers.json에서 deep 등급을 바꾼다. 이 설정 파일을 읽을 수 없으면 손대지 않는다.
-// 하루 종일 이어지는 PM 대화는 매 호출마다 쌓인 문맥 전체를 다시 읽으므로 150K에서 요약한다. 소유자가 정한 값은 둔다.
+// PM 본 대화는 하루 종일 이어져 사용량이 가장 크므로 선임연구원(standard) 모델로 나누고 맡기고 대조한다. 어려운 판단은
+// 책임연구원 팀원이 맡는다. 독립 검수는 책임연구원(deep) 모델을 쓴다. 다른 모델이 필요하면 비서 홈의
+// guides/providers.json에서 해당 등급을 바꾼다. 이 설정 파일을 읽을 수 없으면 손대지 않는다.
+// 하루 종일 이어지는 PM과 비서 대화는 매 호출마다 쌓인 문맥 전체를 다시 읽으므로 150K에서 요약한다. 소유자가 정한 값은 둔다.
+export const leadModelTier=(role:string)=>role==="ot" ? "deep" as const : "standard" as const;
 export const leadCompactWindow=150_000;
 // 큰 명령 출력은 파일로 남기고 앞부분만 대화에 싣는다. 한 번 실린 출력은 요약 전까지 매 호출마다 다시 읽힌다.
 export const leadOutputChars=10_000;
@@ -105,7 +107,8 @@ export const leadPluginsOff:Record<string,string[]>={
   ot:[...financePlugins,...buildPlugins,...analysisPlugins],
 };
 export function syncLeadModel(home:string,role:string,model:string) {
-  if (!leadRoles.includes(role)) return {state:"not_lead"};
+  const lead=leadRoles.includes(role);
+  if (!lead && role!=="secretary") return {state:"not_lead"};
   const dir=join(home,".claude"), path=join(dir,"settings.json");
   const dirStat=lstatSync(dir,{throwIfNoEntry:false});
   if (dirStat && !dirStat.isDirectory()) return {state:"preserved_custom"};
@@ -119,9 +122,11 @@ export function syncLeadModel(home:string,role:string,model:string) {
     catch { return {state:"preserved_custom"}; }
     if (!settings || typeof settings!=="object" || Array.isArray(settings)) return {state:"preserved_custom"};
   }
+  // 비서는 모델, 연결 도구, 플러그인을 그대로 두고 요약 시점만 맞춘다.
+  if (!lead && settings.autoCompactWindow!==undefined) return {state:"verified"};
   const owned=settings.enabledPlugins && typeof settings.enabledPlugins==="object" && !Array.isArray(settings.enabledPlugins) ? settings.enabledPlugins as Record<string,unknown> : {};
-  const enabledPlugins={...Object.fromEntries(leadPluginsOff[role].map(id=>[id,false])),...owned};
-  const next={...settings,model,autoCompactWindow:settings.autoCompactWindow ?? leadCompactWindow,
+  const enabledPlugins={...Object.fromEntries((leadPluginsOff[role] ?? []).map(id=>[id,false])),...owned};
+  const next=!lead ? {...settings,autoCompactWindow:leadCompactWindow} : {...settings,model,autoCompactWindow:settings.autoCompactWindow ?? leadCompactWindow,
     disableClaudeAiConnectors:settings.disableClaudeAiConnectors ?? true,bashOutputMaxChars:settings.bashOutputMaxChars ?? leadOutputChars,enabledPlugins};
   if (stat && settings.model===model && settings.autoCompactWindow!==undefined && settings.disableClaudeAiConnectors!==undefined && settings.bashOutputMaxChars!==undefined &&
     leadPluginsOff[role].every(id=>id in owned)) return {state:"verified",model};
@@ -132,7 +137,7 @@ export function syncLeadModel(home:string,role:string,model:string) {
       Buffer.from(JSON.stringify(next,null,2)+"\n","utf8")]),{flag:"wx"});
     renameSync(temporary,path);
   } finally { rmSync(temporary,{force:true}); }
-  return {state:stat ? "updated" : "added",model};
+  return {state:stat ? "updated" : "added",...(lead && {model})};
 }
 
 export function syncRoleTeam({home,role,release,baseline,backups,tiers}:{home:string;role:string;release:string;baseline?:string;backups?:string;tiers?:string}) {
@@ -140,7 +145,7 @@ export function syncRoleTeam({home,role,release,baseline,backups,tiers}:{home:st
   const table=readTiers(tiers);
   const team=installTeam(home,role,table);
   const language=syncReplyLanguage(home).state;
-  const model=syncLeadModel(home,role,table.claude.deep.model).state;
+  const model=syncLeadModel(home,role,table.claude[leadModelTier(role)].model).state;
   const template=join(release,"profiles","roles",role,"SOUL.template.md");
   if (!existsSync(template)) return {role,team,language,model,soul:"no_template"};
   if (backups) mkdirSync(backups,{recursive:true,mode:0o700});

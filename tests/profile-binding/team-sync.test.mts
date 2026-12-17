@@ -82,7 +82,7 @@ test("the owner's encoding, trailing spaces and own sections are respected",()=>
 });
 
 // PM과 독립 검수는 책임연구원과 같은 모델로 일을 나누고 대조한다. 비서와 다른 봇의 모델은 건드리지 않는다.
-test("lead roles run on the deep tier model and other bots keep theirs",()=>{
+test("PMs run on the standard model, review on the deep model, and the secretary only gets the compaction window",()=>{
   using dir=scratch();
   const next=release(dir.path,"next","규칙"), pm=join(dir.path,"pm"), secretary=join(dir.path,"secretary"), table=join(dir.path,"providers.json");
   for (const home of [pm,secretary]) {
@@ -90,12 +90,16 @@ test("lead roles run on the deep tier model and other bots keep theirs",()=>{
     writeFileSync(join(home,".claude","settings.json"),JSON.stringify({model:"sonnet",effortLevel:"medium"}));
   }
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"updated");
-  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"opus",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"verified");
-  assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"not_lead");
-  assert.equal(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")).model,"sonnet");
-  writeFileSync(table,JSON.stringify({providers:{claude:{deep:{model:"fixture-deep",effort:"high"}}}}));
+  assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"updated");
+  assert.deepEqual(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,language:"korean"});
+  assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"verified");
+  assert.equal(syncRoleTeam({home:secretary,role:"wiki",release:next}).model,"not_lead");
+  writeFileSync(table,JSON.stringify({providers:{claude:{standard:{model:"fixture-standard",effort:"medium"},deep:{model:"fixture-deep",effort:"high"}}}}));
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next,tiers:table}).model,"updated");
+  assert.equal(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")).model,"fixture-standard");
+  assert.equal(syncRoleTeam({home:pm,role:"ot",release:next,tiers:table}).model,"updated");
   assert.equal(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")).model,"fixture-deep");
   const owned=join(pm,".claude","settings.json");
   // 소유자가 정한 요약 시점, 연결 도구, 플러그인 값은 그대로 둔다.
@@ -123,7 +127,7 @@ test("every role bot gets a Claude reply language that survives summaries, and t
   mkdirSync(home);
   const next=release(dir.path,"b".repeat(64),"바뀐 규칙이다.");
   assert.equal(syncRoleTeam({home,role:"software_pm",release:next}).language,"added");
-  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"opus",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false]))});
+  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"sonnet",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false]))});
   assert.equal(syncReplyLanguage(home).state,"verified");
 
   // Existing model, effort and hooks stay, and a BOM is kept.
