@@ -18,7 +18,7 @@ export function cleanupSettings(config, platform = process.platform) {
   const settings = config.pcCleanup;
   if (platform !== "win32" || !config.nas || settings?.enabled !== true) return undefined;
   if (typeof settings.archiveRoot !== "string" || !settings.archiveRoot.startsWith("\\\\")) return undefined;
-  const projects = (settings.projects ?? []).filter((project) =>
+  const projects = (Array.isArray(settings.projects) ? settings.projects : []).filter((project) =>
     /^[\p{L}\p{N}._-]{1,64}$/u.test(project?.name ?? "") && typeof project.path === "string" && existsSync(project.path));
   if (!projects.length) return undefined;
   return {
@@ -150,7 +150,7 @@ function writeArchive(source, dirs, files, partial) {
 }
 
 // 보관본을 조각별로 풀어 tar를 읽고 파일을 restore 폴더에 되살린다.
-function restoreArchive(partial, lengths, restore) {
+export function restoreArchive(partial, lengths, restore) {
   const fd = openSync(partial, "r");
   let buffer = Buffer.alloc(0);
   let pax = {};
@@ -196,7 +196,7 @@ function restoreArchive(partial, lengths, restore) {
       const bytes = pax.size === undefined ? size : Number(pax.size);
       pax = {};
       const parts = name.split("/");
-      if (!name || name.startsWith("/") || parts.some((part) => !part || part === "." || part === ".." || part.includes(":"))) throw new Error("unsafe path in archive");
+      if (!name || name.startsWith("/") || parts.some((part) => !part || part === "." || part === ".." || part.includes(":") || part.includes("\\"))) throw new Error("unsafe path in archive");
       const target = join(restore, ...parts);
       buffer = buffer.subarray(block);
       if (type === "5") { mkdirSync(target, { recursive: true }); continue; }
@@ -224,6 +224,8 @@ export function archiveFolder(source, destination) {
   walk(source, (path, name) => manifest.push({ path: name, bytes: statSync(path).size, sha256: sha256(path) }));
   mkdirSync(destination, { recursive: true });
   const archive = join(destination, basename(source) + ".tar.gz");
+  // 같은 이름의 보관본을 덮어쓰지 않는다. 호출하는 쪽이 겹치지 않는 폴더를 고른다.
+  if (existsSync(archive)) throw new Error(`archive already exists: ${archive}`);
   const partial = archive + ".partial";
   rmSync(partial, { force: true });
   const restore = mkdtempSync(join(tmpdir(), "ao-restore-"));
@@ -242,6 +244,26 @@ export function archiveFolder(source, destination) {
     bytes: manifest.reduce((sum, file) => sum + file.bytes, 0), archive_bytes: statSync(archive).size, sha256: sha256(archive), at: new Date().toISOString() };
   writeFileSync(join(destination, "receipt.json"), JSON.stringify(receipt, null, 2));
   return receipt;
+}
+
+// 안에 git 저장소(.git 폴더나 파일)가 있으면 보관본에 .git이 빠지므로 지우면 커밋하지 않은 기록을 잃는다.
+// 읽다가 실패하면 있는 것으로 보고 건드리지 않는다.
+function containsGit(root) {
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (entry.name.toLowerCase() === ".git") return true;
+      if (entry.isSymbolicLink() || !entry.isDirectory() || isSkipped(entry.name)) continue;
+      if (containsGit(join(root, entry.name))) return true;
+    }
+    return false;
+  } catch { return true; }
+}
+
+// 같은 날 같은 이름이 이미 보관돼 있으면 -2, -3을 붙여 겹치지 않게 한다.
+function freeDestination(destination) {
+  let candidate = destination;
+  for (let n = 2; existsSync(candidate); n++) candidate = `${destination}-${n}`;
+  return candidate;
 }
 
 // 끝난 것만 고른다: 작업 사본은 변경이 없고 main에 들어갔으며, 둘 다 보관 기간 동안 손대지 않은 것.
@@ -263,7 +285,7 @@ export function findCandidates(project, retentionDays, now = Date.now()) {
   const work = join(project.path, ".agent-one");
   if (existsSync(work)) for (const entry of readdirSync(work, { withFileTypes: true })) {
     const path = join(work, entry.name);
-    if (entry.isDirectory() && newestChange(path) <= cutoff) found.push({ kind: "work", path });
+    if (entry.isDirectory() && newestChange(path) <= cutoff && !containsGit(path)) found.push({ kind: "work", path });
   }
   return found;
 }
@@ -280,7 +302,7 @@ export function openPcCleanup(config, directory, { now = () => Date.now(), freeG
     due(at = now()) {
       const last = read().lastRun ?? 0;
       if (at - last >= day) return true;
-      return at - last >= hour && settings.projects.some((project) => free(project.path) < settings.minFreeGb);
+      return at - last >= hour && settings.projects.some((project) => { try { return free(project.path) < settings.minFreeGb; } catch (error) { log(`PC cleanup free-space check failed for ${project.name}: ${error?.code ?? error?.message}`); return false; } });
     },
     run(at = now()) {
       const date = new Date(at).toISOString().slice(0, 10).replaceAll("-", "");
@@ -290,8 +312,8 @@ export function openPcCleanup(config, directory, { now = () => Date.now(), freeG
         try { candidates = findCandidates(project, settings.retentionDays, at); }
         catch (error) { result.failed.push(`${project.name}: ${error.message}`); continue; }
         for (const candidate of candidates) {
-          const destination = join(settings.archiveRoot, project.name, `pc-cleanup-${date}`, candidate.kind === "worktree" ? "worktrees" : "work", basename(candidate.path));
           try {
+            const destination = freeDestination(join(settings.archiveRoot, project.name, `pc-cleanup-${date}`, candidate.kind === "worktree" ? "worktrees" : "work", basename(candidate.path)));
             const receipt = archiveFolder(candidate.path, destination);
             result.archived++; result.bytes += receipt.bytes;
             if (candidate.kind === "worktree") git(project.path, ["worktree", "remove", "--force", candidate.path]);
@@ -308,15 +330,21 @@ export function openPcCleanup(config, directory, { now = () => Date.now(), freeG
 }
 
 // 뷰어 프로세스가 한 시간마다 확인하고, 할 때가 되면 별도 node 프로세스에서 돌린다. 앞선 정리가 끝나기 전에는 새로 띄우지 않는다.
-export function startPcCleanup(config, configPath, { every = hour, start = spawn } = {}) {
-  const cleanup = openPcCleanup(config, dirname(configPath));
+export function startPcCleanup(config, configPath, { every = hour, start = spawn, free, log = console.error } = {}) {
+  // 정리는 보조 기능이다. 설정이 잘못됐거나 폴더·드라이브가 사라져도 뷰어를 멈추지 않고 기록만 남긴다.
+  const fail = (error) => { try { log(`PC cleanup check failed: ${error?.code ?? ""} ${error?.message ?? error}`.replace(/\s+/gu, " ")); } catch { /* 기록도 못 하면 건너뛴다. */ } };
+  let cleanup;
+  try { cleanup = openPcCleanup(config, dirname(configPath), { freeGb: free, log }); } catch (error) { fail(error); return () => {}; }
   if (!cleanup) return () => {};
   let child;
   const check = () => {
-    if (child || !cleanup.due()) return;
-    child = start(process.execPath, [import.meta.filename, configPath], { stdio: "ignore", windowsHide: true });
-    child.once("exit", () => { child = undefined; });
-    child.once("error", () => { child = undefined; });
+    try {
+      if (child || !cleanup.due()) return;
+      const started = start(process.execPath, [import.meta.filename, configPath], { stdio: "ignore", windowsHide: true });
+      child = started;
+      started.once("exit", () => { child = undefined; });
+      started.once("error", () => { child = undefined; });
+    } catch (error) { child = undefined; fail(error); }
   };
   const timer = setInterval(check, every);
   timer.unref?.();

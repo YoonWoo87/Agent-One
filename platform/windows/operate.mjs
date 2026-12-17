@@ -78,7 +78,7 @@ async function runViewer(config, runtime, port, directory, configPath) {
       server.listen(port, "127.0.0.1", () => {
         stopWakes = startWakeReconciliation(runtime);
         // NAS 소유자가 설정으로 켠 경우에만 끝난 작업 사본과 작업물을 NAS에 보관하고 정리한다.
-        if (configPath) stopCleanup = startPcCleanup(config, configPath);
+        if (configPath) { try { stopCleanup = startPcCleanup(config, configPath); } catch (error) { console.error(`PC cleanup not started: ${error?.message ?? error}`); } }
         try { proof?.publish(); } catch { /* The viewer can still serve originals. */ }
       });
     });
