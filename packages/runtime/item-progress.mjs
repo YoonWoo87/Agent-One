@@ -88,6 +88,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     CREATE TABLE IF NOT EXISTS runtime_formal_item_goal (
     scope TEXT NOT NULL, goal TEXT NOT NULL, item TEXT NOT NULL, pm_role TEXT NOT NULL, project_ref TEXT NOT NULL,
     PRIMARY KEY(scope,goal)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_goal_link (
+    scope TEXT NOT NULL, goal TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(scope,goal)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_existing_item_completion (
     item TEXT PRIMARY KEY NOT NULL, scope TEXT NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL,
     version INTEGER NOT NULL, closing TEXT NOT NULL, receipt TEXT) STRICT;
@@ -210,7 +212,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   // runtime_origin은 런타임이 만든다. 이 모듈만 여는 경우에는 묶인 목표가 없는 것으로 본다.
   const itemGoals=uid=>{
     try {
-      return db.prepare(`SELECT DISTINCT o.goal,o.revision FROM runtime_formal_item_goal f
+      return db.prepare(`SELECT DISTINCT o.goal,o.revision FROM (SELECT scope,goal,item FROM runtime_formal_item_goal
+        UNION SELECT scope,goal,item FROM runtime_item_goal_link) f
         JOIN runtime_origin o ON o.scope=f.scope AND o.goal=f.goal WHERE f.scope=? AND f.item=?`).all(scope,uid);
     } catch { return []; }
   };
@@ -252,6 +255,26 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const bound = formalItem.get(binding.item);
     if (!origin || !bound || origin.botId!==bound.bot || origin.chatId!==bound.chat || nativeSession!==bound.chat)
       throw Error("Register and submit this formal goal in its authenticated Item chat");
+  }
+
+  // 정식 Item이 아닌 Item도 목표를 묶어 두면, 차례 끝 점검이 그 목표의 PM 배정과 자리 대기를 진행 중으로 센다.
+  // 묶을 수 있는지만 검사하고, 쓰기는 돌려준 함수를 부를 때 한다. 등록이 성공한 뒤에만 부른다(실패한 등록이 링크를 남기면 안 된다).
+  async function checkGoalLink({itemNumber,goalId,origin}) {
+    const {item}=await show(itemNumber);
+    if (item.owner?.botId!==origin.botId || !inThisChat(item) || origin.chatId!==nativeSession || ["done","canceled","cancelled"].includes(item.status))
+      throw Error("Link a goal only to an open Item of this secretary chat");
+    const check=() => {
+      const formal=goalItem.get(scope,goalId);
+      if (formal) {
+        if (formal.item!==item.uid) throw Error("This goal is bound to another formal Item");
+        return false;
+      }
+      const linked=db.prepare("SELECT item FROM runtime_item_goal_link WHERE scope=? AND goal=?").get(scope,goalId);
+      if (linked && linked.item!==item.uid) throw Error("This goal is linked to another Item");
+      return true;
+    };
+    check();
+    return () => { if (check()) db.prepare("INSERT OR IGNORE INTO runtime_item_goal_link VALUES(?,?,?)").run(scope,goalId,item.uid); };
   }
 
   function revisionRoute(goalId,origin) {
@@ -1710,5 +1733,5 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
   return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,transferChat,formalPMFor,formalProjectFor,
-    requireBoundGoalOrigin,requireGoalOpenForChange,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
+    requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

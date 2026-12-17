@@ -435,6 +435,64 @@ for (const pm of ["working","waiting-on-own-wake","idle"]) test("An ending turn 
 });
 
 // 자리를 기다리는 배정은 자리가 나면 Agent-One이 이 대화를 깨운다. 그 사이를 막힘으로 표시하면 안 된다(Item 153).
+// 정식 Item이 아니어도 목표를 Item에 묶으면, PM이 일하는 동안 막힘으로 표시하지 않는다(Item 184).
+for (const link of ["at-registration","later","none"]) test("An ending turn keeps a plain Item whose linked goal has a working PM: "+link,async t => {
+  const f=fixture(t), goalId="plain-pm-work", revision=1;
+  const goal={goalId,revision,objective:"Review the model",requiredTestIds:["proof"],chatId};
+  const registered=await f.call("register_chat_goal",link==="at-registration" ? {...goal,itemNumber} : goal);
+  assert.equal(registered.state,"registered");
+  if (link==="later") assert.equal((await f.call("register_chat_goal",{...goal,itemNumber})).state,"linked");
+  const sent=await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"review-1",skill:"tdd",
+    criteria:["proof"],instructions:"Review the model"});
+  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+  const handoff=f.handoff();
+  f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body}];
+  f.turn="done";
+  f.chatStates={[workerChat]:"working"};
+  const [result]=await f.finishTurn();
+  if (link==="none") {
+    assert.equal(result.state,"blocked_no_wake");
+    return;
+  }
+  assert.equal(result.state,"in_progress");
+  assert.deepEqual(result.activeWorkers,["review-1"]);
+  assert.equal(f.writes.length,0);
+});
+
+test("A goal links only to one open Item of this chat",async t => {
+  const f=fixture(t), goal={goalId:"plain-link",revision:1,objective:"Review",requiredTestIds:["proof"],chatId};
+  const other={...f.item,uid:"other-item",number:itemNumber+1,chat:{id:"ffffffff-0000-4000-8000-000000000000"}};
+  f.items.push(other);
+  await assert.rejects(f.call("register_chat_goal",{...goal,itemNumber:other.number}),/secretary chat/);
+  assert.equal((await f.call("register_chat_goal",{...goal,itemNumber})).state,"registered");
+  other.chat={id:chatId};
+  await assert.rejects(f.call("register_chat_goal",{...goal,itemNumber:other.number}),/linked to another Item/);
+});
+
+// 실패한 등록은 아무 효과가 없어야 한다. 링크가 남으면 다른 대화의 PM 작업을 이 Item의 진행으로 세어 막힘을 숨긴다(PR 201 검수).
+const goalLinks=f=>{ using db=f.openDatabase(); return db.prepare("SELECT goal,item FROM runtime_item_goal_link").all().map(row=>({...row})); };
+
+test("A goal that began in another chat is not linked, and the failed call leaves no link",async t => {
+  const f=fixture(t), goal={goalId:"foreign-goal",revision:1,objective:"Review",requiredTestIds:["proof"],chatId};
+  assert.equal((await f.call("register_chat_goal",goal)).state,"registered");
+  {
+    using db=f.openDatabase();
+    db.prepare("UPDATE runtime_origin SET chat=? WHERE goal=?").run("ffffffff-0000-4000-8000-000000000000","foreign-goal");
+  }
+  await assert.rejects(f.call("register_chat_goal",{...goal,itemNumber}),/Origin changed/);
+  assert.deepEqual(goalLinks(f),[]);
+});
+
+test("A registration that fails on bad input leaves no link behind",async t => {
+  const f=fixture(t), goal={goalId:"bad-input-goal",revision:1,objective:"Review",requiredTestIds:[],chatId};
+  await assert.rejects(f.call("register_chat_goal",{...goal,itemNumber}),/Invalid goal baseline/);
+  assert.deepEqual(goalLinks(f),[]);
+  // 같은 ID를 바른 입력으로 등록하면 그때 묶인다.
+  const good={...goal,requiredTestIds:["proof"]};
+  assert.equal((await f.call("register_chat_goal",{...good,itemNumber})).state,"registered");
+  assert.equal(goalLinks(f).length,1);
+});
+
 test("An ending turn keeps a formal Item whose next assignment waits for a slot",async t => {
   const f=fixture(t), goalId="formal-slot-wait", revision=1;
   assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]})).state,"bound");
