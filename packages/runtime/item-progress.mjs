@@ -32,6 +32,17 @@ const rejected = (item,reason) => ({state:"rejected",reason,...summary(item),ite
 const compareGoalIds = (a,b) => a.goalId === b.goalId ? 0 : a.goalId < b.goalId ? -1 : 1;
 const approvalOptions = ["승인","보류"];
 const ownerCloseWords = new Set(["닫기","닫아","닫아줘","닫아 주세요","종료","완료 처리","close"]);
+// 질문 여러 개에 한 번에 답하면 Orca는 "질문 → 답"을 줄마다 적는다. 닫기를 선택지로 둔 질문에서 닫기를 골랐으면 닫기 승인이다.
+function answersClose(text,ask) {
+  const word=value=>value.trim().replace(/[.!]$/u,"");
+  if (ownerCloseWords.has(word(text))) return true;
+  const questions=Array.isArray(ask?.questions) ? ask.questions : [];
+  return text.split(/\r?\n/u).some(line=>{
+    const at=line.lastIndexOf(" → "), answer=word(line.slice(at+3));
+    return at>0 && ownerCloseWords.has(answer) && questions.some(question=>String(question?.prompt ?? "").trim()===line.slice(0,at).trim() &&
+      Array.isArray(question.options) && question.options.some(option=>word(String(option?.label ?? ""))===answer));
+  });
+}
 const setItem = (item,status,bodyFlag,wakeId,approvalQuestion,note) =>
   ["bot","item","set",item.uid,"--expected-version",String(item.version),"--status",note ? "waiting" : status,
     ...(note ? ["--note",note] : []),
@@ -437,18 +448,18 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   // 답할 때 Orca가 소유자 이름으로 남기는 상태 전환(cause answer)은 따로 세지 않는다.
   // 이전된 Item의 질문은 원본 대화가 올렸으므로 이전 원장이 가리키는 원본 대화도 질문한 대화로 본다.
   async function ownerClosed(item,{read=show,askChats=[nativeSession,...(adoptedFrom(item) ? [adoptedFrom(item)] : [])]}={}) {
-    const asked=new Set();
+    const asked=new Map();
     let lastOwner, after;
     for (let page=0; page<50; page++) {
       const view=await read(item.number,after);
       if (view.item.uid!==item.uid || view.item.version!==item.version) return false;
       for (const event of view.events) {
         if (event?.actor?.kind==="bot" && event.actor.botId===item.owner.botId && askChats.includes(event.actor.chatId) &&
-          event.kind==="commented" && event.data?.ask) asked.add(event.id);
+          event.kind==="commented" && event.data?.ask) asked.set(event.id,event.data.ask);
         if (event?.actor?.kind==="owner" && !(event.kind==="status" && event.data?.cause==="answer")) lastOwner=event;
       }
       if (!view.nextCursor) return lastOwner?.kind==="commented" && asked.has(lastOwner.data?.answers) &&
-        ownerCloseWords.has(String(lastOwner.data?.text ?? "").trim().replace(/[.!]$/u,""));
+        answersClose(String(lastOwner.data?.text ?? ""),asked.get(lastOwner.data.answers));
       after=view.nextCursor;
     }
     return false;
@@ -460,9 +471,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
     if (item.status==="done") return recoverExistingCompletion(item);
     if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
-    const approved=legacyItemCompletions.some(entry=>entry.itemUid===item.uid && entry.itemNumber===item.number
-      && entry.version===item.version && entry.botId===item.owner.botId && entry.chatId===nativeSession)
-      || await ownerClosed(item).catch(()=>false);
+    let approved=legacyItemCompletions.some(entry=>entry.itemUid===item.uid && entry.itemNumber===item.number
+      && entry.version===item.version && entry.botId===item.owner.botId && entry.chatId===nativeSession);
+    // Item 기록을 읽지 못한 것은 승인이 없다는 뜻이 아니다. 소유자에게 다시 묻지 말고 잠시 뒤 다시 부르게 한다.
+    if (!approved) try { approved=await ownerClosed(item); }
+    catch { return {...rejected(item,"owner_answer_unreadable"),detail:"The Item history could not be read. Call complete_existing_item again shortly; do not ask the owner again."}; }
     if (!approved) return rejected(item,"legacy_completion_not_approved");
     if (workInProgress(item).length) return rejected(item,"active_worker");
     if (!itemEventId.test(item.lastEventId ?? "")) return rejected(item,"legacy_completion_unavailable");
