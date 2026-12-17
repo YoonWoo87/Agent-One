@@ -2,7 +2,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {isAbsolute,join} from "node:path";
-import {installTeam,readTiers} from "./team-agents.mts";
+import {installTeam,leadRoles,readTiers} from "./team-agents.mts";
 
 const sections=["총괄과 배정","팀원 활용","인계 카드"];
 const hash=(text:string)=>createHash("sha256").update(text.replace(/\r\n/gu,"\n")).digest("hex");
@@ -86,17 +86,47 @@ export function syncReplyLanguage(home:string,language="korean") {
   return {state:stat ? "updated" : "added",language};
 }
 
+// PM과 독립 검수는 직접 일하지 않고 나누고 대조하므로 책임연구원(deep)과 같은 모델을 쓴다. 다른 모델이 필요하면
+// 비서 홈의 guides/providers.json에서 deep 등급을 바꾼다. 이 설정 파일을 읽을 수 없으면 손대지 않는다.
+export function syncLeadModel(home:string,role:string,model:string) {
+  if (!leadRoles.includes(role)) return {state:"not_lead"};
+  const dir=join(home,".claude"), path=join(dir,"settings.json");
+  const dirStat=lstatSync(dir,{throwIfNoEntry:false});
+  if (dirStat && !dirStat.isDirectory()) return {state:"preserved_custom"};
+  const stat=lstatSync(path,{throwIfNoEntry:false});
+  if (stat && !stat.isFile()) return {state:"preserved_custom"};
+  let settings:Record<string,unknown>={}, bom=false;
+  if (stat) {
+    const raw=readFileSync(path);
+    bom=raw[0]===0xef && raw[1]===0xbb && raw[2]===0xbf;
+    try { settings=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(bom ? 3 : 0))); }
+    catch { return {state:"preserved_custom"}; }
+    if (!settings || typeof settings!=="object" || Array.isArray(settings)) return {state:"preserved_custom"};
+    if (settings.model===model) return {state:"verified",model};
+  }
+  mkdirSync(dir,{recursive:true});
+  const temporary=path+"."+randomUUID()+".tmp";
+  try {
+    writeFileSync(temporary,Buffer.concat([bom ? Buffer.from([0xef,0xbb,0xbf]) : Buffer.alloc(0),
+      Buffer.from(JSON.stringify({...settings,model},null,2)+"\n","utf8")]),{flag:"wx"});
+    renameSync(temporary,path);
+  } finally { rmSync(temporary,{force:true}); }
+  return {state:stat ? "updated" : "added",model};
+}
+
 export function syncRoleTeam({home,role,release,baseline,backups,tiers}:{home:string;role:string;release:string;baseline?:string;backups?:string;tiers?:string}) {
   if (!isAbsolute(home) || !isAbsolute(release)) throw Error("Use absolute bot and release paths");
-  const team=installTeam(home,role,readTiers(tiers));
+  const table=readTiers(tiers);
+  const team=installTeam(home,role,table);
   const language=syncReplyLanguage(home).state;
+  const model=syncLeadModel(home,role,table.claude.deep.model).state;
   const template=join(release,"profiles","roles",role,"SOUL.template.md");
-  if (!existsSync(template)) return {role,team,language,soul:"no_template"};
+  if (!existsSync(template)) return {role,team,language,model,soul:"no_template"};
   if (backups) mkdirSync(backups,{recursive:true,mode:0o700});
   const name=home.split(/[\\/]/u).filter(Boolean).at(-1);
   const backup=backups ? join(backups,`${name}-SOUL-before-${release.split(/[\\/]/u).filter(Boolean).at(-1)!.slice(0,8)}.md`) : undefined;
   const base=baseline ? join(baseline,"profiles","roles",role,"SOUL.template.md") : undefined;
-  return {role,team,language,soul:syncSoul(join(home,"SOUL.md"),role,template,base,backup).state};
+  return {role,team,language,model,soul:syncSoul(join(home,"SOUL.md"),role,template,base,backup).state};
 }
 
 if (import.meta.main) {

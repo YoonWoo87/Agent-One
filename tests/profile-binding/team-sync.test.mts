@@ -4,7 +4,7 @@ import {existsSync,mkdirSync,mkdtempDisposableSync,readFileSync,readdirSync,real
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {syncReplyLanguage,syncRoleTeam,syncSoul} from "../../packages/profile-binding/team-sync.mts";
+import {syncLeadModel,syncReplyLanguage,syncRoleTeam,syncSoul} from "../../packages/profile-binding/team-sync.mts";
 
 const scratch=()=>mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"team-sync-"));
 const template=(rule:string)=>`# 개발 PM\n\n## 핵심 규칙\n\n${rule}\n\n## 팀원 활용\n\n팀원에게 맡긴다.\n\n## 인계 카드\n\n카드를 쓴다.\n\n## 반환 계약\n\n짧게 답한다.\n`;
@@ -81,13 +81,33 @@ test("the owner's encoding, trailing spaces and own sections are respected",()=>
   assert.match(text,/바뀐 규칙이다/u);
 });
 
+// PM과 독립 검수는 책임연구원과 같은 모델로 일을 나누고 대조한다. 비서와 다른 봇의 모델은 건드리지 않는다.
+test("lead roles run on the deep tier model and other bots keep theirs",()=>{
+  using dir=scratch();
+  const next=release(dir.path,"next","규칙"), pm=join(dir.path,"pm"), secretary=join(dir.path,"secretary"), table=join(dir.path,"providers.json");
+  for (const home of [pm,secretary]) {
+    mkdirSync(join(home,".claude"),{recursive:true});
+    writeFileSync(join(home,".claude","settings.json"),JSON.stringify({model:"sonnet",effortLevel:"medium"}));
+  }
+  assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"updated");
+  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"opus",effortLevel:"medium",language:"korean"});
+  assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"verified");
+  assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"not_lead");
+  assert.equal(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")).model,"sonnet");
+  writeFileSync(table,JSON.stringify({providers:{claude:{deep:{model:"fixture-deep",effort:"high"}}}}));
+  assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next,tiers:table}).model,"updated");
+  assert.equal(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")).model,"fixture-deep");
+  writeFileSync(join(pm,".claude","settings.json"),"{not json");
+  assert.equal(syncLeadModel(pm,"ot","opus").state,"preserved_custom");
+});
+
 test("every role bot gets a Claude reply language that survives summaries, and the owner's choice stays",()=>{
   using dir=scratch();
   const home=join(dir.path,"bot"), settings=join(home,".claude","settings.json");
   mkdirSync(home);
   const next=release(dir.path,"b".repeat(64),"바뀐 규칙이다.");
   assert.equal(syncRoleTeam({home,role:"software_pm",release:next}).language,"added");
-  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"opus"});
   assert.equal(syncReplyLanguage(home).state,"verified");
 
   // Existing model, effort and hooks stay, and a BOM is kept.

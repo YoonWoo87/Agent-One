@@ -3,17 +3,22 @@ import {createHash,randomUUID} from "node:crypto";
 import {lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync} from "node:fs";
 import {isAbsolute,join} from "node:path";
 
-type Tier="light"|"standard"|"deep";
+type Tier="light"|"standard"|"deep"|"critical";
+const tierNames=["light","standard","deep","critical"] as const;
 type Setting={model:string;effort:string};
 type Tiers=Record<"claude"|"codex",Record<Tier,Setting>>;
 type Member={name:string;tier:Tier;effort?:string;writes?:boolean;tools:string;use:string;work:string};
 
 // Role instructions name tiers only. This table is the one place with model names.
 const defaults:Tiers={
-  claude:{light:{model:"haiku",effort:"medium"},standard:{model:"sonnet",effort:"medium"},deep:{model:"opus",effort:"medium"}},
-  codex:{light:{model:"gpt-6.2-sol",effort:"low"},standard:{model:"gpt-6.2-sol",effort:"medium"},deep:{model:"gpt-6.2-astra",effort:"high"}},
+  claude:{light:{model:"haiku",effort:"medium"},standard:{model:"sonnet",effort:"medium"},deep:{model:"opus",effort:"medium"},critical:{model:"fable",effort:"high"}},
+  codex:{light:{model:"gpt-6.2-sol",effort:"low"},standard:{model:"gpt-6.2-sol",effort:"medium"},deep:{model:"gpt-6.2-astra",effort:"high"},critical:{model:"gpt-6.2-astra",effort:"high"}},
 };
-const maxTurns:Record<Tier,number>={light:15,standard:40,deep:60};
+const maxTurns:Record<Tier,number>={light:15,standard:40,deep:60,critical:60};
+// 사용자에게 보이는 직급. 연구원은 찾기, 선임연구원은 정해진 일, 책임연구원은 어려운 판단, 수석연구원은 특별히 어려운 판단 하나를 맡는다.
+export const grades:Record<Tier,string>={light:"연구원",standard:"선임연구원",deep:"책임연구원",critical:"수석연구원"};
+// 일을 나누고 대조하는 역할은 책임연구원과 같은 모델로 일한다.
+export const leadRoles=["software_pm","ui_ux_pm","quant_pm","audit_pm","ot"];
 const look="Read, Grep, Glob", run=look+", Bash", build=run+", Edit, Write";
 
 export const teams:Record<string,Member[]>={
@@ -30,8 +35,10 @@ export const teams:Record<string,Member[]>={
       work:"실패하는 시험을 먼저 확인하고 최소 범위로 고친 뒤 관련 시험을 실행한다."},
     {name:"dev-reviewer",tier:"standard",tools:run,use:"구현을 만들지 않은 시각에서 변경분의 결함을 찾을 때 쓴다. 공식 독립 검수를 대신하지 않는다.",
       work:"파일을 바꾸지 않는다. 변경분과 기준을 대조해 재현 조건이 있는 결함만 적는다."},
-    {name:"dev-investigator",tier:"deep",tools:run,use:"standard 시도로 원인을 찾지 못한 문제 하나에만 쓴다. 풀 질문 한 줄과 앞선 시도의 결과를 함께 준다.",
+    {name:"dev-investigator",tier:"deep",tools:run,use:"deep 배정이거나 선임연구원이 원인을 찾지 못한 문제 하나에 쓴다. 풀 질문 한 줄과 앞선 시도의 결과를 함께 준다.",
       work:"파일을 바꾸지 않는다. 받은 질문 하나의 원인을 근거로 확정하거나 배제한 가설과 다음 확인을 적는다."},
+    {name:"dev-chief",tier:"critical",tools:run,use:"critical 배정이거나 책임연구원이 결론을 내지 못한 판단 하나에만 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
+      work:"파일을 바꾸지 않는다. 받은 판단 하나를 근거로 결론 내리고, 근거가 부족하면 무엇이 더 필요한지 적는다."},
   ],
   ui_ux_pm:[
     {name:"ui-scout",tier:"light",tools:look,use:"화면 코드, 문구, 스타일 사용처를 찾을 때 쓴다. 읽기만 한다.",
@@ -40,6 +47,10 @@ export const teams:Record<string,Member[]>={
       work:"기존 구성 요소와 규칙을 따라 최소 범위로 고치고 관련 시험을 실행한다."},
     {name:"ui-critic",tier:"standard",tools:run,use:"처음 쓰는 사용자의 시각에서 화면 흐름과 접근성 문제를 찾을 때 쓴다.",
       work:"파일을 바꾸지 않는다. 사용자가 막히는 지점과 근거 화면을 심각한 순서로 적는다."},
+    {name:"ui-investigator",tier:"deep",tools:run,use:"deep 배정이거나 선임연구원이 풀지 못한 화면 구조, 흐름 설계 판단 하나에 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
+      work:"파일을 바꾸지 않는다. 대안을 비교해 근거 화면과 함께 하나를 권하고, 확인하지 못한 점을 적는다."},
+    {name:"ui-chief",tier:"critical",tools:run,use:"critical 배정이거나 책임연구원이 결론을 내지 못한 판단 하나에만 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
+      work:"파일을 바꾸지 않는다. 받은 판단 하나를 근거로 결론 내리고, 근거가 부족하면 무엇이 더 필요한지 적는다."},
   ],
   quant_pm:[
     {name:"quant-scout",tier:"light",tools:look,use:"데이터 위치, 산식, 이전 결과를 찾을 때 쓴다. 읽기만 한다.",
@@ -48,8 +59,22 @@ export const teams:Record<string,Member[]>={
       work:"당시 시점에 알 수 있던 데이터만 사용하고 계산을 다시 실행할 수 있게 남긴다."},
     {name:"quant-verifier",tier:"standard",tools:run,use:"모델 결과를 별도 계산으로 다시 확인할 때 쓴다. 공식 독립 검수를 대신하지 않는다.",
       work:"원래 코드를 바꾸지 않는다. 핵심 수치를 다시 계산해 차이와 원인을 적는다."},
-    {name:"quant-investigator",tier:"deep",tools:run,use:"deep 배정이거나 standard 시도로 결론을 내지 못한 산식·모델 판단 하나에 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
+    {name:"quant-investigator",tier:"deep",tools:run,use:"deep 배정이거나 선임연구원이 결론을 내지 못한 산식, 모델 판단 하나에 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
       work:"코드를 바꾸지 않는다. 근거 코드와 계산으로 판단하고, 확인하지 못한 것은 확인하지 못했다고 적는다."},
+    {name:"quant-chief",tier:"critical",tools:run,use:"critical 배정이거나 책임연구원이 결론을 내지 못한 판단 하나에만 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
+      work:"파일을 바꾸지 않는다. 받은 판단 하나를 근거로 결론 내리고, 근거가 부족하면 무엇이 더 필요한지 적는다."},
+  ],
+  audit_pm:[
+    {name:"audit-scout",tier:"light",tools:look,use:"검수 대상의 변경분, 기준 문서, 이전 증거를 찾을 때 쓴다. 읽기만 한다.",
+      work:"관련 파일과 줄 번호, 증거 위치를 찾는다. 판정하지 않는다."},
+    {name:"audit-tester",tier:"standard",writes:true,tools:build,use:"검수에 필요한 재현 시험과 확인 스크립트를 작업 폴더에 만들고 실행할 때 쓴다.",
+      work:"검수 대상 코드는 바꾸지 않는다. 시험은 작업 폴더에만 두고 실행 결과를 원문 경로와 함께 적는다."},
+    {name:"audit-reviewer",tier:"standard",tools:run,use:"변경분과 기준을 대조해 결함과 증거 부족을 찾을 때 쓴다. 공식 독립 검수를 대신하지 않는다.",
+      work:"파일을 바꾸지 않는다. 재현 조건이 있는 결함과 증거가 없는 주장만 적는다."},
+    {name:"audit-investigator",tier:"deep",tools:run,use:"deep 배정이거나 선임연구원이 판정하지 못한 상충 근거 하나에 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
+      work:"파일을 바꾸지 않는다. 근거를 대조해 판정과 남은 불확실성을 적는다."},
+    {name:"audit-chief",tier:"critical",tools:run,use:"critical 배정이거나 책임연구원이 결론을 내지 못한 판단 하나에만 쓴다. 풀 질문 한 줄과 앞선 결과를 함께 준다.",
+      work:"파일을 바꾸지 않는다. 받은 판단 하나를 근거로 결론 내리고, 근거가 부족하면 무엇이 더 필요한지 적는다."},
   ],
 };
 
@@ -62,11 +87,16 @@ export function teamRule(role:string) {
   const members=Object.hasOwn(teams,role) ? teams[role] : [];
   const scout=members.find(m=>m.tier==="light")?.name, builder=members.find(m=>m.writes)?.name;
   const reviewer=members.find(m=>!m.writes && m.tier==="standard")?.name;
-  if (!scout || !builder || !reviewer) return undefined;
-  return `Work with your team subagents in this chat. Send code or log searches to ${scout} before you read many files yourself, `+
-    `give an edit whose scope is fixed to ${builder}, and have ${reviewer} review your change before you reply. `+
-    "Doing a multi-step task alone is the exception. An instruction to finish the work in this chat means no extra Orca worker; subagents stay in this chat. "+
-    "In the handoff, name the members you used and what each returned, or why none fit. "+
+  const investigator=members.find(m=>m.tier==="deep")?.name, chief=members.find(m=>m.tier==="critical")?.name;
+  if (!scout || !builder || !reviewer || !investigator || !chief) return undefined;
+  return "You plan, assign and check; your team does the work. Reading files, building, calculating and testing go to members; "+
+    "do directly only a check that takes one or two tool calls, and state in the handoff why you did more yourself. "+
+    `Send code or log searches to ${scout} (연구원), give an edit whose scope is fixed to ${builder} (선임연구원), `+
+    `and have ${reviewer} (선임연구원) review your change before you reply. Use ${investigator} (책임연구원) for a deep assignment `+
+    `or a question the 선임연구원 could not settle. Use ${chief} (수석연구원) only for a critical assignment or one judgment the `+
+    "책임연구원 could not settle, and state why in the handoff. The assignment tier names the grade to start with: light 연구원, "+
+    "standard 선임연구원, deep 책임연구원, critical 수석연구원. An instruction to finish the work in this chat means no extra Orca worker; subagents stay in this chat. "+
+    "In the handoff, list each member you used with its grade, the model line of its file under .claude/agents, and what it returned, or why none fit. "+
     "답변, 진행 안내, 인계는 팀원 결과가 영어여도 한국어로 쓴다.";
 }
 
@@ -74,7 +104,7 @@ export function readTiers(file?:string):Tiers {
   const tiers=structuredClone(defaults);
   if (!file) return tiers;
   const custom=JSON.parse(readFileSync(file,"utf8").replace(/^\uFEFF/u,"")).providers ?? {};
-  for (const provider of ["claude","codex"] as const) for (const tier of ["light","standard","deep"] as const) {
+  for (const provider of ["claude","codex"] as const) for (const tier of tierNames) {
     const setting=custom[provider]?.[tier];
     if (setting===undefined) continue;
     if (![setting?.model,setting?.effort].every(value=>typeof value==="string" && /^[a-z0-9][a-z0-9._[\]-]{0,63}$/iu.test(value)))
@@ -86,7 +116,7 @@ export function readTiers(file?:string):Tiers {
 
 export function renderTeam(role:string,tiers:Tiers) {
   return (Object.hasOwn(teams,role) ? teams[role] : []).flatMap(member=>{
-    const description=`${member.use} (${member.tier})`, prompt=member.work+"\n"+answer;
+    const description=`${member.use} (${grades[member.tier]}, ${member.tier})`, prompt=member.work+"\n"+answer;
     const claude={...tiers.claude[member.tier],...(member.effort && {effort:member.effort})};
     const codex={...tiers.codex[member.tier],...(member.effort && {effort:member.effort})};
     return [

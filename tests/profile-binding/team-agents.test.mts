@@ -18,7 +18,7 @@ test("every team member has its tier's model, a turn limit and no way to start m
   for (const role of Object.keys(teams)) for (const {provider,path,text} of renderTeam(role,readTiers())) {
     if (provider!=="claude") continue;
     const member=teams[role].find(({name})=>path.endsWith(`/${name}.md`))!;
-    assert.match(text,new RegExp(`\nmodel: ${{light:"haiku",standard:"sonnet",deep:"opus"}[member.tier]}\n`));
+    assert.match(text,new RegExp(`\nmodel: ${{light:"haiku",standard:"sonnet",deep:"opus",critical:"fable"}[member.tier]}\n`));
     assert.match(text,/\nmaxTurns: \d+\ntools: (?:Read|Grep|Glob|Bash|Edit|Write|, )+\n---\n/);
     assert.equal(/Edit|Write/.test(member.tools),Boolean(member.writes));
   }
@@ -67,6 +67,20 @@ test("the secretary's main chat delegates edits and starts only its own helpers"
 test("each PM with a team is told whom to use and when, and a role without one is not",()=>{
   assert.match(teamRule("ui_ux_pm")!,/ui-scout[\s\S]*ui-builder[\s\S]*ui-critic/u);
   assert.match(teamRule("quant_pm")!,/quant-scout[\s\S]*quant-modeler[\s\S]*quant-verifier/u);
-  assert.equal(teamRule("audit_pm"),undefined);
   assert.equal(teamRule("secretary"),undefined);
+});
+
+// 모든 PM 팀은 같은 네 직급을 갖고, PM은 직접 일하지 않고 나눠 맡긴다.
+test("every PM team has one member of each grade and the rule names them by grade",()=>{
+  for (const role of ["software_pm","ui_ux_pm","quant_pm","audit_pm"]) {
+    const byTier=Object.groupBy(teams[role],({tier})=>tier);
+    assert.deepEqual(Object.keys(byTier).sort(),["critical","deep","light","standard"],role);
+    assert.equal(byTier.deep!.length,1);
+    assert.equal(byTier.critical!.length,1);
+    assert.equal(teams[role].filter(({writes})=>writes).length,1,role);
+    const rule=teamRule(role)!;
+    for (const {name} of teams[role]) assert.ok(rule.includes(name),role+" "+name);
+    assert.match(rule,/You plan, assign and check[\s\S]*수석연구원[\s\S]*model line/u);
+  }
+  assert.match(renderTeam("audit_pm",readTiers()).find(({path})=>path.endsWith("audit-chief.md"))!.text,/수석연구원, critical/u);
 });
