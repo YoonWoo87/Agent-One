@@ -31,10 +31,10 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
   // Adds assignments admitted moments ago and secretaries woken to resend, so two callers cannot take one slot.
   function withPending(use, {holds=true, woken=true}={}) {
     const at = now();
-    const counted = {...use};
-    const add = tier => { counted.total += 1; if (tier === "deep") counted.deep += 1; };
-    if (holds) for (const row of db.prepare("SELECT tier FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor)) add(row.tier);
-    if (woken) for (const row of db.prepare("SELECT tier FROM runtime_capacity_wait WHERE woken_at>=?").all(at - rewakeAfter)) add(row.tier);
+    const counted = {...use, reserved:{admitted:0, woken:0}};
+    const add = (tier, kind) => { counted.total += 1; counted.reserved[kind] += 1; if (tier === "deep") counted.deep += 1; };
+    if (holds) for (const row of db.prepare("SELECT tier FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor)) add(row.tier, "admitted");
+    if (woken) for (const row of db.prepare("SELECT tier FROM runtime_capacity_wait WHERE woken_at>=?").all(at - rewakeAfter)) add(row.tier, "woken");
     return counted;
   }
 
@@ -78,13 +78,15 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     if (!use) return undefined;
     const at = now();
     db.exec("BEGIN IMMEDIATE");
-    let admitted;
+    let admitted, counted;
     try {
       db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
       // This caller's own wake is its reserved slot.
       const own = db.prepare("SELECT woken_at,tier FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key);
-      const counted = withPending(use);
-      if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) { counted.total -= 1; if (own.tier === "deep") counted.deep -= 1; }
+      counted = withPending(use);
+      if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) {
+        counted.total -= 1; counted.reserved.woken -= 1; if (own.tier === "deep") counted.deep -= 1;
+      }
       admitted = fits(counted, tier);
       if (admitted) {
         db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
@@ -95,9 +97,13 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     if (admitted) return undefined;
-    return {state:"capacity_full", assignmentId, tier, running:use.total, runningDeep:use.deep, limits:{...limits},
-      next:chat ? "동시 실행 자리가 없어 배정을 보내지 않았습니다. 다른 독립 단계를 이어가세요. 자리가 나면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
-        : "동시 실행 자리가 없어 배정을 보내지 않았습니다. 이 대화는 등록된 원래 대화가 아니어서 자리 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요."};
+    // running은 지금 일하는 대화 수이고, 방금 보낸 배정(3분)과 깨워 둔 대화(30분)는 자리를 예약해 counted에 더해진다.
+    const reservedNote = counted.reserved.admitted + counted.reserved.woken
+      ? ` 일하는 대화 ${use.total}개 외에 방금 보낸 배정 ${counted.reserved.admitted}개와 깨워 둔 대화 ${counted.reserved.woken}개가 자리를 예약해 총 ${counted.total}/${limits.total}입니다.` : "";
+    return {state:"capacity_full", assignmentId, tier, running:use.total, runningDeep:use.deep, counted:counted.total, countedDeep:counted.deep,
+      reserved:{...counted.reserved}, limits:{...limits},
+      next:(chat ? "동시 실행 자리가 없어 배정을 보내지 않았습니다. 다른 독립 단계를 이어가세요. 자리가 나면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
+        : "동시 실행 자리가 없어 배정을 보내지 않았습니다. 이 대화는 등록된 원래 대화가 아니어서 자리 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요.") + reservedNote};
   }
 
   async function reconcile() {
