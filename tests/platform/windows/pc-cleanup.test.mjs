@@ -127,17 +127,19 @@ test("an archive is verified when file and folder names have characters no ANSI 
 });
 
 test("the archive is a standard tar.gz that the system tar restores, including a file larger than one gzip member", (t) => {
-  const { repo, archiveRoot } = fixture(t);
-  const path = addWorktree(repo, "merged");
+  const { root, archiveRoot } = fixture(t);
+  // 이름이 ASCII인 폴더만 시스템 tar로 확인한다. Windows tar는 코드 페이지에 없는 이름의 항목을 읽지 못한다.
+  const source = join(root, "ascii-source");
+  mkdirSync(join(source, "logs"), { recursive: true });
   const big = randomBytes(9 * 1024 * 1024);
-  writeFileSync(join(path, "logs", "big.bin"), big);
   const longName = `${"long-name-".repeat(11)}.txt`;
-  writeFileSync(join(path, "logs", longName), "long");
-  const receipt = archiveFolder(path, join(archiveRoot, "out"));
+  writeFileSync(join(source, "a.txt"), "a");
+  writeFileSync(join(source, "logs", "big.bin"), big);
+  writeFileSync(join(source, "logs", longName), "long");
+  const receipt = archiveFolder(source, join(archiveRoot, "out"));
   const restored = mkdtempSync(join(tmpdir(), "ao-system-tar-"));
   t.after(() => rmSync(restored, { recursive: true, force: true }));
-  // 이름이 ASCII인 파일만 시스템 tar로 확인한다. 시스템 tar는 비ASCII 이름에서 멈출 수 있다.
-  execFileSync("tar", ["-xzf", "-", "logs/big.bin", `logs/${longName}`, "a.txt"], { cwd: restored, input: readFileSync(receipt.archive), stdio: ["pipe", "ignore", "pipe"] });
+  execFileSync("tar", ["-xzf", "-"], { cwd: restored, input: readFileSync(receipt.archive), stdio: ["pipe", "ignore", "pipe"] });
   assert.ok(readFileSync(join(restored, "logs", "big.bin")).equals(big));
   assert.equal(readFileSync(join(restored, "logs", longName), "utf8"), "long");
   assert.equal(readFileSync(join(restored, "a.txt"), "utf8"), "a");
