@@ -1851,6 +1851,7 @@ test("A rejected close names the unfinished assignments of the Item's linked goa
     [{goalId,assignmentId:"review-1",hasNext:true}]);
   assert.match(result.next,/review-1/u);
   assert.match(result.next,/reassign_role|collect_role/u);
+  assert.match(result.next,/소유자의 닫기 승인/u,"The reason must also say that the owner's close approval is still missing");
   assert.deepEqual(f.writes,[]);
 });
 

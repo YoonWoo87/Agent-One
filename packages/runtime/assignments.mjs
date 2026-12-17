@@ -410,7 +410,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       reason:stopped.reason,taskId:stopped.task,taskSettled:Boolean(stopped.settled)}};
     return {...duplicate,outcome:{state:row.message ? "sent" : "unknown",message:row.message}};
   }
-  async function assign(a, evidence) {
+  async function assign(a, evidence, recursed) {
     validateAssignmentInput(a);
     if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
     const b=binding(a.role), goal=baseline(a);
@@ -424,7 +424,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (old) {
       if (old.input!==input) throw Error("Assignment ID reused");
       if (evidence && !nativeSession) await verifyCoordinatorTerminal();
-      return collect(a);
+      // 재귀로 들어온 호출(동시 예약에서 진 쪽, 재작업 확인)은 다른 호출이 아직 Task를 만드는 중일 수 있으므로 만들지 않는다.
+      return collect(a,!recursed);
     }
     const pin=b.skills?.[a.skill];
     if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
@@ -440,18 +441,18 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       return previousRework(a,evidence,b,pin,unavailable);
     });
     if (previous) {
-      if (previous.assignment===a.assignmentId) return assign(a,evidence);
+      if (previous.assignment===a.assignmentId) return assign(a,evidence,true);
       if (!nativeSession) await verifyCoordinatorTerminal();
       if (await unavailableReworkChat(a,previous)) unavailable=previous;
       const duplicate=recheckRework();
-      if (duplicate?.assignment===a.assignmentId) return assign(a,evidence);
+      if (duplicate?.assignment===a.assignmentId) return assign(a,evidence,true);
       if (duplicate) return duplicateRework(duplicate);
     }
     if (a.supersedes) {
       try { await predecessor(a); }
       catch (error) {
         const duplicate=unavailable && recheckRework();
-        if (duplicate?.assignment===a.assignmentId) return assign(a,evidence);
+        if (duplicate?.assignment===a.assignmentId) return assign(a,evidence,true);
         if (duplicate) return duplicateRework(duplicate);
         throw error;
       }
@@ -563,19 +564,21 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       return {};
     };
     const reservation=evidence ? transaction(reserve) : reserve();
-    if (reservation.existing) return assign(a,evidence);
+    if (reservation.existing) return assign(a,evidence,true);
     if (reservation.duplicate) return duplicateRework(reservation.duplicate);
     try {
       const created=await call(createTask,Buffer.from(body));
       const task=created?.result?.task;
       if (created?.ok && task?.run_id===runId && /^task_[a-z0-9]+$/i.test(task.id)) {
-        db.prepare("UPDATE runtime_assignment SET native_task=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+        const saved=db.prepare("UPDATE runtime_assignment SET native_task=? WHERE scope=? AND goal=? AND revision=? AND assignment=? AND native_task IS NULL")
           .run(task.id,...key(a));
+        // 다른 호출이 먼저 Task를 기록했으면 방금 만든 것은 보내지 않은 채 남지 않게 닫는다.
+        if (!saved.changes) await writeNativeStatus({...get(a),native_task:task.id},"blocked","Agent-One: replaced before delivery by the same assignment's earlier Task").catch(()=>{});
       }
     } catch { /* Reconcile by immutable title and spec before any handoff. */ }
     if (a.supersedes) await retireUnsent(get({...a,assignmentId:a.supersedes}),a.assignmentId);
-    // 방금 Task 생성을 시도했으므로 이 호출에서는 다시 만들지 않는다. 같은 ID로 다시 부를 때 만든다.
-    return collect(a,true);
+    // 방금 Task 생성을 시도했으므로 이 호출에서는 다시 만들지 않는다. 같은 ID로 assign_role을 다시 부를 때만 만든다.
+    return collect(a);
   }
   // A handoff that never left Agent-One must not stay ready in Orca after its replacement.
   async function retireUnsent(row,successor) {
@@ -752,7 +755,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     await settleStoppedTask(a,row,stoppedTask.get(...key(a)));
     return stoppedTask.get(...key(a));
   }
-  async function deliver(a,row,recovery,noCreate) {
+  async function deliver(a,row,recovery,mayCreate) {
     senderArgs(row.sender);
     const current=await call(["orchestration","run-current","--environment","local","--full","--json"]);
     const run=current?.ok && current.result?.run;
@@ -766,7 +769,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       const hits=list?.ok && list.result.tasks.filter(t=>(t.task_title??t.title)===row.title && t.spec===row.body
         && (!t.run_id || t.run_id===row.run) && /^task_[a-z0-9]+$/i.test(t.id));
       // 제목과 내용이 같은 Task가 Orca에 없을 때만 만든다. 있으면 그것을 쓰고, 둘 이상이면 멈춘다.
-      if (hits?.length===0 && row.role!=="ot" && !recovery && !noCreate) missingTask=true;
+      if (hits?.length===0 && row.role!=="ot" && !recovery && mayCreate) missingTask=true;
       else if (hits?.length!==1) return false;
       else task=hits[0].id;
     }
@@ -783,6 +786,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       const saved=db.prepare("UPDATE runtime_assignment SET native_task=? WHERE scope=? AND goal=? AND revision=? AND assignment=? AND native_task IS NULL")
         .run(made.id,...key(a));
       task=saved.changes ? made.id : get(a)?.native_task;
+      // 진 호출이 만든 Task는 쓰지 않으므로 보내지 않은 채 남지 않게 blocked로 닫는다.
+      if (!saved.changes) await writeNativeStatus({...row,native_task:made.id},"blocked","Agent-One: replaced before delivery by the same assignment's earlier Task").catch(()=>{});
       if (!task) return false;
     }
     const route=await continuationChat(a,row);
@@ -1133,8 +1138,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   // 아직 아무것도 보내지 못한 배정이 왜 unknown인지 알려 준다. Orca Task가 없으면 같은 ID로 다시 부르면 된다.
   const unsentUnknown=row=>row.native_task ? {state:"unknown"}
-    : {state:"unknown",reason:"배정을 보내지 못했고 Orca Task도 확인되지 않았습니다. 같은 배정 ID로 한 번 더 부르세요. 그래도 같으면 reassign_role(supersedes)로 새 배정 ID를 보내세요."};
-  async function collect(a,justCreated) {
+    : {state:"unknown",reason:"배정을 보내지 못했고 Orca Task도 확인되지 않았습니다. assign_role을 같은 배정 ID로 한 번 더 부르세요(collect_role은 Task를 만들지 않습니다). 그래도 같으면 reassign_role(supersedes)로 새 배정 ID를 보내세요."};
+  async function collect(a,mayCreate) {
     baseline(a);
     let row=get(a);
     if (!row || binding(row.role).botId!==row.bot) throw Error("Assignment binding unavailable");
@@ -1158,7 +1163,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         return {state:settled ? "blocked" : "unknown",reason:stopped.reason,taskId:stopped.task,taskSettled:settled};
       }
       try {
-        const delivery=await deliver(a,row,undefined,justCreated);
+        const delivery=await deliver(a,row,undefined,mayCreate);
         if (delivery!==true) return delivery || unsentUnknown(get(a) ?? row);
       } catch { /* Inspect chat after an uncertain send. */ }
       row=get(a);

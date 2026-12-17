@@ -1785,7 +1785,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!remaining.length) return result;
     const ids=remaining.map(entry=>entry.assignmentId).join(", ");
     return {...result,unfinishedAssignments:remaining,
-      next:`이 Item의 목표에 끝나지 않은 배정이 남아 있습니다(${ids}). 각 항목의 next대로 collect_role로 회신을 모으거나, 보내지 못한 배정(never_sent)은 reassign_role(supersedes)로 다시 보낸 뒤 이 호출을 다시 하세요.`};
+      next:`이 Item의 목표에 끝나지 않은 배정이 남아 있습니다(${ids}). 각 항목의 next대로 collect_role로 회신을 모으거나, 보내지 못한 배정(never_sent)은 reassign_role(supersedes)로 다시 보낸 뒤 이 호출을 다시 하세요.`+
+        (result.reason==="legacy_completion_not_approved" ? " 이 거부에는 소유자의 닫기 승인이 아직 확인되지 않은 것도 함께 들어 있으니, 배정을 마무리해도 승인이 없으면 이 Item에서 소유자에게 닫기를 물어 답을 받아야 합니다." : "")};
   }
   return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,transferChat,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
