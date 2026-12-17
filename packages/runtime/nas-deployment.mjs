@@ -190,15 +190,21 @@ async function cliOutput(executable, argv, cwd, timeout, maxBuffer=262144) {
 }
 
 // 접수 거절 이유에 섞일 수 있는 SSH 접속 정보(키 파일 경로, IP 주소, 포트)를 가린다. 오류 이름과 설명은 그대로 둔다.
+// 키 경로 값: 따옴표로 묶인 값, 공백이 든 Windows 경로(다음 옵션이나 user@host 앞까지), 슬래시가 든 토큰. 슬래시 없는 낱말은 경로로 보지 않는다.
+const keyValue=String.raw`(?:"[^"]*"|'[^']*'|[A-Za-z]:[\\/][^'",\]\r\n]*?(?=\s+-[A-Za-z]|\s+[\w.-]+@|['",\]]|$)|[^\s'",\]]*[\\/][^\s'",\]]*)`;
+const octet=String.raw`(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`;
 const connectionDetails=[
-  [/(\bIdentityFile\s*[= ]\s*|(?<![\w-])-i['"]?[\s,]+['"]?)(?:"[^"]*"|'[^']*'|[^\s'",\]]+)/giu,"$1<key>"],
-  [/[A-Za-z]:[\\/][^'",\]\r\n]*?[\\/]\.ssh[\\/][^\s'",\]]*/gu,"<key>"],
-  [/(?:~|\/)[^\s'",\]]*[\\/]\.ssh[\\/][^\s'",\]]*/gu,"<key>"],
-  [/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?(?!\d)/gu,"<ip>"],
-  [/((?<![\w-])(?:-p|Port)['"]?[\s,=]+['"]?)\d{1,5}\b/giu,"$1<port>"],
+  [new RegExp(String.raw`((?<![\w-])-i['"]?[\s,]+['"]?)(?=${keyValue})${keyValue}`,"giu"),"$1<key>"],
+  [new RegExp(String.raw`(\bIdentityFile\s*[= ]\s*)(?:${keyValue}|[^\s'",\]]+)`,"giu"),"$1<key>"],
+  [/[A-Za-z]:[\\/](?:[^\\/'",\]\r\n:]+[\\/])*?\.ssh[\\/][^\s'",\]]*?(?=[:;.,]?(?:\s|$|['",\]]))/gu,"<key>"],
+  [/(?<![^\s'",=(\[])(?:~|\/)[^\s'",\]]*?[\\/]\.ssh[\\/][^\s'",\]]*?(?=[:;.,]?(?:\s|$|['",\]]))/gu,"<key>"],
+  [new RegExp(String.raw`(?<![\w.])${octet}(?:\.${octet}){3}(?::\d{1,5})?(?!\.?\d)`,"gu"),"<ip>"],
+  [/((?<![\w-])(?:-p|Port)['"]?[\s,:=]*['"]?)\d{1,5}\b/giu,"$1<port>"],
+  [/(@[\w.-]+):\d{1,5}\b/gu,"$1:<port>"],
   [/\bport\s+\d{1,5}\b/giu,"port <port>"],
 ];
-const redactConnection=text=>connectionDetails.reduce((value,[pattern,mask])=>value.replace(pattern,mask),text);
+// 입력 길이를 먼저 제한해, 정규식이 긴 줄에서 오래 걸리지 않게 한다. 가린 뒤 결과는 300자로 자르므로 이 한도는 넉넉하다.
+const redactConnection=text=>connectionDetails.reduce((value,[pattern,mask])=>value.replace(pattern,mask),text.slice(0,2000));
 
 // 여행 접수 명령은 NAS로 보내기 직전에 request_id= 줄을 찍는다. 그 줄 없이 오류로 끝났으면 요청은 PC를 떠나지 않았다.
 export function presendRejection(project, error) {
