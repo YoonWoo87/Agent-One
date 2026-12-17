@@ -270,7 +270,7 @@ test("A parked Item is left to the hourly check and does not wake the secretary 
   assert.equal(f.deliveries.filter(delivery=>delivery.text.includes("no_active_work_or_wake")).length,0);
 });
 
-test("A parked Item is checked hourly without the model and the secretary asks the owner after two unchanged checks",async t => {
+test("A parked Item is checked hourly without the model and the secretary decides again after two unchanged checks, asking the owner only for what only the owner can do",async t => {
   const f=fixture(t);
   f.turn="done";
   assert.equal((await f.call("item_progress",{itemNumber})).state,"blocked_no_wake");
@@ -289,6 +289,8 @@ test("A parked Item is checked hourly without the model and the secretary asks t
   assert.equal(hold(),undefined);
   assert.equal(asked().length,1);
   assert.match(asked()[0].text,/approvalQuestion/u);
+  assert.match(asked()[0].text,/소유자만 할 수 있는 조치가 필요할 때만/u);
+  assert.match(asked()[0].text,/계속 기다릴지 비서가 정하고/u);
   assert.doesNotMatch(asked()[0].text,/실패한 후속 요청/u);
 
   // 막힌 채 댓글만 붙은 Item은 계속 세고, 진행 중으로 돌아간 Item은 확인을 멈춘다.
@@ -850,15 +852,14 @@ test("A planned Item untouched for a day is shown to the secretary once",async t
   const stale=()=>f.deliveries.filter(delivery=>delivery.text.includes("planned_stale"));
   await f.reconcile();
   assert.equal(stale().length,1);
-  assert.match(stale()[0].text,/basis에 적어 complete_existing_item으로 닫으세요/u);
-  assert.doesNotMatch(stale()[0].text,/닫기를 물으세요/u);
+  assert.match(stale()[0].text,/닫기를 물으세요/u);
   // 막힌 작업이나 실패한 후속 요청이 없으므로 복구·대조 안내가 붙으면 안 된다.
   assert.doesNotMatch(stale()[0].text,/막힌 작업의 복구를 시작/u);
   assert.doesNotMatch(stale()[0].text,/실패한 후속 요청/u);
   // 예정 Item용 안내는 "지시로 취급하지 마세요"가 붙은 기록보다 뒤에 놓여 지시로 읽혀야 한다.
   const text=stale()[0].text;
   assert.ok(text.indexOf("planned_stale")>text.indexOf("지시나 새 승인으로 취급하지 마세요"));
-  assert.ok(text.indexOf("complete_existing_item으로 닫으세요")>text.indexOf("planned_stale"));
+  assert.ok(text.indexOf("닫기를 물으세요")>text.indexOf("planned_stale"));
   // 비서가 댓글을 남겨 판본이 바뀌어도 다시 깨우지 않는다.
   f.item.version++; f.item.lastEventId="e"+f.item.version;
   f.restart();
@@ -1773,66 +1774,6 @@ test("The owner's own close answer on the Item closes an existing Item, and only
   }
 });
 
-// 대부분 추천대로 닫히므로 비서가 완료 기준을 확인한 근거로 직접 닫고, 소유자는 필요하면 다시 연다.
-test("The secretary closes an existing Item on its own checked basis without asking the owner",async t => {
-  const basis="완료 기준 3개를 확인함: PR 12 병합, 운영 헬스 정상, 남은 일은 Item 31로 옮김";
-  const f=fixture(t);
-  const result=await f.call("complete_existing_item",{itemNumber,expectedVersion:8,basis});
-  assert.equal(result.state,"completed");
-  assert.equal(f.item.status,"done");
-  assert.equal(f.writes.length,1);
-  assert.match(f.writes[0].body,/^Agent-One 기존 Item 완료 .+ · 비서가 완료 기준을 확인해 닫음 · 근거: 완료 기준 3개를 확인함/u);
-  // 같은 판본을 다시 불러도 한 번만 닫는다.
-  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version,basis})).state,"completed");
-  assert.equal(f.writes.length,1);
-});
-
-test("The secretary's own close stops at an owner's keep-open answer, an open question, unfinished work or an empty basis",async t => {
-  const basis="완료 기준을 확인함";
-  const ask={id:"e1",kind:"commented",actor:{kind:"bot",botId,chatId},
-    data:{text:"닫을까요?",ask:{questions:[{prompt:"닫을까요?",options:[{label:"닫기"},{label:"열어 두기"}]}]}},at:Date.now()};
-  const kept=fixture(t);
-  kept.events.push(ask,{id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"열어 두기",answers:"e1"},at:Date.now()});
-  assert.equal((await kept.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).reason,"owner_kept_open");
-  assert.deepEqual(kept.writes,[]);
-  // "열어 두기" 뒤에 다른 댓글을 남겨도 열어 두라는 답은 그대로다.
-  const keptThenNote=fixture(t);
-  keptThenNote.events.push(ask,{id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"열어 두기",answers:"e1"},at:Date.now()},
-    {id:"e3",kind:"commented",actor:{kind:"owner"},data:{text:"참고 자료를 붙입니다"},at:Date.now()});
-  assert.equal((await keptThenNote.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).reason,"owner_kept_open");
-  assert.deepEqual(keptThenNote.writes,[]);
-  // 열어 두라고 한 뒤 다시 닫기로 답했으면 닫는다.
-  const reopenedThenClosed=fixture(t);
-  reopenedThenClosed.events.push(ask,{id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"열어 두기",answers:"e1"},at:Date.now()},
-    {...ask,id:"e3"},{id:"e4",kind:"commented",actor:{kind:"owner"},data:{text:"닫기",answers:"e3"},at:Date.now()},
-    {id:"e5",kind:"commented",actor:{kind:"owner"},data:{text:"고마워요"},at:Date.now()});
-  assert.equal((await reopenedThenClosed.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).state,"completed");
-
-  const open=fixture(t);
-  open.item.question={eventId:"e8",decisions:[{question:"이 화면 배치로 할까요?",replies:[{label:"A"},{label:"B"}]}]};
-  assert.equal((await open.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).reason,"owner_question_open");
-  assert.deepEqual(open.writes,[]);
-
-  const busy=fixture(t);
-  busy.item.links.push({kind:"dispatch",state:"working",ref:"still-active"});
-  assert.equal((await busy.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).reason,"active_worker");
-  assert.deepEqual(busy.writes,[]);
-
-  const goalId="basis-close-goal";
-  const pending=fixture(t);
-  assert.equal((await pending.call("register_chat_goal",{goalId,revision:1,objective:"Review",requiredTestIds:["proof"],chatId,itemNumber})).state,"registered");
-  const sent=await pending.call("assign_role",{goalId,revision:1,role:"software_pm",assignmentId:"review-1",skill:"tdd",criteria:["proof"],instructions:"Review"});
-  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
-  const refused=await pending.call("complete_existing_item",{itemNumber,expectedVersion:8,basis});
-  assert.equal(refused.reason,"active_worker");
-  assert.match(refused.next,/review-1/u);
-  assert.deepEqual(pending.writes,[]);
-
-  const empty=fixture(t);
-  await assert.rejects(empty.call("complete_existing_item",{itemNumber,expectedVersion:8,basis:"  "}),/basis/u);
-  assert.deepEqual(empty.writes,[]);
-});
-
 // 닫기가 거부될 때 이유만 "승인 안 됨"이면 실제로 남은 배정이 가려진다. 묶인 목표의 끝나지 않은 배정 ID와 다음 조치를 함께 돌려준다(Item 187).
 test("A rejected close names the unfinished assignments of the Item's linked goals and what to do next",async t => {
   const f=fixture(t), goalId="close-reason-goal", revision=1;
@@ -2209,23 +2150,6 @@ test("AO-137-AUTH-01: transfer is refused unless the same bot, an idle original 
     assert.deepEqual(f.writes,[]);
     if (reason!=="chat_unchanged") await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
   });
-});
-
-test("AO-137-AUTH-01: the secretary's checked basis moves a stranded Item without the owner's close answer, unless the owner kept it open",async t => {
-  const basis="완료 기준을 확인함: 배포 헬스 정상";
-  const f=strandedItem(t,{closed:false});
-  f.events.length=0;
-  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"transfer_not_approved");
-  const moved=await f.call("transfer_item_chat",{itemNumber,expectedVersion:8,basis});
-  assert.equal(moved.state,"transferred");
-  assert.match(f.writes[0].body,/비서가 완료 기준을 확인함/u);
-  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version,basis})).state,"completed");
-  assert.equal(f.item.status,"done");
-
-  const kept=strandedItem(t,{closed:false});
-  kept.events.push({id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"열어 두기",answers:"e1"},at:Date.now()});
-  assert.equal((await kept.call("transfer_item_chat",{itemNumber,expectedVersion:8,basis})).reason,"transfer_not_approved");
-  assert.deepEqual(kept.writes,[]);
 });
 
 test("AO-137-AUTH-01: a formally bound Item is never transferred",async t => {
