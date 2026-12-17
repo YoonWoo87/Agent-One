@@ -287,14 +287,16 @@ test("uses authenticated chat ownership, accepts correlated native replies, and 
     chatMessageRole="user";
     finalText = first.report.chatReply;
     assert.equal(finalText, [
-      `Agent-One 공식 수락 ${first.decision.acceptanceRef}`,
+      `<!-- Agent-One report ${first.decision.acceptanceRef} -->`,
+      "Agent-One 공식 수락",
       goal.objective,
-      `후보 ${candidate.candidateSha256}`,
       "",
       `[portfolio-demo.png](<${links[0]}>)`,
       "",
       `[검토 (초안) \\[2\\]\\_&amp;.txt](<${links[1]}>)`,
+      `<!-- /Agent-One report ${first.decision.acceptanceRef} -->`,
     ].join("\n"));
+    assert.doesNotMatch(finalText.replace(/<!--.*?-->/g,""),new RegExp(first.decision.acceptanceRef+"|"+candidate.candidateSha256));
     assert.deepEqual(first.links, links);
     const viewer = rt.viewer(async () => ({ownerId:"owner", projectId:"project", principalId:"secretary"}));
     for (const [index, link] of links.entries()) {

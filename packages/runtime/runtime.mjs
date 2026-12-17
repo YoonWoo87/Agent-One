@@ -271,7 +271,7 @@ export function openRuntime(config, directory, dependencies = {}) {
         const report=ledger.readReport(producer,candidate)?.report;
         const confirmed=report && ledger.reportDeliveryState(producer,candidate)==="verified";
         if (!confirmed && (report || !Object.hasOwn(finishBlockers,blocker))) return;
-        const status=confirmed ? "공식 수락 및 보고 확인 · "+report.acceptanceRef : "수락 보류 · "+finishBlockers[blocker];
+        const status=confirmed ? "공식 수락 및 보고 확인" : "수락 보류 · "+finishBlockers[blocker];
         writeProgress({goalId,revision,status,summary:JSON.parse(latest.value).objective,
           next:confirmed ? "필요하면 보관 원본과 공식 보고를 확인합니다." : "보류 사유를 확인하고 해당 근거를 보완합니다.",
           evidence:"후보 "+candidateSha256});

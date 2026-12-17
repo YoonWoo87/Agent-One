@@ -140,7 +140,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     await completeOt("test-replacement",b.candidate,"PASS");
     const result=await producer("finish",{...b.candidate,unresolved:0});
     assert.equal(result.report.delivery,"unknown");
-    assert.match(result.report.chatReply,/^Agent-One 공식 수락 /);
+    assert.match(result.report.chatReply,/^<!-- Agent-One report .+ -->\nAgent-One 공식 수락\n/);
     // 처음 후보에서 실패하고 고친 후보에서 통과한 독립 시험은 담당 PM의 검증된 경험이 된다.
     assert.deepEqual(result.lessons.map(({role,testId})=>({role,testId})),[{role:"software_pm",testId:"ot:reopen"}]);
     const autoLesson=result.lessons[0].id;
