@@ -10,6 +10,8 @@ const rewakeAfter = 30 * 60_000;
 const forgetAfter = 24 * 60 * 60_000;
 // A sent assignment counts until its PM chat shows as working.
 const holdFor = 3 * 60_000;
+// 자리를 기다리는 배정이 있을 때 Orca 작업 목록을 다시 읽는 간격. 5초마다 읽으면 몇 시간 기다리는 동안 Orca를 수천 번 부른다.
+const listEvery = 30_000;
 
 // Sends one wake to a chat and reports whether Orca admitted it there.
 export async function wakeChat({orca, send=sendLocal}, {chat, text, begin=()=>true}) {
@@ -106,6 +108,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
         : "동시 실행 자리가 없어 배정을 보내지 않았습니다. 이 대화는 등록된 원래 대화가 아니어서 자리 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요.") + reservedNote};
   }
 
+  let nextList = 0;
   async function reconcile() {
     // 설치를 기다리는 동안은 자리가 나도 깨우지 않는다. 설치가 끝나면 다음 확인에서 차례대로 깨운다.
     if (paused()) return;
@@ -115,7 +118,8 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     db.prepare("DELETE FROM runtime_capacity_wait WHERE woken_at<? AND wakes>=2").run(at - rewakeAfter);
     db.prepare("UPDATE runtime_capacity_wait SET woken_at=NULL WHERE woken_at<?").run(at - rewakeAfter);
     const waiting = db.prepare("SELECT * FROM runtime_capacity_wait WHERE woken_at IS NULL ORDER BY requested_at,rowid").all();
-    if (!waiting.length) return;
+    if (!waiting.length || at < nextList) return;
+    nextList = at + listEvery;
     const use = await running();
     if (!use) return;
     db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);

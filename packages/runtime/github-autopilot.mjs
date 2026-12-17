@@ -1,4 +1,4 @@
-// 두 담당자의 PR·이슈를 GitHub에서 1분마다 읽어 병합과 출시는 코드로 처리하고, 판단이 필요할 때만 비서를 깨운다.
+// 두 담당자의 PR·이슈를 GitHub에서 3분마다 읽어 병합과 출시는 코드로 처리하고, 판단이 필요할 때만 비서를 깨운다.
 import {execFileSync} from "node:child_process";
 import {existsSync,mkdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
@@ -354,7 +354,7 @@ export function announceCategory({gh,run,version}) {
   return category;
 }
 
-// 계획을 실행한다. 한 단계가 실패하면 그 단계를 기록하고 다음 단계로 넘어가며, 같은 실패를 매분 반복하지 않는다.
+// 계획을 실행한다. 한 단계가 실패하면 그 단계를 기록하고 다음 단계로 넘어가며, 같은 실패를 실행마다 반복하지 않는다.
 export function apply(plan,state,ctx) {
   const {gh,run,now,publish}=ctx;
   const results=[];

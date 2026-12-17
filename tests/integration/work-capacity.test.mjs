@@ -37,6 +37,10 @@ test("three working assignment chats hold a fourth, and a free slot wakes the se
   await f.capacity.reconcile();
   assert.equal(f.state.sent.length,0);
   f.state.working=["pm-1","pm-2","secretary"];
+  // Orca 목록은 30초마다 다시 읽는다.
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,0);
+  f.state.clock+=30_000;
   await f.capacity.reconcile();
   await f.capacity.reconcile();
   assert.equal(f.state.sent.length,1);

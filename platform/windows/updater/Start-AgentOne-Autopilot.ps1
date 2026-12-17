@@ -1,4 +1,4 @@
-﻿# 예약 작업이 1분마다 실행한다. 설치된 판본의 GitHub 자동 처리를 한 번 돌리고 결과를 기록한다.
+﻿# 예약 작업이 3분마다 실행한다. 설치된 판본의 GitHub 자동 처리를 한 번 돌리고 결과를 기록한다.
 $ErrorActionPreference='Stop'
 $settings=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'settings.json') -Raw | ConvertFrom-Json
 # 이 PC에서만 끄려면 settings.json에 "autopilot": "off"를 넣는다. 양쪽 PC를 모두 멈추려면 GitHub에 auto:paused 라벨을 쓴다.

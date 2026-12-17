@@ -150,7 +150,8 @@ try {
         Write-Receipt 'cleanup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');result=($raw | ConvertFrom-Json)})
     }
 } catch {Write-Receipt 'cleanup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');state='failed';reason=$_.Exception.Message})}
-# 6. GitHub 자동 처리 예약 작업. 1분마다 두 담당자의 PR·이슈를 확인한다. 이미 있으면 그대로 둔다.
+# 6. GitHub 자동 처리 예약 작업. 3분마다 두 담당자의 PR·이슈를 확인한다. 1분 주기는 실행의 95% 이상이 할 일 없이 끝났다.
+# 이미 있으면 그대로 두고, 예전 1분 주기만 3분으로 바꾼다. 실행 중인 처리는 끊기지 않는다.
 try {
     $task='Agent-One GitHub autopilot'
     $starter=Join-Path $UpdaterRoot 'Start-AgentOne-Autopilot.ps1'
@@ -159,9 +160,15 @@ try {
         $command="& '$($starter.Replace("'","''"))'; exit `$LASTEXITCODE"
         $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wscript.exe" -Argument "//B //NoLogo `"$hidden`" `"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" $encoded"
-        $trigger=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+        $trigger=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 3)
         $options=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 60) -StartWhenAvailable
         Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $options -Description 'Agent-One이 두 담당자의 PR·이슈를 확인해 병합과 출시를 처리한다' | Out-Null
+    }elseif($existing=Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue){
+        $timed=@($existing.Triggers | Where-Object {$_.CimClass.CimClassName -eq 'MSFT_TaskTimeTrigger'})
+        if($timed.Count -eq 1 -and $timed[0].Repetition.Interval -eq 'PT1M'){
+            $timed[0].Repetition.Interval='PT3M'
+            $null=Set-ScheduledTask -TaskName $existing.TaskName -TaskPath $existing.TaskPath -Trigger $existing.Triggers
+        }
     }
 } catch {$failures.Add('autopilot: '+$_.Exception.Message)}
 # 7. 결함 수정판을 빨리 설치하도록 서명 업데이트 예약 작업을 1시간이 아니라 10분마다 실행한다. 로그온 트리거와 다른 설정은 그대로 둔다.

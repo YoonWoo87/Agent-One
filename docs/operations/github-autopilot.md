@@ -6,9 +6,9 @@
 
 ## 실행
 
-Windows는 `After-Update.ps1`이 `Agent-One GitHub autopilot` 예약 작업을 만든다. 예약 작업은 1분마다 업데이트 폴더의 `Start-AgentOne-Autopilot.ps1`을 실행하고, 이 스크립트가 활성판의 감시기를 한 번 돌린다. 상태는 업데이트 폴더의 `autopilot.json`, 실행 기록은 `autopilot.log`에 남는다. 비서에게 작업 저장소 경로를 알려 주려면 `settings.json`에 `agentOneRepo`를 넣는다.
+Windows는 `After-Update.ps1`이 `Agent-One GitHub autopilot` 예약 작업을 만든다. 예약 작업은 3분마다 업데이트 폴더의 `Start-AgentOne-Autopilot.ps1`을 실행하고, 이 스크립트가 활성판의 감시기를 한 번 돌린다. 상태는 업데이트 폴더의 `autopilot.json`, 실행 기록은 `autopilot.log`에 남는다. 비서에게 작업 저장소 경로를 알려 주려면 `settings.json`에 `agentOneRepo`를 넣는다.
 
-Mac은 자동 업데이트가 `com.agent-one.autopilot.…` 로그인 항목을 만들어 같은 감시기를 `mac`으로 1분마다 돌린다. 설정은 [macOS 운영서](macos.md#github-자동-처리와-mac-전용판-게시)에 있다.
+Mac은 자동 업데이트가 `com.agent-one.autopilot.…` 로그인 항목을 만들어 같은 감시기를 `mac`으로 3분마다 돌린다. 예전 1분 주기 항목은 업데이트 때 3분으로 바뀐다. 설정은 [macOS 운영서](macos.md#github-자동-처리와-mac-전용판-게시)에 있다.
 
 ## 누가 맡는가
 
