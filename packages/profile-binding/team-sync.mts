@@ -90,6 +90,18 @@ export function syncReplyLanguage(home:string,language="korean") {
 // 비서 홈의 guides/providers.json에서 deep 등급을 바꾼다. 이 설정 파일을 읽을 수 없으면 손대지 않는다.
 // 하루 종일 이어지는 PM 대화는 매 호출마다 쌓인 문맥 전체를 다시 읽으므로 150K에서 요약한다. 소유자가 정한 값은 둔다.
 export const leadCompactWindow=150_000;
+// 새 대화마다 실리는 도구와 스킬 목록을 줄인다. claude.ai 연결 도구(Gmail, Drive, Notion 등)는 끄고, 역할과 무관한 플러그인은
+// 그 역할에서만 끈다. 설치되지 않은 이름은 영향이 없다. 소유자가 같은 플러그인을 이미 켜거나 끈 값은 둔다.
+const financePlugins=["carta-investors@synced","bigdata-com@synced","daloopa@synced","lseg@synced","sp-global@synced","finance@synced"];
+const buildPlugins=["cloudflare@claude-plugins-official","landing-page-guide-v2@suji-father-marketplace","frontend-design@suji-father-marketplace"];
+const analysisPlugins=["understand-anything@understand-anything"];
+export const leadPluginsOff:Record<string,string[]>={
+  software_pm:[...financePlugins],
+  ui_ux_pm:[...financePlugins,...analysisPlugins],
+  quant_pm:[...buildPlugins,...analysisPlugins],
+  audit_pm:[...financePlugins,...buildPlugins,...analysisPlugins],
+  ot:[...financePlugins,...buildPlugins,...analysisPlugins],
+};
 export function syncLeadModel(home:string,role:string,model:string) {
   if (!leadRoles.includes(role)) return {state:"not_lead"};
   const dir=join(home,".claude"), path=join(dir,"settings.json");
@@ -104,14 +116,18 @@ export function syncLeadModel(home:string,role:string,model:string) {
     try { settings=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(bom ? 3 : 0))); }
     catch { return {state:"preserved_custom"}; }
     if (!settings || typeof settings!=="object" || Array.isArray(settings)) return {state:"preserved_custom"};
-    if (settings.model===model && settings.autoCompactWindow!==undefined) return {state:"verified",model};
   }
-  const autoCompactWindow=settings.autoCompactWindow ?? leadCompactWindow;
+  const owned=settings.enabledPlugins && typeof settings.enabledPlugins==="object" && !Array.isArray(settings.enabledPlugins) ? settings.enabledPlugins as Record<string,unknown> : {};
+  const enabledPlugins={...Object.fromEntries(leadPluginsOff[role].map(id=>[id,false])),...owned};
+  const next={...settings,model,autoCompactWindow:settings.autoCompactWindow ?? leadCompactWindow,
+    disableClaudeAiConnectors:settings.disableClaudeAiConnectors ?? true,enabledPlugins};
+  if (stat && settings.model===model && settings.autoCompactWindow!==undefined && settings.disableClaudeAiConnectors!==undefined &&
+    leadPluginsOff[role].every(id=>id in owned)) return {state:"verified",model};
   mkdirSync(dir,{recursive:true});
   const temporary=path+"."+randomUUID()+".tmp";
   try {
     writeFileSync(temporary,Buffer.concat([bom ? Buffer.from([0xef,0xbb,0xbf]) : Buffer.alloc(0),
-      Buffer.from(JSON.stringify({...settings,model,autoCompactWindow},null,2)+"\n","utf8")]),{flag:"wx"});
+      Buffer.from(JSON.stringify(next,null,2)+"\n","utf8")]),{flag:"wx"});
     renameSync(temporary,path);
   } finally { rmSync(temporary,{force:true}); }
   return {state:stat ? "updated" : "added",model};
