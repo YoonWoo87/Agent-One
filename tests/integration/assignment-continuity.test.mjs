@@ -264,7 +264,7 @@ test("independent OT never receives the specialist's earlier work",async t=>{
 });
 
 test("the tier is recorded and deep work states its question",async t=>{
-  const {fixture,call,goal,job}=await open(t);
+  const {fixture,call,goal,job,at}=await open(t);
   await assert.rejects(call("assign_role",job("deep",{tier:"deep"})),/State in tierReason/);
   await assert.rejects(call("assign_role",job("deep",{tier:"max"})),/Invalid assignment tier/);
   const tierReason="Which lock blocks the writer? The standard attempt ruled out the index.";
@@ -272,8 +272,17 @@ test("the tier is recorded and deep work states its question",async t=>{
   await call("assign_role",job("plain",{separateChat:true}));
   assert.equal(fixture.handoff("deep").spec.tierReason,tierReason);
   await assert.rejects(call("assign_role",job("critical",{tier:"critical"})),/수석연구원/);
-  await call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:"The owner asked for the deepest judgment on the leverage rule."}));
+  // A reason alone does not open the top grade: the code needs the deep assignment that could not settle the question.
+  const basis="The 책임연구원 could not decide which rule wins, and the leverage rule needs the deepest judgment.";
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis})),/tierBasis/);
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis,tierBasis:"missing"})),/no assignment named missing/);
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis,tierBasis:"plain"})),/not a deep assignment/);
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis,tierBasis:"deep"})),/has not reported back/);
+  fixture.reply("deep",{},undefined,"blocked");
+  await call("collect_role",at("deep"));
+  await call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis,tierBasis:"deep"}));
   assert.equal(fixture.handoff("critical").spec.tier,"critical");
+  assert.equal(fixture.handoff("critical").spec.tierBasis,"deep");
   assert.deepEqual((await call("goal_status",{goalId:goal.goalId})).assignments.map(({assignment,tier})=>[assignment,tier]),
     [["critical","critical"],["deep","deep"],["plain","standard"]]);
 });

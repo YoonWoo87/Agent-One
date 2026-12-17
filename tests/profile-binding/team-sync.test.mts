@@ -87,7 +87,8 @@ test("PMs run on the standard model, review on the deep model, and the secretary
   const next=release(dir.path,"next","규칙"), pm=join(dir.path,"pm"), secretary=join(dir.path,"secretary"), table=join(dir.path,"providers.json");
   for (const home of [pm,secretary]) {
     mkdirSync(join(home,".claude"),{recursive:true});
-    writeFileSync(join(home,".claude","settings.json"),JSON.stringify({model:"sonnet",effortLevel:"medium"}));
+    // The PM has no model yet, so the default is written. The secretary's model is never touched.
+    writeFileSync(join(home,".claude","settings.json"),JSON.stringify(home===pm ? {effortLevel:"medium"} : {model:"sonnet",effortLevel:"medium"}));
   }
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"updated");
   assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
@@ -166,4 +167,48 @@ test("every role template keeps the reply language rule, so updates carry it int
   const result=syncRoleTeam({home,role:"software_pm",release:join(roles,"..",".."),baseline:old});
   assert.equal(result.soul,"added");
   assert.match(readFileSync(join(home,"SOUL.md"),"utf8"),/## 바뀐 운영 기준\n\n소유자가 보는 글은 소유자가 지정한 언어로 쓴다/u);
+});
+
+test("a model the owner set is kept, only Agent-One's own value is replaced, and the independent reviewer is raised only by providers.json",()=>{
+  using dir=scratch();
+  const file=(home:string)=>join(home,".claude","settings.json");
+  const read=(home:string)=>JSON.parse(readFileSync(file(home),"utf8"));
+  const pm=join(dir.path,"pm"); mkdirSync(pm);
+  assert.equal(syncLeadModel(pm,"software_pm","sonnet").state,"added");
+  assert.equal(read(pm).model,"sonnet");
+  // The value Agent-One wrote last follows a new default.
+  assert.equal(syncLeadModel(pm,"software_pm","haiku").state,"updated");
+  assert.equal(read(pm).model,"haiku");
+  assert.equal(syncLeadModel(pm,"software_pm","haiku").state,"verified");
+  // A value the owner typed over it stays, with or without providers.json, and the other defaults are still filled in.
+  writeFileSync(file(pm),JSON.stringify({...read(pm),model:"opus"}));
+  assert.deepEqual(syncLeadModel(pm,"software_pm","sonnet"),{state:"verified",model:"opus"});
+  assert.deepEqual(syncLeadModel(pm,"software_pm","sonnet",true),{state:"verified",model:"opus"});
+  assert.equal(read(pm).model,"opus");
+  writeFileSync(file(pm),JSON.stringify({model:"opus"}));
+  assert.deepEqual(syncLeadModel(pm,"software_pm","sonnet"),{state:"updated",model:"opus"});
+  assert.equal(read(pm).model,"opus");
+  assert.equal(read(pm).autoCompactWindow,150_000);
+
+  // An independent reviewer keeps what it has and gets no model of its own unless providers.json names one.
+  const ot=join(dir.path,"ot"); mkdirSync(ot);
+  assert.equal(syncLeadModel(ot,"ot","opus").state,"added");
+  assert.equal("model" in read(ot),false);
+  assert.equal(syncLeadModel(ot,"ot","opus").state,"verified");
+  assert.deepEqual(syncLeadModel(ot,"ot","opus",true),{state:"updated",model:"opus"});
+  assert.equal(read(ot).model,"opus");
+  const own=join(dir.path,"own"); mkdirSync(join(own,".claude"),{recursive:true});
+  writeFileSync(file(own),JSON.stringify({model:"sonnet"}));
+  assert.equal(syncLeadModel(own,"ot","opus",true).model,"sonnet");
+  assert.equal(read(own).model,"sonnet");
+
+  // Through the installer, only a deep entry the owner wrote in providers.json reaches the reviewer.
+  const next=release(dir.path,"c".repeat(64),"규칙이다."), table=join(dir.path,"providers.json"), reviewer=join(dir.path,"reviewer");
+  mkdirSync(reviewer);
+  writeFileSync(table,JSON.stringify({providers:{claude:{standard:{model:"fixture-standard",effort:"medium"}}}}));
+  assert.equal(syncRoleTeam({home:reviewer,role:"ot",release:next,tiers:table}).model,"updated");
+  assert.equal("model" in read(reviewer),false);
+  writeFileSync(table,JSON.stringify({providers:{claude:{deep:{model:"fixture-deep",effort:"high"}}}}));
+  assert.equal(syncRoleTeam({home:reviewer,role:"ot",release:next,tiers:table}).model,"updated");
+  assert.equal(read(reviewer).model,"fixture-deep");
 });

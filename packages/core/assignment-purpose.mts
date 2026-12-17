@@ -3,8 +3,8 @@ import type {DatabaseSync} from "node:sqlite";
 import {requiredTestResults} from "./assessment.mts";
 
 type Assignment={goalId:string;revision:number;assignmentId:string;role:string;criteria?:string[];reassessment?:string;
-  tier?:string;tierReason?:string;supersedes?:string;defect?:{testId:string}};
-type Purpose={criteria:string[];reassessment?:string;scopeRule:string;tier:string;tierReason?:string};
+  tier?:string;tierReason?:string;tierBasis?:string;supersedes?:string;defect?:{testId:string}};
+type Purpose={criteria:string[];reassessment?:string;scopeRule:string;tier:string;tierReason?:string;tierBasis?:string};
 type Scope={db:DatabaseSync;scope:string;producer:{ownerId:string;projectId:string}};
 
 const exempt=new Set(["ot","wiki"]);
@@ -14,6 +14,7 @@ const purposeText="Do not add tests, environments, tools or prerequisites that t
 
 export function openAssignmentPurpose({db,scope,producer}:Scope) {
   const prior=db.prepare("SELECT body FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?");
+  const earlier=db.prepare("SELECT role,body,reply FROM runtime_assignment WHERE scope=? AND goal=? AND assignment=? ORDER BY revision DESC");
   const repairs=db.prepare(`SELECT revision,body FROM runtime_assignment WHERE scope=? AND goal=? AND sending=1
     AND (supersedes IS NOT NULL OR defect IS NOT NULL OR assignment LIKE 'item-repair-%')`);
   const candidates=db.prepare("SELECT sequence,revision,hash FROM core_candidate WHERE owner=? AND project=? AND goal=? ORDER BY sequence");
@@ -27,6 +28,22 @@ export function openAssignmentPurpose({db,scope,producer}:Scope) {
     return repairs.all(scope,a.goalId).map(row=>({revision:row.revision,...JSON.parse(String(row.body)) as Partial<Purpose> & {anchor?:string}}))
       .filter(repair=>repair.criteria?.includes(criterion) && (!lastPass ||
         Number(rows.find(row=>row.revision===repair.revision && row.hash===repair.anchor)?.sequence ?? 0)>Number(lastPass.sequence)));
+  }
+
+  // The 수석연구원 (critical, the most expensive model) is only for a question a 책임연구원 of this goal already tried and reported back on.
+  // The caller names that earlier deep assignment in tierBasis, and the code finds it. The owner's own request is not a record the code can read,
+  // so a request for the deepest judgment starts as a deep assignment.
+  function checkTierBasis(a:Assignment) {
+    const {tierBasis}=a;
+    if (typeof tierBasis!=="string" || !tierBasis.trim() || tierBasis.length>200 || !tierBasis.isWellFormed())
+      throw Error("A critical assignment needs tierBasis: the assignmentId of the earlier deep assignment in this goal whose 책임연구원 could not settle the question. "+
+        "If the owner asked for the deepest judgment, assign it as deep first.");
+    if (tierBasis===a.assignmentId) throw Error("tierBasis must name an earlier assignment, not this one");
+    const row=earlier.all(scope,a.goalId,tierBasis)[0];
+    if (!row) throw Error(`tierBasis: this goal has no assignment named ${tierBasis}`);
+    if (row.role!==a.role || JSON.parse(String(row.body)).tier!=="deep")
+      throw Error(`tierBasis ${tierBasis} is not a deep assignment of the ${a.role} role. Name the deep assignment whose 책임연구원 could not settle the question.`);
+    if (!row.reply) throw Error(`tierBasis ${tierBasis} has not reported back yet. Collect its reply first; the 수석연구원 is only for what it could not settle.`);
   }
 
   // Returns what the assignment body records, or throws the reason the work must not start.
@@ -43,7 +60,8 @@ export function openAssignmentPurpose({db,scope,producer}:Scope) {
     if (!["light","standard","deep","critical"].includes(tier) || tierReason!==undefined && (typeof tierReason!=="string" ||
         !tierReason.isWellFormed() || !tierReason.trim() || tierReason.length>300)) throw Error("Invalid assignment tier");
     if (tier==="deep" && !tierReason) throw Error("State in tierReason the one question that needs deep reasoning and what the standard attempt found");
-    if (tier==="critical" && !tierReason) throw Error("State in tierReason the one judgment for the 수석연구원 and either the owner's own request for it or what the 책임연구원 could not settle");
+    if (tier==="critical" && !tierReason) throw Error("State in tierReason the one judgment for the 수석연구원 and what the 책임연구원 could not settle");
+    if (tier==="critical") checkTierBasis(a);
     if (reassessment!==undefined && (typeof reassessment!=="string" || !reassessment.isWellFormed() ||
         !reassessment.trim() || reassessment.length>1000)) throw Error("Invalid reassessment");
     if (isRepair) {
@@ -54,7 +72,7 @@ export function openAssignmentPurpose({db,scope,producer}:Scope) {
           "Drop it if no rule or owner statement requires it. Otherwise state in reassessment its source, why the earlier repairs failed and what is different now.");
       }
     }
-    return {criteria,reassessment,scopeRule:purposeText,tier,tierReason};
+    return {criteria,reassessment,scopeRule:purposeText,tier,tierReason,...(tier==="critical" && {tierBasis:a.tierBasis})};
   }
   return purposeOf;
 }
