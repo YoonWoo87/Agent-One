@@ -212,6 +212,29 @@ test("only a travel command that exits before printing its request ID counts as 
   assert.equal(presendRejection("travel",{exitCode:undefined,stdout:"",stderr:"x"}),undefined);
 });
 
+// 거절 이유에는 오류 이름과 설명은 남기고 SSH 키 파일 경로·IP 주소·포트만 가린다(PR 175 검수 권고).
+test("a rejection reason hides SSH key paths, IP addresses and ports but keeps the cause readable",()=>{
+  const reason=stderr=>presendRejection("travel",{exitCode:1,stdout:"",stderr});
+  assert.equal(
+    reason("Traceback\nsubprocess.TimeoutExpired: Command '['ssh', '-i', 'C:\\Users\\USER\\.ssh\\id_travel', '-p', '2222', 'deploy@192.168.0.12', 'python3']' timed out after 20 seconds"),
+    "subprocess.TimeoutExpired: Command '['ssh', '-i', '<key>', '-p', '<port>', 'deploy@<ip>', 'python3']' timed out after 20 seconds");
+  assert.equal(reason("ssh: connect to host 100.64.3.7 port 2222: Connection timed out"),"ssh: connect to host <ip> port <port>: Connection timed out");
+  assert.equal(reason("failed: ssh -i /home/u/.ssh/id_ed25519 -o IdentityFile=~/.ssh/k2 u@10.0.0.5:2200 Port=2200"),
+    "failed: ssh -i <key> -o IdentityFile=<key> u@<ip> Port=<port>");
+  assert.equal(reason("OSError: key C:\\Users\\A B\\.ssh\\id_x not found"),"OSError: key <key> not found");
+  // 가린 뒤에 300자로 자르므로, 자르기 전 길이로는 300자를 넘는 경로도 가려진 채 남는다.
+  const long="x".repeat(260)+" ssh -i /home/user/.ssh/id_ed25519_travel_deploy_key";
+  assert.equal(reason(long),"x".repeat(260)+" ssh -i <key>");
+  assert.equal(reason("ValueError: Invalid optional local check: version 1.2.3 at line 4"),"ValueError: Invalid optional local check: version 1.2.3 at line 4");
+});
+
+test("a rejected submission returns the reason without connection details",async t=>{
+  const f=fixture(t,{travelRejects:"TimeoutExpired: ssh -i C:/Users/USER/.ssh/id_travel -p 2222 deploy@192.168.0.12"});
+  const rejected=await f.open("chat-travel").submit(f.travel);
+  assert.equal(rejected.state,"submission_rejected");
+  assert.equal(rejected.reason,"TimeoutExpired: ssh -i <key> -p <port> deploy@<ip>");
+});
+
 // 거절 판정은 접수 명령의 출력만 본 것이다. 같은 후보의 다음 접수는 같은 요청 ID를 써서 NAS가 두 번 배포하지 않게 한다.
 test("a resubmission after a rejection on this PC reuses the rejected request ID",async t=>{
   const f=fixture(t,{travelRejects:"ValueError: Invalid optional local check"});

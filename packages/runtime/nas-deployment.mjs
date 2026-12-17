@@ -189,12 +189,24 @@ async function cliOutput(executable, argv, cwd, timeout, maxBuffer=262144) {
   catch { throw Error("Registered deployment command returned no structured receipt"); }
 }
 
+// 접수 거절 이유에 섞일 수 있는 SSH 접속 정보(키 파일 경로, IP 주소, 포트)를 가린다. 오류 이름과 설명은 그대로 둔다.
+const connectionDetails=[
+  [/(\bIdentityFile\s*[= ]\s*|(?<![\w-])-i['"]?[\s,]+['"]?)(?:"[^"]*"|'[^']*'|[^\s'",\]]+)/giu,"$1<key>"],
+  [/[A-Za-z]:[\\/][^'",\]\r\n]*?[\\/]\.ssh[\\/][^\s'",\]]*/gu,"<key>"],
+  [/(?:~|\/)[^\s'",\]]*[\\/]\.ssh[\\/][^\s'",\]]*/gu,"<key>"],
+  [/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?(?!\d)/gu,"<ip>"],
+  [/((?<![\w-])(?:-p|Port)['"]?[\s,=]+['"]?)\d{1,5}\b/giu,"$1<port>"],
+  [/\bport\s+\d{1,5}\b/giu,"port <port>"],
+];
+const redactConnection=text=>connectionDetails.reduce((value,[pattern,mask])=>value.replace(pattern,mask),text);
+
 // 여행 접수 명령은 NAS로 보내기 직전에 request_id= 줄을 찍는다. 그 줄 없이 오류로 끝났으면 요청은 PC를 떠나지 않았다.
 export function presendRejection(project, error) {
   if (project!=="travel" || !Number.isInteger(error?.exitCode) || typeof error.stdout!=="string" ||
       /^request_id=/mu.test(error.stdout)) return undefined;
   const line=String(error.stderr ?? "").trim().split(/\r?\n/u).map(value=>value.trim()).filter(Boolean).at(-1);
-  return (line ?? "exit "+error.exitCode).slice(0,300).toWellFormed();
+  // 가린 뒤에 자른다. 먼저 자르면 잘린 경로 조각이 가려지지 않은 채 남을 수 있다.
+  return redactConnection(line ?? "exit "+error.exitCode).slice(0,300).toWellFormed();
 }
 
 export async function runDeploymentCommand(route, action, input={}) {
