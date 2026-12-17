@@ -23,7 +23,11 @@ async function open(t) {
     using db=new DatabaseSync(join(directory.path,"runtime.sqlite"));
     return db.prepare(statement).run(...values);
   };
-  return {fixture,call,goal,job,at,status,link,sql};
+  const query=(statement,...values)=>{
+    using db=new DatabaseSync(join(directory.path,"runtime.sqlite"));
+    return db.prepare(statement).all(...values);
+  };
+  return {fixture,call,goal,job,at,status,link,sql,query};
 }
 
 test("a reply that reached the mailbox counts without collect_role",async t=>{
@@ -177,6 +181,26 @@ test("a closed chat continues in a new chat with the specialist's handoff",async
   await call("assign_role",job("third"));
   assert.equal(fixture.handoff("third").spec.newChat,undefined);
   assert.equal(fixture.handoff("third").spec.previousWork,undefined);
+});
+
+// 같은 Item의 배정이 한 대화에 계속 쌓이면 문맥이 커지므로, 회신한 배정이 다섯 개가 된 대화는 새 대화로 넘긴다.
+test("a chat that already answered five assignments hands the next one to a new chat",async t=>{
+  const {fixture,call,job,at,sql,query}=await open(t);
+  await call("assign_role",job("first"));
+  fixture.reply("first");
+  await call("collect_role",at("first"));
+  const columns=query("PRAGMA table_info(runtime_assignment)").map(({name})=>name).filter(name=>name!=="assignment");
+  // 같은 대화가 앞서 회신한 배정 네 개를 더 둔다.
+  for (const id of ["e1","e2","e3","e4"])
+    sql(`INSERT INTO runtime_assignment(assignment,${columns}) SELECT ?,${columns} FROM runtime_assignment WHERE assignment='first'`,id);
+  assert.equal((await call("assign_role",job("second"))).state,"sent");
+  const second=fixture.handoff("second");
+  assert.equal(second.spec.newChat,"long_chat");
+  assert.equal(second.spec.previousWork.assignmentId,"e4");
+  fixture.reply("second");
+  await call("collect_role",at("second"));
+  await call("assign_role",job("third"));
+  assert.equal(fixture.handoff("third").spec.newChat,undefined);
 });
 
 test("a changed provider opens a new chat and an unchanged one keeps the conversation",async t=>{
