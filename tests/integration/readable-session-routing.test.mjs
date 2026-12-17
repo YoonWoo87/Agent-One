@@ -33,6 +33,7 @@ function fixture(directory) {
     if (args[1]==="run-current") return ok({run:{id:config.report.runId,coordinator_handle:config.report.senderHandle}});
     if (args[1]==="task-create") {
       if (controls.failTaskCreate) throw Error("Orca unavailable");
+      await controls.duringTaskCreate?.();
       const task={id:"task_fixture"+tasks.length,run_id:"run_fixture",
         task_title:arg("--task-title"),spec:Buffer.from(bytes).toString()};
       tasks.push(task);
@@ -43,6 +44,7 @@ function fixture(directory) {
     if (args[1]==="task-update") {
       const task=tasks.find(t=>t.id===arg("--id"));
       task.status=arg("--status");
+      if (args.includes("--result")) task.result=arg("--result");
       return ok({task});
     }
     if (args[1]==="send") {
@@ -242,5 +244,53 @@ test("lost-task-create · Task 생성이 실패한 배정은 같은 ID로 다시
     const again=await producer("assign_role",job);
     assert.equal(again.state,"replied");
     assert.equal(tasks.length,1,"A repeated call must not create another Task");
+  } finally { rt.close(); }
+});
+
+// collect_role만 불러서는 Task를 만들지 않는다. 자리 확인을 거치는 assign_role을 같은 ID로 다시 부를 때만 만든다(PR 206 권고).
+test("lost-task-create · collect_role은 빠진 Task를 만들지 않고 assign_role 재호출만 만든다", async () => {
+  using scratch=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-routing-"));
+  const {open,controls,tasks,dispatches}=fixture(scratch.path);
+  const rt=open();
+  const producer=(name,args)=>rt.execute("producer",name,args);
+  try {
+    await producer("register_goal",goal);
+    controls.failTaskCreate=true;
+    assert.equal((await producer("assign_role",job)).state,"unknown");
+    controls.failTaskCreate=false;
+    const collected=await producer("collect_role",job);
+    assert.equal(collected.state,"unknown");
+    assert.equal(tasks.length,0,"collect_role must not create a Task");
+    assert.equal(dispatches.length,0);
+    assert.equal((await producer("assign_role",job)).state,"replied");
+    assert.equal(tasks.length,1);
+  } finally { rt.close(); }
+});
+
+// 동시에 이어받은 호출이 먼저 Task를 기록했으면 방금 만든 Task는 쓰지 않고 blocked로 닫는다(PR 206 권고).
+test("lost-task-create · 경쟁에서 진 호출이 만든 Task는 blocked로 닫고 먼저 기록된 Task를 쓴다", async () => {
+  using scratch=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-routing-"));
+  const {open,controls,tasks}=fixture(scratch.path);
+  const rt=open();
+  const producer=(name,args)=>rt.execute("producer",name,args);
+  try {
+    await producer("register_goal",goal);
+    controls.failTaskCreate=true;
+    assert.equal((await producer("assign_role",job)).state,"unknown");
+    controls.failTaskCreate=false;
+    // 두 번째 task-create가 진행되는 사이 다른 호출이 같은 배정에 이미 Task를 기록한 상황이다.
+    controls.duringTaskCreate=async()=>{
+      controls.duringTaskCreate=undefined;
+      tasks.push({id:"task_winner",run_id:"run_fixture",task_title:"winner",spec:"winner"});
+      using db=new DatabaseSync(join(scratch.path,"runtime.sqlite"));
+      db.prepare("UPDATE runtime_assignment SET native_task=? WHERE assignment=?").run("task_winner",job.assignmentId);
+    };
+    await producer("assign_role",job);
+    const orphan=tasks.find(task=>task.id!=="task_winner");
+    assert.ok(orphan,"The losing call created its own Task");
+    assert.equal(orphan.status,"blocked");
+    assert.match(orphan.result ?? "",/Agent-One/u);
+    using db=new DatabaseSync(join(scratch.path,"runtime.sqlite"));
+    assert.equal(db.prepare("SELECT native_task FROM runtime_assignment WHERE assignment=?").get(job.assignmentId).native_task,"task_winner");
   } finally { rt.close(); }
 });
