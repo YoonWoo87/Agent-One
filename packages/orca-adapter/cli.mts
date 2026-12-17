@@ -128,12 +128,20 @@ export function result(value: unknown): Record<string, unknown> | undefined {
   if (isRecord(value) && value.ok === true && isRecord(value.result)) return value.result;
 }
 
-export async function resolveOrcaCaller(callOrca: CallOrca, env: NodeJS.ProcessEnv = process.env) {
+// MCP 클라이언트는 시작 응답을 오래 기다리지 않는다(Codex는 30초). 대화 신원 환경이 없을 때 조회가 시작을 붙잡지 않게 한다.
+export const CALLER_LOOKUP_MS = 8_000;
+
+export async function resolveOrcaCaller(callOrca: CallOrca, env: NodeJS.ProcessEnv = process.env, lookupMs = CALLER_LOOKUP_MS) {
   const nativeSession = env.ORCA_AGENT_SESSION_ID?.trim();
   const terminalHandle = env.ORCA_TERMINAL_HANDLE?.trim();
   if (nativeSession || terminalHandle) return {callOrca, nativeSession, terminalHandle};
   // Ask for this process's own coordinator. A supplied --from, chat list or goal ID cannot prove the caller.
-  const current = result(await callOrca(["orchestration","run-current","--environment","local","--full","--json"]).catch(()=>undefined));
+  // 답이 늦으면 신원 없이 시작한다. 신원이 필요한 도구는 그때 원래 대화 인증 오류를 돌려준다.
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>(resolve => { timer = setTimeout(resolve, lookupMs, undefined); });
+  const current = result(await Promise.race([
+    callOrca(["orchestration","run-current","--environment","local","--full","--json"]).catch(()=>undefined), late,
+  ]).finally(() => clearTimeout(timer)));
   const handle = isRecord(current?.run) ? current.run.coordinator_handle : undefined;
   const match = typeof handle==="string" && /^orca_session_id:([a-z0-9-]{12,128})$/i.exec(handle);
   return {callOrca, nativeSession:match ? match[1] : undefined, terminalHandle};

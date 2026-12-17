@@ -12,6 +12,10 @@ test("resolves a native caller only through its own current coordinator", async 
   const other=async()=>({ok:true,result:{run:{coordinator_handle:"term_reports"}}});
   assert.equal((await resolveOrcaCaller(other,{})).terminalHandle,undefined);
   assert.equal((await resolveOrcaCaller(async()=>({ok:false}),{})).nativeSession,undefined);
+  // 조회가 끝나지 않아도 MCP 시작을 붙잡지 않는다.
+  const started=Date.now();
+  assert.equal((await resolveOrcaCaller(()=>new Promise(()=>{}),{},50)).nativeSession,undefined);
+  assert.ok(Date.now()-started<2_000);
 });
 
 test("selects either documented argument form for the same Orca session", () => {
