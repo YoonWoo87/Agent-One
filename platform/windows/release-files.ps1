@@ -6,20 +6,21 @@ function Confirm-PlainPath([string]$Path,[bool]$Directory){
     }
     $entry
 }
+# 확인한 폴더를 프로세스 안에서 기억하는 캐시는 기본으로 꺼 둔다. 설치·준비·패키징은 폴더를 지우고 다시 만들기 때문에 매번 다시 확인해야 한다.
+function Enable-PlainTreeCache{
+    $script:ConfirmedPlainDirectories=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+}
 function Confirm-PlainTree([string]$Directory,[switch]$Create){
     $parents=[Collections.Generic.Stack[string]]::new()
     $cursor=[IO.Path]::GetFullPath($Directory)
     while($cursor){$parents.Push($cursor);$cursor=[IO.Path]::GetDirectoryName($cursor)}
-    # 패키지 파일마다 같은 상위 폴더를 다시 확인하면 봇 도구(MCP) 시작이 십수 초 늦어진다. 이 프로세스에서 확인한 폴더는 다시 보지 않는다.
-    if($null -eq $script:ConfirmedPlainDirectories){
-        $script:ConfirmedPlainDirectories=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    }
     while($parents.Count){
         $current=$parents.Pop()
-        if($script:ConfirmedPlainDirectories.Contains($current)){continue}
+        # 패키지 파일마다 같은 상위 폴더를 다시 확인하면 봇 도구(MCP) 시작이 십수 초 늦어진다. 읽기만 하는 Operate가 Enable-PlainTreeCache로 켠 경우에만 이 프로세스에서 확인한 폴더를 다시 보지 않는다.
+        if($null -ne $script:ConfirmedPlainDirectories -and $script:ConfirmedPlainDirectories.Contains($current)){continue}
         if($Create -and -not (Test-Path -LiteralPath $current)){[void][IO.Directory]::CreateDirectory($current)}
         $null=Confirm-PlainPath $current $true
-        [void]$script:ConfirmedPlainDirectories.Add($current)
+        if($null -ne $script:ConfirmedPlainDirectories){[void]$script:ConfirmedPlainDirectories.Add($current)}
     }
 }
 function Hash-File([string]$Path){

@@ -25,6 +25,8 @@ $digestPattern='^[a-f0-9]{64}$'
 $architecture=switch([Runtime.InteropServices.RuntimeInformation]::OSArchitecture){ 'Arm64' {'arm64'} 'X64' {'x64'} default {throw 'Unsupported Windows architecture'} }
 
 . (Join-Path $PSScriptRoot 'release-files.ps1')
+# Operate는 짧게 읽기만 하는 경로라 폴더 확인 캐시를 켠다. Install을 비롯한 다른 동작은 폴더를 만들고 지우므로 켜지 않는다.
+if($Action -eq 'Operate'){Enable-PlainTreeCache}
 function Read-Json([string]$Path){
     $null=Confirm-PlainPath $Path $false
     Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
