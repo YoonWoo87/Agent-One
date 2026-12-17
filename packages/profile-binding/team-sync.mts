@@ -88,6 +88,8 @@ export function syncReplyLanguage(home:string,language="korean") {
 
 // PM과 독립 검수는 직접 일하지 않고 나누고 대조하므로 책임연구원(deep)과 같은 모델을 쓴다. 다른 모델이 필요하면
 // 비서 홈의 guides/providers.json에서 deep 등급을 바꾼다. 이 설정 파일을 읽을 수 없으면 손대지 않는다.
+// 하루 종일 이어지는 PM 대화는 매 호출마다 쌓인 문맥 전체를 다시 읽으므로 150K에서 요약한다. 소유자가 정한 값은 둔다.
+export const leadCompactWindow=150_000;
 export function syncLeadModel(home:string,role:string,model:string) {
   if (!leadRoles.includes(role)) return {state:"not_lead"};
   const dir=join(home,".claude"), path=join(dir,"settings.json");
@@ -102,13 +104,14 @@ export function syncLeadModel(home:string,role:string,model:string) {
     try { settings=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(bom ? 3 : 0))); }
     catch { return {state:"preserved_custom"}; }
     if (!settings || typeof settings!=="object" || Array.isArray(settings)) return {state:"preserved_custom"};
-    if (settings.model===model) return {state:"verified",model};
+    if (settings.model===model && settings.autoCompactWindow!==undefined) return {state:"verified",model};
   }
+  const autoCompactWindow=settings.autoCompactWindow ?? leadCompactWindow;
   mkdirSync(dir,{recursive:true});
   const temporary=path+"."+randomUUID()+".tmp";
   try {
     writeFileSync(temporary,Buffer.concat([bom ? Buffer.from([0xef,0xbb,0xbf]) : Buffer.alloc(0),
-      Buffer.from(JSON.stringify({...settings,model},null,2)+"\n","utf8")]),{flag:"wx"});
+      Buffer.from(JSON.stringify({...settings,model,autoCompactWindow},null,2)+"\n","utf8")]),{flag:"wx"});
     renameSync(temporary,path);
   } finally { rmSync(temporary,{force:true}); }
   return {state:stat ? "updated" : "added",model};

@@ -90,13 +90,17 @@ test("lead roles run on the deep tier model and other bots keep theirs",()=>{
     writeFileSync(join(home,".claude","settings.json"),JSON.stringify({model:"sonnet",effortLevel:"medium"}));
   }
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"updated");
-  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"opus",effortLevel:"medium",language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"opus",effortLevel:"medium",autoCompactWindow:150_000,language:"korean"});
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"verified");
   assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"not_lead");
   assert.equal(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")).model,"sonnet");
   writeFileSync(table,JSON.stringify({providers:{claude:{deep:{model:"fixture-deep",effort:"high"}}}}));
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next,tiers:table}).model,"updated");
   assert.equal(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")).model,"fixture-deep");
+  const owned=join(pm,".claude","settings.json");
+  writeFileSync(owned,JSON.stringify({model:"fixture-deep",autoCompactWindow:"auto"}));
+  assert.equal(syncLeadModel(pm,"software_pm","fixture-deep").state,"verified");
+  assert.equal(JSON.parse(readFileSync(owned,"utf8")).autoCompactWindow,"auto");
   writeFileSync(join(pm,".claude","settings.json"),"{not json");
   assert.equal(syncLeadModel(pm,"ot","opus").state,"preserved_custom");
 });
@@ -107,7 +111,7 @@ test("every role bot gets a Claude reply language that survives summaries, and t
   mkdirSync(home);
   const next=release(dir.path,"b".repeat(64),"바뀐 규칙이다.");
   assert.equal(syncRoleTeam({home,role:"software_pm",release:next}).language,"added");
-  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"opus"});
+  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"opus",autoCompactWindow:150_000});
   assert.equal(syncReplyLanguage(home).state,"verified");
 
   // Existing model, effort and hooks stay, and a BOM is kept.
