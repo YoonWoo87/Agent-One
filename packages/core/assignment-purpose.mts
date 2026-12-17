@@ -40,9 +40,10 @@ export function openAssignmentPurpose({db,scope,producer}:Scope) {
       throw Error("State in criteria which of this goal's requiredTestIds the work serves: "+requiredTestIds.join(", ")+
         ". Work that serves none of them belongs in a separate Item. A new requirement needs an owner-approved goal revision.");
     const {reassessment,tier="standard",tierReason}=a;
-    if (!["light","standard","deep"].includes(tier) || tierReason!==undefined && (typeof tierReason!=="string" ||
+    if (!["light","standard","deep","critical"].includes(tier) || tierReason!==undefined && (typeof tierReason!=="string" ||
         !tierReason.isWellFormed() || !tierReason.trim() || tierReason.length>300)) throw Error("Invalid assignment tier");
     if (tier==="deep" && !tierReason) throw Error("State in tierReason the one question that needs deep reasoning and what the standard attempt found");
+    if (tier==="critical" && !tierReason) throw Error("State in tierReason the one judgment for the 수석연구원 and either the owner's own request for it or what the 책임연구원 could not settle");
     if (reassessment!==undefined && (typeof reassessment!=="string" || !reassessment.isWellFormed() ||
         !reassessment.trim() || reassessment.length>1000)) throw Error("Invalid reassessment");
     if (isRepair) {

@@ -5,6 +5,8 @@ import { sendLocal } from "./receive-github-review.mjs";
 const local = ["--environment", "local", "--json"];
 // Every Claude bot shares one Claude Max account. The secretary is not counted.
 export const capacityLimits = Object.freeze({total:3, deep:1});
+// 책임연구원(deep)과 수석연구원(critical) 배정은 어려운 일 자리 하나를 함께 쓴다.
+const heavy = tier => tier === "deep" || tier === "critical";
 // A woken chat that does not come back in this time is woken again.
 const rewakeAfter = 30 * 60_000;
 const forgetAfter = 24 * 60 * 60_000;
@@ -32,7 +34,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
   function withPending(use, {holds=true, woken=true}={}) {
     const at = now();
     const counted = {...use, reserved:{admitted:0, woken:0}};
-    const add = (tier, kind) => { counted.total += 1; counted.reserved[kind] += 1; if (tier === "deep") counted.deep += 1; };
+    const add = (tier, kind) => { counted.total += 1; counted.reserved[kind] += 1; if (heavy(tier)) counted.deep += 1; };
     if (holds) for (const row of db.prepare("SELECT tier FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor)) add(row.tier, "admitted");
     if (woken) for (const row of db.prepare("SELECT tier FROM runtime_capacity_wait WHERE woken_at>=?").all(at - rewakeAfter)) add(row.tier, "woken");
     return counted;
@@ -50,10 +52,10 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     for (const row of db.prepare(`SELECT chat,json_extract(body,'$.tier') AS tier FROM runtime_assignment
       WHERE sending=1 AND chat IS NOT NULL ORDER BY rowid`).all())
       if (working.has(row.chat)) tiers.set(row.chat, row.tier ?? "standard");
-    return {total:tiers.size, deep:[...tiers.values()].filter(tier=>tier==="deep").length, chats:[...tiers.keys()]};
+    return {total:tiers.size, deep:[...tiers.values()].filter(tier=>heavy(tier)).length, chats:[...tiers.keys()]};
   }
 
-  const fits = (use, tier) => use.total < limits.total && (tier !== "deep" || use.deep < limits.deep);
+  const fits = (use, tier) => use.total < limits.total && (!heavy(tier) || use.deep < limits.deep);
 
   // Returns undefined when the assignment may be sent now.
   async function admit({scope, goalId, revision, assignmentId, tier="standard", chat}) {
@@ -85,7 +87,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       const own = db.prepare("SELECT woken_at,tier FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key);
       counted = withPending(use);
       if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) {
-        counted.total -= 1; counted.reserved.woken -= 1; if (own.tier === "deep") counted.deep -= 1;
+        counted.total -= 1; counted.reserved.woken -= 1; if (heavy(own.tier)) counted.deep -= 1;
       }
       admitted = fits(counted, tier);
       if (admitted) {
@@ -131,7 +133,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       try {
         if (await wakeChat({orca, send}, {chat:row.chat, text, begin:claim})) {
           planned.total += 1;
-          if (row.tier === "deep") planned.deep += 1;
+          if (heavy(row.tier)) planned.deep += 1;
         }
       } catch { /* The row is woken again after rewakeAfter. */ }
     }
