@@ -98,7 +98,8 @@ export function openRuntime(config, directory, dependencies = {}) {
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
     pendingAssignments:assignments.pendingAssignments,observePending:assignments.observePending,
-    capacityWaits:(goals,chat)=>capacity.waitingFor({scope,goals,chat}),
+    // 목표가 새 판본으로 바뀐 뒤에는 예전 판본이 기다리던 자리가 이 Item을 붙잡지 않게 최신 판본만 본다.
+    capacityWaits:(goals,chat)=>capacity.waitingFor({scope,goals:goals.filter(({goal,revision})=>latestGoal(goal)?.revision===revision),chat}),
     observeProtectedWait:nasDeployment.observeWait,
     canContinueRepair:assignments.canContinue,linkUndelivered:assignments.linkUndelivered,linkedBlockedOt:assignments.linkedBlockedOt,
     recoverSettledHandoff:assignments.recoverSettledHandoff,

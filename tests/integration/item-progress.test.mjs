@@ -462,6 +462,31 @@ test("An ending turn keeps a formal Item whose next assignment waits for a slot"
   assertParked(f.item);
 });
 
+// 목표가 새 판본으로 바뀌면 예전 판본이 기다리던 자리는 이 Item을 붙잡지 않는다(PR 185 검수 권고).
+test("A slot wait left on an earlier goal revision does not keep the Item in progress",async t => {
+  const f=fixture(t), goalId="formal-slot-wait-revised", revision=1;
+  const goal={goalId,revision,objective:"Build and publish",requiredTestIds:["proof"]};
+  const next={...goal,revision:2,objective:"Build, publish and verify",requiredTestIds:["proof","verify"]};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  f.update={tag:"v9.9.9"};
+  assert.equal((await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"})).state,"update_pending");
+  f.update=undefined;
+  f.turn="done";
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  const review=(await f.call("goal_status",{goalId,proposedRevision:next})).revisionProposal;
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:review.confirmation}});
+  f.item.lastEventId="e8";
+  await f.call("register_chat_goal",{...next,chatId,approvalEventId:"e8"});
+  const db=f.openDatabase();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait WHERE revision=1").get().n,1);
+  db.close();
+  const [result]=await f.finishTurn();
+  assert.equal(result.state,"blocked_no_wake");
+  assert.equal(result.waitingAssignments,undefined);
+  assertParked(f.item);
+});
+
 test("An ending turn parks work mentioned only in a plan",async t => {
   const f=fixture(t);
   f.item.status="planned";
