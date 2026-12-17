@@ -90,7 +90,7 @@ test("lead roles run on the deep tier model and other bots keep theirs",()=>{
     writeFileSync(join(home,".claude","settings.json"),JSON.stringify({model:"sonnet",effortLevel:"medium"}));
   }
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"updated");
-  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"opus",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"opus",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"verified");
   assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"not_lead");
   assert.equal(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")).model,"sonnet");
@@ -99,11 +99,12 @@ test("lead roles run on the deep tier model and other bots keep theirs",()=>{
   assert.equal(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")).model,"fixture-deep");
   const owned=join(pm,".claude","settings.json");
   // 소유자가 정한 요약 시점, 연결 도구, 플러그인 값은 그대로 둔다.
-  writeFileSync(owned,JSON.stringify({model:"fixture-deep",autoCompactWindow:"auto",disableClaudeAiConnectors:false,enabledPlugins:{"lseg@synced":true}}));
+  writeFileSync(owned,JSON.stringify({model:"fixture-deep",autoCompactWindow:"auto",disableClaudeAiConnectors:false,bashOutputMaxChars:50_000,enabledPlugins:{"lseg@synced":true}}));
   assert.equal(syncLeadModel(pm,"software_pm","fixture-deep").state,"updated");
   const kept=JSON.parse(readFileSync(owned,"utf8"));
   assert.equal(kept.autoCompactWindow,"auto");
   assert.equal(kept.disableClaudeAiConnectors,false);
+  assert.equal(kept.bashOutputMaxChars,50_000);
   assert.equal(kept.enabledPlugins["lseg@synced"],true);
   assert.equal(kept.enabledPlugins["finance@synced"],false);
   assert.equal(syncLeadModel(pm,"software_pm","fixture-deep").state,"verified");
@@ -122,7 +123,7 @@ test("every role bot gets a Claude reply language that survives summaries, and t
   mkdirSync(home);
   const next=release(dir.path,"b".repeat(64),"바뀐 규칙이다.");
   assert.equal(syncRoleTeam({home,role:"software_pm",release:next}).language,"added");
-  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"opus",autoCompactWindow:150_000,disableClaudeAiConnectors:true,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false]))});
+  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"opus",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false]))});
   assert.equal(syncReplyLanguage(home).state,"verified");
 
   // Existing model, effort and hooks stay, and a BOM is kept.
