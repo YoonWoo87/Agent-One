@@ -247,6 +247,9 @@ test("the tier is recorded and deep work states its question",async t=>{
   await call("assign_role",job("deep",{tier:"deep",tierReason}));
   await call("assign_role",job("plain",{separateChat:true}));
   assert.equal(fixture.handoff("deep").spec.tierReason,tierReason);
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical"})),/수석연구원/);
+  await call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:"The owner asked for the deepest judgment on the leverage rule."}));
+  assert.equal(fixture.handoff("critical").spec.tier,"critical");
   assert.deepEqual((await call("goal_status",{goalId:goal.goalId})).assignments.map(({assignment,tier})=>[assignment,tier]),
-    [["deep","deep"],["plain","standard"]]);
+    [["critical","critical"],["deep","deep"],["plain","standard"]]);
 });

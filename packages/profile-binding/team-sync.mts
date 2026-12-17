@@ -2,7 +2,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {isAbsolute,join} from "node:path";
-import {installTeam,readTiers} from "./team-agents.mts";
+import {installTeam,leadRoles,readTiers} from "./team-agents.mts";
 
 const sections=["총괄과 배정","팀원 활용","인계 카드"];
 const hash=(text:string)=>createHash("sha256").update(text.replace(/\r\n/gu,"\n")).digest("hex");
@@ -86,17 +86,73 @@ export function syncReplyLanguage(home:string,language="korean") {
   return {state:stat ? "updated" : "added",language};
 }
 
+// PM 본 대화는 하루 종일 이어져 사용량이 가장 크므로 선임연구원(standard) 모델로 나누고 맡기고 대조한다. 어려운 판단은
+// 책임연구원 팀원이 맡는다. 독립 검수는 책임연구원(deep) 모델을 쓴다. 다른 모델이 필요하면 비서 홈의
+// guides/providers.json에서 해당 등급을 바꾼다. 이 설정 파일을 읽을 수 없으면 손대지 않는다.
+// 하루 종일 이어지는 PM과 비서 대화는 매 호출마다 쌓인 문맥 전체를 다시 읽으므로 150K에서 요약한다. 소유자가 정한 값은 둔다.
+export const leadModelTier=(role:string)=>role==="ot" ? "deep" as const : "standard" as const;
+export const leadCompactWindow=150_000;
+// 큰 명령 출력은 파일로 남기고 앞부분만 대화에 싣는다. 한 번 실린 출력은 요약 전까지 매 호출마다 다시 읽힌다.
+export const leadOutputChars=10_000;
+// 새 대화마다 실리는 도구와 스킬 목록을 줄인다. claude.ai 연결 도구(Gmail, Drive, Notion 등)는 끄고, 역할과 무관한 플러그인은
+// 그 역할에서만 끈다. 설치되지 않은 이름은 영향이 없다. 소유자가 같은 플러그인을 이미 켜거나 끈 값은 둔다.
+const financePlugins=["carta-investors@synced","bigdata-com@synced","daloopa@synced","lseg@synced","sp-global@synced","finance@synced"];
+const buildPlugins=["cloudflare@claude-plugins-official","landing-page-guide-v2@suji-father-marketplace","frontend-design@suji-father-marketplace"];
+const analysisPlugins=["understand-anything@understand-anything"];
+export const leadPluginsOff:Record<string,string[]>={
+  software_pm:[...financePlugins],
+  ui_ux_pm:[...financePlugins,...analysisPlugins],
+  quant_pm:[...buildPlugins,...analysisPlugins],
+  audit_pm:[...financePlugins,...buildPlugins,...analysisPlugins],
+  ot:[...financePlugins,...buildPlugins,...analysisPlugins],
+};
+export function syncLeadModel(home:string,role:string,model:string) {
+  const lead=leadRoles.includes(role);
+  if (!lead && role!=="secretary") return {state:"not_lead"};
+  const dir=join(home,".claude"), path=join(dir,"settings.json");
+  const dirStat=lstatSync(dir,{throwIfNoEntry:false});
+  if (dirStat && !dirStat.isDirectory()) return {state:"preserved_custom"};
+  const stat=lstatSync(path,{throwIfNoEntry:false});
+  if (stat && !stat.isFile()) return {state:"preserved_custom"};
+  let settings:Record<string,unknown>={}, bom=false;
+  if (stat) {
+    const raw=readFileSync(path);
+    bom=raw[0]===0xef && raw[1]===0xbb && raw[2]===0xbf;
+    try { settings=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(bom ? 3 : 0))); }
+    catch { return {state:"preserved_custom"}; }
+    if (!settings || typeof settings!=="object" || Array.isArray(settings)) return {state:"preserved_custom"};
+  }
+  // 비서는 모델, 연결 도구, 플러그인을 그대로 두고 요약 시점만 맞춘다.
+  if (!lead && settings.autoCompactWindow!==undefined) return {state:"verified"};
+  const owned=settings.enabledPlugins && typeof settings.enabledPlugins==="object" && !Array.isArray(settings.enabledPlugins) ? settings.enabledPlugins as Record<string,unknown> : {};
+  const enabledPlugins={...Object.fromEntries((leadPluginsOff[role] ?? []).map(id=>[id,false])),...owned};
+  const next=!lead ? {...settings,autoCompactWindow:leadCompactWindow} : {...settings,model,autoCompactWindow:settings.autoCompactWindow ?? leadCompactWindow,
+    disableClaudeAiConnectors:settings.disableClaudeAiConnectors ?? true,bashOutputMaxChars:settings.bashOutputMaxChars ?? leadOutputChars,enabledPlugins};
+  if (stat && settings.model===model && settings.autoCompactWindow!==undefined && settings.disableClaudeAiConnectors!==undefined && settings.bashOutputMaxChars!==undefined &&
+    leadPluginsOff[role].every(id=>id in owned)) return {state:"verified",model};
+  mkdirSync(dir,{recursive:true});
+  const temporary=path+"."+randomUUID()+".tmp";
+  try {
+    writeFileSync(temporary,Buffer.concat([bom ? Buffer.from([0xef,0xbb,0xbf]) : Buffer.alloc(0),
+      Buffer.from(JSON.stringify(next,null,2)+"\n","utf8")]),{flag:"wx"});
+    renameSync(temporary,path);
+  } finally { rmSync(temporary,{force:true}); }
+  return {state:stat ? "updated" : "added",...(lead && {model})};
+}
+
 export function syncRoleTeam({home,role,release,baseline,backups,tiers}:{home:string;role:string;release:string;baseline?:string;backups?:string;tiers?:string}) {
   if (!isAbsolute(home) || !isAbsolute(release)) throw Error("Use absolute bot and release paths");
-  const team=installTeam(home,role,readTiers(tiers));
+  const table=readTiers(tiers);
+  const team=installTeam(home,role,table);
   const language=syncReplyLanguage(home).state;
+  const model=syncLeadModel(home,role,table.claude[leadModelTier(role)].model).state;
   const template=join(release,"profiles","roles",role,"SOUL.template.md");
-  if (!existsSync(template)) return {role,team,language,soul:"no_template"};
+  if (!existsSync(template)) return {role,team,language,model,soul:"no_template"};
   if (backups) mkdirSync(backups,{recursive:true,mode:0o700});
   const name=home.split(/[\\/]/u).filter(Boolean).at(-1);
   const backup=backups ? join(backups,`${name}-SOUL-before-${release.split(/[\\/]/u).filter(Boolean).at(-1)!.slice(0,8)}.md`) : undefined;
   const base=baseline ? join(baseline,"profiles","roles",role,"SOUL.template.md") : undefined;
-  return {role,team,language,soul:syncSoul(join(home,"SOUL.md"),role,template,base,backup).state};
+  return {role,team,language,model,soul:syncSoul(join(home,"SOUL.md"),role,template,base,backup).state};
 }
 
 if (import.meta.main) {
