@@ -107,11 +107,14 @@ test("After-Update reads a reconcile result with Korean text as UTF-8", { skip: 
   const managers = join(dir.path, "Distribution", "managers", setup.active);
   mkdirSync(managers, { recursive: true });
   writeFileSync(join(managers, "stage-skills.mjs"), "// 시험용\n");
-  // 실제 설치 스크립트처럼 결과를 UTF-8로 쓴다. 한글은 코드로 만들어 스크립트 파일의 인코딩에 기대지 않는다.
+  // 결과를 UTF-8 바이트로 직접 쓴다. 이 스크립트가 콘솔 출력 인코딩을 바꾸면 같은 콘솔을 쓰는 After-Update의 읽기 방식도 함께 바뀌어,
+  // After-Update가 UTF-8로 읽도록 고치지 않은 판본도 통과한다. 한글은 코드로 만들어 스크립트 파일의 인코딩에 기대지 않는다.
   writeFileSync(join(managers, "setup.ps1"), `param($Root,$ConfigPath,$NodePath,$OrcaPath,$Manager,[switch]$Reconcile)
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $kept=[string]::new([char[]]@(0xD55C,0xAE00,0x20,0xC5F0,0xACB0))
-Write-Output ('{"status":"waiting_for_viewer_verification","roles":[],"kept":["'+$kept+'"]}')
+$bytes=[Text.UTF8Encoding]::new($false).GetBytes('{"status":"waiting_for_viewer_verification","roles":[],"kept":["'+$kept+'"]}'+[Environment]::NewLine)
+$stdout=[Console]::OpenStandardOutput()
+$stdout.Write($bytes,0,$bytes.Length)
+$stdout.Flush()
 `);
   const bin = join(dir.path, "bin");
   mkdirSync(bin);
