@@ -408,7 +408,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       reason:stopped.reason,taskId:stopped.task,taskSettled:Boolean(stopped.settled)}};
     return {...duplicate,outcome:{state:row.message ? "sent" : "unknown",message:row.message}};
   }
-  async function assign(a, evidence) {
+  async function assign(a, evidence, recursed) {
     validateAssignmentInput(a);
     if (a.role==="technical_research" || a.role==="secretary") throw Error("Role requires direct owner interaction");
     const b=binding(a.role), goal=baseline(a);
@@ -422,7 +422,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (old) {
       if (old.input!==input) throw Error("Assignment ID reused");
       if (evidence && !nativeSession) await verifyCoordinatorTerminal();
-      return collect(a,true);
+      // 재귀로 들어온 호출(동시 예약에서 진 쪽, 재작업 확인)은 다른 호출이 아직 Task를 만드는 중일 수 있으므로 만들지 않는다.
+      return collect(a,!recursed);
     }
     const pin=b.skills?.[a.skill];
     if (!pin || !isAbsolute(pin.path)) throw Error("Select an approved skill for "+a.role+": "+Object.keys(b.skills??{}).join(", "));
@@ -438,18 +439,18 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       return previousRework(a,evidence,b,pin,unavailable);
     });
     if (previous) {
-      if (previous.assignment===a.assignmentId) return assign(a,evidence);
+      if (previous.assignment===a.assignmentId) return assign(a,evidence,true);
       if (!nativeSession) await verifyCoordinatorTerminal();
       if (await unavailableReworkChat(a,previous)) unavailable=previous;
       const duplicate=recheckRework();
-      if (duplicate?.assignment===a.assignmentId) return assign(a,evidence);
+      if (duplicate?.assignment===a.assignmentId) return assign(a,evidence,true);
       if (duplicate) return duplicateRework(duplicate);
     }
     if (a.supersedes) {
       try { await predecessor(a); }
       catch (error) {
         const duplicate=unavailable && recheckRework();
-        if (duplicate?.assignment===a.assignmentId) return assign(a,evidence);
+        if (duplicate?.assignment===a.assignmentId) return assign(a,evidence,true);
         if (duplicate) return duplicateRework(duplicate);
         throw error;
       }
@@ -561,14 +562,16 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       return {};
     };
     const reservation=evidence ? transaction(reserve) : reserve();
-    if (reservation.existing) return assign(a,evidence);
+    if (reservation.existing) return assign(a,evidence,true);
     if (reservation.duplicate) return duplicateRework(reservation.duplicate);
     try {
       const created=await call(createTask,Buffer.from(body));
       const task=created?.result?.task;
       if (created?.ok && task?.run_id===runId && /^task_[a-z0-9]+$/i.test(task.id)) {
-        db.prepare("UPDATE runtime_assignment SET native_task=? WHERE scope=? AND goal=? AND revision=? AND assignment=?")
+        const saved=db.prepare("UPDATE runtime_assignment SET native_task=? WHERE scope=? AND goal=? AND revision=? AND assignment=? AND native_task IS NULL")
           .run(task.id,...key(a));
+        // 다른 호출이 먼저 Task를 기록했으면 방금 만든 것은 보내지 않은 채 남지 않게 닫는다.
+        if (!saved.changes) await writeNativeStatus({...get(a),native_task:task.id},"blocked","Agent-One: replaced before delivery by the same assignment's earlier Task").catch(()=>{});
       }
     } catch { /* Reconcile by immutable title and spec before any handoff. */ }
     if (a.supersedes) await retireUnsent(get({...a,assignmentId:a.supersedes}),a.assignmentId);
