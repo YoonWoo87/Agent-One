@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
+import { startPcCleanup } from "./pc-cleanup.mjs";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
 import { serveTools, startWakeReconciliation } from "../../packages/runtime/mcp.mjs";
 import { compatibleOrca, probeOrcaReportRoute, resolveOrcaCaller } from "../../packages/orca-adapter/cli.mts";
@@ -61,11 +62,12 @@ export function createWindowsViewerServer(config, runtime, proof) {
   });
 }
 
-async function runViewer(config, runtime, port, directory) {
+async function runViewer(config, runtime, port, directory, configPath) {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("A registered viewer port is required");
   const proof=createViewerProof(directory,port,installedViewerRelease(resolve(import.meta.dirname,"../..")));
   const server = createWindowsViewerServer(config, runtime, proof);
   let stopWakes;
+  let stopCleanup;
   const stop = () => server.close();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
@@ -75,11 +77,14 @@ async function runViewer(config, runtime, port, directory) {
       server.once("error", reject);
       server.listen(port, "127.0.0.1", () => {
         stopWakes = startWakeReconciliation(runtime);
+        // NAS 소유자가 설정으로 켠 경우에만 끝난 작업 사본과 작업물을 NAS에 보관하고 정리한다.
+        if (configPath) { try { stopCleanup = startPcCleanup(config, configPath); } catch (error) { console.error(`PC cleanup not started: ${error?.message ?? error}`); } }
         try { proof?.publish(); } catch { /* The viewer can still serve originals. */ }
       });
     });
   } finally {
     await stopWakes?.();
+    stopCleanup?.();
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
   }
@@ -108,7 +113,7 @@ async function operate(configPath, mode, orcaExecutable, extra) {
     } else if (mode === "item-turn-end") {
       await runtime.reconcileItemTurn();
     } else if (mode === "viewer") {
-      await runViewer(config, runtime, Number(extra[0]), dirname(configPath));
+      await runViewer(config, runtime, Number(extra[0]), dirname(configPath), configPath);
     } else if (mode === "doctor") {
       viewerIdentity(config);
       const library = archive.value.sink.kind === "owner-local" ? "local" : "nas";
