@@ -1,8 +1,9 @@
 // NAS가 있는 Windows 소유자만 켜는 정리: 끝난 프로젝트 작업 사본과 작업물을 NAS에 보관·전체 복원 검증한 뒤 PC에서 지운다.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 const hour = 3600_000;
@@ -26,6 +27,17 @@ export function cleanupSettings(config, platform = process.platform) {
     retentionDays: Number.isFinite(settings.retentionDays) && settings.retentionDays >= 1 ? settings.retentionDays : 7,
     minFreeGb: Number.isFinite(settings.minFreeGb) && settings.minFreeGb > 0 ? settings.minFreeGb : 50,
   };
+}
+
+// 폴더(빈 폴더 포함) 상대 경로를 모은다. 바로 가기·심볼릭 링크·정션은 보관본에 담지 못하므로 만나면 멈춘다(지우지 않는다).
+function folders(root, at = root, found = []) {
+  for (const entry of readdirSync(at, { withFileTypes: true })) {
+    if (isSkipped(entry.name)) continue;
+    const path = join(at, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`cannot archive a link: ${relative(root, path).split(sep).join("/")}`);
+    if (entry.isDirectory()) { found.push(relative(root, path).split(sep).join("/")); folders(root, path, found); }
+  }
+  return found;
 }
 
 function walk(root, visit, at = root) {
@@ -53,33 +65,177 @@ export function newestChange(root) {
 const git = (cwd, args) => execFileSync("git", ["-c", "core.quotepath=false", "-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const gitOk = (cwd, args) => { try { git(cwd, args); return true; } catch { return false; } };
 
-// tar 인자로 넘긴 경로는 Windows tar가 시스템 코드 페이지로 바꾸므로 그 코드 페이지에 없는 글자는 ?로 깨진다. 그래서 경로를 인자에 넣지 않는다.
-// 폴더는 실행 폴더(cwd)로, 보관 파일은 표준 입출력(-f -)으로 넘기고 폴더 안은 "."으로 묶는다.
-const runTar = (tar, args, { cwd, input, output }) => {
-  const stdio = [input ?? "ignore", output ?? "ignore", "pipe"];
-  const files = [input, output].filter((fd) => fd !== undefined);
-  try { execFileSync(tar, args, { cwd, stdio }); } finally { for (const fd of files) closeSync(fd); }
+// Windows tar(bsdtar)는 파일 이름이 시스템 코드 페이지에 없는 글자를 담으면(한글 이름이 한국어가 아닌 PC에서, 이모지가 한국어 PC에서 등) 읽다가 멈추고,
+// 경로를 인자로 받으면 ?로 깨뜨린다. 그래서 표준 tar(pax) + gzip 보관본을 직접 쓰고 읽는다. 시스템 tar·7-Zip 등으로도 풀린다.
+const block = 512;
+const memberSize = 4 * 1024 * 1024;
+const octal = (value, length) => Buffer.from(value.toString(8).padStart(length - 1, "0") + "\0", "latin1");
+const field = (header, offset, bytes) => { bytes.copy(header, offset); };
+
+function tarHeader(name, size, mtime, type, mode = 0o644) {
+  const header = Buffer.alloc(block);
+  const ascii = /^[\x20-\x7e]*$/u.test(name) && Buffer.byteLength(name) <= 100;
+  field(header, 0, Buffer.from(ascii ? name : name.replace(/[^\x20-\x7e]/gu, "_").slice(0, 99), "latin1"));
+  field(header, 100, octal(mode, 8)); field(header, 108, octal(0, 8)); field(header, 116, octal(0, 8));
+  field(header, 124, octal(Math.min(size, 0o77777777777), 12)); field(header, 136, octal(Math.max(0, Math.floor(mtime)), 12));
+  header.fill(0x20, 148, 156);
+  header[156] = type.charCodeAt(0);
+  field(header, 257, Buffer.from("ustar\0" + "00", "latin1"));
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  field(header, 148, Buffer.from(sum.toString(8).padStart(6, "0") + "\0 ", "latin1"));
+  return { header, ascii };
+}
+
+// pax 확장 기록 "<길이> <키>=<값>\n"의 길이에는 길이 자리도 들어간다.
+const paxRecord = (key, value) => {
+  const body = Buffer.from(` ${key}=${value}\n`, "utf8");
+  let length = body.length + 1;
+  while (String(length).length + body.length !== length) length = String(length).length + body.length;
+  return Buffer.concat([Buffer.from(String(length)), body]);
 };
+const padded = (buffer) => Buffer.concat([buffer, Buffer.alloc((block - (buffer.length % block)) % block)]);
+
+// 폴더 안 파일을 상대 경로 그대로 담은 tar.gz를 쓴다. gzip은 4 MiB 단위 조각을 이어 붙이고, 조각 길이를 돌려준다.
+function writeArchive(source, dirs, files, partial) {
+  const fd = openSync(partial, "w");
+  const lengths = [];
+  let pending = [];
+  let pendingBytes = 0;
+  const flush = (force) => {
+    if (!pendingBytes || (!force && pendingBytes < memberSize)) return;
+    const packed = gzipSync(Buffer.concat(pending));
+    writeSync(fd, packed);
+    lengths.push(packed.length);
+    pending = []; pendingBytes = 0;
+  };
+  const add = (buffer) => { pending.push(buffer); pendingBytes += buffer.length; flush(false); };
+  try {
+    for (const dir of dirs) {
+      const name = dir + "/";
+      const { header, ascii } = tarHeader(name, 0, statSync(join(source, ...dir.split("/"))).mtimeMs / 1000, "5", 0o755);
+      if (!ascii) { const data = paxRecord("path", name); add(tarHeader("PaxHeader", data.length, 0, "x").header); add(padded(data)); }
+      add(header);
+    }
+    for (const file of files) {
+      const path = join(source, ...file.path.split("/"));
+      const info = statSync(path);
+      if (info.size !== file.bytes) throw new Error(`${file.path} changed while archiving`);
+      const { header, ascii } = tarHeader(file.path, info.size, info.mtimeMs / 1000, "0");
+      const records = [];
+      if (!ascii) records.push(paxRecord("path", file.path));
+      if (info.size > 0o77777777777) records.push(paxRecord("size", String(info.size)));
+      if (records.length) {
+        const data = Buffer.concat(records);
+        add(tarHeader("PaxHeader", data.length, info.mtimeMs / 1000, "x").header); add(padded(data));
+      }
+      add(header);
+      const input = openSync(path, "r");
+      try {
+        const chunk = Buffer.alloc(1024 * 1024);
+        let left = info.size;
+        while (left > 0) {
+          const read = readSync(input, chunk, 0, Math.min(chunk.length, left), null);
+          if (!read) throw new Error(`${file.path} changed while archiving`);
+          add(Buffer.from(chunk.subarray(0, read)));
+          left -= read;
+        }
+      } finally { closeSync(input); }
+      add(Buffer.alloc((block - (info.size % block)) % block));
+    }
+    add(Buffer.alloc(block * 2));
+    flush(true);
+  } finally { closeSync(fd); }
+  return lengths;
+}
+
+// 보관본을 조각별로 풀어 tar를 읽고 파일을 restore 폴더에 되살린다.
+function restoreArchive(partial, lengths, restore) {
+  const fd = openSync(partial, "r");
+  let buffer = Buffer.alloc(0);
+  let pax = {};
+  let open;
+  let ended = false;
+  const consume = () => {
+    for (;;) {
+      if (open) {
+        if (open.left > 0) {
+          const take = Math.min(open.left, buffer.length);
+          if (!take) return;
+          writeSync(open.fd, buffer, 0, take); open.left -= take; buffer = buffer.subarray(take);
+          if (open.left > 0) return;
+        }
+        const skip = (block - (open.size % block)) % block;
+        if (buffer.length < skip) return;
+        buffer = buffer.subarray(skip); closeSync(open.fd); open = undefined;
+        continue;
+      }
+      if (buffer.length < block) return;
+      const header = buffer.subarray(0, block);
+      if (header.every((byte) => byte === 0)) { ended = true; buffer = Buffer.alloc(0); return; }
+      const size = Number.parseInt(header.toString("latin1", 124, 136).replace(/\0.*$/u, "").trim() || "0", 8);
+      const type = String.fromCharCode(header[156]);
+      if (type === "x") {
+        const total = size + ((block - (size % block)) % block);
+        if (buffer.length < block + total) return;
+        // 기록마다 앞의 길이(자기 자리 포함)만큼 읽는다. 값 안의 줄바꿈 비슷한 글자에 잘리지 않는다.
+        const data = buffer.subarray(block, block + size);
+        for (let at = 0; at < data.length;) {
+          const space = data.indexOf(0x20, at);
+          const length = Number(data.toString("latin1", at, space));
+          const record = data.toString("utf8", space + 1, at + length - 1);
+          const equals = record.indexOf("=");
+          pax[record.slice(0, equals)] = record.slice(equals + 1);
+          at += length;
+        }
+        buffer = buffer.subarray(block + total);
+        continue;
+      }
+      if (type !== "0" && type !== "\0" && type !== "5") throw new Error(`unexpected archive entry type ${JSON.stringify(type)}`);
+      const name = (pax.path ?? header.toString("latin1", 0, 100).replace(/\0.*$/u, "")).replace(/\/$/u, "");
+      const bytes = pax.size === undefined ? size : Number(pax.size);
+      pax = {};
+      const parts = name.split("/");
+      if (!name || name.startsWith("/") || parts.some((part) => !part || part === "." || part === ".." || part.includes(":"))) throw new Error("unsafe path in archive");
+      const target = join(restore, ...parts);
+      buffer = buffer.subarray(block);
+      if (type === "5") { mkdirSync(target, { recursive: true }); continue; }
+      mkdirSync(dirname(target), { recursive: true });
+      open = { fd: openSync(target, "w"), left: bytes, size: bytes };
+    }
+  };
+  try {
+    let offset = 0;
+    for (const length of lengths) {
+      const packed = Buffer.alloc(length);
+      if (readSync(fd, packed, 0, length, offset) !== length) throw new Error("archive is shorter than written");
+      offset += length;
+      buffer = Buffer.concat([buffer, gunzipSync(packed)]);
+      consume();
+    }
+    if (!ended || open) throw new Error("archive ended inside an entry");
+  } finally { closeSync(fd); if (open) closeSync(open.fd); }
+}
 
 // 보관 → 다른 폴더에 전체 복원 → 모든 파일 해시 대조. 하나라도 다르면 보관본을 남기지 않고 실패한다.
-export function archiveFolder(source, destination, { tar = "tar" } = {}) {
+export function archiveFolder(source, destination) {
   const manifest = [];
+  const dirs = folders(source);
   walk(source, (path, name) => manifest.push({ path: name, bytes: statSync(path).size, sha256: sha256(path) }));
   mkdirSync(destination, { recursive: true });
   const archive = join(destination, basename(source) + ".tar.gz");
   const partial = archive + ".partial";
   rmSync(partial, { force: true });
-  const excludes = [...skipped, skippedPrefix + "*"].flatMap((pattern) => ["--exclude", pattern]);
-  runTar(tar, ["-czf", "-", ...excludes, "."], { cwd: source, output: openSync(partial, "w") });
   const restore = mkdtempSync(join(tmpdir(), "ao-restore-"));
   try {
-    runTar(tar, ["-xzf", "-"], { cwd: restore, input: openSync(partial, "r") });
+    restoreArchive(partial, writeArchive(source, dirs, manifest, partial), restore);
     const bad = manifest.filter((file) => {
       const restored = join(restore, ...file.path.split("/"));
       return !existsSync(restored) || sha256(restored) !== file.sha256;
-    });
+    }).concat(dirs.filter((dir) => !existsSync(join(restore, ...dir.split("/")))).map((dir) => ({ path: dir })));
     if (bad.length) { rmSync(partial, { force: true }); throw new Error(`restore check failed for ${bad.length} of ${manifest.length} files`); }
-  } finally { rmSync(restore, { recursive: true, force: true }); }
+  } catch (error) { rmSync(partial, { force: true }); throw error; }
+  finally { rmSync(restore, { recursive: true, force: true }); }
   renameSync(partial, archive);
   writeFileSync(join(destination, "MANIFEST.json"), JSON.stringify(manifest));
   const receipt = { state: "full_restore_verified", source, archive, files: manifest.length,
@@ -112,7 +268,7 @@ export function findCandidates(project, retentionDays, now = Date.now()) {
   return found;
 }
 
-export function openPcCleanup(config, directory, { now = () => Date.now(), freeGb, tar, log = console.error } = {}) {
+export function openPcCleanup(config, directory, { now = () => Date.now(), freeGb, log = console.error } = {}) {
   const settings = cleanupSettings(config);
   if (!settings) return undefined;
   const statePath = join(directory, "pc-cleanup-state.json");
@@ -136,7 +292,7 @@ export function openPcCleanup(config, directory, { now = () => Date.now(), freeG
         for (const candidate of candidates) {
           const destination = join(settings.archiveRoot, project.name, `pc-cleanup-${date}`, candidate.kind === "worktree" ? "worktrees" : "work", basename(candidate.path));
           try {
-            const receipt = archiveFolder(candidate.path, destination, tar ? { tar } : {});
+            const receipt = archiveFolder(candidate.path, destination);
             result.archived++; result.bytes += receipt.bytes;
             if (candidate.kind === "worktree") git(project.path, ["worktree", "remove", "--force", candidate.path]);
             if (existsSync(candidate.path)) rmSync(candidate.path, { recursive: true, force: true });

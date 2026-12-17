@@ -2,7 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { archiveFolder, cleanupSettings, findCandidates, openPcCleanup } from "../../../platform/windows/pc-cleanup.mjs";
@@ -74,15 +76,16 @@ test("an archive is kept only after a full restore matches every file, and cache
   const path = addWorktree(repo, "merged");
   const receipt = archiveFolder(path, join(archiveRoot, "out"));
   assert.equal(receipt.state, "full_restore_verified");
-  const listed = execFileSync("tar", ["-tzf", "-"], { encoding: "utf8", input: readFileSync(receipt.archive) });
-  // tar 목록은 OS 코드 페이지로 나오므로 한글 이름은 매니페스트로 확인한다.
-  assert.match(listed, /logs\/[^\r\n]+\.log/u);
-  assert.doesNotMatch(listed, /node_modules/u);
+  // 시스템 tar는 코드 페이지에 없는 이름에서 멈출 수 있어 목록은 압축을 풀어 직접 본다.
+  const listed = gunzipSync(readFileSync(receipt.archive)).toString("utf8");
+  assert.match(listed, /logs\/결과\.log/u);
+  assert.doesNotMatch(listed, /node_modules\/x\/big\.js/u);
   const manifest = JSON.parse(readFileSync(join(archiveRoot, "out", "MANIFEST.json"), "utf8"));
   assert.ok(manifest.some((file) => file.path === "logs/결과.log"));
 });
 
-test("a run archives to the NAS root, removes what it archived, and waits a day unless space is low", (t) => {
+// 정리 기능은 Windows에서만 켜진다(cleanupSettings가 다른 OS에서는 아무것도 열지 않는다). 그래서 이 시험은 Windows에서만 돈다.
+test("a run archives to the NAS root, removes what it archived, and waits a day unless space is low", { skip: process.platform !== "win32" }, (t) => {
   const { root, repo, archiveRoot } = fixture(t);
   const merged = addWorktree(repo, "merged");
   const config = { nas: { uncRoot: "\\\\nas\\x" }, pcCleanup: { enabled: true, archiveRoot: "\\\\placeholder", projects: [{ name: "p", path: repo, mainRef: "main" }] } };
@@ -111,12 +114,52 @@ test("a worktree is picked even when the project path is given as a short 8.3 na
   assert.deepEqual(picked, ["merged"]);
 });
 
-test("an archive is verified when the folder name has characters no ANSI code page can hold", (t) => {
+test("an archive is verified when file and folder names have characters no ANSI code page can hold", (t) => {
   // 한글은 한국어 코드 페이지에서는 통과하므로, 어느 코드 페이지에도 없는 글자로 한 번 더 확인한다.
   const { repo, archiveRoot } = fixture(t, "프로젝트-โปรเจกต์");
   const path = addWorktree(repo, "ผลลัพธ์");
+  writeFileSync(join(path, "logs", "ผลลัพธ์-😀.log"), "thai"); old(join(path, "logs", "ผลลัพธ์-😀.log"));
   const receipt = archiveFolder(path, join(archiveRoot, "out"));
   assert.equal(receipt.state, "full_restore_verified");
   const manifest = JSON.parse(readFileSync(join(archiveRoot, "out", "MANIFEST.json"), "utf8"));
   assert.ok(manifest.some((file) => file.path === "logs/결과.log"));
+  assert.ok(manifest.some((file) => file.path === "logs/ผลลัพธ์-😀.log"));
+});
+
+test("the archive is a standard tar.gz that the system tar restores, including a file larger than one gzip member", (t) => {
+  const { repo, archiveRoot } = fixture(t);
+  const path = addWorktree(repo, "merged");
+  const big = randomBytes(9 * 1024 * 1024);
+  writeFileSync(join(path, "logs", "big.bin"), big);
+  const longName = `${"long-name-".repeat(11)}.txt`;
+  writeFileSync(join(path, "logs", longName), "long");
+  const receipt = archiveFolder(path, join(archiveRoot, "out"));
+  const restored = mkdtempSync(join(tmpdir(), "ao-system-tar-"));
+  t.after(() => rmSync(restored, { recursive: true, force: true }));
+  // 이름이 ASCII인 파일만 시스템 tar로 확인한다. 시스템 tar는 비ASCII 이름에서 멈출 수 있다.
+  execFileSync("tar", ["-xzf", "-", "logs/big.bin", `logs/${longName}`, "a.txt"], { cwd: restored, input: readFileSync(receipt.archive), stdio: ["pipe", "ignore", "pipe"] });
+  assert.ok(readFileSync(join(restored, "logs", "big.bin")).equals(big));
+  assert.equal(readFileSync(join(restored, "logs", longName), "utf8"), "long");
+  assert.equal(readFileSync(join(restored, "a.txt"), "utf8"), "a");
+});
+
+test("empty folders and names with line-separator characters survive the archive and its restore check", (t) => {
+  const { repo, archiveRoot } = fixture(t);
+  const path = addWorktree(repo, "merged");
+  mkdirSync(join(path, "빈 폴더", "안쪽"), { recursive: true });
+  writeFileSync(join(path, "logs", "줄\u2028바꿈.log"), "separator");
+  const receipt = archiveFolder(path, join(archiveRoot, "out"));
+  assert.equal(receipt.state, "full_restore_verified");
+  assert.match(gunzipSync(readFileSync(receipt.archive)).toString("utf8"), /빈 폴더\/안쪽\//u);
+});
+
+test("a folder holding a link is refused, so nothing is archived and the caller keeps it", (t) => {
+  const { root, repo, archiveRoot } = fixture(t);
+  const path = addWorktree(repo, "merged");
+  const outside = join(root, "outside");
+  mkdirSync(outside);
+  symlinkSync(outside, join(path, "linked"), "junction");
+  assert.throws(() => archiveFolder(path, join(archiveRoot, "out")), /cannot archive a link: linked/u);
+  assert.equal(existsSync(join(archiveRoot, "out", "merged.tar.gz")), false);
+  assert.equal(existsSync(join(archiveRoot, "out", "merged.tar.gz.partial")), false);
 });
