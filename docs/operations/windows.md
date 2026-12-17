@@ -145,6 +145,22 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 `localRoot`는 드라이브 문자로 시작하는 절대 경로이고 미리 만들어 둔 폴더여야 합니다. 다른 계정이 지우거나 고치지 못하도록 `C:\` 바로 아래가 아니라 사용자 프로필 아래(예: `%USERPROFILE%\Agent-One-Library`)에 만듭니다. Agent-One은 폴더 권한을 검사하지 않습니다. USB 같은 이동식 드라이브도 받아들이지만, 분리되어 있으면 보관이 확인 불가(`unknown`)로 남습니다. 바로 가기, 심볼릭 링크, 정션이나 네트워크 드라이브는 거부합니다. 보관 형식과 정식 수락 조건(정확한 판본의 보관 영수증)은 NAS와 같고, 진단 결과에는 `"library":"local"`, `"smb":"not_used"`가 표시됩니다. 로컬 폴더는 이 PC가 꺼지거나 디스크가 고장 나면 함께 잃으므로 별도 백업을 권장합니다. 저장 위치를 나중에 바꾸면 새 위치에 새 보관소가 생기며, 기존 보관본은 옮기지 않고 원래 위치에 남습니다.
 
+### 끝난 작업 사본의 NAS 보관과 PC 정리 (선택)
+
+NAS를 쓰는 소유자는 PC 용량을 아끼기 위해 끝난 작업을 NAS로 옮길 수 있습니다. 기본은 꺼져 있으며, `nas`가 설정돼 있고 아래처럼 `pcCleanup.enabled`를 `true`로 적은 Windows PC에서만 동작합니다. NAS가 없는 사용자와 Mac에는 영향이 없습니다.
+
+```json
+"pcCleanup": {
+  "enabled": true,
+  "archiveRoot": "\\\\approved-nas\\home\\ProjectArchive",
+  "projects": [ { "name": "travel", "path": "C:\\Users\\me\\Desktop\\여행", "mainRef": "origin/main" } ],
+  "retentionDays": 7,
+  "minFreeGb": 50
+}
+```
+
+뷰어가 실행 중이면 하루 한 번, 또는 프로젝트 드라이브의 여유 공간이 `minFreeGb`보다 작으면 한 시간에 한 번까지 별도 프로세스로 돕니다. 대상은 각 프로젝트 checkout의 `.worktrees` 아래 작업 사본 중 변경이 없고 `mainRef`에 포함되며 `retentionDays` 동안 파일이 바뀌지 않은 것과, `.agent-one` 아래에서 같은 기간 바뀌지 않은 작업물 폴더입니다. 각 대상은 `archiveRoot\<name>\pc-cleanup-<날짜>\`에 tar.gz, 파일별 SHA-256 목록(`MANIFEST.json`), `receipt.json`으로 보관합니다. 임시 폴더에 전체를 복원해 모든 파일의 해시가 맞을 때만 PC에서 지웁니다. 보관은 Agent-One이 직접 쓰는 표준 tar.gz이며, 빈 폴더는 담고 바로 가기·심볼릭 링크·정션이 든 폴더와, `.agent-one` 아래에서 안에 `.git`(폴더든 파일이든)이 있는 작업물 폴더는 보관하지 않고 그대로 둡니다. 같은 날 같은 이름이 이미 보관돼 있으면 덮어쓰지 않고 폴더 이름 뒤에 `-2`, `-3`을 붙입니다. 파일 이름에 PC의 시스템 코드 페이지에 없는 글자(예: 한국어가 아닌 PC의 한글)가 있으면 Windows 기본 `tar`는 그 항목을 풀지 못하므로 7-Zip이나 Git의 `tar`로 풉니다. `node_modules`, `.venv`, `__pycache__`, `.pytest_tmp*` 같은 캐시와 `.git`은 보관하지 않습니다. NAS에 연결되지 않거나 검증이 실패하면 지우지 않고 다음 실행에서 다시 시도합니다. 마지막 결과는 설정 파일 옆 `pc-cleanup-state.json`에 남습니다.
+
 비서와 OT에는 서로 다른 Orca 봇 식별자를 씁니다. 첫 연결은 해당 Windows 계정에서 승인된 UNC 폴더에 설정합니다. 유휴 SMB 세션이 닫히면 Agent-One이 해당 디렉터리의 메타데이터를 열어 저장된 연결을 복구하고 계정·공유·경로를 다시 확인합니다. `viewer.login`에는 사설 Tailscale Serve가 전달하는 소유자 계정을 지정합니다. 기존 설정에 남아 있는 뷰어 비밀번호 해시는 그대로 둬도 새 설치판이 읽지 않으며, 이전 설치판으로 복귀할 때는 기존 설정을 사용할 수 있습니다. 전용 보고 Run과 발신 핸들을 확인한 뒤 진단을 실행합니다.
 
 매니페스트의 Orca 버전은 패키지를 준비한 버전입니다. 설치된 버전이 바뀌면 현재 로컬 CLI의 지원 옵션을 조회해 같은 세션과 Run을 가리키는 호출 형식을 선택합니다. `Operate -Mode doctor`는 현재 런타임 도달과 실제 보고 수신함을 확인합니다. 새 CLI가 필요한 명령 계약을 제공하지 않으면 해당 Orca 작업을 보류하고 확인할 명령을 표시합니다. 서명된 설치 패키지의 무결성 검사와 개인 설정은 유지됩니다.
