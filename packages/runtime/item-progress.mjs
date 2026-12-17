@@ -449,10 +449,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   // 비서가 이 대화에서 올린 질문에 소유자가 닫기로 답했으면 운영자 승인으로 본다. 그 답이 소유자의 마지막 행동이어야 한다.
   // 답할 때 Orca가 소유자 이름으로 남기는 상태 전환(cause answer)은 따로 세지 않는다.
   // 이전된 Item의 질문은 원본 대화가 올렸으므로 이전 원장이 가리키는 원본 대화도 질문한 대화로 본다.
-  // 소유자의 마지막 행동이 이 봇의 질문에 대한 답이면 "close"(닫기) 또는 "keep"(열어 두기)을 돌려준다.
+  // 소유자의 마지막 행동이 이 봇의 질문에 닫기로 답한 것이면 "close", 소유자가 열어 두라고 한 뒤 다시 닫기로 답하지 않았으면 "keep"을 돌려준다.
   async function lastOwnerAnswer(item,{read=show,askChats=[nativeSession,...(adoptedFrom(item) ? [adoptedFrom(item)] : [])]}={}) {
     const asked=new Map();
-    let lastOwner, after;
+    let lastOwner, kept=false, after;
     for (let page=0; page<50; page++) {
       const view=await read(item.number,after);
       if (view.item.uid!==item.uid || view.item.version!==item.version) return undefined;
@@ -460,12 +460,17 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         if (event?.actor?.kind==="bot" && event.actor.botId===item.owner.botId && askChats.includes(event.actor.chatId) &&
           event.kind==="commented" && event.data?.ask) asked.set(event.id,event.data.ask);
         if (event?.actor?.kind==="owner" && !(event.kind==="status" && event.data?.cause==="answer")) lastOwner=event;
+        // 열어 두라는 답은 뒤에 다른 댓글이 붙어도, 그 뒤에 닫기로 답할 때까지 유지한다.
+        if (event?.actor?.kind==="owner" && event.kind==="commented") {
+          const said=String(event.data?.text ?? "");
+          if (asked.has(event.data?.answers) && answersClose(said,asked.get(event.data.answers))) kept=false;
+          else if (ownerKeepWords.test(said)) kept=true;
+        }
       }
       if (!view.nextCursor) {
-        const text=String(lastOwner?.data?.text ?? "");
-        if (lastOwner?.kind!=="commented") return undefined;
-        if (asked.has(lastOwner.data?.answers) && answersClose(text,asked.get(lastOwner.data.answers))) return "close";
-        return ownerKeepWords.test(text) ? "keep" : undefined;
+        if (lastOwner?.kind==="commented" && asked.has(lastOwner.data?.answers) &&
+          answersClose(String(lastOwner.data?.text ?? ""),asked.get(lastOwner.data.answers))) return "close";
+        return kept ? "keep" : undefined;
       }
       after=view.nextCursor;
     }

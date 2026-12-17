@@ -1795,6 +1795,18 @@ test("The secretary's own close stops at an owner's keep-open answer, an open qu
   kept.events.push(ask,{id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"열어 두기",answers:"e1"},at:Date.now()});
   assert.equal((await kept.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).reason,"owner_kept_open");
   assert.deepEqual(kept.writes,[]);
+  // "열어 두기" 뒤에 다른 댓글을 남겨도 열어 두라는 답은 그대로다.
+  const keptThenNote=fixture(t);
+  keptThenNote.events.push(ask,{id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"열어 두기",answers:"e1"},at:Date.now()},
+    {id:"e3",kind:"commented",actor:{kind:"owner"},data:{text:"참고 자료를 붙입니다"},at:Date.now()});
+  assert.equal((await keptThenNote.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).reason,"owner_kept_open");
+  assert.deepEqual(keptThenNote.writes,[]);
+  // 열어 두라고 한 뒤 다시 닫기로 답했으면 닫는다.
+  const reopenedThenClosed=fixture(t);
+  reopenedThenClosed.events.push(ask,{id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"열어 두기",answers:"e1"},at:Date.now()},
+    {...ask,id:"e3"},{id:"e4",kind:"commented",actor:{kind:"owner"},data:{text:"닫기",answers:"e3"},at:Date.now()},
+    {id:"e5",kind:"commented",actor:{kind:"owner"},data:{text:"고마워요"},at:Date.now()});
+  assert.equal((await reopenedThenClosed.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).state,"completed");
 
   const open=fixture(t);
   open.item.question={eventId:"e8",decisions:[{question:"이 화면 배치로 할까요?",replies:[{label:"A"},{label:"B"}]}]};
