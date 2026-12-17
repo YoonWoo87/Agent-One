@@ -671,7 +671,16 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (!nativeSession) await assignments.verifyCoordinatorTerminal();
       const result=await callOrca(["bot","chats","--environment","local","--bot",bot,"--json"]);
       if (!result?.ok || !result.result.chats.some(chat=>chat.id===chatId)) throw Error("Chat outside secretary binding");
-      return registerChatBaseline({goalId,revision,objective,requiredTestIds},{botId:bot,chatId},input.approvalEventId);
+      const origin={botId:bot,chatId};
+      if (input.itemNumber!==undefined) {
+        await items.linkGoal({itemNumber:input.itemNumber,goalId,origin});
+        // 이미 등록한 같은 판본에 Item만 나중에 묶는 경우다.
+        const prior=originFor(goalId,revision);
+        if (latestGoal(goalId)?.revision===revision && prior?.botId===bot && prior.chatId===chatId)
+          return {goalId,revision,state:"linked",chatId,itemNumber:input.itemNumber};
+      }
+      const registered=await registerChatBaseline({goalId,revision,objective,requiredTestIds},origin,input.approvalEventId);
+      return input.itemNumber===undefined ? registered : {...registered,itemNumber:input.itemNumber};
     }
     if (action==="register_goal" && role==="producer") return registerGoal(input);
     if (action==="goal_status" && role==="producer") {
