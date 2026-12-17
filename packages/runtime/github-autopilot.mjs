@@ -7,7 +7,10 @@ import {fileURLToPath} from "node:url";
 export const REPO="YoonWoo87/Agent-One";
 export const SUBJECT="Agent-One GitHub 자동 처리";
 // 작성자별로 먼저 맡는 PC. 맡은 쪽이 이 시간 안에 표시를 남기지 않으면 다른 PC가 넘겨받는다.
-export const OWNERS=Object.freeze({snetdori:"windows",YoonWoo87:"mac"});
+// 한 OS에 계정이 여럿이면 각 PC는 자기 GitHub 계정으로 구분한다.
+export const OWNERS=Object.freeze({snetdori:"windows",YoonWoo87:"mac",rsk0305:"windows"});
+// OS별로 출시 PR을 만들고 자기 키로 서명해 게시하는 계정. 다른 계정의 PC는 출시를 하지 않는다.
+export const RELEASERS=Object.freeze({windows:"snetdori",mac:"YoonWoo87"});
 export const TAKEOVER_AFTER=60*60_000;
 // 개발 초기에는 변경이 잦다. 출시 사이 최소 간격, 바로 낼 변경 개수, 변경이 이만큼 기다렸으면 개수와 상관없이 낸다.
 export const RELEASE_GAP=60*60_000;
@@ -84,8 +87,17 @@ export function normalize(raw) {
 }
 
 // 이 PC가 맡을 차례인지 본다. 이미 표시를 남긴 쪽이 계속 맡고, 주인 PC가 한 시간 동안 표시하지 않으면 넘겨받는다.
-export function handler(thing,side,now,claims={}) {
+// me는 이 PC의 GitHub 계정이다. 주면 같은 OS의 PC가 여럿이어도 가장 먼저 표시를 남긴 계정 하나만 맡는다.
+export function handler(thing,side,now,claims={},me) {
   if (!allowed(thing.author)) return null;
+  if (me!==undefined) {
+    if (!allowed(me)) return null;
+    const first=thing.comments.filter(c=>allowed(c.author) && CLAIM.test(c.body)).sort((a,b)=>a.at-b.at)[0];
+    if (first) return first.author===me ? "claimed" : null;
+    if (claims[thing.number]) return "claimed";
+    if (thing.author===me) return "claim";
+    return now-thing.createdAt>=TAKEOVER_AFTER ? "claim" : null;
+  }
   if (claims[thing.number]) return "claimed";
   const claim=thing.comments.find(c=>allowed(c.author) && CLAIM.test(c.body));
   if (claim) return claim.body.match(CLAIM)[1]===side ? "claimed" : null;
@@ -116,7 +128,7 @@ export function lastRelease(releases,side) {
 const wake=(key,kind,text,target)=>({type:"wake",key,kind,text,target});
 
 // 한 번 읽은 GitHub 상태와 이 PC의 기록으로 할 일을 정한다. 부작용 없이 계획만 돌려준다.
-export function decide(snapshot,state,{side,now,repoPath}) {
+export function decide(snapshot,state,{side,now,repoPath,me}) {
   const actions=[];
   const paused=[...snapshot.pulls,...snapshot.issues].find(x=>allowed(x.author) && x.labels.includes(LABELS.paused));
   if (paused) return {paused:paused.number,actions};
@@ -126,7 +138,7 @@ export function decide(snapshot,state,{side,now,repoPath}) {
 
   for (const pr of snapshot.pulls) {
     if (pr.draft || pr.fork || pr.base!=="main") continue;
-    const turn=handler(pr,side,now,state.claims);
+    const turn=handler(pr,side,now,state.claims,me);
     if (!turn) continue;
     if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). 독립 검수와 양 OS 검사가 같은 커밋에서 통과하면 병합합니다.\n\n${claimMarker(side)}`});
     const head=pr.head, ref=`PR #${pr.number} (${pr.url}) head ${head}`;
@@ -161,7 +173,7 @@ export function decide(snapshot,state,{side,now,repoPath}) {
   for (const issue of snapshot.issues) {
     if (state.since===undefined || issue.createdAt<state.since) continue;
     if ([LABELS.paused,LABELS.now,LABELS.skip,LABELS.release].some(label=>issue.labels.includes(label))) continue;
-    const turn=handler(issue,side,now,state.claims);
+    const turn=handler(issue,side,now,state.claims,me);
     if (turn!=="claim") continue;
     actions.push({type:"comment",claim:true,target:issue.number,body:`Agent-One 자동 처리가 이 이슈를 맡았습니다(${side}). 비서가 분류하고 처리 결과를 여기에 남깁니다.\n\n${claimMarker(side)}`});
     once(`issue:${issue.number}`,"issue",[`새 GitHub 이슈 #${issue.number} (${issue.url}), 작성자 ${issue.author}: ${issue.title}`,"",
@@ -171,7 +183,8 @@ export function decide(snapshot,state,{side,now,repoPath}) {
       "3. 진행 상황과 결과를 이 이슈에 답글로 남기세요. 수정이 필요 없으면 이유를 답글로 남기고 이슈를 닫으세요.",repoLine].join("\n"),issue.number);
   }
 
-  actions.push(...decideRelease(snapshot,state,{side,now}));
+  // 출시는 그 OS의 서명 담당 계정 PC만 한다.
+  if (me===undefined || me===RELEASERS[side]) actions.push(...decideRelease(snapshot,state,{side,now}));
   return {paused:null,actions};
 }
 
@@ -297,7 +310,7 @@ export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
     throw error;
   }
   inRepo(["add","CHANGELOG.md","README.md"]);
-  const login=Object.keys(OWNERS).find(name=>OWNERS[name]===side);
+  const login=RELEASERS[side];
   inRepo(["-c",`user.name=${login}`,"-c",`user.email=${login}@users.noreply.github.com`,"commit","--quiet","-m",
     `v${action.version} 변경 기록 확정\n\nAgent-One 자동 출시가 만든 커밋입니다.`]);
   inRepo(["push","--quiet","-u","origin",branch]);
@@ -414,8 +427,11 @@ export function tick(ctx) {
   const {statePath,side,now=Date.now(),run,gh}=ctx;
   let state=readState(statePath,now);
   const snapshot=readSnapshot({gh,run});
+  // 이 PC의 GitHub 계정. 같은 OS의 다른 담당자 PC와 일을 나누는 데 쓴다.
+  const me=ctx.me ?? run(gh,["api","user","--jq",".login"]).trim();
+  if (!me) throw new Error("GitHub login is unknown");
   if (!state.labels) { ensureLabels({gh,run}); state.labels=true; }
-  const plan=decide(snapshot,state,{side,now,repoPath:ctx.repoPath});
+  const plan=decide(snapshot,state,{side,now,repoPath:ctx.repoPath,me});
   const applied=apply(plan,state,{...ctx,now,dir:dirname(statePath)});
   // 비서에게 보내지 못한 알림이 끝없이 쌓이지 않게 최근 것만 남긴다.
   state={...applied.state,lastRun:now,paused:plan.paused,queue:applied.state.queue.slice(-50)};

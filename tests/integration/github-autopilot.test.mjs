@@ -4,7 +4,7 @@ import {mkdtempSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {LABELS,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
+import {LABELS,OWNERS,RELEASERS,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -186,10 +186,11 @@ test("tick reads one snapshot, saves state and labels once",()=>{
     merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[{tagName:"agent-one-windows-x64-v1.1.21",isDraft:false,isPrerelease:false,publishedAt:"2026-12-12T05:00:00Z",tagCommit:{oid:"c".repeat(40)}}]}}}};
   assert.equal(normalize(raw).pulls[0].checks.state,"passed");
   const calls=[];
-  const run=(file,args)=>{ calls.push(args.slice(0,2).join(" ")); return args[1]==="graphql" ? JSON.stringify(raw) : ""; };
+  const run=(file,args)=>{ calls.push(args.slice(0,2).join(" ")); return args[1]==="graphql" ? JSON.stringify(raw) : args[1]==="user" ? "snetdori\n" : ""; };
   const result=tick({statePath:join(dir,"autopilot.json"),side:"windows",now:NOW,run,gh:"gh",publish:()=>({state:"waiting"})});
   assert.deepEqual(result.actions.map(a=>a.type),["comment","merge"]);
   assert.ok(calls.includes("pr merge"));
+  assert.ok(calls.includes("api user"));
   assert.equal(calls.filter(c=>c==="label create").length,4);
   const saved=JSON.parse(readFileSync(join(dir,"autopilot.json"),"utf8"));
   assert.equal(saved.labels,true);
@@ -276,4 +277,32 @@ test("a release opens one update-board post per version, in the update category 
   apply({actions:[{type:"release_publish",version:"1.2.0",commit:"e".repeat(40),pr:31}]},{...initialState(NOW),release:{stage:"publish",version:"1.2.0",commit:"e".repeat(40),pr:31}},
     {gh:"gh",run:board({categories:["Announcements"]}),now:NOW,publish:action=>{ seen=action.discussion; return {state:"waiting"}; }});
   assert.equal(seen,"Announcements");
+});
+
+test("rsk0305 is a Windows owner whose PRs, issues and approvals count",()=>{
+  assert.equal(OWNERS.rsk0305,"windows");
+  const theirs=pr({author:"rsk0305",comments:[{author:"rsk0305",body:reviewMarker("APPROVE",HEAD),at:NOW}]});
+  assert.deepEqual(decide(snap({pulls:[theirs]}),state,{side:"windows",now:NOW}).actions,[{type:"merge",target:7,head:HEAD,release:false}]);
+  const issue={number:12,title:"버그",body:"재현",url:"u",createdAt:NOW-5000,author:"rsk0305",labels:[],comments:[]};
+  assert.deepEqual(types(decide(snap({issues:[issue]}),state,{side:"windows",now:NOW,me:"rsk0305"})),["comment","wake"]);
+});
+
+test("two Windows PCs split work by GitHub login, and only the signer's PC releases",()=>{
+  const fromRsk=pr({author:"rsk0305"}), fromSnet=pr({author:"snetdori"});
+  // 작성자의 PC가 먼저 맡고, 같은 OS의 다른 PC는 한 시간 기다린다.
+  assert.equal(handler(fromRsk,"windows",NOW,{},"rsk0305"),"claim");
+  assert.equal(handler(fromRsk,"windows",NOW,{},"snetdori"),null);
+  assert.equal(handler(fromSnet,"windows",NOW,{},"rsk0305"),null);
+  assert.equal(handler({...fromRsk,createdAt:NOW-2*3600_000},"windows",NOW,{},"snetdori"),"claim");
+  // 같은 OS 표식이라도 표식을 남긴 계정만 계속 맡는다. 둘이 동시에 남겼으면 먼저 남긴 쪽이다.
+  const claimed={...fromRsk,comments:[{author:"rsk0305",body:claimMarker("windows"),at:NOW-50},{author:"snetdori",body:claimMarker("windows"),at:NOW}]};
+  assert.equal(handler(claimed,"windows",NOW,{7:NOW},"rsk0305"),"claimed");
+  assert.equal(handler(claimed,"windows",NOW,{7:NOW},"snetdori"),null);
+  // 담당자가 아닌 계정의 PC는 아무것도 맡지 않는다.
+  assert.equal(handler(fromSnet,"windows",NOW,{},"stranger"),null);
+  // 출시는 서명 담당 계정의 PC만 한다.
+  const merged=[{number:30,mergedAt:NOW-1000,author:"rsk0305",labels:[LABELS.now],commit:"d".repeat(40)}];
+  assert.equal(RELEASERS.windows,"snetdori");
+  assert.deepEqual(decide(snap({merged}),state,{side:"windows",now:NOW,me:"rsk0305"}).actions,[]);
+  assert.equal(types(decide(snap({merged}),state,{side:"windows",now:NOW,me:"snetdori"}))[0],"release_prepare");
 });
