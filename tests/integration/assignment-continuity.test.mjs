@@ -23,7 +23,11 @@ async function open(t) {
     using db=new DatabaseSync(join(directory.path,"runtime.sqlite"));
     return db.prepare(statement).run(...values);
   };
-  return {fixture,call,goal,job,at,status,link,sql};
+  const query=(statement,...values)=>{
+    using db=new DatabaseSync(join(directory.path,"runtime.sqlite"));
+    return db.prepare(statement).all(...values);
+  };
+  return {fixture,call,goal,job,at,status,link,sql,query};
 }
 
 test("a reply that reached the mailbox counts without collect_role",async t=>{
@@ -179,6 +183,26 @@ test("a closed chat continues in a new chat with the specialist's handoff",async
   assert.equal(fixture.handoff("third").spec.previousWork,undefined);
 });
 
+// 같은 Item의 배정이 한 대화에 계속 쌓이면 문맥이 커지므로, 회신한 배정이 다섯 개가 된 대화는 새 대화로 넘긴다.
+test("a chat that already answered five assignments hands the next one to a new chat",async t=>{
+  const {fixture,call,job,at,sql,query}=await open(t);
+  await call("assign_role",job("first"));
+  fixture.reply("first");
+  await call("collect_role",at("first"));
+  const columns=query("PRAGMA table_info(runtime_assignment)").map(({name})=>name).filter(name=>name!=="assignment");
+  // 같은 대화가 앞서 회신한 배정 네 개를 더 둔다.
+  for (const id of ["e1","e2","e3","e4"])
+    sql(`INSERT INTO runtime_assignment(assignment,${columns}) SELECT ?,${columns} FROM runtime_assignment WHERE assignment='first'`,id);
+  assert.equal((await call("assign_role",job("second"))).state,"sent");
+  const second=fixture.handoff("second");
+  assert.equal(second.spec.newChat,"long_chat");
+  assert.equal(second.spec.previousWork.assignmentId,"e4");
+  fixture.reply("second");
+  await call("collect_role",at("second"));
+  await call("assign_role",job("third"));
+  assert.equal(fixture.handoff("third").spec.newChat,undefined);
+});
+
 test("a changed provider opens a new chat and an unchanged one keeps the conversation",async t=>{
   const {fixture,call,job,at,sql}=await open(t);
   await call("assign_role",job("first"));
@@ -240,7 +264,7 @@ test("independent OT never receives the specialist's earlier work",async t=>{
 });
 
 test("the tier is recorded and deep work states its question",async t=>{
-  const {fixture,call,goal,job}=await open(t);
+  const {fixture,call,goal,job,at}=await open(t);
   await assert.rejects(call("assign_role",job("deep",{tier:"deep"})),/State in tierReason/);
   await assert.rejects(call("assign_role",job("deep",{tier:"max"})),/Invalid assignment tier/);
   const tierReason="Which lock blocks the writer? The standard attempt ruled out the index.";
@@ -248,8 +272,17 @@ test("the tier is recorded and deep work states its question",async t=>{
   await call("assign_role",job("plain",{separateChat:true}));
   assert.equal(fixture.handoff("deep").spec.tierReason,tierReason);
   await assert.rejects(call("assign_role",job("critical",{tier:"critical"})),/수석연구원/);
-  await call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:"The owner asked for the deepest judgment on the leverage rule."}));
+  // A reason alone does not open the top grade: the code needs the deep assignment that could not settle the question.
+  const basis="The 책임연구원 could not decide which rule wins, and the leverage rule needs the deepest judgment.";
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis})),/tierBasis/);
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis,tierBasis:"missing"})),/no assignment named missing/);
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis,tierBasis:"plain"})),/not a deep assignment/);
+  await assert.rejects(call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis,tierBasis:"deep"})),/has not reported back/);
+  fixture.reply("deep",{},undefined,"blocked");
+  await call("collect_role",at("deep"));
+  await call("assign_role",job("critical",{tier:"critical",separateChat:true,tierReason:basis,tierBasis:"deep"}));
   assert.equal(fixture.handoff("critical").spec.tier,"critical");
+  assert.equal(fixture.handoff("critical").spec.tierBasis,"deep");
   assert.deepEqual((await call("goal_status",{goalId:goal.goalId})).assignments.map(({assignment,tier})=>[assignment,tier]),
     [["critical","critical"],["deep","deep"],["plain","standard"]]);
 });

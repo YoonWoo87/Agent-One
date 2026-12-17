@@ -6,9 +6,11 @@
 
 ## 실행
 
-Windows는 `After-Update.ps1`이 `Agent-One GitHub autopilot` 예약 작업을 만든다. 예약 작업은 1분마다 업데이트 폴더의 `Start-AgentOne-Autopilot.ps1`을 실행하고, 이 스크립트가 활성판의 감시기를 한 번 돌린다. 상태는 업데이트 폴더의 `autopilot.json`, 실행 기록은 `autopilot.log`에 남는다. 비서에게 작업 저장소 경로를 알려 주려면 `settings.json`에 `agentOneRepo`를 넣는다.
+Windows는 `After-Update.ps1`이 `Agent-One GitHub autopilot` 예약 작업을 만든다. 예약 작업은 5분마다 업데이트 폴더의 `Start-AgentOne-Autopilot.ps1`을 실행하고, 이 스크립트가 활성판의 감시기를 한 번 돌린다. 상태는 업데이트 폴더의 `autopilot.json`, 실행 기록은 `autopilot.log`에 남는다. 비서에게 작업 저장소 경로를 알려 주려면 `settings.json`에 `agentOneRepo`를 넣는다.
 
-Mac은 자동 업데이트가 `com.agent-one.autopilot.…` 로그인 항목을 만들어 같은 감시기를 `mac`으로 1분마다 돌린다. 설정은 [macOS 운영서](macos.md#github-자동-처리와-mac-전용판-게시)에 있다.
+Mac은 자동 업데이트가 `com.agent-one.autopilot.…` 로그인 항목을 만들어 같은 감시기를 `mac`으로 5분마다 돌린다. 예전 1분 주기 항목은 업데이트 때 5분으로 바뀐다.
+
+감시기는 깨어날 때마다 GitHub를 읽지 않는다. 할 일이 없으면 마지막 확인에서 20분이 지났을 때만 읽는다. 출시 PR이나 게시가 진행 중이거나, 직전 확인에서 병합·댓글·비서 알림 같은 일을 했거나, 보내지 못한 알림이 남아 있으면 5분마다 읽는다. 그래서 일이 없을 때 새 PR·이슈·`release:now`를 알아채기까지 최대 20분쯤 걸리고, 그다음 병합과 출시는 5분 간격으로 이어진다. 더 빨리 돌리려면 Windows는 `Start-ScheduledTask -TaskName 'Agent-One GitHub autopilot'`, Mac은 `launchctl kickstart gui/$(id -u)/com.agent-one.autopilot.…`로 한 번 실행한다. 이렇게 직접 실행해도 20분 규칙은 같으므로 급하면 `updater/autopilot.json`의 `lastRun`을 지운 뒤 실행한다. 설정은 [macOS 운영서](macos.md#github-자동-처리와-mac-전용판-게시)에 있다.
 
 ## 누가 맡는가
 

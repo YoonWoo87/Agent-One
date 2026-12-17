@@ -13,8 +13,9 @@ const item={itemNumber:integer,expectedVersion:integer};
 const purpose={
   criteria:{type:"array",items:string,description:"This goal's requiredTestIds that the work serves. Required for specialist roles; a replacement assignment inherits them. Put work that serves none of them in a separate Item."},
   reassessment:{type:"string",maxLength:1000,description:"Needed after two repairs of the same criterion without a pass: the source that requires the failing step, why earlier repairs failed and what is different now."},
-  tier:{enum:["light","standard","deep","critical"],description:"Grade of the team member the PM starts with: light 연구원, standard 선임연구원, deep 책임연구원, critical 수석연구원. Defaults to standard. Use critical only when the owner asked for especially deep judgment or a deep attempt could not settle the question. Independent of the project's importance."},
-  tierReason:{type:"string",maxLength:300,description:"Required for deep and critical: the one question to resolve, and what the earlier attempt found or the owner's request."},
+  tier:{enum:["light","standard","deep","critical"],description:"Grade of the team member the PM starts with: light 연구원, standard 선임연구원, deep 책임연구원, critical 수석연구원. Defaults to standard. Use critical only after a deep assignment of this goal reported back without settling the question; name it in tierBasis. If the owner asked for the deepest judgment, assign deep first. Independent of the project's importance."},
+  tierReason:{type:"string",maxLength:300,description:"Required for deep and critical: the one question to resolve, and what the earlier attempt found."},
+  tierBasis:{type:"string",maxLength:200,description:"Required for critical: the assignmentId of the earlier deep assignment of this goal and role that already reported back without settling the question."},
 };
 const assignmentRequest=(properties,options={})=>({
   ...object(properties),

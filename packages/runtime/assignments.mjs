@@ -9,6 +9,8 @@ import { formatRoleSubject, formatSessionName, readProjectBrief } from "./projec
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
 import { handoffFile, handoffRule, workspaceRule, itemRule, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { teamRule } from "../profile-binding/team-agents.mts";
+// 한 PM 대화가 이어서 맡는 배정 수. 넘으면 새 대화가 인계 카드로 이어받는다.
+export const assignmentsPerChat=5;
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
@@ -618,7 +620,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
     return row;
   }
-  // A closed chat, a changed provider or an unanswered ending moves the work to a new chat with its handoff.
+  // 한 대화가 이어받는 배정이 쌓이면 매 호출마다 다시 읽는 문맥이 커진다. 회신한 배정이 이만큼 쌓인 대화는 인계 카드와 함께 새 대화로 넘긴다.
+  const answeredInChat=db.prepare("SELECT count(*) AS n FROM runtime_assignment WHERE scope=? AND bot=? AND chat=? AND reply IS NOT NULL");
+  // A closed chat, a changed provider, an unanswered ending or a long chat moves the work to a new chat with its handoff.
   async function carryOver(a,row,spec,provider) {
     if (a.role==="ot") return {};
     const named=a.supersedes ?? a.continueFrom;
@@ -638,7 +642,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const before=JSON.parse(prior.snapshot).observed?.provider;
     const newChat=chat && prior.reply!==null && await closedChat(prior,chat) ? "closed"
       : prior.reply!==null && before && provider && before!==provider ? "provider_changed"
-      : a.supersedes && await endedWithoutReply(prior) ? "ended_without_reply" : undefined;
+      : a.supersedes && await endedWithoutReply(prior) ? "ended_without_reply"
+      : chat && prior.reply!==null && answeredInChat.get(scope,prior.bot,chat).n>=assignmentsPerChat ? "long_chat" : undefined;
     return newChat ? {newChat,previousWork:previousWork(lastAnswered(prior))} : {};
   }
   function continuationPredecessor(a,row,spec) {
