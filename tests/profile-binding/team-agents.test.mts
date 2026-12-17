@@ -70,3 +70,14 @@ test("each PM with a team is told whom to use and when, and a role without one i
   assert.equal(teamRule("audit_pm"),undefined);
   assert.equal(teamRule("secretary"),undefined);
 });
+
+// 깊은 판단 팀원은 SOUL의 팀원 활용 절이 언제 쓰는지 알려 줄 때만 쓰인다. 팀에 deep 팀원이 있으면 그 역할 SOUL이 이름과 조건을 적어야 한다.
+test("a role whose team has a deep member says in its SOUL template when to use it",()=>{
+  for (const [role,members] of Object.entries(teams)) {
+    const deep=members.find(member=>member.tier==="deep");
+    if (!deep) continue;
+    const soul=readFileSync(join(import.meta.dirname,"..","..","profiles","roles",role,"SOUL.template.md"),"utf8");
+    assert.match(soul,new RegExp("`"+deep.name+"`"),`${role} SOUL must name ${deep.name}`);
+    assert.match(soul,/`deep` 배정이거나 `standard` 시도로/u,`${role} SOUL must say when to use ${deep.name}`);
+  }
+});
