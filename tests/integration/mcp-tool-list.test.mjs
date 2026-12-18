@@ -22,12 +22,16 @@ test("producer tools/list carries the Item close and chat transfer tools with th
     assert.ok(tools.has(name), name + " is missing from the producer tool list");
   }
   const transfer = tools.get("transfer_item_chat");
-  assert.deepEqual(Object.keys(transfer.inputSchema.properties), ["itemNumber", "expectedVersion"]);
+  assert.deepEqual(Object.keys(transfer.inputSchema.properties), ["itemNumber", "expectedVersion", "basis"]);
   assert.deepEqual(transfer.inputSchema.required, ["itemNumber", "expectedVersion"]);
   const stuck = tools.get("list_stuck_item_chats");
   assert.ok(stuck, "list_stuck_item_chats is missing from the producer tool list");
   assert.deepEqual(stuck.inputSchema.required, []);
   assert.match(stuck.description, /Read-only/);
+  // 비서가 확인한 완료 근거로 닫을 수 있도록 basis는 선택 입력이다.
+  const close = tools.get("complete_existing_item");
+  assert.deepEqual(Object.keys(close.inputSchema.properties), ["itemNumber", "expectedVersion", "basis"]);
+  assert.deepEqual(close.inputSchema.required, ["itemNumber", "expectedVersion"]);
 });
 
 test("evaluator tools/list never carries the secretary's Item chat transfer", () => {
