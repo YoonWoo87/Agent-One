@@ -97,8 +97,9 @@ test("each PM template lets the 책임연구원 be used once, and the secretary 
 test("the secretary does not ask the owner to change a model or provider when its chat is stuck, and only moves an Item the owner closed",()=>{
   const text=readFileSync(join(import.meta.dirname,"..","..","profiles","roles","secretary","SOUL.template.md"),"utf8");
   assert.match(text,/소유자에게 모델이나 공급자를 바꿔 달라고 묻지 않는다/u);
-  assert.match(text,/`chat_turn_failed`\)로 멈췄고 소유자가 그 Item에서 닫기로 답했으면/u);
-  assert.match(text,/이미 열려 있는 같은 봇의 대화에서 `transfer_item_chat`/u);
+  assert.match(text,/`chat_turn_failed`\)로 멈췄으면/u);
+  assert.match(text,/`list_stuck_item_chats`로 그 Item을 찾아 `transfer_item_chat`으로 옮겨 이어간다/u);
   assert.match(text,/유료 추가 크레딧은 소유자 승인 없이 쓰지 않는다/u);
+  assert.match(text,/옮긴 Item을 닫으려면 소유자가 그 Item에서 닫기로 답해야 한다/u);
   assert.doesNotMatch(text,/확인된 완료 근거|인계 카드와 함께 옮겨|gpt-|claude-/u);
 });

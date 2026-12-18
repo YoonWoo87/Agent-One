@@ -70,6 +70,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
     !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
     throw Error("Invalid operator approval for existing Item completion");
+  // 비서 대화의 연속 실패는 stopFailingChat만 이 표에 적는다. advance가 받은 externalBlock이나 다른 막힘 기록이 증거로 위조되지 않게 따로 둔다.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_chat_failed (
+    scope TEXT NOT NULL, item TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(scope,item)) STRICT`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
@@ -509,7 +512,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return moved.error;
   }
 
-  // 원본 비서 대화를 쓸 수 없을 때, 소유자가 닫기로 답한 정식 결속 없는 Item만 같은 봇의 이 대화로 옮긴다.
+  // Agent-One이 직접 기록한 chat_turn_failed 막힘이 이 Item의 지금 판본에 걸려 있으면 그 대화는 실행되지 않는다는 코드로 확인된 사실이다.
+  const chatFailed=item=>db.prepare("SELECT version FROM runtime_item_chat_failed WHERE scope=? AND item=?").get(scope,item.uid)?.version===item.version;
+
+  // 원본 비서 대화를 쓸 수 없을 때, 정식 결속 없는 Item을 같은 봇의 이 대화로 옮긴다.
+  // 소유자가 닫기로 답했거나 Agent-One이 그 대화의 연속 실패를 기록했을 때만 옮긴다. 옮긴 뒤 닫기는 소유자의 닫기 답이 필요하다.
   async function transferChat({itemNumber,expectedVersion}) {
     const {item}=await lookup(itemNumber);
     const botId=secretary().botId, from=item.chat?.id;
@@ -537,17 +544,40 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (turn==="working") return rejected(item,"origin_chat_active");
       if (turn!=="idle") return rejected(item,"origin_chat_unverified");
     }
-    if (!await ownerClosed(item,{read:lookup,askChats:[from]}).catch(()=>false)) return rejected(item,"transfer_not_approved");
+    const closedByOwner=await ownerClosed(item,{read:lookup,askChats:[from]}).catch(()=>false);
+    if (!closedByOwner && !chatFailed(item)) return rejected(item,"transfer_not_approved");
     const status=isWorking(item.status) ? "in-progress" : "planned";
     try { await call.prepare?.(setItem(item,status,"--comment-file")); }
     catch { return rejected(item,"transfer_unavailable"); }
     const record=retry?.record ?? "Agent-One Item 대화 이전 "+randomUUID()+" · 원본 대화 "+from+" · 후속 대화 "+nativeSession+
-      " · 같은 봇 · 소유자가 닫기로 답함 · 원본 대화는 진행 중이 아님";
+      " · 같은 봇 · "+(closedByOwner ? "소유자가 닫기로 답함" : "연속 실패로 이전")+" · 원본 대화는 진행 중이 아님";
     reserveTransfer.run(scope,item.uid,botId,from,nativeSession,item.number,item.version,Date.now(),record,item.lastEventId ?? "");
     const moved=await move(item,status,"--comment-file",record);
     if (moved.error) return moved.error;
     confirmTransfer.run(moved.item.version,scope,item.uid);
     return {state:"transferred",...summary(moved.item),fromChat:from,toChat:nativeSession};
+  }
+
+  // 같은 봇의 Item 중 원래 대화가 연속 실패로 멈췄다고 기록된 것만 보여 준다. 읽기 전용이다.
+  async function listStuckChats() {
+    const bot=secretary().botId;
+    const found=[];
+    let cursor, more=false;
+    for (let pages=0; pages<4; pages++) {
+      const page=await call(["bot","item","list","--bot",bot,"--status","planned,waiting","--limit","16",...(cursor ? ["--cursor",cursor] : []),...local]);
+      if (!page?.ok || page.result?.botId!==bot || !Array.isArray(page.result.items)) throw Error("Orca Item list unavailable");
+      for (const item of page.result.items) {
+        const from=item.chat?.id;
+        if (item.owner?.botId===bot && item.assignee?.botId===bot && typeof from==="string" && safeId.test(from) && from!==nativeSession && chatFailed(item) &&
+            !formalItem.get(item.uid) && !existingItem.get(item.uid))
+          found.push({itemNumber:item.number,version:item.version,fromChat:from,title:String(item.title ?? "").slice(0,120)});
+      }
+      cursor=page.result.nextCursor;
+      if (typeof cursor!=="string" || !cursor) { more=false; break; }
+      more=true;
+    }
+    // 앞쪽 64개까지만 훑는다. 더 있으면 빈 목록이 "없음"으로 읽히지 않게 알린다.
+    return {state:"listed",items:found.slice(0,16),...(more || found.length>16 ? {truncated:true} : {}),next:found.length ? "각 Item에서 transfer_item_chat(itemNumber, expectedVersion=version)을 호출하세요. 옮긴 뒤 닫기는 소유자의 닫기 답이 필요합니다." : undefined};
   }
 
   async function transferRecorded(item,row) {
@@ -748,14 +778,17 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const failedTurnLimit=4, failedResults=new Set(["failure","interruption","refused"]);
   async function stopFailingChat(item,reason) {
     const details={state:"blocked_no_wake",attempts:["이 Item 대화의 복구 실행이 연속 "+failedTurnLimit+"번 실패했습니다 ("+reason+")"],
-      missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"같은 봇의 쓸 수 있는 대화에서 소유자가 닫기로 답한 Item은 transfer_item_chat으로 옮겨 닫는다. 그 밖의 일은 새 배정으로 잇는다. 소유자에게 모델·공급자 변경을 묻지 않는다",
+      missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"같은 봇의 쓸 수 있는 대화에서 list_stuck_item_chats로 이 Item을 찾아 transfer_item_chat으로 옮겨 이어간다. 옮긴 뒤 닫기는 소유자가 닫기로 답해야 한다. 소유자에게 모델·공급자 변경을 묻지 않는다",
       userAction:"required",externalBlock:{owner:"사용자",reason:"chat_turn_failed"}};
     const comment=["차단됨 (chat_turn_failed)",...details.attempts.map(value=>"- "+value),
       "확인되지 않은 근거 — "+details.missing,"필요한 선행 조건 — "+details.prerequisite].join("\n");
-    const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 닫기 답이 있으면 쓸 수 있는 비서 대화로 옮겨 닫고 그 밖은 새 배정으로 이어감");
+    const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 쓸 수 있는 비서 대화로 옮겨 이어가면 다시 진행");
     if (moved.error) return;
     // 외부 막힘으로 기록해 소유자가 Item을 바꿀 때까지 같은 대화로 다시 보내지 않는다.
-    saveBlock.run(scope,item.uid,moved.item.version,JSON.stringify(details));
+    transaction(()=>{
+      saveBlock.run(scope,item.uid,moved.item.version,JSON.stringify(details));
+      db.prepare("INSERT OR REPLACE INTO runtime_item_chat_failed(scope,item,version) VALUES(?,?,?)").run(scope,item.uid,moved.item.version);
+    });
   }
 
   async function reconcileFollowupTurns(now) {
@@ -1761,6 +1794,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       next:`이 Item의 목표에 끝나지 않은 배정이 남아 있습니다(${ids}). 각 항목의 next대로 collect_role로 회신을 모으거나, 보내지 못한 배정(never_sent)은 reassign_role(supersedes)로 다시 보낸 뒤 이 호출을 다시 하세요.`+
         (result.reason==="legacy_completion_not_approved" ? " 이 거부에는 소유자의 닫기 승인이 아직 확인되지 않은 것도 함께 들어 있으니, 배정을 마무리해도 승인이 없으면 이 Item에서 소유자에게 닫기를 물어 답을 받아야 합니다." : "")};
   }
-  return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,transferChat,formalPMFor,formalProjectFor,
+  return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }
