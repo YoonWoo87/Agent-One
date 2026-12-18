@@ -816,6 +816,9 @@ test("Four consecutive failed recovery turns in one chat stop the retries and le
   assert.equal(f.item.status,"waiting");
   assert.match(f.item.wait.text,/^Agent-One 막힘 · 대화 실행이 연속 실패해/u);
   assert.match(f.writes.at(-1).body,/chat_turn_failed/u);
+  assert.match(f.writes.at(-1).body,/소유자가 닫기로 답한 Item은 transfer_item_chat으로 옮겨 닫는다/u);
+  assert.match(f.writes.at(-1).body,/소유자에게 모델·공급자 변경을 묻지 않는다/u);
+  assert.doesNotMatch(f.writes.at(-1).body,/Item을 옮겨 처리하기|남은 작업은 인계 카드/u);
   // 외부 막힘으로 남아 같은 대화를 다시 깨우지 않는다.
   f.restart();
   for (let step=0; step<4; step++) { t.mock.timers.tick(60*60_000); await f.reconcile(); }
