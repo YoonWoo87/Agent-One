@@ -6,7 +6,7 @@ export const AWAITED_ORCA_FEATURES=Object.freeze([
     id:"inbox-thread-filter",
     title:"메일함을 지시 번호로 거르는 옵션",
     help:["orchestration","inbox"],
-    pattern:"--(?:thread|thread-id|request|request-id|reply-to)\\b",
+    pattern:"--(?:thread|thread-id|request|request-id|reply-to)(?![\\w-])",
     change:[
       "`packages/runtime/assignments.mjs`의 `matchingMail`이 회신 하나를 찾으려고 Run 메일함을 최신 100통, 다 차 있으면 500통까지 읽습니다.",
       "메일이 많은 Run에서는 500통 응답이 읽기 한도(4MB)를 넘어 최신 100통으로만 판단합니다(PR #222).",
@@ -14,6 +14,9 @@ export const AWAITED_ORCA_FEATURES=Object.freeze([
     ],
   },
 ]);
+
+// 도움말 명령이 멈춰도 확인 한 번이 오래 막히지 않게 한다.
+const HELP_TIMEOUT_MS=30_000;
 
 const marker=id=>`<!-- agent-one-orca-feature id=${id} -->`;
 
@@ -23,7 +26,7 @@ export function detectFeatures({run,orca,opened={},issues=[],features=AWAITED_OR
   for (const feature of features) {
     if (opened[feature.id] || issues.some(issue=>issue.body?.includes(marker(feature.id)))) continue;
     let help="";
-    try { help=String(run(orca,[...feature.help,"--help"])); }
+    try { help=String(run(orca,[...feature.help,"--help"],{timeout:HELP_TIMEOUT_MS})); }
     catch (error) { help=String(error?.stdout||""); }
     if (new RegExp(feature.pattern,"u").test(help)) found.push(feature);
   }

@@ -53,3 +53,17 @@ test("a failed issue creation is retried on the next check",()=>{
   const second=openFeatureIssues({run,gh:"gh",repo:"r",orca:"orca",state:first.state,issues:[],now:2});
   assert.equal(second.results[0].ok,true);
 });
+
+test("only the awaited option names match, not longer options that start with them",()=>{
+  for (const other of ["--request-timeout","--threads","--reply-to-all"])
+    assert.deepEqual(detectFeatures({run:helpRun("Options: --run "+other+" <n>"),orca:"orca"}),[],other);
+  for (const wanted of ["--thread","--thread-id","--request","--request-id","--reply-to"])
+    assert.equal(detectFeatures({run:helpRun("Options: --run "+wanted+" <id>"),orca:"orca"}).length,1,wanted);
+});
+
+test("the help command is read with a short time limit",()=>{
+  const seen=[];
+  detectFeatures({run:(file,args,options)=>{ seen.push(options); return ""; },orca:"orca"});
+  assert.equal(seen.length,1);
+  assert.ok(seen[0]?.timeout>0 && seen[0].timeout<=60_000);
+});

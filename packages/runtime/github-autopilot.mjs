@@ -450,10 +450,16 @@ export function tick(ctx) {
   const plan=decide(snapshot,state,{side,now,repoPath:ctx.repoPath,me});
   const applied=apply(plan,state,{...ctx,now,dir:dirname(statePath)});
   // 설치된 Orca에 기다리던 기능이 생겼으면 고칠 이슈를 한 번 연다. Orca를 알 수 없으면 건너뛴다.
+  // 감시에서 예외가 나도 이번 확인의 상태는 저장해야 하므로 여기서 막는다.
   if (ctx.orca) {
-    const watched=openFeatureIssues({run,gh,repo:REPO,orca:ctx.orca,state:applied.state,issues:snapshot.issues,now});
-    applied.state=watched.state;
-    applied.results.push(...watched.results);
+    try {
+      const watched=openFeatureIssues({run,gh,repo:REPO,orca:ctx.orca,state:applied.state,issues:snapshot.issues,now});
+      applied.state=watched.state;
+      applied.results.push(...watched.results);
+    } catch (error) {
+      // 결과에 넣지 않는다. 넣으면 active가 켜져 20분 간격이 풀리고 오류가 이어지는 동안 매번 GitHub를 읽는다.
+      console.error("orca feature watch failed: "+String(error?.message||error).slice(0,300));
+    }
   }
   // 비서에게 보내지 못한 알림이 끝없이 쌓이지 않게 최근 것만 남긴다.
   state={...applied.state,lastRun:now,active:applied.results.length>0,paused:plan.paused,queue:applied.state.queue.slice(-50)};
