@@ -197,7 +197,7 @@ export function userTools(userHome=homedir()) {
   return {skills,plugins};
 }
 // claude.ai 연결 도구는 모든 봇에서 끈다. claude.ai 동기화 스킬·플러그인은 프로젝트 설정으로 끌 수 없어 봇 폴더의 settings.local.json에 쓴다.
-export function syncToolScope(home:string,role:string,user=userTools()) {
+export function syncToolScope(home:string,role:string,user=userTools(),roleSkills:string[]=[]) {
   const dir=join(home,".claude"), path=join(dir,"settings.json"), local=join(dir,"settings.local.json");
   const dirStat=lstatSync(dir,{throwIfNoEntry:false});
   if (dirStat && !dirStat.isDirectory()) return {state:"preserved_custom"};
@@ -207,7 +207,7 @@ export function syncToolScope(home:string,role:string,user=userTools()) {
   catch { return {state:"preserved_custom"}; }
   let own:string[]=[];
   try { own=readdirSync(join(dir,"skills")); } catch {}
-  const keepSkills=new Set([...orcaSkills,...(roleSkillsOn[role] ?? []),...own]);
+  const keepSkills=new Set([...orcaSkills,...(roleSkillsOn[role] ?? []),...roleSkills,...own]);
   const keepPlugins=new Set(rolePluginsOn[role] ?? []);
   const overrides=objectOf(settings.skillOverrides), plugins=objectOf(settings.enabledPlugins);
   const skillOverrides={...Object.fromEntries(user.skills.filter(name=>!keepSkills.has(name)).map(name=>[name,"off"])),...overrides};
@@ -224,13 +224,21 @@ export function syncToolScope(home:string,role:string,user=userTools()) {
   return {state:"updated",skillsOff:Object.values(skillOverrides).filter(v=>v==="off").length,pluginsOff:Object.values(enabledPlugins).filter(v=>v===false).length};
 }
 
+// 역할 스킬은 설치 순서상 봇 skills/에 복사되기 전에 이 동기화가 돌 수 있으므로 profiles/roles.json에서 직접 읽어 끄지 않는다.
+export function releaseRoleSkills(release:string,role:string) {
+  try {
+    const roles=JSON.parse(readFileSync(join(release,"profiles","roles.json"),"utf8").replace(/^\uFEFF/u,"")) ?? {};
+    return (roles[role]?.skills ?? []).map((skill:unknown)=>typeof skill==="string" ? skill : (skill as {source?:string})?.source).filter((name:unknown):name is string=>typeof name==="string" && !!name);
+  } catch { return []; }
+}
+
 export function syncRoleTeam({home,role,release,baseline,backups,tiers,user}:{home:string;role:string;release:string;baseline?:string;backups?:string;tiers?:string;user?:{skills:string[];plugins:string[]}}) {
   if (!isAbsolute(home) || !isAbsolute(release)) throw Error("Use absolute bot and release paths");
   const table=readTiers(tiers);
   const team=installTeam(home,role,table);
   const language=syncReplyLanguage(home).state;
   const model=syncLeadModel(home,role,table.claude[leadModelTier(role)].model,explicitClaudeTiers(tiers).has(leadModelTier(role))).state;
-  const tools=syncToolScope(home,role,user ?? userTools()).state;
+  const tools=syncToolScope(home,role,user ?? userTools(),releaseRoleSkills(release,role)).state;
   const template=join(release,"profiles","roles",role,"SOUL.template.md");
   if (!existsSync(template)) return {role,team,language,model,tools,soul:"no_template"};
   if (backups) mkdirSync(backups,{recursive:true,mode:0o700});
