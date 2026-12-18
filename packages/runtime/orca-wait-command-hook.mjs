@@ -21,6 +21,19 @@ export function deniesDirectItemWait(command) {
   });
 }
 
+// 셸에서 직접 Needs you 질문을 올리면 질문 종류 확인과 중복 질문 거부를 건너뛴다.
+export function deniesDirectItemQuestion(command) {
+  if (typeof command !== "string") return false;
+  return [...command.matchAll(commandHead)].some(match => {
+    const args=[];
+    for(const word of command.slice(match.index + match[0].length).matchAll(shellWords)){
+      if(/^[;&|\r\n]$/u.test(word[0]))break;
+      args.push(word[0].replace(/["']/gu,"").toLowerCase());
+    }
+    return args.some((arg,index)=>arg==="--ask"||arg.startsWith("--ask=")||arg==="--status=needs-you"||(arg==="--status"&&args[index+1]==="needs-you"));
+  });
+}
+
 // Claude Code adds agent_id to a tool call made inside a sub-agent. The helpers are installed for the secretary only.
 const helpers=["biseo-lookup","biseo-helper"];
 const inside=(folder,path)=>{
@@ -79,6 +92,8 @@ export function secretaryPolicy(input,home,now=Date.now()) {
   const command=input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
   if(typeof command!=="string")return null;
   if(deniesDirectItemWait(command))return "Agent-One handles Item waiting through advance_item after checking a registered wake event.";
+  if(deniesDirectItemQuestion(command))
+    return "소유자에게 묻는 질문은 advance_item의 approvalQuestion과 approvalKind로만 올립니다. 배포, Item 닫기, 계속 기다릴지, 진행 방법은 묻지 말고 비서가 정한 뒤 이유를 Item에 남기세요. Item 닫기는 complete_existing_item에 basis와 evidence를 넣어 하세요.";
   // Recognize direct Orca, the published named-worker wrapper and the configured CLI spelling.
   const normalized=command.replace(/\$\{ORCA_CLI_COMMAND:-orca\}|\$ORCA_CLI_COMMAND\b|\$env:ORCA_CLI_COMMAND\b/giu,"orca")
     .replace(/["']/gu,"");
@@ -97,7 +112,7 @@ export function secretaryPolicy(input,home,now=Date.now()) {
     if(item && (item[1].toLowerCase()==="done" || /(?:^|\s)--status(?:=|\s+)done(?:\s|$)/iu.test(item[2]))) {
       // 허용 목록에 없는 역할(비서, 알 수 없는 값, 읽지 못한 역할)은 모두 정식 완료 경로로 보낸다.
       if(home===undefined || !closerRoles.has(roleOf(home)))
-        return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 운영자가 정확한 기존 Item을 승인했거나 소유자가 닫을지 묻는 질문에 '닫기'로 답한 경우 complete_existing_item을 사용하세요.";
+        return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 정식 업무가 아닌 Item은 완료 근거를 basis와 evidence에 넣어 complete_existing_item으로 닫으세요.";
       if(/(?:^|\s)--force(?:=|\s|$)/iu.test(item[2]))
         return "열린 PR·실행 중 워커·활성 대기가 연결된 Item은 --force로 닫지 않습니다. 연결된 일을 마치거나 정리한 뒤 닫고, 정리할 수 없으면 담당 PM이나 비서에게 회신으로 넘기세요.";
     }
