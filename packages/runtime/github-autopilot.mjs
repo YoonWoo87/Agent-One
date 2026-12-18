@@ -39,15 +39,13 @@ export const tagFor=(side,version)=>`agent-one-${KIND[side]}-v${version}`;
 const REQUIRED_CHECKS=["macos","windows"];
 
 export const claimMarker=side=>`<!-- agent-one-autopilot claim side=${side} -->`;
-export const MAC_CHECK_MARKER="<!-- agent-one-mac-check -->";
 export const reviewMarker=(verdict,head)=>`<!-- agent-one-review verdict=${verdict} head=${head} -->`;
 
 const allowed=login=>Object.hasOwn(OWNERS,login||"");
 const labelNames=node=>(node?.labels?.nodes||[]).map(label=>label.name);
 
 export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-  defaultBranchRef{target{oid ... on Commit{statusCheckRollup{contexts(first:40){nodes{__typename
-    ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}
+  defaultBranchRef{target{oid}}
   open:pullRequests(states:OPEN,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
     number title url isDraft isCrossRepository baseRefName headRefName headRefOid mergeable createdAt updatedAt
     author{login} labels(first:20){nodes{name}}
@@ -69,8 +67,7 @@ export function checkState(contexts) {
     : {name:node.name,done:node.status==="COMPLETED",ok:["SUCCESS","NEUTRAL","SKIPPED"].includes(node.conclusion)});
   if (rows.some(row=>row.done && !row.ok)) return {state:"failed",failed:rows.filter(row=>row.done && !row.ok).map(row=>row.name)};
   if (!REQUIRED_CHECKS.every(name=>rows.some(row=>row.name===name)) || rows.some(row=>!row.done)) {
-    // GitHub의 Mac 실행기는 자주 줄이 길다. Windows 검사가 다 통과했으면 검수와 병합을 진행한다(소유자 결정 2026-12-19).
-    // Mac 검사는 병합 뒤 main에서도 돌고, 실패하면 Mac 출시 전에 고치도록 이슈가 열린다. 병합 전에 이미 실패했으면 막는다.
+    // GitHub의 Mac 실행기는 자주 줄이 길다. Windows 검사가 다 통과했으면 검수는 Mac 검사와 동시에 시작한다. 병합은 모두 통과한 뒤다.
     const windows=rows.filter(row=>/windows/iu.test(row.name));
     return {state:"pending",reviewable:windows.some(row=>row.name==="windows") && windows.every(row=>row.done && row.ok)};
   }
@@ -83,7 +80,6 @@ export function normalize(raw) {
   const comments=node=>(node.comments?.nodes||[]).map(c=>({author:c.author?.login||"",body:c.body||"",at:Date.parse(c.createdAt)}));
   return {
     main:repo.defaultBranchRef?.target?.oid,
-    mainChecks:checkState(repo.defaultBranchRef?.target?.statusCheckRollup?.contexts?.nodes),
     pulls:repo.open.nodes.map(node=>({number:node.number,title:node.title,url:node.url,draft:node.isDraft,fork:node.isCrossRepository,
       base:node.baseRefName,branch:node.headRefName,head:node.headRefOid,mergeable:node.mergeable,createdAt:Date.parse(node.createdAt),updatedAt:Date.parse(node.updatedAt),
       author:node.author?.login||"",labels:labelNames(node),comments:comments(node),
@@ -161,7 +157,7 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
     if (pr.draft || pr.fork || pr.base!=="main") continue;
     const turn=handler(pr,side,now,state.claims,me);
     if (!turn) continue;
-    if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). 독립 검수와 Windows 검사가 같은 커밋에서 통과하면 병합합니다. Mac 검사는 기다리지 않고, 이미 실패했으면 병합하지 않습니다.\n\n${claimMarker(side)}`});
+    if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). 독립 검수와 양 OS 검사가 같은 커밋에서 통과하면 병합합니다.\n\n${claimMarker(side)}`});
     const head=pr.head, ref=`PR #${pr.number} (${pr.url}) head ${head}`;
     const reviews=pr.comments.filter(c=>allowed(c.author) && (c.body.match(REVIEW_ALL)||[]).length===1).map(c=>c.body.match(REVIEW)).filter(m=>m && m[2]===head);
     const verdict=reviews.at(-1)?.[1];
@@ -183,25 +179,14 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
     if (!pr.checks.reviewable) continue;
     if (verdict!=="APPROVE") {
       once(`pr:${pr.number}:${head}:review`,"review",[pr.checks.state==="passed" ? `${ref}의 양 OS 검사가 통과했습니다. 독립 검수가 필요합니다.` :
-        `${ref}의 Windows 검사가 통과했습니다. Mac 검사는 아직 진행 중이지만 독립 검수를 지금 시작하세요. Mac 검사는 병합 조건이 아니며, 실패하면 Mac 출시 전에 고치도록 이슈가 열립니다.`,
+        `${ref}의 Windows 검사가 통과했습니다. Mac 검사는 아직 진행 중이지만 독립 검수를 지금 시작하세요. 병합은 Mac 검사까지 통과한 뒤에 합니다.`,
         "이 변경을 만들지 않은 검수 봇에게 정확히 이 커밋의 검수를 맡기세요. 검수 봇은 PR 댓글에 확인한 내용과 함께 아래 표식 중 하나를 그대로 남겨야 합니다.",
         reviewMarker("APPROVE",head),reviewMarker("REQUEST_CHANGES",head),
         "병합은 Agent-One이 합니다. 직접 병합하지 마세요.",repoLine].join("\n"),pr.number);
       continue;
     }
-    if (pr.mergeable==="MERGEABLE") actions.push({type:"merge",target:pr.number,head,release:pr.labels.includes(LABELS.release)});
+    if (pr.checks.state==="passed" && pr.mergeable==="MERGEABLE") actions.push({type:"merge",target:pr.number,head,release:pr.labels.includes(LABELS.release)});
   }
-
-  // Mac 검사는 병합 조건이 아니다. main에서 Mac 검사가 실패하면 이슈 하나로 모아 Mac 출시 전에 고치게 한다.
-  const macFailed=(snapshot.mainChecks?.failed||[]).filter(name=>/mac/iu.test(name));
-  const macKey=`macfail:${snapshot.main}`;
-  if (side==="windows" && macFailed.length && !woken[macKey] &&
-      !snapshot.issues.some(issue=>issue.body.includes(MAC_CHECK_MARKER)))
-    actions.push({type:"issue",key:macKey,title:`main의 Mac 검사 실패 (${String(snapshot.main).slice(0,7)})`,
-      body:[`main 커밋 ${snapshot.main}에서 Mac 검사가 실패했습니다: ${macFailed.join(", ")}.`,
-        "Mac 검사는 병합 조건이 아니어서 Windows 검사와 독립 검수만으로 병합된 변경이 원인일 수 있습니다.",
-        "실패 로그를 확인해 고치는 PR을 올려 주세요. 고치기 전에는 Mac 출시가 멈춥니다. Windows 출시는 영향을 받지 않습니다.",
-        "",`${MAC_CHECK_MARKER}`].join("\n")});
 
   for (const issue of snapshot.issues) {
     if (state.since===undefined || issue.createdAt<state.since) continue;
@@ -350,7 +335,7 @@ export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
   const body=[`Agent-One 자동 출시가 만든 v${action.version} 변경 기록입니다.`,"",
     `포함한 PR: ${action.changes.map(n=>"#"+n).join(", ")}`,
     action.urgent.length ? `release:now 요청: ${action.urgent.map(n=>"#"+n).join(", ")}` : "하루 한 번 묶음 출시입니다.","",
-    "검수와 Windows 검사가 통과하면 Agent-One이 병합합니다. 병합 커밋으로 Windows와 Mac이 각자 자기 판을 확인하고 서명해 게시합니다. 서로 게시를 요청하지 않습니다."].join("\n");
+    "검수와 양 OS 검사가 통과하면 Agent-One이 병합합니다. 병합 커밋으로 Windows와 Mac이 각자 자기 판을 확인하고 서명해 게시합니다. 서로 게시를 요청하지 않습니다."].join("\n");
   const url=run(gh,["pr","create","--repo",REPO,"--base","main","--head",branch,"--title",`v${action.version} 변경 기록 확정`,"--body",body]).trim();
   const pr=Number(url.match(/\/pull\/(\d+)/u)?.[1]);
   if (!pr) throw new Error("Release PR number is unknown");
@@ -398,10 +383,6 @@ export function apply(plan,state,ctx) {
       if (action.type==="comment") {
         run(gh,["issue","comment",String(action.target),"--repo",REPO,"--body",action.body]);
         if (action.claim) next.claims[action.target]=now;
-      }
-      else if (action.type==="issue") {
-        run(gh,["issue","create","--repo",REPO,"--title",action.title,"--body",action.body]);
-        next.wakes[action.key]=now;
       }
       else if (action.type==="wake") { next.wakes[action.key]=now; next.queue.push({kind:action.kind,target:action.target,text:action.text}); }
       else if (action.type==="merge") {

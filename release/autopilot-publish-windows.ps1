@@ -38,13 +38,13 @@ if($LASTEXITCODE -eq 0){
     Invoke-Gh release delete $tag --repo $Repo --yes --cleanup-tag | Out-Null
 }
 
-# 2. main에 들어간 이 커밋의 Windows 검사가 모두 끝나고 통과해야 한다. Mac 검사는 Mac 출시가 따로 확인한다.
+# 2. main에 들어간 이 커밋의 검사가 모두 끝나고 통과해야 한다.
 $runs=Invoke-Gh api "repos/$Repo/commits/$Commit/check-runs?per_page=100" | ConvertFrom-Json
-$checks=@($runs.check_runs | Where-Object { $_.name -notmatch 'mac' })
+$checks=@($runs.check_runs)
 if(!$checks.Count -or @($checks | Where-Object status -ne 'completed').Count){Write-Result @{state='waiting';reason='checks running'}}
 $bad=@($checks | Where-Object {$_.conclusion -notin @('success','neutral','skipped')})
 if($bad.Count){throw "Checks failed on $short`: $(($bad | ForEach-Object name) -join ', ')"}
-foreach($required in @('windows')){ if(!($checks | Where-Object name -eq $required)){Write-Result @{state='waiting';reason="$required check missing"}} }
+foreach($required in 'macos','windows'){ if(!($checks | Where-Object name -eq $required)){Write-Result @{state='waiting';reason="$required check missing"}} }
 
 # 3. 새 작업 폴더에 CI 산출물을 받아 매니페스트, 해시, 커밋을 대조한다.
 $work=Join-Path $WorkRoot "v$Version-$short"
