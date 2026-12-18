@@ -306,14 +306,18 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       throw Error("Specify the latest owner confirmation event ID");
     const after="e"+(BigInt(eventId.slice(1))-1n);
     const {item,events,nextCursor}=await show(route.itemNumber,after);
-    const event=events[0];
-    if (item.uid!==route.itemUid || item.lastEventId!==eventId || nextCursor || events.length!==1 ||
+    const [event,resumed]=events;
+    // 소유자가 질문 카드에 답하면 Orca가 소유자 이름으로 진행 중 전환(cause answer)을 바로 뒤에 남긴다. 그 전환만 따라온 경우는 같은 승인으로 본다.
+    const next="e"+(BigInt(eventId.slice(1))+1n);
+    const answered=events.length===2 && resumed?.id===next && item.lastEventId===next && resumed.kind==="status" &&
+      resumed.actor?.kind==="owner" && resumed.data?.cause==="answer";
+    if (item.uid!==route.itemUid || !(item.lastEventId===eventId && events.length===1 || answered) || nextCursor ||
         event?.id!==eventId || event.kind!=="commented" || event.actor?.kind!=="owner" ||
         event.data?.ask || event.data?.text!==confirmation ||
         !(isWorking(item.status) || item.status==="planned") || item.wait || item.question || item.snoozedUntil>Date.now())
       throw Error("Current owner confirmation for this baseline was not verified");
     const {item:fresh}=await show(route.itemNumber);
-    if (fresh.uid!==item.uid || fresh.version!==item.version || fresh.lastEventId!==eventId)
+    if (fresh.uid!==item.uid || fresh.version!==item.version || fresh.lastEventId!==item.lastEventId)
       throw Error("The owner decision changed during verification");
     return item.version;
   }
