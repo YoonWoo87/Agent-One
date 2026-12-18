@@ -1,0 +1,74 @@
+// 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약하는 흐름을 가짜 Orca로 확인한다.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { openDecisionDigest } from "../../packages/runtime/decision-digest.mjs";
+import { SUBJECT } from "../../packages/runtime/update-briefing.mjs";
+
+const day = 24 * 3600_000;
+const viaCall = (call) => async (input) => input.begin() ? call(["agent", "send", input.target, input.text, "--retry-request", input.requestId]) : null;
+
+function setup() {
+  const db = new DatabaseSync(":memory:");
+  const calls = [];
+  const orca = { chats: [{ id: "home1", home: true, closed: false, title: "Home" }], fail: false };
+  const call = async (args) => {
+    calls.push(args);
+    if (orca.fail) return { ok: false };
+    if (args[0] === "bot" && args[1] === "chats") return { ok: true, result: { chats: orca.chats } };
+    if (args[0] === "agent" && args[1] === "send") return { ok: true, result: {} };
+    throw Error("unexpected " + args.join(" "));
+  };
+  const digest = openDecisionDigest({ db, scope: "s", call, send: viaCall(call), secretaryBot: () => "bot_biseo" });
+  const sent = () => calls.filter((args) => args[0] === "agent");
+  return { db, calls, orca, digest, sent };
+}
+
+test("nothing is sent without a decision, and a decision waits for the news chat", async () => {
+  const f = setup();
+  assert.equal((await f.digest.tick(day)).state, "idle");
+  assert.equal(f.calls.length, 0);
+  f.digest.record({ item: 12, kind: "close", text: "PR 병합과 배포 성공을 확인함" });
+  assert.equal((await f.digest.tick(day)).state, "waiting_for_chat");
+  assert.equal(f.sent().length, 0, "the digest never asks the Home Chat to open a chat");
+});
+
+test("decisions go to the news chat once a day, each only once", async () => {
+  const f = setup();
+  f.orca.chats.push({ id: "news1", closed: false, title: SUBJECT });
+  f.digest.record({ item: 12, kind: "close", text: "PR 병합과 배포 성공을 확인함" });
+  f.digest.record({ item: 13, kind: "decision", text: "재시도는 같은 담당에게 맡김 (이유: 원인이 일시적)" });
+  const first = await f.digest.tick(day);
+  assert.equal(first.state, "sent");
+  assert.equal(f.sent().length, 1);
+  const text = f.sent()[0][3];
+  assert.equal(f.sent()[0][2], "orca_session_id:news1");
+  assert.match(text, /비서 자율 결정 요약/u);
+  assert.match(text, /Item 12 · 닫음 · PR 병합과 배포 성공을 확인함/u);
+  assert.match(text, /Item 13 · 결정 · 재시도는 같은 담당에게 맡김/u);
+  f.digest.record({ item: 14, kind: "decision", text: "배포는 내일 오전으로 정함 (이유: 검수 대기)" });
+  assert.equal((await f.digest.tick(day + 3600_000)).state, "idle", "a second digest waits a day");
+  const second = await f.digest.tick(2 * day + 1);
+  assert.equal(second.state, "sent");
+  const again = f.sent()[1][3];
+  assert.match(again, /Item 14/u);
+  assert.doesNotMatch(again, /Item 12|Item 13/u);
+});
+
+test("a lost send is retried with the same request and list", async () => {
+  const f = setup();
+  f.orca.chats.push({ id: "news1", closed: false, title: SUBJECT });
+  f.digest.record({ item: 12, kind: "close", text: "완료 확인" });
+  f.orca.fail = false;
+  const failing = openDecisionDigest({ db: f.db, scope: "s", call: async (args) => args[1] === "chats" ? { ok: true, result: { chats: f.orca.chats } } : { ok: false },
+    send: async (input) => { input.begin(); return { ok: false }; }, secretaryBot: () => "bot_biseo" });
+  assert.equal((await failing.tick(day)).state, "unavailable");
+  const pending = f.db.prepare("SELECT pending_request,pending_message FROM runtime_decision_digest").get();
+  assert.ok(pending.pending_request);
+  f.digest.record({ item: 99, kind: "decision", text: "다음 요약으로" });
+  assert.equal((await f.digest.tick(day)).state, "sent");
+  const retried = f.sent()[0];
+  assert.equal(retried[retried.indexOf("--retry-request") + 1], pending.pending_request);
+  assert.equal(retried[3], pending.pending_message);
+  assert.doesNotMatch(retried[3], /Item 99/u);
+});
