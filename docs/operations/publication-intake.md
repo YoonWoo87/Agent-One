@@ -24,7 +24,7 @@ Windows 담당자 `snetdori`는 위 검수와 CI를 확인하고 병합 또는 �
 
 ### 변경 기록과 출시 노트
 
-출시할 변경이 모두 병합되면 출시 PR에서 `node release/changelog.mjs release X.Y.Z --notes <파일>`을 실행한다. 두 OS가 같은 번호로 각자 게시하므로 `--scope`는 붙이지 않는다. 이 명령은 [CHANGELOG.md](../../CHANGELOG.md)의 `다음 버전`을 새 버전 절로 옮기고 README의 최근 업데이트를 다시 쓰며, 출시 노트의 `바뀐 점` 본문을 파일로 만든다. 출시 PR을 병합한 커밋에서 패키지를 만들고, 만든 본문 아래에 커밋, 검수, CI, 서명 확인을 붙여 릴리스 본문으로 쓴다. 이미 낸 버전의 본문은 `node release/changelog.mjs notes X.Y.Z`로 다시 만든다.
+출시할 변경이 모두 병합되면 출시 PR에서 `node release/changelog.mjs release X.Y.Z --notes <파일>`을 실행한다. 두 OS가 같은 번호로 각자 게시하므로 `--scope`는 붙이지 않는다. 이 명령은 [CHANGELOG.md](../../CHANGELOG.md)의 `다음 버전`과 `changes/`의 줄을 새 버전 절로 옮기고(`changes/` 파일은 지운다) README의 최근 업데이트를 다시 쓰며, 출시 노트의 `바뀐 점` 본문을 파일로 만든다. 출시 PR을 병합한 커밋에서 패키지를 만들고, 만든 본문 아래에 커밋, 검수, CI, 서명 확인을 붙여 릴리스 본문으로 쓴다. 이미 낸 버전의 본문은 `node release/changelog.mjs notes X.Y.Z`로 다시 만든다.
 
 이 위임은 [저장소 작업 규칙](../../AGENTS.md)에 따른다. 각 PC의 설치 전환, 운영 설정 및 서명 권한 변경은 해당 작업의 승인 절차를 따른다. 서명은 기존에 허용된 키 또는 서명 서비스에서 수행한다.
 
