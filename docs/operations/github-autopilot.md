@@ -35,6 +35,10 @@ PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --ma
 
 자동 처리를 켠 뒤 두 담당자가 연 이슈는 비서에게 한 번 넘긴다. 비서는 분류하고, 수정이 필요하면 담당 PM에게 구현을 맡겨 `Closes #번호`가 든 PR을 올리게 하고, 결과를 이슈에 답글로 남긴다. 그 PR은 위 조건으로 병합된다. `auto:skip`, `release:now`, `auto:paused` 라벨이 붙은 이슈는 넘기지 않는다.
 
+## 기다리는 Orca 기능
+
+Agent-One이 Orca의 새 기능을 기다려 임시로 우회한 곳은 [`orca-feature-watch.mjs`](../../packages/runtime/orca-feature-watch.mjs) 목록에 적는다. 항목마다 확인할 Orca 명령의 도움말, 새 옵션을 찾는 패턴, 바꿀 Agent-One 코드를 둔다. 감시기는 GitHub를 읽을 때마다 설치된 Orca의 그 도움말을 읽고, 옵션이 보이면 고칠 곳을 적은 이슈를 한 번 연다. 이슈는 위 규칙대로 비서에게 넘어가 PR, 검수, 병합, 출시로 이어진다. 이미 열린 이슈(다른 PC가 연 것 포함)에 같은 항목 표식이 있으면 다시 열지 않는다. 반영이 끝나면 목록에서 그 항목을 뺀다.
+
 ## 출시
 
 출시는 OS마다 서명 키를 가진 계정의 PC만 한다. Windows는 `snetdori`, Mac은 `YoonWoo87`이다(`RELEASERS`). `rsk0305`의 PC는 PR과 이슈만 맡고 출시 PR을 만들거나 게시하지 않는다. 서명 키와 `release/allowed_signers`는 바뀌지 않는다.
