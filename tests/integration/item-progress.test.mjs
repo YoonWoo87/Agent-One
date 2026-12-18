@@ -2212,10 +2212,13 @@ test("AO-137-AUTH-01: a transferred Item uses this chat everywhere and cannot be
 // 원래 대화가 연속 실패(chat_turn_failed)로 멈췄다고 Agent-One이 기록한 Item은 소유자의 닫기 답 없이도 이 대화로 옮길 수 있다.
 // 옮긴 뒤 닫기는 여전히 소유자의 닫기 답이 필요하다.
 const failedBlock={state:"blocked_no_wake",externalBlock:{owner:"사용자",reason:"chat_turn_failed"}};
-function recordBlock(f,{version=8,details=failedBlock}={}) {
+// stopFailingChat이 남기는 기록을 흉내 낸다. details를 주면 같은 판본에 일반 막힘 기록만 남긴다.
+function recordBlock(f,{version=8,details}={}) {
   using db=f.openDatabase();
+  const scope=JSON.stringify(["owner","project","library"]);
   db.prepare("INSERT OR REPLACE INTO runtime_item_block(scope,item,version,details) VALUES(?,?,?,?)")
-    .run(JSON.stringify(["owner","project","library"]),f.item.uid,version,JSON.stringify(details));
+    .run(scope,f.item.uid,version,JSON.stringify(details ?? failedBlock));
+  if (!details) db.prepare("INSERT OR REPLACE INTO runtime_item_chat_failed(scope,item,version) VALUES(?,?,?)").run(scope,f.item.uid,version);
 }
 
 test("a chat that Agent-One recorded as failing lets the Item move without the owner's close answer, but closing still needs that answer",async t => {
@@ -2237,7 +2240,7 @@ test("a chat that Agent-One recorded as failing lets the Item move without the o
 });
 
 test("without a chat_turn_failed record for this exact Item version the transfer still needs the owner's close answer",async t => {
-  for (const [label,seed] of [["no record",undefined],["another block reason",{details:{state:"blocked_no_wake",externalBlock:{owner:"사용자",reason:"other"}}}],
+  for (const [label,seed] of [["no record",undefined],["a block record without the runtime's failure record",{details:failedBlock}],
     ["a record for an older version",{version:7}]]) {
     const f=strandedItem(t,{closed:false});
     if (seed) recordBlock(f,seed);
@@ -2310,4 +2313,29 @@ test("list_stuck_item_chats skips another bot's Items, flags a scan that stopped
   f.page=()=>({botId:"another-bot",items:[]});
   await assert.rejects(f.call("list_stuck_item_chats",{}),/Orca Item list unavailable/);
   assert.deepEqual(f.writes,[]);
+});
+
+test("an externalBlock sent through advance_item cannot forge the chat_turn_failed evidence for a transfer",async t => {
+  const f=fixture(t);
+  f.turn="done";
+  const externalBlock={evidenceId:"e8",owner:"Release owner",reason:"chat_turn_failed"};
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:ownerConfirmation(f.item,externalBlock.owner)}});
+  const parked=await f.call("advance_item",{...noWake,externalBlock});
+  assert.equal(parked.state,"blocked_no_wake");
+  // 막힘 기록은 위조된 reason을 담고 있어도, Agent-One의 연속 실패 기록은 없으므로 이전을 증거로 인정하지 않는다.
+  f.item.chat={id:originChat};
+  f.chatStates={[originChat]:"done"};
+  const writes=f.writes.length;
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:f.item.version})).reason,"transfer_not_approved");
+  assert.equal(f.writes.length,writes);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
+});
+
+test("a chat failure record covers only the Item version it was written for",async t => {
+  const f=strandedItem(t,{closed:false});
+  recordBlock(f);
+  f.item.version=9;
+  f.item.lastEventId="e9";
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:9})).reason,"transfer_not_approved");
 });

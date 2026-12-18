@@ -70,6 +70,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
     !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
     throw Error("Invalid operator approval for existing Item completion");
+  // 비서 대화의 연속 실패는 stopFailingChat만 이 표에 적는다. advance가 받은 externalBlock이나 다른 막힘 기록이 증거로 위조되지 않게 따로 둔다.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_chat_failed (
+    scope TEXT NOT NULL, item TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(scope,item)) STRICT`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
@@ -510,11 +513,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   }
 
   // Agent-One이 직접 기록한 chat_turn_failed 막힘이 이 Item의 지금 판본에 걸려 있으면 그 대화는 실행되지 않는다는 코드로 확인된 사실이다.
-  const chatFailed=item=>{
-    const block=getBlock.get(scope,item.uid);
-    if (block?.version!==item.version) return false;
-    try { return JSON.parse(block.details).externalBlock?.reason==="chat_turn_failed"; } catch { return false; }
-  };
+  const chatFailed=item=>db.prepare("SELECT version FROM runtime_item_chat_failed WHERE scope=? AND item=?").get(scope,item.uid)?.version===item.version;
 
   // 원본 비서 대화를 쓸 수 없을 때, 정식 결속 없는 Item을 같은 봇의 이 대화로 옮긴다.
   // 소유자가 닫기로 답했거나 Agent-One이 그 대화의 연속 실패를 기록했을 때만 옮긴다. 옮긴 뒤 닫기는 소유자의 닫기 답이 필요하다.
@@ -786,7 +785,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 쓸 수 있는 비서 대화로 옮겨 이어가면 다시 진행");
     if (moved.error) return;
     // 외부 막힘으로 기록해 소유자가 Item을 바꿀 때까지 같은 대화로 다시 보내지 않는다.
-    saveBlock.run(scope,item.uid,moved.item.version,JSON.stringify(details));
+    transaction(()=>{
+      saveBlock.run(scope,item.uid,moved.item.version,JSON.stringify(details));
+      db.prepare("INSERT OR REPLACE INTO runtime_item_chat_failed(scope,item,version) VALUES(?,?,?)").run(scope,item.uid,moved.item.version);
+    });
   }
 
   async function reconcileFollowupTurns(now) {
