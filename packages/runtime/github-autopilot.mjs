@@ -327,7 +327,7 @@ export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
     if (/변경이 없습니다/u.test(String(error.stderr||error.message))) return {state:"nothing_to_release"};
     throw error;
   }
-  inRepo(["add","CHANGELOG.md","README.md"]);
+  inRepo(["add","-A","--","CHANGELOG.md","README.md","changes"]);
   const login=RELEASERS[side];
   inRepo(["-c",`user.name=${login}`,"-c",`user.email=${login}@users.noreply.github.com`,"commit","--quiet","-m",
     `v${action.version} 변경 기록 확정\n\nAgent-One 자동 출시가 만든 커밋입니다.`]);
