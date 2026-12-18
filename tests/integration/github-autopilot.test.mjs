@@ -5,7 +5,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
+import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,readSnapshot,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -427,7 +427,7 @@ test("a merged branch is deleted, and a failed delete does not undo the merge",(
 
 test("a cancelled check is re-run by Agent-One instead of waking the PM, at most three times 30 minutes apart",()=>{
   const cancelled={__typename:"CheckRun",name:"synthetic (macos-latest)",status:"COMPLETED",conclusion:"CANCELLED",detailsUrl:"https://github.com/YoonWoo87/Agent-One/actions/runs/555/job/1"};
-  const checks=checkState([...passed,cancelled]);
+  const checks=checkState([...passed,cancelled],{555:"idle"});
   assert.equal(checks.state,"pending");
   assert.deepEqual(checks.rerun,["555"]);
   const plan=decide(snap({pulls:[pr({comments:[approve],checks})]}),state,{side:"windows",now:NOW});
@@ -437,4 +437,67 @@ test("a cancelled check is re-run by Agent-One instead of waking the PM, at most
   for (const at of [NOW,NOW+60_000,NOW+31*60_000,NOW+62*60_000,NOW+93*60_000]) s=apply(plan,s,ctx(at)).state;
   assert.equal(calls.length,3);
   assert.ok(calls.every(c=>c==="api -X POST repos/YoonWoo87/Agent-One/actions/runs/555/rerun-failed-jobs"));
+});
+
+const cancelledRun=(id,name="synthetic (macos-latest)")=>({__typename:"CheckRun",name,status:"COMPLETED",conclusion:"CANCELLED",detailsUrl:`https://github.com/YoonWoo87/Agent-One/actions/runs/${id}/job/1`});
+
+test("a cancelled run that is still cancelled after three re-runs wakes the PM once and is never re-run again",()=>{
+  const checks=checkState([...passed,cancelledRun(555)],{555:"idle"});
+  const spent={...state,wakes:{"rerun:555":[3,NOW-31*60_000]}};
+  const plan=decide(snap({pulls:[pr({comments:[approve],checks})]}),spent,{side:"windows",now:NOW});
+  assert.deepEqual(types(plan),["wake"]);
+  assert.equal(plan.actions[0].key,`pr:7:${HEAD}:rerun-exhausted`);
+  assert.equal(plan.actions[0].kind,"rerun_exhausted");
+  const after=apply(plan,spent,{gh:"gh",run:()=>"",now:NOW}).state;
+  assert.equal(after.queue.length,1);
+  assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],checks})]}),after,{side:"windows",now:NOW+60*60_000}).actions,[]);
+  // 세 번째 재실행 직후에는 아직 결과를 기다린다.
+  const fresh={...state,wakes:{"rerun:555":[3,NOW-60_000]}};
+  assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],checks})]}),fresh,{side:"windows",now:NOW}).actions,[]);
+});
+
+test("a cancel after steps ran, or without a run id, is a failure like a code failure",()=>{
+  const progressed=checkState([...passed,cancelledRun(555)],{555:"progressed"});
+  assert.equal(progressed.state,"failed");
+  assert.equal(progressed.rerun,undefined);
+  assert.equal(decide(snap({pulls:[pr({checks:progressed})]}),state,{side:"windows",now:NOW}).actions[0].kind,"ci_failed");
+  const noId=checkState([...passed,{...cancelledRun(1),detailsUrl:null}],{});
+  assert.equal(noId.state,"failed");
+  assert.equal(decide(snap({pulls:[pr({checks:noId})]}),state,{side:"windows",now:NOW}).actions[0].kind,"ci_failed");
+});
+
+test("a cancel with no runner and no steps is re-run, and an unread jobs lookup only waits",()=>{
+  const idle=checkState([...passed,cancelledRun(555)],{555:"idle"});
+  assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],checks:idle})]}),state,{side:"windows",now:NOW}).actions.map(a=>a.type),["rerun"]);
+  const unknown=checkState([...passed,cancelledRun(555)],{});
+  assert.deepEqual(unknown,{state:"pending",reviewable:true});
+  assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],checks:unknown})]}),state,{side:"windows",now:NOW}).actions.map(a=>a.type),[]);
+});
+
+test("a real failure beats a cancelled check and the cancelled one is marked as such",()=>{
+  const checks=checkState([...passed,{__typename:"StatusContext",context:"lint",state:"FAILURE"},cancelledRun(555)],{555:"idle"});
+  assert.deepEqual(checks,{state:"failed",failed:["lint"]});
+  const both=checkState([...passed,{__typename:"StatusContext",context:"lint",state:"FAILURE"},cancelledRun(556)],{556:"progressed"});
+  assert.deepEqual(both.failed,["lint","synthetic (macos-latest) (취소됨)"]);
+});
+
+test("readSnapshot reads the jobs of cancelled runs and treats a failed lookup as pending without a re-run",()=>{
+  const node=(id)=>({number:id,title:"t",url:"u",isDraft:false,isCrossRepository:false,baseRefName:"main",headRefName:"b",headRefOid:HEAD,mergeable:"MERGEABLE",
+    createdAt:"2026-12-12T00:00:00Z",updatedAt:"2026-12-12T00:00:00Z",author:{login:"snetdori"},labels:{nodes:[]},comments:{nodes:[]},
+    commits:{nodes:[{commit:{oid:HEAD,statusCheckRollup:{contexts:{nodes:[...passed,cancelledRun(id*100)]}}}}]}});
+  const graphql={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[node(1),node(2),node(3),node(4),node(5)]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}};
+  const jobs={100:{jobs:[{conclusion:"cancelled",runner_name:"",steps:[]}]},200:{jobs:[{conclusion:"cancelled",runner_name:"GitHub Actions 7",steps:[{name:"x"}]}]},400:{jobs:[]},500:{jobs:[{conclusion:"success",runner_name:"r",steps:[{name:"x"}]},{conclusion:"cancelled",runner_name:"",steps:[]}]}};
+  const run=(file,args)=>{
+    if (args[1]==="graphql") return JSON.stringify(graphql);
+    const id=args[1].match(/runs\/(\d+)\/jobs/u)[1];
+    if (!jobs[id]) throw new Error("boom");
+    return JSON.stringify(jobs[id]);
+  };
+  const [one,two,three,four,five]=readSnapshot({gh:"gh",run}).pulls.map(p=>p.checks);
+  assert.deepEqual(one.rerun,["100"]);
+  assert.equal(two.state,"failed");
+  assert.deepEqual(three,{state:"pending",reviewable:true});
+  // 조회는 됐지만 취소된 작업이 없으면 영원히 대기하지 않고 실패로 알린다. 성공 작업이 섞여도 취소 작업이 러너 없음이면 재실행 대상이다.
+  assert.equal(four.state,"failed");
+  assert.deepEqual(five.rerun,["500"]);
 });
