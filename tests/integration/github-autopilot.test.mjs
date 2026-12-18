@@ -4,7 +4,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
+import {CHECK_EVERY,LABELS,MAC_CHECK_MARKER,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -355,8 +355,8 @@ test("two Windows PCs split work by GitHub login, and only the signer's PC relea
   assert.equal(types(decide(snap({merged}),state,{side:"windows",now:NOW,me:"snetdori"}))[0],"release_prepare");
 });
 
-// GitHub Mac 실행기 줄이 길어도 검수는 Windows 검사가 끝나면 시작한다. 병합은 Mac 검사까지 통과해야 한다.
-test("review starts once the Windows checks pass, and merging still waits for the Mac checks",()=>{
+// GitHub Mac 실행기 줄이 길어도 Windows 검사가 끝나면 검수와 병합을 진행한다. 이미 실패한 Mac 검사는 병합을 막는다.
+test("review and merge go ahead once the Windows checks pass, while a Mac check that already failed still blocks",()=>{
   const macQueued=[{__typename:"CheckRun",name:"windows",status:"COMPLETED",conclusion:"SUCCESS"},
     {__typename:"CheckRun",name:"synthetic (windows-latest)",status:"COMPLETED",conclusion:"SUCCESS"},
     {__typename:"CheckRun",name:"macos",status:"COMPLETED",conclusion:"SUCCESS"},
@@ -367,10 +367,30 @@ test("review starts once the Windows checks pass, and merging still waits for th
   assert.equal(review.length,1);
   assert.equal(review[0].kind,"review");
   assert.match(review[0].text,/Mac 검사는 아직 진행 중/u);
-  assert.deepEqual(decide(snap({pulls:[pr({checks:pending,comments:[approve]})]}),state,{side:"windows",now:NOW}).actions,[]);
+  assert.deepEqual(types(decide(snap({pulls:[pr({checks:pending,comments:[approve]})]}),state,{side:"windows",now:NOW})),["merge"]);
+  const macFailed=checkState(macQueued.map(row=>row.name==="synthetic (macos-latest)" ? {...row,status:"COMPLETED",conclusion:"FAILURE"} : row));
+  assert.equal(decide(snap({pulls:[pr({checks:macFailed,comments:[approve]})]}),state,{side:"windows",now:NOW}).actions[0].kind,"ci_failed");
   // Windows 검사가 아직 돌면 검수도 기다린다.
   const windowsRunning=macQueued.map(row=>row.name==="synthetic (windows-latest)" ? {...row,status:"IN_PROGRESS",conclusion:null} : row);
   assert.equal(checkState(windowsRunning).reviewable,false);
   assert.deepEqual(decide(snap({pulls:[pr({checks:checkState(windowsRunning)})]}),state,{side:"windows",now:NOW}).actions,[]);
   assert.equal(checkState(macQueued.filter(row=>row.name!=="windows")).reviewable,false);
+});
+
+// main에서 Mac 검사가 실패하면 Windows 쪽이 이슈를 한 번 연다. 이미 열린 이슈가 있거나 같은 커밋에 열었으면 다시 열지 않는다.
+test("a Mac check that fails on main opens one issue for the Mac release",()=>{
+  const failedMain=checkState([...passed.filter(row=>row.name!=="macos"),{__typename:"CheckRun",name:"macos",status:"COMPLETED",conclusion:"FAILURE"}]);
+  const plan=decide(snap({mainChecks:failedMain}),state,{side:"windows",now:NOW});
+  assert.deepEqual(types(plan),["issue"]);
+  assert.match(plan.actions[0].body,/macos/u);
+  assert.ok(plan.actions[0].body.includes(MAC_CHECK_MARKER));
+  assert.deepEqual(types(decide(snap({mainChecks:failedMain}),state,{side:"mac",now:NOW})),[]);
+  assert.deepEqual(types(decide(snap({mainChecks:failedMain}),{...state,wakes:{[plan.actions[0].key]:NOW}},{side:"windows",now:NOW})),[]);
+  const open={number:9,title:"t",body:"x\n"+MAC_CHECK_MARKER,url:"u",createdAt:NOW-1,author:"snetdori",labels:[],comments:[]};
+  assert.deepEqual(types(decide(snap({mainChecks:failedMain,issues:[open]}),{...state,since:NOW},{side:"windows",now:NOW})).filter(t=>t==="issue"),[]);
+  assert.deepEqual(types(decide(snap({mainChecks:checkState(passed)}),state,{side:"windows",now:NOW})),[]);
+  const calls=[];
+  const applied=apply(plan,state,{gh:"gh",run:(file,args)=>{ calls.push(args); return ""; },now:NOW});
+  assert.equal(calls[0].slice(0,2).join(" "),"issue create");
+  assert.ok(applied.state.wakes[plan.actions[0].key]);
 });

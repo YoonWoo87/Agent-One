@@ -24,11 +24,11 @@ Mac은 자동 업데이트가 `com.agent-one.autopilot.…` 로그인 항목을 
 
 PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --match-head-commit <head>`로 일반 병합한다.
 
-1. Mac·Windows 필수 검사(`macos`, `windows`)가 있고, 모든 검사가 끝났고, 실패가 없다.
+1. Windows 필수 검사(`windows`)와 이름에 windows가 들어간 검사가 모두 끝나 통과했고, 끝난 검사 중 실패가 없다. Mac 검사는 끝나기를 기다리지 않는다.
 2. 위 세 계정 중 하나의 댓글에 `<!-- agent-one-review verdict=APPROVE head=<head> -->` 표식이 있다. 다른 커밋을 승인한 표식은 세지 않는다.
 3. GitHub가 충돌 없음(`MERGEABLE`)으로 판정했다.
 
-검수는 그 변경을 만들지 않은 검수 봇이 한다. Windows 검사가 모두 통과했는데 승인 표식이 없으면 비서를 깨워 검수를 맡기게 한다. GitHub의 Mac 실행기는 줄이 길 때가 많아 검수는 Mac 검사와 동시에 진행하고, 병합은 Mac 검사까지 모두 통과한 뒤에 한다. 검사 실패, 충돌, 수정 요청(`REQUEST_CHANGES`), 병합 실패도 비서를 깨워 같은 브랜치에서 고치게 한다. 비서를 깨우는 일은 PR, head 커밋, 사유마다 한 번뿐이다. 새 커밋이 올라오면 다시 판단한다. GitHub의 auto-merge 기능과 강제 푸시는 쓰지 않는다.
+검수는 그 변경을 만들지 않은 검수 봇이 한다. Windows 검사가 모두 통과했는데 승인 표식이 없으면 비서를 깨워 검수를 맡기게 한다. GitHub의 Mac 실행기는 줄이 길 때가 많아 Mac 검사는 병합 조건이 아니다(2026-12-19 소유자 결정). 병합 전에 이미 실패한 Mac 검사는 병합을 막는다. 병합 뒤 main에서 Mac 검사가 실패하면 Windows 자동 처리가 `<!-- agent-one-mac-check -->` 표식을 단 이슈를 하나 연다(이미 열려 있으면 열지 않는다). Windows 출시는 Windows 검사만 보고, Mac 출시는 Mac 검사까지 통과한 커밋만 게시한다. 검사 실패, 충돌, 수정 요청(`REQUEST_CHANGES`), 병합 실패도 비서를 깨워 같은 브랜치에서 고치게 한다. 비서를 깨우는 일은 PR, head 커밋, 사유마다 한 번뿐이다. 새 커밋이 올라오면 다시 판단한다. GitHub의 auto-merge 기능과 강제 푸시는 쓰지 않는다.
 
 비서와 PM의 배정은 기존 동시 실행 한도(3개, 깊은 작업 1개)를 그대로 따른다.
 
@@ -52,7 +52,7 @@ PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --ma
 
 1. 작업 사본(업데이트 폴더의 `repo`)에서 `release/changelog.mjs release X.Y.Z`로 `vX.Y.Z 변경 기록 확정` PR을 만들고 `auto:release` 라벨을 붙인다. `다음 버전`이 비어 있으면 출시하지 않는다.
 2. 그 PR도 위 병합 조건을 거친다.
-3. 병합 커밋의 main 검사가 모두 통과하면 각 OS의 게시 단계가 CI 산출물을 받아 해시와 커밋을 대조한다. Windows는 [`autopilot-publish-windows.ps1`](../../release/autopilot-publish-windows.ps1), Mac은 [`autopilot-publish-macos.mjs`](../../release/autopilot-publish-macos.mjs)다. Mac은 4단계 대신 패키지 매니페스트의 해시와 커밋을 대조하고, 5단계에서 `agent-one-release`로 서명한다.
+3. 병합 커밋의 main 검사 중 자기 OS 검사가 통과하면(Windows는 Windows 검사만, Mac은 Mac·Windows 검사 모두) 각 OS의 게시 단계가 CI 산출물을 받아 해시와 커밋을 대조한다. Windows는 [`autopilot-publish-windows.ps1`](../../release/autopilot-publish-windows.ps1), Mac은 [`autopilot-publish-macos.mjs`](../../release/autopilot-publish-macos.mjs)다. Mac은 4단계 대신 패키지 매니페스트의 해시와 커밋을 대조하고, 5단계에서 `agent-one-release`로 서명한다.
 4. 격리 폴더에서 직전 정식판을 설치하고, 새 판으로 업데이트하고, 직전 판으로 되돌린다.
 5. 자기 패키지 한 줄을 담은 체크섬에 ssh-agent의 자기 키로 서명하고, 그 커밋의 `release/allowed_signers`로 검증한다.
 6. 초안에 올리고, 다시 내려받아 해시와 서명을 확인한 뒤 `--latest=false`로 게시한다. 태그가 같은 커밋을 가리키는지 확인한다.
