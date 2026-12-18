@@ -93,10 +93,10 @@ test("PMs run on the standard model, review on the deep model, and the secretary
     writeFileSync(join(home,".claude","settings.json"),JSON.stringify(home===pm ? {effortLevel:"medium"} : {model:"sonnet",effortLevel:"medium"}));
   }
   assert.equal(syncRoleTeam({user:none,home:pm,role:"software_pm",release:next}).model,"updated");
-  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:250_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
   assert.equal(syncRoleTeam({user:none,home:pm,role:"software_pm",release:next}).model,"verified");
   assert.equal(syncRoleTeam({user:none,home:secretary,role:"secretary",release:next}).model,"updated");
-  assert.deepEqual(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:250_000,disableClaudeAiConnectors:true,language:"korean"});
   assert.equal(syncRoleTeam({user:none,home:secretary,role:"secretary",release:next}).model,"verified");
   assert.equal(syncRoleTeam({user:none,home:secretary,role:"wiki",release:next}).model,"not_lead");
   writeFileSync(table,JSON.stringify({providers:{claude:{standard:{model:"fixture-standard",effort:"medium"},deep:{model:"fixture-deep",effort:"high"}}}}));
@@ -120,6 +120,16 @@ test("PMs run on the standard model, review on the deep model, and the secretary
   assert.ok(leadPluginsOff.quant_pm.includes("cloudflare@claude-plugins-official"));
   assert.ok(!leadPluginsOff.software_pm.includes("understand-anything@understand-anything"));
   assert.ok(leadPluginsOff.ui_ux_pm.includes("understand-anything@understand-anything"));
+  // Agent-One이 예전에 쓴 150K는 새 값으로 바꾸고, 소유자가 고른 다른 숫자는 둔다.
+  writeFileSync(join(secretary,".claude","settings.json"),JSON.stringify({model:"opus",autoCompactWindow:150_000}));
+  assert.equal(syncLeadModel(secretary,"secretary","sonnet").state,"updated");
+  assert.equal(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")).autoCompactWindow,250_000);
+  assert.equal(syncLeadModel(secretary,"secretary","sonnet").state,"verified");
+  writeFileSync(join(secretary,".claude","settings.json"),JSON.stringify({model:"opus",autoCompactWindow:180_000}));
+  assert.equal(syncLeadModel(secretary,"secretary","sonnet").state,"verified");
+  writeFileSync(owned,JSON.stringify({model:"fixture-deep",autoCompactWindow:150_000,disableClaudeAiConnectors:false,bashOutputMaxChars:50_000,enabledPlugins:{"lseg@synced":true}}));
+  assert.equal(syncLeadModel(pm,"software_pm","fixture-deep").state,"updated");
+  assert.equal(JSON.parse(readFileSync(owned,"utf8")).autoCompactWindow,250_000);
   writeFileSync(join(pm,".claude","settings.json"),"{not json");
   assert.equal(syncLeadModel(pm,"ot","opus").state,"preserved_custom");
 });
@@ -130,7 +140,7 @@ test("every role bot gets a Claude reply language that survives summaries, and t
   mkdirSync(home);
   const next=release(dir.path,"b".repeat(64),"바뀐 규칙이다.");
   assert.equal(syncRoleTeam({user:none,home,role:"software_pm",release:next}).language,"added");
-  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"sonnet",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false]))});
+  assert.deepEqual(JSON.parse(readFileSync(settings,"utf8")),{language:"korean",model:"sonnet",autoCompactWindow:250_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false]))});
   assert.equal(syncReplyLanguage(home).state,"verified");
 
   // Existing model, effort and hooks stay, and a BOM is kept.
@@ -190,7 +200,7 @@ test("a model the owner set is kept, only Agent-One's own value is replaced, and
   writeFileSync(file(pm),JSON.stringify({model:"opus"}));
   assert.deepEqual(syncLeadModel(pm,"software_pm","sonnet"),{state:"updated",model:"opus"});
   assert.equal(read(pm).model,"opus");
-  assert.equal(read(pm).autoCompactWindow,150_000);
+  assert.equal(read(pm).autoCompactWindow,250_000);
 
   // An independent reviewer keeps what it has and gets no model of its own unless providers.json names one.
   const ot=join(dir.path,"ot"); mkdirSync(ot);

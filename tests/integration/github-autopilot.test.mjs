@@ -1,10 +1,11 @@
 // GitHub 자동 처리가 검수와 양 OS 검사가 같은 커밋에서 통과할 때만 병합하고, 판단이 필요한 일은 비서를 한 번만 깨우는지 확인한다.
 import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
 import {mkdtempSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
+import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -28,7 +29,7 @@ test("check states need both OS checks and treat any failure as failed",()=>{
 
 test("an approved PR with passing checks on the same head is merged with that head",()=>{
   const plan=decide(snap({pulls:[pr({comments:[approve]})]}),state,{side:"windows",now:NOW});
-  assert.deepEqual(plan.actions,[{type:"merge",target:7,head:HEAD,release:false}]);
+  assert.deepEqual(plan.actions,[{type:"merge",target:7,head:HEAD,branch:"work/x",release:false}]);
 });
 
 test("approval for an older head, pending checks or unknown mergeability never merges",()=>{
@@ -198,6 +199,20 @@ test("wakes go to the dedicated chat, or ask the Home Chat to open it first",()=
   assert.equal(sent[1][2],"orca_session_id:news");
 });
 
+test("the alert bot's chat is opened by another bot's Home Chat when given",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const sent=[];
+  const queued={...initialState(NOW),queue:[{kind:"review",target:7,text:"hi"}]};
+  const lists={pm:{chats:[{id:"old",title:SUBJECT,closed:true}]},sec:{chats:[{id:"sec-home",home:true}]}};
+  const run=(file,args)=>{ sent.push(args); return JSON.stringify(args[0]==="bot" ? lists[args[3]] : {}); };
+  const asked=deliverWakes(queued,{orca:"orca",botId:"pm",openerId:"sec",dir,now:NOW,run});
+  assert.equal(asked.requested,NOW);
+  const request=sent.find(args=>args[0]==="agent");
+  assert.equal(request[2],"orca_session_id:sec-home");
+  assert.match(request[3],/--to bot:pm --chat new/u);
+  assert.throws(()=>deliverWakes(queued,{orca:"orca",botId:"pm",openerId:"pm",dir,now:NOW,run}),/no open Home Chat/u);
+});
+
 test("tick reads one snapshot, saves state and labels once",()=>{
   const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
   const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},
@@ -330,7 +345,7 @@ test("a release opens one update-board post per version, in the update category 
 test("rsk0305 is a Windows owner whose PRs, issues and approvals count",()=>{
   assert.equal(OWNERS.rsk0305,"windows");
   const theirs=pr({author:"rsk0305",comments:[{author:"rsk0305",body:reviewMarker("APPROVE",HEAD),at:NOW}]});
-  assert.deepEqual(decide(snap({pulls:[theirs]}),state,{side:"windows",now:NOW}).actions,[{type:"merge",target:7,head:HEAD,release:false}]);
+  assert.deepEqual(decide(snap({pulls:[theirs]}),state,{side:"windows",now:NOW}).actions,[{type:"merge",target:7,head:HEAD,branch:"work/x",release:false}]);
   const issue={number:12,title:"버그",body:"재현",url:"u",createdAt:NOW-5000,author:"rsk0305",labels:[],comments:[]};
   assert.deepEqual(types(decide(snap({issues:[issue]}),state,{side:"windows",now:NOW,me:"rsk0305"})),["comment","wake"]);
 });
@@ -353,4 +368,39 @@ test("two Windows PCs split work by GitHub login, and only the signer's PC relea
   assert.equal(RELEASERS.windows,"snetdori");
   assert.deepEqual(decide(snap({merged}),state,{side:"windows",now:NOW,me:"rsk0305"}).actions,[]);
   assert.equal(types(decide(snap({merged}),state,{side:"windows",now:NOW,me:"snetdori"}))[0],"release_prepare");
+});
+
+test("approval carries over a clean merge of main but not a hand-edited one",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-carry-"));
+  const run=(file,args,options={})=>execFileSync(file,args,{encoding:"utf8",stdio:["ignore","pipe","pipe"],...options});
+  const g=(cwd,...args)=>run("git",["-C",cwd,"-c","user.name=t","-c","user.email=t@t","-c","init.defaultBranch=main",...args]).trim();
+  const origin=join(dir,"origin.git"), work=join(dir,"work");
+  run("git",["init","--quiet","--bare","-b","main",origin]);
+  run("git",["clone","--quiet",origin,work]);
+  writeFileSync(join(work,"a.txt"),"a\n"); g(work,"add","."); g(work,"commit","-qm","base"); g(work,"push","-q","origin","HEAD:main");
+  g(work,"checkout","-qb","feature"); writeFileSync(join(work,"b.txt"),"b\n"); g(work,"add","."); g(work,"commit","-qm","feature");
+  const approved=g(work,"rev-parse","HEAD");
+  g(work,"checkout","-q","main"); writeFileSync(join(work,"c.txt"),"c\n"); g(work,"add","."); g(work,"commit","-qm","main moved"); g(work,"push","-q","origin","main");
+  g(work,"checkout","-q","feature"); g(work,"merge","-q","--no-edit","main");
+  const clean=g(work,"rev-parse","HEAD");
+  g(work,"push","-q","origin",`${clean}:refs/pull/7/head`);
+  writeFileSync(join(work,"b.txt"),"changed\n"); g(work,"add","."); g(work,"commit","-q","--amend","--no-edit");
+  const edited=g(work,"rev-parse","HEAD");
+  g(work,"push","-q","origin",`${edited}:refs/pull/8/head`);
+  run("git",["clone","--quiet",origin,join(dir,"state","repo")]);
+  const review={author:"snetdori",body:"ok\n"+reviewMarker("APPROVE",approved),at:NOW};
+  const pulls=[pr({number:7,head:clean,comments:[review]}),pr({number:8,head:edited,comments:[review]}),pr({number:9,head:approved,comments:[review]})];
+  assert.deepEqual(carriedApprovals(snap({pulls}),{git:"git",run,dir:join(dir,"state")}),{7:approved});
+  const later={author:"snetdori",body:"no\n"+reviewMarker("REQUEST_CHANGES",approved),at:NOW+1};
+  assert.deepEqual(carriedApprovals(snap({pulls:[pr({number:7,head:clean,comments:[review,later]})]}),{git:"git",run,dir:join(dir,"state")}),{});
+  const plan=decide(snap({pulls:[pr({number:7,head:clean,carriedApproval:approved})]}),state,{side:"windows",now:NOW});
+  assert.deepEqual(plan.actions,[{type:"merge",target:7,head:clean,branch:"work/x",release:false}]);
+});
+
+test("a merged branch is deleted, and a failed delete does not undo the merge",()=>{
+  const calls=[];
+  const result=apply({actions:[{type:"merge",target:7,head:HEAD,branch:"work/x"}]},initialState(NOW),{gh:"gh",now:NOW,run:(file,args)=>{
+    calls.push(args.join(" ")); if (args[0]==="api") throw new Error("gone"); return ""; }});
+  assert.deepEqual(result.state.queue,[]);
+  assert.match(calls[1],/^api -X DELETE repos\/YoonWoo87\/Agent-One\/git\/refs\/heads\/work\/x$/u);
 });

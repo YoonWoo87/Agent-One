@@ -156,20 +156,20 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
     if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). 독립 검수와 양 OS 검사가 같은 커밋에서 통과하면 병합합니다.\n\n${claimMarker(side)}`});
     const head=pr.head, ref=`PR #${pr.number} (${pr.url}) head ${head}`;
     const reviews=pr.comments.filter(c=>allowed(c.author) && (c.body.match(REVIEW_ALL)||[]).length===1).map(c=>c.body.match(REVIEW)).filter(m=>m && m[2]===head);
-    const verdict=reviews.at(-1)?.[1];
+    const verdict=reviews.at(-1)?.[1] ?? (pr.carriedApproval ? "APPROVE" : undefined);
     if (pr.checks.state==="failed") {
       once(`pr:${pr.number}:${head}:ci`,"ci_failed",[`${ref}의 검사가 실패했습니다: ${pr.checks.failed.join(", ")}.`,
-        `실패 로그를 읽고 같은 브랜치 ${pr.branch}에서 고치도록 담당 PM에게 맡기세요. 새 커밋이 올라오면 Agent-One이 다시 확인합니다.`,repoLine].join("\n"),pr.number);
+        `실패 로그를 읽고 같은 브랜치 ${pr.branch}에서 고치세요. 일이 크면 팀원에게 맡기세요. 새 커밋이 올라오면 Agent-One이 다시 확인합니다.`,repoLine].join("\n"),pr.number);
       continue;
     }
     if (pr.mergeable==="CONFLICTING") {
       once(`pr:${pr.number}:${head}:conflict`,"conflict",[`${ref}가 main과 충돌합니다.`,
-        `같은 브랜치 ${pr.branch}에서 최신 main을 병합해 충돌을 풀도록 담당 PM에게 맡기세요. 강제 푸시는 하지 않습니다.`,repoLine].join("\n"),pr.number);
+        `같은 브랜치 ${pr.branch}에서 최신 main을 병합해 충돌을 푸세요. 강제 푸시는 하지 않습니다.`,repoLine].join("\n"),pr.number);
       continue;
     }
     if (verdict==="REQUEST_CHANGES") {
       once(`pr:${pr.number}:${head}:changes`,"changes_requested",[`${ref}의 독립 검수가 수정을 요청했습니다.`,
-        `검수 댓글의 지적을 같은 브랜치 ${pr.branch}에서 고치도록 담당 PM에게 맡기세요. 새 커밋은 다시 검수받아야 합니다.`,repoLine].join("\n"),pr.number);
+        `검수 댓글의 지적을 같은 브랜치 ${pr.branch}에서 고치세요. 일이 크면 팀원에게 맡기세요. 새 커밋은 다시 검수받아야 합니다.`,repoLine].join("\n"),pr.number);
       continue;
     }
     if (pr.checks.state!=="passed") continue;
@@ -180,7 +180,7 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
         "병합은 Agent-One이 합니다. 직접 병합하지 마세요.",repoLine].join("\n"),pr.number);
       continue;
     }
-    if (pr.mergeable==="MERGEABLE") actions.push({type:"merge",target:pr.number,head,release:pr.labels.includes(LABELS.release)});
+    if (pr.mergeable==="MERGEABLE") actions.push({type:"merge",target:pr.number,head,branch:pr.branch,release:pr.labels.includes(LABELS.release)});
   }
 
   for (const issue of snapshot.issues) {
@@ -188,11 +188,11 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
     if ([LABELS.paused,LABELS.now,LABELS.skip,LABELS.release].some(label=>issue.labels.includes(label))) continue;
     const turn=handler(issue,side,now,state.claims,me);
     if (turn!=="claim") continue;
-    actions.push({type:"comment",claim:true,target:issue.number,body:`Agent-One 자동 처리가 이 이슈를 맡았습니다(${side}). 비서가 분류하고 처리 결과를 여기에 남깁니다.\n\n${claimMarker(side)}`});
+    actions.push({type:"comment",claim:true,target:issue.number,body:`Agent-One 자동 처리가 이 이슈를 맡았습니다(${side}). 개발 PM이 분류하고 처리 결과를 여기에 남깁니다.\n\n${claimMarker(side)}`});
     once(`issue:${issue.number}`,"issue",[`새 GitHub 이슈 #${issue.number} (${issue.url}), 작성자 ${issue.author}: ${issue.title}`,"",
       issue.body.length>3000 ? issue.body.slice(0,3000)+" …" : issue.body,"",
       "1. 결함, 개선 요청, 질문 중 무엇인지 분류하세요.",
-      "2. 수정이 필요하면 작업 브랜치를 만들어 담당 PM에게 구현을 맡기고, 본문에 `Closes #"+issue.number+"`를 넣은 PR을 올리게 하세요. PR이 올라오면 검수와 병합, 출시는 Agent-One이 이어서 합니다.",
+      "2. 수정이 필요하면 작업 브랜치를 만들어 구현하고(일이 크면 팀원에게 맡기고), 본문에 `Closes #"+issue.number+"`를 넣은 PR을 올리게 하세요. PR이 올라오면 검수와 병합, 출시는 Agent-One이 이어서 합니다.",
       "3. 진행 상황과 결과를 이 이슈에 답글로 남기세요. 수정이 필요 없으면 이유를 답글로 남기고 이슈를 닫으세요.",repoLine].join("\n"),issue.number);
   }
 
@@ -271,16 +271,18 @@ const json=raw=>{
   return reply?.result ?? reply;
 };
 
-// 비서의 "Agent-One GitHub 자동 처리" 대화로 보낸다. 대화가 없으면 Home Chat에 한 번 열어 달라고 하고 메시지는 줄에 둔다.
-export function deliverWakes(state,{orca,botId,run,dir,now}) {
+// 알림 봇(botId, 보통 Sonnet 개발 PM)의 "Agent-One GitHub 자동 처리" 대화로 보낸다. 비서의 무거운 문맥을 알림마다 다시 읽지 않게 하려는 것이다.
+// 대화가 없으면 openerId 봇(보통 비서)의 Home Chat에 한 번 열어 달라고 하고 메시지는 줄에 둔다.
+export function deliverWakes(state,{orca,botId,openerId=botId,run,dir,now}) {
   if (!state.queue.length) return state;
   const chats=json(run(orca,["bot","chats","--bot",botId,"--json"])).chats||[];
   const open=chats.filter(chat=>!chat.closed && chat.title===SUBJECT);
   const chat=open.find(c=>c.id===state.chat) || open.sort((a,b)=>(b.lastActivityAt||0)-(a.lastActivityAt||0))[0];
   if (!chat) {
     if (state.requested && now-state.requested<24*3600_000) return state;
-    const home=chats.find(c=>c.home && !c.closed);
-    if (!home) throw new Error("The secretary has no open Home Chat");
+    const openers=openerId===botId ? chats : json(run(orca,["bot","chats","--bot",openerId,"--json"])).chats||[];
+    const home=openers.find(c=>c.home && !c.closed);
+    if (!home) throw new Error("The bot that opens the alert chat has no open Home Chat");
     const file=join(dir,"autopilot-open.md");
     if (file.includes("'")) throw new Error("The handoff file path cannot be quoted");
     writeFileSync(file,[`이 대화는 "${SUBJECT}" 전용입니다. Agent-One이 GitHub에서 판단이 필요한 일이 생길 때 여기로 알립니다.`,
@@ -390,6 +392,10 @@ export function apply(plan,state,ctx) {
           if (!earlier) next.queue.push({kind:"merge_failed",target:action.target,text:`PR #${action.target} head ${action.head} 병합이 실패했습니다: ${String(error.stderr||error.message).slice(0,400)}\n원인을 확인해 고치세요. 새 커밋이 올라오면 다시 시도합니다.`});
           throw error;
         }
+        // 병합된 브랜치는 코드가 main에 있으므로 지운다. 지우지 못해도 병합은 끝났으니 다음 일로 넘어간다(PR 화면에서 되살릴 수 있다).
+        if (action.branch && action.branch!=="main") {
+          try { run(gh,["api","-X","DELETE",`repos/${REPO}/git/refs/heads/${action.branch}`]); } catch { /* already gone or protected */ }
+        }
       } else if (action.type==="release_prepare") {
         next.lastReleaseCheck=now;
         const prepared=prepareRelease(action,ctx);
@@ -435,6 +441,41 @@ export function apply(plan,state,ctx) {
   return {state:next,results};
 }
 
+// 승인받은 커밋에 main을 손대지 않고 병합만 한 커밋은 검수할 내용이 같으므로 승인을 이어받는다.
+// 충돌을 풀려고 main을 병합할 때마다 다시 검수받느라 그사이 main이 또 바뀌어 줄이 계속 도는 것을 막는다.
+// 같은 두 부모를 이 PC에서 다시 병합해 충돌 없이 똑같은 결과가 나올 때만 인정한다. 손으로 푼 충돌이나 다른 변경이 섞이면 다시 검수한다.
+export function carriedApprovals(snapshot,{git,run,dir}) {
+  const candidates=snapshot.pulls.filter(pr=>!pr.draft && !pr.fork && pr.base==="main").map(pr=>{
+    const verdicts=pr.comments.filter(c=>allowed(c.author) && (c.body.match(REVIEW_ALL)||[]).length===1).map(c=>c.body.match(REVIEW)).filter(Boolean);
+    const last=verdicts.at(-1);
+    return {pr,approved:last?.[1]==="APPROVE" && last[2]!==pr.head ? last[2] : null};
+  }).filter(x=>x.approved);
+  if (!candidates.length || !git) return {};
+  const repo=join(dir,"repo");
+  const inRepo=args=>run(git,["-C",repo,...args]).trim();
+  if (!existsSync(join(repo,".git"))) run(git,["clone","--quiet",`https://github.com/${REPO}.git`,repo]);
+  inRepo(["fetch","--quiet","origin","main"]);
+  const carried={};
+  for (const {pr,approved} of candidates) {
+    try {
+      inRepo(["fetch","--quiet","origin",`+refs/pull/${pr.number}/head:refs/agent-one/pr-${pr.number}`]);
+      let commit=inRepo(["rev-parse",`refs/agent-one/pr-${pr.number}`]);
+      if (commit!==pr.head) continue;
+      for (let step=0; step<10 && commit!==approved; step++) {
+        const parents=inRepo(["rev-list","--parents","-n","1",commit]).split(" ").slice(1);
+        if (parents.length!==2) break;
+        const [branch,main]=parents;
+        inRepo(["merge-base","--is-ancestor",main,"origin/main"]);
+        const replay=inRepo(["merge-tree","--write-tree",branch,main]).split("\n")[0];
+        if (replay!==inRepo(["rev-parse",`${commit}^{tree}`])) break;
+        commit=branch;
+      }
+      if (commit===approved) carried[pr.number]=approved;
+    } catch { /* 확인하지 못하면 이어받지 않고 다시 검수한다 */ }
+  }
+  return carried;
+}
+
 // 한 번 확인한다. 실행 파일과 명령 실행기는 밖에서 받는다.
 export function tick(ctx) {
   const {statePath,side,now=Date.now(),run,gh}=ctx;
@@ -446,6 +487,8 @@ export function tick(ctx) {
   const me=ctx.me ?? run(gh,["api","user","--jq",".login"]).trim();
   if (!me) throw new Error("GitHub login is unknown");
   if (!state.labels) { ensureLabels({gh,run}); state.labels=true; }
+  const carried=ctx.git ? carriedApprovals(snapshot,{...ctx,dir:dirname(statePath)}) : {};
+  for (const pr of snapshot.pulls) if (carried[pr.number]) pr.carriedApproval=carried[pr.number];
   const plan=decide(snapshot,state,{side,now,repoPath:ctx.repoPath,me});
   const applied=apply(plan,state,{...ctx,now,dir:dirname(statePath)});
   // 비서에게 보내지 못한 알림이 끝없이 쌓이지 않게 최근 것만 남긴다.
@@ -459,8 +502,10 @@ export function tick(ctx) {
 }
 
 if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSync(process.argv[1])) {
-  // 사용법: node github-autopilot.mjs <상태 파일> <windows|mac> <gh> <orca> <비서 봇 ID> <git> [작업 저장소 경로]
-  const [statePath,side,gh,orca,botId,git,repoPath]=process.argv.slice(2);
+  // 사용법: node github-autopilot.mjs <상태 파일> <windows|mac> <gh> <orca> <알림 봇 ID[,여는 봇 ID]> <git> [작업 저장소 경로]
+  // 봇 ID 자리는 "알림 봇 ID,대화를 열어 줄 봇 ID"처럼 둘을 쉼표로 줄 수 있다. 하나만 주면 그 봇이 직접 연다.
+  const [statePath,side,gh,orca,bots,git,repoPath]=process.argv.slice(2);
+  const [botId,openerId]=String(bots||"").split(",").map(id=>/^[0-9a-f-]{36}$/u.test(id) ? id : null);
   try {
     if (!statePath || !["windows","mac"].includes(side) || !gh || !orca || !git) throw new Error("Usage: github-autopilot.mjs <state> <windows|mac> <gh> <orca> <bot id> <git> [repo]");
     const run=(file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:10*60_000,maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"],...options});
@@ -480,7 +525,7 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
         "-OrcaPath",orca,...(action.notes ? ["-NotesFile",action.notes] : []),...(action.discussion ? ["-DiscussionCategory",action.discussion] : [])],{timeout:50*60_000});
       return JSON.parse(raw.trim().split(/\r?\n/u).at(-1));
     };
-    const result=tick({statePath,side,gh,orca,botId:/^[0-9a-f-]{36}$/u.test(botId||"") ? botId : null,git,node:process.execPath,run,publish,repoPath});
+    const result=tick({statePath,side,gh,orca,botId,openerId:openerId||botId,git,node:process.execPath,run,publish,repoPath});
     process.stdout.write(JSON.stringify(result));
   } catch (error) { process.stderr.write(String(error.stderr||error.message)); process.exitCode=1; }
 }
