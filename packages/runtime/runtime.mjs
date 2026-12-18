@@ -10,6 +10,7 @@ import { openLibraryWiki } from "./library-wiki.mjs";
 import { openItemArchive } from "./item-archive.mjs";
 import { openUsageMeter } from "./usage-meter.mjs";
 import { openLibraryCuration } from "./library-curation.mjs";
+import { openDecisionDigest } from "./decision-digest.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -94,7 +95,10 @@ export function openRuntime(config, directory, dependencies = {}) {
   // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
   const admitAssignment = input => capacity.admit({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
     tier:input.tier,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
-  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),
+  // 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약한다.
+  const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
+    secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
+  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
     pendingAssignments:assignments.pendingAssignments,observePending:assignments.observePending,
@@ -580,6 +584,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (role==="producer") {
       if (action==="advance_item") return items.advance(input);
       if (action==="item_progress") return items.status(input);
+      if (action==="record_decision") return items.recordOwnDecision(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
       if (action==="nas_deploy_status") return nasDeployment.status(input);
@@ -854,6 +859,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await itemArchive.sweep().catch(() => console.error("Closed Items could not be archived"));
     await usageMeter.measure().catch(() => console.error("Assignment token usage could not be read"));
     await libraryCuration.tick().catch(() => console.error("Library wiki curation could not be requested"));
+    await decisionDigest.tick().catch(() => console.error("The secretary's decision digest could not be sent"));
   }
   return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},

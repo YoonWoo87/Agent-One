@@ -31,6 +31,10 @@ const summary = item => ({itemNumber:item.number,version:item.version});
 const rejected = (item,reason) => ({state:"rejected",reason,...summary(item),itemStatus:item.status});
 const compareGoalIds = (a,b) => a.goalId === b.goalId ? 0 : a.goalId < b.goalId ? -1 : 1;
 const approvalOptions = ["승인","보류"];
+// 소유자에게 묻는 질문의 종류. 이 밖의 결정(배포, Item 닫기, 계속 기다릴지, 구현 방법)은 비서가 정하고 근거를 남긴다.
+const askKinds = {ui:"사용자에게 보이는 UI·제품 결정",scope:"목표·범위 변경",cost:"새 비용",irreversible:"되돌리기 어려운 일",
+  external:"외부 발송·돈",permission:"권한 확대",owner_action:"소유자만 할 수 있는 조치"};
+const deploySucceeded = new Set(["succeeded","deployed"]);
 const ownerCloseWords = new Set(["닫기","닫아","닫아줘","닫아 주세요","종료","완료 처리","close"]);
 // 소유자가 열어 두라고 답했으면 비서가 스스로 닫지 않는다.
 const ownerKeepWords = /열어\s?두|닫지\s?(마|말)|keep open/iu;
@@ -45,11 +49,11 @@ function answersClose(text,ask) {
       Array.isArray(question.options) && question.options.some(option=>word(String(option?.label ?? ""))===answer));
   });
 }
-const setItem = (item,status,bodyFlag,wakeId,approvalQuestion,note) =>
+const setItem = (item,status,bodyFlag,wakeId,approvalQuestion,note,options=approvalOptions) =>
   ["bot","item","set",item.uid,"--expected-version",String(item.version),"--status",note ? "waiting" : status,
     ...(note ? ["--note",note] : []),
     ...(wakeId ? ["--wake-id",wakeId] : []),...(bodyFlag ? [bodyFlag,"-"] : []),
-    ...(approvalQuestion ? ["--ask",approvalQuestion,...approvalOptions.flatMap(label=>["--option",label])] : []),...local];
+    ...(approvalQuestion ? ["--ask",approvalQuestion,...options.flatMap(label=>["--option",label])] : []),...local];
 const workInProgress = item => item.links.filter(link => link.kind==="dispatch" && link.state==="working");
 const hasActiveAutomation = item => item.links.some(link => link.kind==="automation" && link.active===true);
 
@@ -67,7 +71,7 @@ function latestWorkResult(item) {
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
   repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,capacityWaits=()=>[],unfinishedAssignments=()=>[],canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
-  sendRecovery = input => sendLocal(input,call)}) {
+  recordDecision=()=>{},sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
     !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
@@ -480,9 +484,29 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return undefined;
   }
 
+  // 비서가 스스로 닫을 때 든 근거를 Agent-One 기록과 대조한다. 끝난 담당 작업이나 NAS 배포가 있었으면 그중 하나 이상을 근거로 들어야 하고,
+  // 든 근거는 모두 이 Item에서 실제로 끝난 것이어야 한다.
+  function checkEvidence(item,evidence) {
+    const finished=item.links.filter(link=>link.kind==="dispatch" && link.state==="completed" && safeId.test(link.ref ?? "")).map(link=>link.ref);
+    let deployments=[];
+    try { deployments=db.prepare("SELECT request_id,nas_request_id,last_state FROM runtime_nas_request WHERE scope=? AND item_uid=?").all(scope,item.uid); }
+    catch { /* NAS 배포 원장이 없는 설치는 배포 근거가 없다. */ }
+    const deployed=deployments.filter(row=>deploySucceeded.has(row.last_state)).flatMap(row=>[row.request_id,row.nas_request_id].filter(Boolean));
+    const known=[...finished,...deployed];
+    const result=reason=>({...rejected(item,reason),finishedWork:finished,succeededDeployments:deployed,
+      next:"item_progress로 최신 Item을 읽고, 이 Item에서 실제로 끝난 작업 ID나 성공한 배포 요청 ID를 evidence에 넣어 다시 부르세요. 끝나지 않은 일이 있으면 먼저 마치세요."});
+    const wrong=evidence.find(ref=>!known.includes(ref));
+    if (wrong) return {...result("evidence_unverified"),ref:wrong};
+    if (finished.length && !finished.some(ref=>evidence.includes(ref))) return result("evidence_required");
+    if (deployments.length && !deployed.some(ref=>evidence.includes(ref))) return result("evidence_required");
+    return undefined;
+  }
+
   // 소유자가 닫기로 답했거나, 비서가 완료 기준을 확인한 근거(basis)를 남기면 닫는다. 닫힌 Item은 소유자가 언제든 다시 열 수 있다.
-  async function completeExisting({itemNumber,expectedVersion,basis}) {
+  async function completeExisting({itemNumber,expectedVersion,basis,evidence}) {
     if (basis!==undefined && !text(basis)) throw Error("basis must be one to 500 characters of the checked completion evidence");
+    if (evidence!==undefined && (basis===undefined || !Array.isArray(evidence) || evidence.length>10 || !evidence.every(ref=>typeof ref==="string" && safeId.test(ref))))
+      throw Error("evidence lists up to 10 finished work or deployment request IDs and goes with basis");
     const {item}=await show(itemNumber);
     if (item.version!==expectedVersion) return rejected(item,"item_changed");
     if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
@@ -501,6 +525,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // 이 Item의 목표에 끝나지 않은 배정이 있으면 완료 기준을 확인한 것이 아니다.
       if (itemGoals(item.uid).some(({goal,revision})=>latestGoal(goal)?.revision===revision && unfinishedAssignments(goal,revision).length))
         return rejected(item,"active_worker");
+      const unproven=checkEvidence(item,evidence ?? []);
+      if (unproven) return unproven;
       approved=true;
     }
     if (!approved) return rejected(item,"legacy_completion_not_approved");
@@ -528,7 +554,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const completed=moved.item;
       if (completed.owner?.botId!==item.owner.botId || completed.assignee?.botId!==item.owner.botId ||
           !inThisChat(completed)) return rejected(completed,"legacy_completion_unverified");
-      return recordExistingCompletion(completed,item.version);
+      const receipt=recordExistingCompletion(completed,item.version);
+      // 비서가 스스로 닫은 것은 하루 요약에 싣는다. 요약 기록이 실패해도 닫기는 그대로다.
+      if (receipt.state==="completed" && basis!==undefined && answer!=="close")
+        try { recordDecision({item:item.number,kind:"close",text:basis}); } catch { /* 요약에서만 빠진다. */ }
+      return receipt;
     }
     if (moved.error.itemStatus==="done") {
       const current=await show(itemNumber).catch(()=>undefined);
@@ -976,7 +1006,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           nextAction:(item.blockedWait ? "이 Item은 막힌 뒤 1시간마다 두 번 확인했지만 그대로입니다. " :
             "이 Item은 Agent-One 업데이트 전에 막힌 채 남아 있었습니다. 완료 기준이 이미 확인됐으면 확인한 근거를 basis에 적어 complete_existing_item으로 닫으세요. 소유자에게 닫기를 묻지 않습니다. ")+
             "지금 풀 수 있는 원인이면 바로 진행하세요. 다른 방법이 있으면 비서가 골라 진행하세요. "+
-            "로그인, 자료 제공, 결제처럼 소유자만 할 수 있는 조치가 필요할 때만 advance_item의 approvalQuestion으로 그 조치를 물으세요. 질문 앞 설명에 막힌 원인과 담당을 적으세요. "+
+            "로그인, 자료 제공, 결제처럼 소유자만 할 수 있는 조치가 필요할 때만 advance_item의 approvalQuestion과 approvalKind(owner_action)로 그 조치를 물으세요. 질문 앞 설명에 막힌 원인과 담당을 적으세요. "+
             "그 밖에는 계속 기다릴지 비서가 정하고, 정한 내용과 기다리는 대상을 이 Item에 한 줄 남기세요. 같은 막힘으로 다시 묻지 않습니다."});
         transaction(()=>{
           drop();
@@ -1035,7 +1065,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           "막힌 단계가 목표의 완료 기준에 꼭 필요한지부터 판단하세요. 프로젝트 규칙이나 사용자 지시에 근거가 없는 조건이면 그 단계를 빼고 원래 목표로 돌아가세요.",
           "원래 목표·요청과 승인 범위를 대조하고, 막힌 단계의 원인 해결과 독립적으로 할 수 있는 일을 모두 확인하세요.",
           "별도로 해결할 수 있는 원인이면 이 대화의 등록 목표와 승인 역할로 advance_item의 remediation을 제출하세요. 같은 Item에 배정과 결과 확인이 연결됩니다. 독립 단계는 계속 진행하세요.",
-          "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 사용자에게 보이는 UI 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일에 대한 소유자 결정만 필요하면 advance_item의 approvalQuestion으로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
+          "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 사용자에게 보이는 UI 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일에 대한 소유자 결정만 필요하면 advance_item의 approvalQuestion과 그 종류(approvalKind)로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
         ]).join("\n");
         let receipt;
         if (job.submitted && job.payload===null) {
@@ -1094,10 +1124,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return transferredHere(item) ? {...view,item:{...item,chat:{id:nativeSession}}} : view;
   }
 
-  async function move(item,status,bodyFlag,body,wakeId,approvalQuestion,note) {
+  async function move(item,status,bodyFlag,body,wakeId,approvalQuestion,note,options=approvalOptions) {
     let response;
     try {
-      response = await call(setItem(item,status,bodyFlag,wakeId,approvalQuestion,note),bodyFlag ? Buffer.from(body) : undefined);
+      response = await call(setItem(item,status,bodyFlag,wakeId,approvalQuestion,note,options),bodyFlag ? Buffer.from(body) : undefined);
     } catch {
       // An uncertain write is never replayed automatically.
     }
@@ -1109,14 +1139,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const decision=decisions?.[0];
     const questionPosted=!approvalQuestion || (itemEventId.test(receipt?.question?.eventId ?? "") &&
       decisions?.length===1 && decision?.question===approvalQuestion &&
-      decision.replies?.length===approvalOptions.length &&
-      approvalOptions.every((label,index)=>decision.replies[index]?.label===label));
+      decision.replies?.length===options.length &&
+      options.every((label,index)=>decision.replies[index]?.label===label));
     if (receipt?.uid === item.uid && reachedStatus && receipt.version > item.version &&
         itemEventId.test(eventId ?? "") && receipt.lastEventId === eventId &&
         questionPosted && (status !== "waiting" || receipt.wait?.text === body) && (!note || raw.wait?.text === note)) return {item:receipt};
     if (approvalQuestion && !response?.error && itemEventId.test(item.lastEventId ?? "")) {
       const history=await show(item.number,item.lastEventId).catch(()=>undefined);
-      if (history && confirmsApproval(item,history,body,approvalQuestion)) return {item:history.item};
+      if (history && confirmsApproval(item,history,body,approvalQuestion,options)) return {item:history.item};
       if (history) return {error:rejected(history.item,"write_unconfirmed")};
     }
     let latest;
@@ -1260,7 +1290,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return results;
   }
 
-  function confirmsApproval(before,{item,events,nextCursor},body,approvalQuestion) {
+  function confirmsApproval(before,{item,events,nextCursor},body,approvalQuestion,options=approvalOptions) {
     if (item.uid!==before.uid || item.status!=="needs_you" || nextCursor ||
         ![2,3].includes(events.length) || item.version-before.version!==events.length) return false;
     const [comment,...rest]=events;
@@ -1274,8 +1304,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       BigInt(event.id.slice(1)) > BigInt((events[index-1]?.id ?? before.lastEventId).slice(1))) &&
       comment.kind==="commented" && comment.id===item.question?.eventId &&
       ask?.context===body && ask.questions?.length===1 && question?.prompt===approvalQuestion && !question.multi &&
-      question.options?.length===approvalOptions.length &&
-      approvalOptions.every((label,index)=>question.options[index]?.label===label && !question.options[index].detail) &&
+      question.options?.length===options.length &&
+      options.every((label,index)=>question.options[index]?.label===label && !question.options[index].detail) &&
       (rest.length===1 || (rest[0].kind==="unsnoozed" && rest[0].data?.early===true)) &&
       status.id===item.lastEventId && status.kind==="status" && status.data?.to==="needs_you" &&
       (status.data.from===before.status || (isWorking(status.data.from) && isWorking(before.status)));
@@ -1419,7 +1449,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     } catch { return result("repair_unconfirmed"); }
   }
 
-  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock},ending=false) {
+  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalKind,approvalOptions:askOptions,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock},ending=false) {
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
     if (!isWorking(item.status) && !["waiting","planned"].includes(item.status)) return rejected(item,"item_state_changed");
@@ -1468,6 +1498,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         return rejected(item,"reconciliation_conflicting_route");
       return reconcileUndelivered(item,undeliveredLinks);
     }
+    if ((approvalKind!==undefined || askOptions!==undefined) && approvalQuestion===undefined) return rejected(item,"invalid_approval_question");
     if (failedFollowupId!==undefined &&
         (typeof failedFollowupId!=="string" || !safeId.test(failedFollowupId) || wakeId || approvalQuestion!==undefined ||
          remediation!==undefined || item.status==="waiting"))
@@ -1477,6 +1508,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           approvalQuestion.length>=140 || !approvalQuestion.endsWith("?") ||
           /^[?-]|[\u0000-\u001f\u007f\u2028\u2029]/u.test(approvalQuestion))
         return rejected(item,"invalid_approval_question");
+      // 묻는 종류에 들지 않는 결정은 비서가 정한다. 종류가 없으면 질문을 올리지 않고 돌려보낸다.
+      if (typeof approvalKind!=="string" || !Object.hasOwn(askKinds,approvalKind))
+        return {...rejected(item,"decide_yourself"),askKinds:Object.keys(askKinds),
+          next:"이 결정은 비서가 추천안대로 정하세요. 정한 내용과 이유를 Item에 한 줄 남기고 진행하세요. 소유자에게 물어야 하는 종류(사용자에게 보이는 UI·제품 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일, 외부 발송·돈, 권한 확대, 소유자만 할 수 있는 조치)일 때만 approvalKind를 적어 다시 부르세요."};
+      if (askOptions!==undefined && (!["ui","scope"].includes(approvalKind) || !Array.isArray(askOptions) || askOptions.length<2 ||
+          askOptions.length>4 || !askOptions.every(label=>text(label) && label.length<=40 && label===label.trim() && !/[\u0000-\u001f]/u.test(label)) ||
+          new Set(askOptions).size!==askOptions.length))
+        return rejected(item,"invalid_approval_options");
       if (wakeId || remediation!==undefined) return rejected(item,"approval_conflicting_route");
       if (!attempts.length || !text(missing) || !text(prerequisite))
         return rejected(item,"approval_requires_blocker");
@@ -1637,8 +1676,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (approvalQuestion !== undefined) {
       const comment=["확인한 시도",...attempts.map(value=>"- "+value),
         ...(approvalReview ? ["앞선 답변으로 진행할 수 없는 이유 — "+approvalReview] : []),
-        "확인되지 않은 근거 — "+missing,"승인이 필요한 범위 — "+prerequisite].join("\n").trim();
-      const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion);
+        "확인되지 않은 근거 — "+missing,"질문 종류 — "+askKinds[approvalKind],"승인이 필요한 범위 — "+prerequisite].join("\n").trim();
+      const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion,undefined,askOptions ?? approvalOptions);
       if (moved.error) return moved.error;
       db.prepare("INSERT INTO runtime_item_question VALUES(?,?,?,?,?)").run(scope,item.uid,approvalQuestion,approvalReview ?? null,Date.now());
       retireContinued.run(scope,item.uid,item.version);
@@ -1705,6 +1744,23 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       }
     });
     return {...details,...summary(moved.item)};
+  }
+
+  // 소유자에게 묻지 않고 정한 결정을 Item에 한 줄 남기고 하루 요약에 싣는다.
+  async function recordOwnDecision({itemNumber,expectedVersion,decision,reason}) {
+    if (!text(decision) || decision.length>300 || !text(reason) || reason.length>300) throw Error("decision and reason must each be one to 300 characters");
+    const {item}=await show(itemNumber);
+    if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    const line="비서 결정 — "+decision.trim()+" · 이유 — "+reason.trim();
+    // 진행 중인 Item에만 댓글을 단다. 예정·대기 Item은 상태 표시가 바뀌지 않게 요약에만 싣는다.
+    let current=item;
+    if (isWorking(item.status)) {
+      const moved=await move(item,"in-progress","--comment-file",line);
+      if (moved.error) return moved.error;
+      current=moved.item;
+    }
+    recordDecision({item:item.number,kind:"decision",text:decision.trim()+" (이유: "+reason.trim()+")"});
+    return {state:"recorded",commented:current!==item,...summary(current)};
   }
 
   async function status({itemNumber}) {
@@ -1821,6 +1877,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       next:`이 Item의 목표에 끝나지 않은 배정이 남아 있습니다(${ids}). 각 항목의 next대로 collect_role로 회신을 모으거나, 보내지 못한 배정(never_sent)은 reassign_role(supersedes)로 다시 보낸 뒤 이 호출을 다시 하세요.`+
         (result.reason==="legacy_completion_not_approved" ? " 이 거부에는 소유자의 닫기 승인이 아직 확인되지 않은 것도 함께 들어 있으니, 배정을 마무리해도 승인이 없으면 이 Item에서 소유자에게 닫기를 물어 답을 받아야 합니다." : "")};
   }
-  return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

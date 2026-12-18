@@ -677,7 +677,7 @@ test("An owner decision puts the original planned Item in Needs you exactly once
   const f=fixture(t);
   f.item.status="planned";
   const approvalQuestion="별도 등록 경로의 판독 전용 슬롯 1회 사용을 승인하시겠습니까?";
-  const request={...noWake,approvalQuestion};
+  const request={...noWake,approvalKind:"cost",approvalQuestion};
   assert.deepEqual(await f.call("advance_item",request),{
     state:"needs_you",itemNumber,version:10,approvalQuestion
   });
@@ -696,7 +696,7 @@ test("An owner decision puts the original planned Item in Needs you exactly once
 test("A second owner question on one Item needs a reason why the earlier answers do not cover it",async t => {
   const f=fixture(t);
   f.item.status="planned";
-  const ask=(approvalQuestion,approvalReview)=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,approvalQuestion,approvalReview});
+  const ask=(approvalQuestion,approvalReview)=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,approvalKind:"cost",approvalQuestion,approvalReview});
   const answered=()=>{ f.item.question=undefined; f.item.status="in_progress"; f.item.lastEventId="e"+ ++f.item.version; };
   assert.equal((await ask("Deploy the release?")).state,"needs_you");
   answered();
@@ -718,12 +718,60 @@ test("A lost owner decision write is confirmed by its two native events without 
   f.item.status="planned";
   f.loseWrite=true;
   const approvalQuestion="Approve the isolated run?";
-  assert.deepEqual(await f.call("advance_item",{...noWake,approvalQuestion}),{
+  assert.deepEqual(await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion}),{
     state:"needs_you",itemNumber,version:10,approvalQuestion
   });
   assert.equal(f.item.question.eventId,"e9");
   assert.equal(f.item.lastEventId,"e10");
   assert.equal(f.writes.length,1);
+});
+
+// 대부분의 결정은 추천안대로 갔다. 묻는 종류가 없는 질문은 올리지 않고 비서에게 직접 정하라고 돌려보낸다.
+test("An owner question without an owner-only kind is sent back for the secretary to decide",async t => {
+  const f=fixture(t);
+  for (const approvalKind of [undefined,"deploy","close"]) {
+    const result=await f.call("advance_item",{...noWake,...(approvalKind && {approvalKind}),approvalQuestion:"운영에 배포할까요?"});
+    assert.equal(result.reason,"decide_yourself");
+    assert.ok(result.askKinds.includes("ui"));
+    assert.match(result.next,/비서가 추천안대로 정하세요/u);
+  }
+  assert.equal((await f.call("advance_item",{...noWake,approvalKind:"ui"})).reason,"invalid_approval_question");
+  assert.deepEqual(f.writes,[]);
+  assert.equal(f.item.question,undefined);
+});
+
+test("A decision the secretary made alone is noted on an in-progress Item and kept for the daily digest",async t => {
+  const f=fixture(t);
+  const input={itemNumber,expectedVersion:8,decision:"검수를 통과한 후보를 운영에 배포함",reason:"이전 판으로 복귀할 수 있음"};
+  await assert.rejects(f.call("record_decision",{...input,reason:" "}),/one to 300 characters/u);
+  const noted=await f.call("record_decision",input);
+  assert.equal(noted.state,"recorded");
+  assert.equal(noted.commented,true);
+  assert.equal(f.writes.length,1);
+  assert.equal(f.writes[0].body,"비서 결정 — 검수를 통과한 후보를 운영에 배포함 · 이유 — 이전 판으로 복귀할 수 있음");
+  assert.equal((await f.call("record_decision",input)).reason,"item_changed");
+  f.item.status="planned";
+  const planned=await f.call("record_decision",{...input,expectedVersion:f.item.version});
+  assert.equal(planned.commented,false);
+  assert.equal(f.writes.length,1,"a planned Item keeps its status untouched");
+  using db=f.openDatabase();
+  assert.deepEqual(db.prepare("SELECT item,kind FROM runtime_self_decision ORDER BY rowid").all().map(row=>({...row})),
+    [{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"decision"}]);
+});
+
+test("A user-visible choice can offer its own options, and only for ui or scope",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  const approvalQuestion="첫 화면 로고는 어느 시안으로 할까요?";
+  assert.equal((await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion,approvalOptions:["A","B"]})).reason,
+    "invalid_approval_options");
+  for (const approvalOptions of [["A"],["A","A"],["A","B","C","D","E"],["A",""]])
+    assert.equal((await f.call("advance_item",{...noWake,approvalKind:"ui",approvalQuestion,approvalOptions})).reason,"invalid_approval_options");
+  assert.deepEqual(f.writes,[]);
+  const result=await f.call("advance_item",{...noWake,approvalKind:"ui",approvalQuestion,approvalOptions:["시안 A","시안 B","시안 C"]});
+  assert.equal(result.state,"needs_you");
+  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["시안 A","시안 B","시안 C"]);
+  assert.match(f.writes[0].body,/질문 종류 — 사용자에게 보이는 UI·제품 결정/u);
 });
 
 test("A lost owner decision write is recovered when Orca trims the approval context",async t => {
@@ -732,7 +780,7 @@ test("A lost owner decision write is recovered when Orca trims the approval cont
   f.loseWrite=true;
   const approvalQuestion="Approve the isolated run?";
   const prerequisite=noWake.prerequisite+"  \n\t";
-  assert.deepEqual(await f.call("advance_item",{...noWake,approvalQuestion,prerequisite}),{
+  assert.deepEqual(await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion,prerequisite}),{
     state:"needs_you",itemNumber,version:10,approvalQuestion
   });
   assert.equal(f.writes.length,1);
@@ -750,7 +798,7 @@ test("An ambiguous owner decision requires matching fresh history and approval s
     const f=fixture(t);
     f.loseWrite=true;
     f.afterWrite=()=>change(f);
-    const result=await f.call("advance_item",{...noWake,approvalQuestion:"Approve the isolated run?"});
+    const result=await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"});
     assert.equal(result.reason,"write_unconfirmed");
     assert.equal(f.writes.length,1);
   });
@@ -758,7 +806,7 @@ test("An ambiguous owner decision requires matching fresh history and approval s
 
 test("An owner decision requires evidence and yields to active work",async t => {
   const f=fixture(t);
-  const request={...noWake,approvalQuestion:"Approve the isolated run?"};
+  const request={...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"};
   assert.equal((await f.call("advance_item",{...request,attempts:[]})).reason,"approval_requires_blocker");
   assert.equal((await f.call("advance_item",{...request,wakeId})).reason,"approval_conflicting_route");
   assert.equal((await f.call("advance_item",{...request,approvalQuestion:"First line\nSecond line?"})).reason,
@@ -1834,6 +1882,42 @@ test("The secretary's own close stops at an owner's keep-open answer, an open qu
   const empty=fixture(t);
   await assert.rejects(empty.call("complete_existing_item",{itemNumber,expectedVersion:8,basis:"  "}),/basis/u);
   assert.deepEqual(empty.writes,[]);
+});
+
+// 비서가 스스로 닫을 때는 이 Item에서 끝난 담당 작업이나 성공한 배포를 근거로 들어야 하고, Agent-One이 그 기록을 대조한다.
+test("The secretary's own close cites finished work or a succeeded deployment that Agent-One can verify",async t => {
+  const basis="개발 PM이 PR을 병합했고 배포가 성공함";
+  const f=fixture(t);
+  f.item.links.push({kind:"dispatch",state:"completed",ref:"done-work-1"},{kind:"dispatch",state:"failed",ref:"failed-work"});
+  const missing=await f.call("complete_existing_item",{itemNumber,expectedVersion:8,basis});
+  assert.equal(missing.reason,"evidence_required");
+  assert.deepEqual(missing.finishedWork,["done-work-1"]);
+  for (const ref of ["failed-work","made-up"]) {
+    const wrong=await f.call("complete_existing_item",{itemNumber,expectedVersion:8,basis,evidence:[ref]});
+    assert.equal(wrong.reason,"evidence_unverified");
+    assert.equal(wrong.ref,ref);
+  }
+  await assert.rejects(f.call("complete_existing_item",{itemNumber,expectedVersion:8,evidence:["done-work-1"]}),/goes with basis/u);
+  assert.deepEqual(f.writes,[]);
+
+  {
+    using db=f.openDatabase();
+    const row=(request,state)=>db.prepare(`INSERT INTO runtime_nas_request(scope,project,item,item_uid,chat,bot,candidate,request_id,baseline,last_state)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`).run(JSON.stringify(["owner","project","library"]),"v3",itemNumber,f.item.uid,chatId,botId,request,request,"{}",state);
+    row("deploy-failed","failed");
+  }
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:8,basis,evidence:["done-work-1"]})).reason,"evidence_required");
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:8,basis,evidence:["done-work-1","deploy-failed"]})).reason,"evidence_unverified");
+  {
+    using db=f.openDatabase();
+    db.prepare("UPDATE runtime_nas_request SET last_state='succeeded' WHERE request_id='deploy-failed'").run();
+  }
+  assert.deepEqual(f.writes,[]);
+  const done=await f.call("complete_existing_item",{itemNumber,expectedVersion:8,basis,evidence:["done-work-1","deploy-failed"]});
+  assert.equal(done.state,"completed");
+  assert.equal(f.writes.length,1);
+  using digest=f.openDatabase();
+  assert.deepEqual({...digest.prepare("SELECT item,kind,text FROM runtime_self_decision").get()},{item:itemNumber,kind:"close",text:basis});
 });
 
 // 닫기가 거부될 때 이유만 "승인 안 됨"이면 실제로 남은 배정이 가려진다. 묶인 목표의 끝나지 않은 배정 ID와 다음 조치를 함께 돌려준다(Item 187).
