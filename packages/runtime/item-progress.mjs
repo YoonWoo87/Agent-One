@@ -1684,8 +1684,32 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return {...details,...summary(moved.item)};
   }
 
+  // 기능 묶음 여러 개가 한 Item에 쌓이면 묶음 하나만 막혀도 Item 전체와 그 뒤를 기다리는 Item이 멈춘다.
+  // 배정이 많거나 오래 진행된 Item에는 나누기 안내를 붙인다. 막지는 않고, 한 묶음이면 비서가 그대로 진행한다.
+  const splitAssignments=40, splitAge=3*24*60*60_000, splitAgeAssignments=20;
+  function splitAdvice(item) {
+    if (!isWorking(item.status) && item.status!=="waiting") return;
+    let assignments=0;
+    try {
+      const count=db.prepare("SELECT count(*) AS n FROM runtime_assignment WHERE scope=? AND goal=?");
+      for (const goal of new Set(itemGoals(item.uid).map(row=>row.goal))) assignments+=count.get(scope,goal).n;
+    } catch { return; }
+    const days=positiveInteger(item.createdAt) ? Math.floor((Date.now()-item.createdAt)/86_400_000) : 0;
+    if (assignments<splitAssignments && !(days*86_400_000>=splitAge && assignments>=splitAgeAssignments)) return;
+    return {assignments,days,next:"이 Item은 배정 "+assignments+"건, "+days+"일째입니다. 따로 배포할 수 있는 기능 묶음이 여럿 섞였으면 "+
+      "지금 진행 중인 묶음만 이 Item에서 끝내고, 남은 묶음은 묶음마다 새 Item(시작 조건을 적은 예정)으로 만드세요. "+
+      "전체 순서는 record_project_progress에 남기고, 지금 묶음이 끝나면 새 Item 번호를 근거로 이 Item의 닫기를 물으세요. "+
+      "한 묶음의 재작업이 길어진 것이면 나누지 말고 그대로 진행하세요."};
+  }
+
   async function status({itemNumber}) {
     const {item} = await show(itemNumber);
+    const result=await statusOf(item);
+    const split=splitAdvice(item);
+    return split ? {...result,split} : result;
+  }
+
+  async function statusOf(item) {
     if (isWorking(item.status) || item.status==="waiting") {
       const current=await reconcileItem(item);
       if (current.state==="activity_unverified") {
