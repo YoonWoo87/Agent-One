@@ -6,7 +6,7 @@ import {copyFileSync,existsSync,mkdirSync,mkdtempDisposableSync,readdirSync,read
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {autopilotArgs,checkOnce,ensureAutopilot,latestTag,secretaryBot,setup,TRUSTED_KEY} from "../../../platform/macos/auto-update.mjs";
+import {alertBots,autopilotArgs,checkOnce,ensureAutopilot,latestTag,secretaryBot,setup,TRUSTED_KEY} from "../../../platform/macos/auto-update.mjs";
 
 const sshKeygen=[ "/usr/bin/ssh-keygen", "C:/Windows/System32/OpenSSH/ssh-keygen.exe" ].find(path=>existsSync(path));
 const OLD="a".repeat(40), NEW="b".repeat(40);
@@ -30,6 +30,12 @@ test("the secretary is found by the role line in its SOUL",t=>{
   }
   assert.equal(secretaryBot(folder.path),"two-id");
   assert.equal(secretaryBot(join(folder.path,"missing")),null);
+  assert.equal(alertBots(folder.path),"two-id");
+  mkdirSync(join(folder.path,"three"));
+  writeFileSync(join(folder.path,"three","SOUL.md"),"# 봇\nAgent-One 역할 ID: software_pm\n");
+  writeFileSync(join(folder.path,"three","bot.json"),JSON.stringify({id:"three-id"}));
+  assert.equal(alertBots(folder.path),"three-id,two-id");
+  assert.equal(alertBots(join(folder.path,"missing")),null);
 });
 
 test("setup records the installed release as the starting point and writes a private LaunchAgent that runs every 10 minutes",t=>{

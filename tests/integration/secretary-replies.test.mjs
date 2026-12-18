@@ -211,7 +211,9 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
     const end=await call("finish",{...candidate,unresolved:0});
     assert.equal(end.decision.state,"accepted");
     assert.equal(end.report.delivery,"unknown");
-    reportText=end.report.chatReply;
+    reportText="결론: 원문 대조와 독립 검수를 모두 통과해 공식 수락을 마쳤습니다.\n\n"+
+      "남은 확인: 배포는 요청 범위에 없어 실행하지 않았습니다.\n\n"+
+      end.report.chatReplyBlock;
     await rt.reconcileWakes();
     const confirmed=(await call("finish",{...candidate,unresolved:0})).report;
     assert.equal(confirmed.delivery,"verified");
