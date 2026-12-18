@@ -437,6 +437,18 @@ test("a cancelled check is re-run by Agent-One instead of waking the PM, at most
   for (const at of [NOW,NOW+60_000,NOW+31*60_000,NOW+62*60_000,NOW+93*60_000]) s=apply(plan,s,ctx(at)).state;
   assert.equal(calls.length,3);
   assert.ok(calls.every(c=>c==="api -X POST repos/YoonWoo87/Agent-One/actions/runs/555/rerun-failed-jobs"));
+  // 한도를 다 쓴 뒤 알림은 apply가 아니라 decide가 한 번 낸다(아래 시험). apply는 더 돌리지 않는다.
+  s=apply(plan,s,ctx(NOW+200*60_000)).state;
+  assert.equal(calls.length,3);
+});
+
+test("a failed re-run request does not use up a re-run",()=>{
+  const plan={actions:[{type:"rerun",target:7,head:HEAD,runs:["9"]}]};
+  let tries=0;
+  const result=apply(plan,state,{gh:"gh",run:()=>{ tries++; throw new Error("boom"); },now:NOW});
+  assert.equal(tries,1);
+  assert.equal(result.state.wakes["rerun:9"],undefined);
+  assert.equal(result.results[0].error,"boom");
 });
 
 const cancelledRun=(id,name="synthetic (macos-latest)")=>({__typename:"CheckRun",name,status:"COMPLETED",conclusion:"CANCELLED",detailsUrl:`https://github.com/YoonWoo87/Agent-One/actions/runs/${id}/job/1`});
