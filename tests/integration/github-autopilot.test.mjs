@@ -437,4 +437,20 @@ test("a cancelled check is re-run by Agent-One instead of waking the PM, at most
   for (const at of [NOW,NOW+60_000,NOW+31*60_000,NOW+62*60_000,NOW+93*60_000]) s=apply(plan,s,ctx(at)).state;
   assert.equal(calls.length,3);
   assert.ok(calls.every(c=>c==="api -X POST repos/YoonWoo87/Agent-One/actions/runs/555/rerun-failed-jobs"));
+  // 한도를 다 쓰면 알림 대화에 한 번만 알리고 더 돌리지 않는다.
+  const notes=s.queue.filter(q=>q.kind==="checks_cancelled");
+  assert.equal(notes.length,1);
+  assert.match(notes[0].text,/actions\/runs\/555/u);
+  s=apply(plan,s,ctx(NOW+200*60_000)).state;
+  assert.equal(s.queue.filter(q=>q.kind==="checks_cancelled").length,1);
+  assert.equal(calls.length,3);
+});
+
+test("a failed re-run request does not use up a re-run",()=>{
+  const plan={actions:[{type:"rerun",target:7,head:HEAD,runs:["9"]}]};
+  let tries=0;
+  const result=apply(plan,state,{gh:"gh",run:()=>{ tries++; throw new Error("boom"); },now:NOW});
+  assert.equal(tries,1);
+  assert.equal(result.state.wakes["rerun:9"],undefined);
+  assert.equal(result.results[0].error,"boom");
 });

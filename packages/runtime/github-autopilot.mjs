@@ -69,7 +69,7 @@ export function checkState(contexts) {
     : {name:node.name,done:node.status==="COMPLETED" && node.conclusion!=="CANCELLED",ok:["SUCCESS","NEUTRAL","SKIPPED"].includes(node.conclusion),
       run:node.conclusion==="CANCELLED" ? (String(node.detailsUrl||"").match(/\/actions\/runs\/(\d+)\//u)||[])[1] : undefined});
   if (rows.some(row=>row.done && !row.ok)) return {state:"failed",failed:rows.filter(row=>row.done && !row.ok).map(row=>row.name)};
-  // 취소된 검사(대개 GitHub Mac 실행기를 못 잡아 시간 초과)는 코드 실패가 아니므로 PM을 깨우지 않고 Agent-One이 다시 돌린다.
+  // 취소된 검사는 실패로 세지 않고 Agent-One이 다시 돌린다. 대개 GitHub가 Mac 실행기를 못 잡아 시간이 초과된 것이고, 사람이 취소한 실행도 같이 다시 돌린다.
   const rerun=[...new Set(rows.map(row=>row.run).filter(Boolean))];
   if (!REQUIRED_CHECKS.every(name=>rows.some(row=>row.name===name)) || rows.some(row=>!row.done)) {
     // GitHub의 Mac 실행기는 자주 줄이 길다. Windows 검사가 다 통과했으면 검수는 Mac 검사와 동시에 시작한다. 병합은 모두 통과한 뒤다.
@@ -394,13 +394,21 @@ export function apply(plan,state,ctx) {
       }
       else if (action.type==="wake") { next.wakes[action.key]=now; next.queue.push({kind:action.kind,target:action.target,text:action.text}); }
       else if (action.type==="rerun") {
-        // 같은 실행은 30분 간격으로 세 번까지만 다시 돌린다. 그래도 취소되면 GitHub 쪽 문제이므로 기다린다.
+        // 같은 실행은 30분 넘게 띄워 세 번까지만 다시 돌린다. 그래도 취소되면 코드 문제가 아니므로 알림 대화에 한 번만 알려 소유자가 확인하게 한다.
         let ran=0;
         for (const id of action.runs) {
           const key=`rerun:${id}`, [count=0,at=0]=next.wakes[key]||[];
-          if (count>=RERUN_LIMIT || now-at<RERUN_GAP) continue;
-          next.wakes[key]=[count+1,now];
+          if (count>=RERUN_LIMIT) {
+            if (!next.wakes[`${key}:exhausted`]) {
+              next.wakes[`${key}:exhausted`]=now;
+              next.queue.push({kind:"checks_cancelled",target:action.target,text:`PR #${action.target} head ${action.head}의 검사 실행 ${id}이 ${RERUN_LIMIT}번 다시 돌려도 취소됐습니다(대개 GitHub가 Mac 실행기를 잡지 못한 것). 코드를 고칠 일이 아니므로 브랜치에 커밋하지 마세요. 소유자에게 https://github.com/${REPO}/actions/runs/${id} 에서 다시 돌리거나 GitHub 상태를 확인해 달라고 알리세요.`});
+              ran++;
+            }
+            continue;
+          }
+          if (now-at<RERUN_GAP) continue;
           run(gh,["api","-X","POST",`repos/${REPO}/actions/runs/${id}/rerun-failed-jobs`]);
+          next.wakes[key]=[count+1,now];
           ran++;
         }
         if (!ran) continue;
