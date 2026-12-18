@@ -25,6 +25,9 @@ export const URGENT_RETRY=30*60_000;
 export const MERGE_RETRY=15*60_000;
 // 예약 작업은 5분마다 돈다. 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 직전 확인에서 한 일이 있거나 보내지 못한 알림이 있으면 5분마다 읽는다.
 export const CHECK_EVERY=20*60_000;
+// 취소된 검사를 다시 돌리는 횟수와 간격.
+export const RERUN_LIMIT=3, RERUN_GAP=30*60*1000;
+export const JOBS_FAIL_LIMIT=3;
 export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip"});
 const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
@@ -52,7 +55,7 @@ export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owne
     author{login} labels(first:20){nodes{name}}
     comments(last:50){nodes{author{login} body createdAt}}
     commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:40){nodes{__typename
-      ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}
+      ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state}}}}}}}}}
   merged:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
     number title mergedAt author{login} labels(first:20){nodes{name}} mergeCommit{oid}}}
   issues(states:OPEN,first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
@@ -61,21 +64,33 @@ export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owne
   releases(first:40,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
     tagName isDraft isPrerelease createdAt publishedAt tagCommit{oid committedDate}}}}}`;
 
+const runIdOf=node=>(String(node.detailsUrl||"").match(/\/actions\/runs\/(\d+)\//u)||[])[1];
+
 // 검사 결과를 통과, 대기, 실패 중 하나로 줄인다. 필수 검사가 아직 없으면 대기다.
-export function checkState(contexts) {
-  const rows=(contexts||[]).map(node=>node.__typename==="StatusContext"
-    ? {name:node.context,done:node.state!=="PENDING" && node.state!=="EXPECTED",ok:node.state==="SUCCESS"}
-    : {name:node.name,done:node.status==="COMPLETED",ok:["SUCCESS","NEUTRAL","SKIPPED"].includes(node.conclusion)});
+// 취소된 검사는 jobs[실행 번호]로 가른다. "idle"(러너 없음·단계 0개)만 대기+재실행이고, "progressed"(단계가 진행된 뒤 취소)와
+// 실행 번호를 못 뽑은 취소는 코드 실패와 같이 실패다. "unreadable"(jobs 조회가 연속 JOBS_FAIL_LIMIT틱 실패)도 실패다. 그 밖의 값(조회 실패 1~2틱)은 이번에는 대기만 하고 재실행하지 않는다.
+export function checkState(contexts,jobs={}) {
+  const rows=(contexts||[]).map(node=>{
+    if (node.__typename==="StatusContext") return {name:node.context,done:node.state!=="PENDING" && node.state!=="EXPECTED",ok:node.state==="SUCCESS"};
+    const row={name:node.name,done:node.status==="COMPLETED" && node.conclusion!=="CANCELLED",ok:["SUCCESS","NEUTRAL","SKIPPED"].includes(node.conclusion)};
+    if (node.conclusion!=="CANCELLED") return row;
+    const id=runIdOf(node);
+    if (!id || jobs[id]==="progressed") return {name:`${node.name} (취소됨)`,done:true,ok:false};
+    if (jobs[id]==="unreadable") return {name:`${node.name} (취소됨, 실행 정보를 읽지 못함)`,done:true,ok:false};
+    return jobs[id]==="idle" ? {...row,run:id} : row;
+  });
   if (rows.some(row=>row.done && !row.ok)) return {state:"failed",failed:rows.filter(row=>row.done && !row.ok).map(row=>row.name)};
+  // 취소된 검사는 실패로 세지 않고 Agent-One이 다시 돌린다. 대개 GitHub가 Mac 실행기를 못 잡아 시간이 초과된 것이고, 사람이 취소한 실행도 같이 다시 돌린다.
+  const rerun=[...new Set(rows.map(row=>row.run).filter(Boolean))];
   if (!REQUIRED_CHECKS.every(name=>rows.some(row=>row.name===name)) || rows.some(row=>!row.done)) {
     // GitHub의 Mac 실행기는 자주 줄이 길다. Windows 검사가 다 통과했으면 검수는 Mac 검사와 동시에 시작한다. 병합은 모두 통과한 뒤다.
     const windows=rows.filter(row=>/windows/iu.test(row.name));
-    return {state:"pending",reviewable:windows.some(row=>row.name==="windows") && windows.every(row=>row.done && row.ok)};
+    return {state:"pending",reviewable:windows.some(row=>row.name==="windows") && windows.every(row=>row.done && row.ok),...(rerun.length && {rerun})};
   }
   return {state:"passed",reviewable:true};
 }
 
-export function normalize(raw) {
+export function normalize(raw,jobs={}) {
   const repo=raw?.data?.repository;
   if (!repo) throw new Error("GitHub returned no repository");
   const comments=node=>(node.comments?.nodes||[]).map(c=>({author:c.author?.login||"",body:c.body||"",at:Date.parse(c.createdAt)}));
@@ -84,7 +99,7 @@ export function normalize(raw) {
     pulls:repo.open.nodes.map(node=>({number:node.number,title:node.title,url:node.url,draft:node.isDraft,fork:node.isCrossRepository,
       base:node.baseRefName,branch:node.headRefName,head:node.headRefOid,mergeable:node.mergeable,createdAt:Date.parse(node.createdAt),updatedAt:Date.parse(node.updatedAt),
       author:node.author?.login||"",labels:labelNames(node),comments:comments(node),
-      checks:checkState(node.commits?.nodes?.[0]?.commit?.oid===node.headRefOid ? node.commits.nodes[0].commit.statusCheckRollup?.contexts?.nodes : [])})),
+      checks:checkState(node.commits?.nodes?.[0]?.commit?.oid===node.headRefOid ? node.commits.nodes[0].commit.statusCheckRollup?.contexts?.nodes : [],jobs)})),
     merged:repo.merged.nodes.map(node=>({number:node.number,title:node.title,mergedAt:Date.parse(node.mergedAt),author:node.author?.login||"",
       labels:labelNames(node),commit:node.mergeCommit?.oid})),
     issues:repo.issues.nodes.map(node=>({number:node.number,title:node.title,body:node.body||"",url:node.url,createdAt:Date.parse(node.createdAt),
@@ -176,6 +191,15 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
       once(`pr:${pr.number}:${head}:changes`,"changes_requested",[`${ref}의 독립 검수가 수정을 요청했습니다.`,
         `검수 댓글의 지적을 같은 브랜치 ${pr.branch}에서 고치세요. 일이 크면 팀원에게 맡기세요. 새 커밋은 다시 검수받아야 합니다.`,repoLine].join("\n"),pr.number);
       continue;
+    }
+    if (pr.checks.rerun) {
+      // 세 번 다시 돌린 뒤 마지막 재실행에서도 취소되면(마지막 재실행 뒤 RERUN_GAP이 지난 뒤에 본다) 더 돌리지 않고 PM을 한 번만 깨운다.
+      const used=id=>(woken[`rerun:${id}`]||[])[0]>=RERUN_LIMIT;
+      const live=pr.checks.rerun.filter(id=>!used(id));
+      if (pr.checks.rerun.some(id=>used(id) && now-woken[`rerun:${id}`][1]>=RERUN_GAP))
+        once(`pr:${pr.number}:${head}:rerun-exhausted`,"rerun_exhausted",[`${ref}의 검사가 GitHub 실행기를 잡지 못해 취소됐고, 같은 실행을 ${RERUN_LIMIT}번 다시 돌려도 계속 취소됩니다.`,
+          "코드를 고칠 일이 아니므로 브랜치에 커밋하지 마세요. GitHub가 실행기를 잡지 못한 것일 수 있으니 소유자에게 실행 목록을 확인해 수동으로 다시 돌리거나 GitHub 상태를 살펴 달라고 알리세요.",repoLine].join("\n"),pr.number);
+      if (live.length) actions.push({type:"rerun",target:pr.number,head,runs:live});
     }
     if (!pr.checks.reviewable) continue;
     if (verdict!=="APPROVE") {
@@ -312,9 +336,29 @@ export function deliverWakes(state,{orca,botId,openerId=botId,run,dir,now}) {
 
 const ghJson=(run,gh,args)=>JSON.parse(run(gh,args)||"null");
 
-export function readSnapshot({gh,run}) {
+// failures는 실행 번호별 연속 조회 실패 횟수이고 제자리에서 갱신한다.
+export function readSnapshot({gh,run,failures={}}) {
   const [owner,name]=REPO.split("/");
-  return normalize(ghJson(run,gh,["api","graphql","-f",`query=${SNAPSHOT_QUERY}`,"-F",`owner=${owner}`,"-F",`name=${name}`]));
+  const raw=ghJson(run,gh,["api","graphql","-f",`query=${SNAPSHOT_QUERY}`,"-F",`owner=${owner}`,"-F",`name=${name}`]);
+  // 취소된 검사는 GraphQL만으로 러너를 잡았는지 알 수 없어 실행마다 jobs(REST)를 읽어 가른다. 조회가 실패한 실행은 연속 JOBS_FAIL_LIMIT번째까지 값을 비워 대기하고, 그 뒤에는 "unreadable"로 실패 처리한다.
+  const ids=new Set();
+  for (const node of raw?.data?.repository?.open?.nodes||[])
+    for (const context of node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes||[])
+      if (context.__typename==="CheckRun" && context.conclusion==="CANCELLED" && runIdOf(context)) ids.add(runIdOf(context));
+  const jobs={};
+  for (const id of ids) {
+    try {
+      const cancelled=(ghJson(run,gh,["api",`repos/${REPO}/actions/runs/${id}/jobs?per_page=100`])?.jobs||[]).filter(job=>job.conclusion==="cancelled");
+      // 조회는 됐는데 취소된 작업이 없으면(다른 결론뿐이거나 첫 쪽 밖) 러너를 못 잡았다고 확인할 수 없으므로 진행된 것으로 보고 한 번 알린다.
+      jobs[id]=cancelled.length && cancelled.every(job=>!job.runner_name && !(job.steps||[]).length) ? "idle" : "progressed";
+      delete failures[id];
+    } catch {
+      failures[id]=(failures[id]||0)+1;
+      if (failures[id]>=JOBS_FAIL_LIMIT) jobs[id]="unreadable";
+    }
+  }
+  for (const id of Object.keys(failures)) if (!ids.has(id)) delete failures[id];
+  return normalize(raw,jobs);
 }
 
 // 출시 PR을 만든다. 변경 기록이 비어 있으면 사용자에게 보일 변경이 없으므로 출시하지 않는다.
@@ -389,6 +433,19 @@ export function apply(plan,state,ctx) {
         if (action.claim) next.claims[action.target]=now;
       }
       else if (action.type==="wake") { next.wakes[action.key]=now; next.queue.push({kind:action.kind,target:action.target,text:action.text}); }
+      else if (action.type==="rerun") {
+        // 같은 실행은 최소 30분 간격으로 세 번까지만 다시 돌린다. 세 번 뒤에도 취소되면 decide가 PM을 한 번 깨운다.
+        // 횟수는 gh 호출이 성공한 뒤에만 올린다. 요청이 실패한 실행은 다음 틱에 다시 시도하고 실패는 결과에 남는다.
+        let ran=0;
+        for (const id of action.runs) {
+          const key=`rerun:${id}`, [count=0,at=0]=next.wakes[key]||[];
+          if (count>=RERUN_LIMIT || now-at<RERUN_GAP) continue;
+          run(gh,["api","-X","POST",`repos/${REPO}/actions/runs/${id}/rerun-failed-jobs`]);
+          next.wakes[key]=[count+1,now];
+          ran++;
+        }
+        if (!ran) continue;
+      }
       else if (action.type==="merge") {
         const key=`merge:${action.target}:${action.head}`;
         const earlier=next.wakes[key];
@@ -489,7 +546,9 @@ export function tick(ctx) {
   let state=readState(statePath,now);
   const busy=["pr","publish"].includes(state.release?.stage) || state.queue.length>0 || state.active===true;
   if (!busy && Number.isFinite(state.lastRun) && now-state.lastRun<CHECK_EVERY) return {skipped:true};
-  const snapshot=readSnapshot({gh,run});
+  const failures={...(state.jobFailures||{})};
+  const snapshot=readSnapshot({gh,run,failures});
+  state.jobFailures=failures;
   // 이 PC의 GitHub 계정. 같은 OS의 다른 담당자 PC와 일을 나누는 데 쓴다.
   const me=ctx.me ?? run(gh,["api","user","--jq",".login"]).trim();
   if (!me) throw new Error("GitHub login is unknown");

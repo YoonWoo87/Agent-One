@@ -5,7 +5,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
+import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,readSnapshot,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -444,4 +444,148 @@ test("a merged branch is deleted, and a failed delete does not undo the merge",(
     calls.push(args.join(" ")); if (args[0]==="api") throw new Error("gone"); return ""; }});
   assert.deepEqual(result.state.queue,[]);
   assert.match(calls[1],/^api -X DELETE repos\/YoonWoo87\/Agent-One\/git\/refs\/heads\/work\/x$/u);
+});
+
+test("a cancelled check is re-run by Agent-One instead of waking the PM, at most three times 30 minutes apart",()=>{
+  const cancelled={__typename:"CheckRun",name:"synthetic (macos-latest)",status:"COMPLETED",conclusion:"CANCELLED",detailsUrl:"https://github.com/YoonWoo87/Agent-One/actions/runs/555/job/1"};
+  const checks=checkState([...passed,cancelled],{555:"idle"});
+  assert.equal(checks.state,"pending");
+  assert.deepEqual(checks.rerun,["555"]);
+  const plan=decide(snap({pulls:[pr({comments:[approve],checks})]}),state,{side:"windows",now:NOW});
+  assert.deepEqual(plan.actions,[{type:"rerun",target:7,head:HEAD,runs:["555"]}]);
+  const calls=[]; const ctx=now=>({gh:"gh",run:(cmd,args)=>calls.push(args.join(" ")),now});
+  let s=state;
+  for (const at of [NOW,NOW+60_000,NOW+31*60_000,NOW+62*60_000,NOW+93*60_000]) s=apply(plan,s,ctx(at)).state;
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(c=>c==="api -X POST repos/YoonWoo87/Agent-One/actions/runs/555/rerun-failed-jobs"));
+  // 한도를 다 쓴 뒤 알림은 apply가 아니라 decide가 한 번 낸다(아래 시험). apply는 더 돌리지 않는다.
+  s=apply(plan,s,ctx(NOW+200*60_000)).state;
+  assert.equal(calls.length,3);
+});
+
+test("a failed re-run request does not use up a re-run",()=>{
+  const plan={actions:[{type:"rerun",target:7,head:HEAD,runs:["9"]}]};
+  let tries=0;
+  const result=apply(plan,state,{gh:"gh",run:()=>{ tries++; throw new Error("boom"); },now:NOW});
+  assert.equal(tries,1);
+  assert.equal(result.state.wakes["rerun:9"],undefined);
+  assert.equal(result.results[0].error,"boom");
+});
+
+const cancelledRun=(id,name="synthetic (macos-latest)")=>({__typename:"CheckRun",name,status:"COMPLETED",conclusion:"CANCELLED",detailsUrl:`https://github.com/YoonWoo87/Agent-One/actions/runs/${id}/job/1`});
+
+test("a cancelled run that is still cancelled after three re-runs wakes the PM once and is never re-run again",()=>{
+  const checks=checkState([...passed,cancelledRun(555)],{555:"idle"});
+  const spent={...state,wakes:{"rerun:555":[3,NOW-31*60_000]}};
+  const plan=decide(snap({pulls:[pr({comments:[approve],checks})]}),spent,{side:"windows",now:NOW});
+  assert.deepEqual(types(plan),["wake"]);
+  assert.equal(plan.actions[0].key,`pr:7:${HEAD}:rerun-exhausted`);
+  assert.equal(plan.actions[0].kind,"rerun_exhausted");
+  const after=apply(plan,spent,{gh:"gh",run:()=>"",now:NOW}).state;
+  assert.equal(after.queue.length,1);
+  assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],checks})]}),after,{side:"windows",now:NOW+60*60_000}).actions,[]);
+  // 세 번째 재실행 직후에는 아직 결과를 기다린다.
+  const fresh={...state,wakes:{"rerun:555":[3,NOW-60_000]}};
+  assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],checks})]}),fresh,{side:"windows",now:NOW}).actions,[]);
+});
+
+test("a cancel after steps ran, or without a run id, is a failure like a code failure",()=>{
+  const progressed=checkState([...passed,cancelledRun(555)],{555:"progressed"});
+  assert.equal(progressed.state,"failed");
+  assert.equal(progressed.rerun,undefined);
+  assert.equal(decide(snap({pulls:[pr({checks:progressed})]}),state,{side:"windows",now:NOW}).actions[0].kind,"ci_failed");
+  const noId=checkState([...passed,{...cancelledRun(1),detailsUrl:null}],{});
+  assert.equal(noId.state,"failed");
+  assert.equal(decide(snap({pulls:[pr({checks:noId})]}),state,{side:"windows",now:NOW}).actions[0].kind,"ci_failed");
+});
+
+test("a cancel with no runner and no steps is re-run, and an unread jobs lookup only waits",()=>{
+  const idle=checkState([...passed,cancelledRun(555)],{555:"idle"});
+  assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],checks:idle})]}),state,{side:"windows",now:NOW}).actions.map(a=>a.type),["rerun"]);
+  const unknown=checkState([...passed,cancelledRun(555)],{});
+  assert.deepEqual(unknown,{state:"pending",reviewable:true});
+  assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],checks:unknown})]}),state,{side:"windows",now:NOW}).actions.map(a=>a.type),[]);
+});
+
+test("a real failure beats a cancelled check and the cancelled one is marked as such",()=>{
+  const checks=checkState([...passed,{__typename:"StatusContext",context:"lint",state:"FAILURE"},cancelledRun(555)],{555:"idle"});
+  assert.deepEqual(checks,{state:"failed",failed:["lint"]});
+  const both=checkState([...passed,{__typename:"StatusContext",context:"lint",state:"FAILURE"},cancelledRun(556)],{556:"progressed"});
+  assert.deepEqual(both.failed,["lint","synthetic (macos-latest) (취소됨)"]);
+});
+
+test("readSnapshot reads the jobs of cancelled runs and treats a failed lookup as pending without a re-run",()=>{
+  const node=(id)=>({number:id,title:"t",url:"u",isDraft:false,isCrossRepository:false,baseRefName:"main",headRefName:"b",headRefOid:HEAD,mergeable:"MERGEABLE",
+    createdAt:"2026-12-12T00:00:00Z",updatedAt:"2026-12-12T00:00:00Z",author:{login:"snetdori"},labels:{nodes:[]},comments:{nodes:[]},
+    commits:{nodes:[{commit:{oid:HEAD,statusCheckRollup:{contexts:{nodes:[...passed,cancelledRun(id*100)]}}}}]}});
+  const graphql={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[node(1),node(2),node(3),node(4),node(5)]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}};
+  const jobs={100:{jobs:[{conclusion:"cancelled",runner_name:"",steps:[]}]},200:{jobs:[{conclusion:"cancelled",runner_name:"GitHub Actions 7",steps:[{name:"x"}]}]},400:{jobs:[]},500:{jobs:[{conclusion:"success",runner_name:"r",steps:[{name:"x"}]},{conclusion:"cancelled",runner_name:"",steps:[]}]}};
+  const run=(file,args)=>{
+    if (args[1]==="graphql") return JSON.stringify(graphql);
+    const id=args[1].match(/runs\/(\d+)\/jobs/u)[1];
+    if (!jobs[id]) throw new Error("boom");
+    return JSON.stringify(jobs[id]);
+  };
+  const [one,two,three,four,five]=readSnapshot({gh:"gh",run}).pulls.map(p=>p.checks);
+  assert.deepEqual(one.rerun,["100"]);
+  assert.equal(two.state,"failed");
+  assert.deepEqual(three,{state:"pending",reviewable:true});
+  // 조회는 됐지만 취소된 작업이 없으면 영원히 대기하지 않고 실패로 알린다. 성공 작업이 섞여도 취소 작업이 러너 없음이면 재실행 대상이다.
+  assert.equal(four.state,"failed");
+  assert.deepEqual(five.rerun,["500"]);
+});
+
+const cancelledRaw=(id)=>({data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},
+  open:{nodes:[{number:7,title:"t",url:"u",isDraft:false,isCrossRepository:false,baseRefName:"main",headRefName:"b",headRefOid:HEAD,mergeable:"MERGEABLE",
+    createdAt:"2026-12-12T00:00:00Z",updatedAt:"2026-12-12T00:00:00Z",author:{login:"snetdori"},labels:{nodes:[]},comments:{nodes:[]},
+    commits:{nodes:[{commit:{oid:HEAD,statusCheckRollup:{contexts:{nodes:[...passed,cancelledRun(id)]}}}}]}}]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}});
+
+test("a jobs lookup that keeps failing waits two ticks and then fails the check so the PM is woken once",()=>{
+  const run=(file,args)=>{ if (args[1]==="graphql") return JSON.stringify(cancelledRaw(555)); throw new Error("boom"); };
+  const failures={};
+  const check=()=>readSnapshot({gh:"gh",run,failures}).pulls[0].checks;
+  for (const n of [1,2]) {
+    const c=check();
+    assert.deepEqual(c,{state:"pending",reviewable:true});
+    assert.equal(failures["555"],n);
+  }
+  const third=check();
+  assert.equal(third.state,"failed");
+  assert.ok(third.failed.some(name=>name.includes("실행 정보를 읽지 못함")));
+  assert.equal(third.rerun,undefined);
+});
+
+test("a successful jobs lookup clears the failure count, and ids no longer seen are dropped",()=>{
+  let ok=false;
+  const run=(file,args)=>{
+    if (args[1]==="graphql") return JSON.stringify(cancelledRaw(555));
+    if (!ok) throw new Error("boom");
+    return JSON.stringify({jobs:[{conclusion:"cancelled",runner_name:"",steps:[]}]});
+  };
+  const failures={999:2};
+  readSnapshot({gh:"gh",run,failures});
+  readSnapshot({gh:"gh",run,failures});
+  assert.deepEqual(failures,{555:2});
+  ok=true;
+  assert.deepEqual(readSnapshot({gh:"gh",run,failures}).pulls[0].checks.rerun,["555"]);
+  assert.deepEqual(failures,{});
+  ok=false;
+  readSnapshot({gh:"gh",run,failures});
+  assert.deepEqual(failures,{555:1});
+});
+
+test("tick counts jobs lookup failures across ticks, alerts once on the third and saves jobFailures",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const statePath=join(dir,"autopilot.json");
+  const run=(file,args)=>{ if (args[1]==="graphql") return JSON.stringify(cancelledRaw(555)); if (args[1]==="user") return "snetdori\n"; if (args[0]==="api" && /\/jobs/u.test(args[1])) throw new Error("boom"); return ""; };
+  const go=n=>tick({statePath,side:"windows",now:NOW+n*CHECK_EVERY,run,gh:"gh",publish:()=>({state:"waiting"})});
+  const alerts=()=>JSON.parse(readFileSync(statePath,"utf8")).queue.filter(q=>JSON.stringify(q).includes("ci_failed")||JSON.stringify(q).includes("실행 정보를 읽지 못함")).length;
+  go(0); go(1);
+  assert.equal(alerts(),0);
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).jobFailures["555"],2);
+  go(2);
+  assert.equal(alerts(),1);
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).jobFailures["555"],3);
+  go(3);
+  assert.equal(alerts(),1);
 });
