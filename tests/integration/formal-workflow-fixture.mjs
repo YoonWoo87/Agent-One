@@ -118,9 +118,11 @@ export function createFormalWorkflowFixture(directory,projectId) {
         return {ok:true,result:{messageId}};
       }
       case "inbox":{
-        const extra=await historyRead?.();
+        const extra=await historyRead?.(args);
+        // Orca는 최신 메일부터 --limit 개수만 돌려준다.
+        const limit=args.includes("--limit") ? Number(arg("--limit")) : Infinity;
         return {ok:true,id:"read-mail-"+ ++historySequence,
-          result:{messages:mail.filter(message=>!args.includes("--terminal")||message.to_handle===arg("--terminal")),...extra}};
+          result:{messages:mail.filter(message=>!args.includes("--terminal")||message.to_handle===arg("--terminal")).slice(-limit),...extra}};
       }
       case "read":return {ok:true,result:{state:"done",entries:args.includes("orca_session_id:"+origin) ? assistantReports : []}};
       default:throw Error("Unexpected CLI call "+args[1]);

@@ -140,3 +140,29 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
     runtime.close();
   }
 });
+
+test("a reply in a busy Run is collected even when the full mailbox exceeds Orca's read limit", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-busy-run-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic busy run");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-busy-run",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const review=fixture.job(goal,"ui_ux_pm","busy-review");
+    await execute("assign_role",review);
+    // 이 Run에는 이미 오래된 메일이 많다. 500개를 한 번에 읽으면 응답이 4MB를 넘는다.
+    for (let i=0;i<150;i++) fixture.mail.unshift({id:"msg_old"+i,type:"status",run_id:"run_formal",from_handle:"orca_session_id:old",
+      to_handle:"run:run_formal",subject:"old",body:"{}"});
+    fixture.onHistoryRead(args=>{
+      if (args.includes("500")) throw Error("Orca response exceeds the local read limit");
+    });
+    fixture.reply(review.assignmentId);
+    const collected=await execute("collect_role",review);
+    assert.equal(collected.state,"replied");
+  } finally {
+    runtime.close();
+  }
+});
