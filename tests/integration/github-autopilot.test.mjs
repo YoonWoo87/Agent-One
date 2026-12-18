@@ -373,6 +373,24 @@ test("two Windows PCs split work by GitHub login, and only the signer's PC relea
   assert.equal(types(decide(snap({merged}),state,{side:"windows",now:NOW,me:"snetdori"}))[0],"release_prepare");
 });
 
+// 기능 감시에서 예외가 나도 이번 확인의 상태(lastRun 등)는 저장한다.
+test("tick still saves state when the Orca feature watch throws",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const statePath=join(dir,"autopilot.json");
+  const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[]},merged:{nodes:[]},issues:{nodes:[]},
+    releases:{nodes:[{tagName:"agent-one-windows-x64-v1.1.21",isDraft:false,isPrerelease:false,publishedAt:"2026-12-12T05:00:00Z",tagCommit:{oid:"c".repeat(40)}}]}}}};
+  const run=(file,args)=>{
+    if (file==="orca") throw {get stdout() { throw new Error("broken help"); }};
+    return args[1]==="graphql" ? JSON.stringify(raw) : "";
+  };
+  writeFileSync(statePath,JSON.stringify({...initialState(NOW-3600_000),labels:true,lastRun:0,active:false}));
+  const result=tick({statePath,side:"windows",now:NOW,run,gh:"gh",orca:"orca",me:"snetdori",publish:()=>({state:"waiting"})});
+  assert.equal(result.skipped,undefined);
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).lastRun,NOW);
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).active,false);
+  assert.deepEqual(result.actions,[]);
+});
+
 // GitHub Mac 실행기 줄이 길어도 검수는 Windows 검사가 끝나면 시작한다. 병합은 Mac 검사까지 통과해야 한다.
 test("review starts once the Windows checks pass, and merging still waits for the Mac checks",()=>{
   const macQueued=[{__typename:"CheckRun",name:"windows",status:"COMPLETED",conclusion:"SUCCESS"},
