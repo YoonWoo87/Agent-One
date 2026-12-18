@@ -2198,6 +2198,28 @@ test("A goal revision needs the latest exact owner approval in the original boun
   assert.deepEqual(f.writes,[]);
 });
 
+test("A goal revision approved from a question card is verified despite Orca's automatic resume",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-approval",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only",requiredTestIds:["save"]};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const review=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  const apply=()=>f.call("register_chat_goal",{...next,chatId,approvalEventId:"e8"});
+  f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:review.confirmation,requestId:"r1",answers:"e7"}});
+  // 다른 상태 전환이나 비서 댓글이 뒤따르면 인정하지 않는다.
+  f.item.version=9; f.item.lastEventId="e9";
+  const resume={id:"e9",kind:"status",actor:{kind:"bot"},data:{from:"needs_you",to:"working",cause:"answer"}};
+  f.events.push(resume);
+  await assert.rejects(apply(),/not verified/);
+  resume.actor={kind:"owner"}; resume.data.cause="manual";
+  await assert.rejects(apply(),/not verified/);
+  // 답에 따라 Orca가 남긴 소유자 진행 전환만 따라오면 같은 승인이다.
+  resume.data.cause="answer";
+  assert.equal((await apply()).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
+});
+
 test("An existing unbound goal cannot acquire an approval through another Item",async t=>{
   const f=fixture(t), goal={goalId:"legacy",revision:1,objective:"Keep original",requiredTestIds:["saved"]};
   await f.call("register_goal",goal);
