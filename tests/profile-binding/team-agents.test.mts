@@ -108,3 +108,10 @@ test("the secretary does not ask the owner to change a model or provider when it
   assert.match(text,/옮긴 Item도 완료 근거를 확인했으면 `basis`와 `evidence`로 닫는다/u);
   assert.doesNotMatch(text,/확인된 완료 근거|인계 카드와 함께 옮겨|gpt-|claude-/u);
 });
+
+test("the secretary keeps one deployable feature bundle per Item and moves the rest to new Items",()=>{
+  const text=readFileSync(join(import.meta.dirname,"..","..","profiles","roles","secretary","SOUL.template.md"),"utf8");
+  assert.match(text,/Item 하나는 따로 배포할 수 있는 기능 묶음 하나다/u);
+  assert.match(text,/진행 중에 새로 생긴 일은 기존 Item에 얹지 않고 새 Item으로 만든다/u);
+  assert.match(text,/`item_progress` 결과에 `split`이 있으면/u);
+});

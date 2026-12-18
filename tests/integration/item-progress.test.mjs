@@ -2523,3 +2523,25 @@ test("a chat failure record covers only the Item version it was written for",asy
   f.item.lastEventId="e9";
   assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:9})).reason,"transfer_not_approved");
 });
+
+// 기능 묶음 여러 개를 담아 배정이 쌓인 Item은 비서가 상태를 볼 때 나누기 안내를 받는다. 작은 Item에는 붙지 않는다.
+test("A large Item's progress carries split advice, and a small one does not",async t => {
+  const f=fixture(t), goal={goalId:"big-bundle-goal",revision:1,objective:"Ship every remaining feature",requiredTestIds:["proof"],chatId};
+  assert.equal((await f.call("register_chat_goal",{...goal,itemNumber})).state,"registered");
+  const add=(from,to)=>{
+    using db=f.openDatabase();
+    const {scope}=db.prepare("SELECT scope FROM runtime_origin WHERE goal=?").get(goal.goalId);
+    const insert=db.prepare("INSERT INTO runtime_assignment(scope,goal,revision,assignment,role) VALUES(?,?,1,?,'software_pm')");
+    for (let n=from; n<to; n++) insert.run(scope,goal.goalId,"a"+n);
+  };
+  add(0,25);
+  assert.equal((await f.call("item_progress",{itemNumber})).split,undefined);
+  f.item.createdAt=Date.now()-4*24*60*60_000;
+  const aged=(await f.call("item_progress",{itemNumber})).split;
+  assert.deepEqual([aged.assignments,aged.days],[25,4]);
+  f.item.createdAt=Date.now();
+  add(25,40);
+  const big=(await f.call("item_progress",{itemNumber})).split;
+  assert.equal(big.assignments,40);
+  assert.match(big.next,/남은 묶음은 묶음마다 새 Item/u);
+});
