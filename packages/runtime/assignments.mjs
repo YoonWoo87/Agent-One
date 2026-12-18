@@ -1011,12 +1011,16 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       .run(...params,row.chat,sessionName);
   }
 
+  // Orca는 최신 메일부터 돌려준다. 메일이 많은 Run은 500개 전체 응답이 읽기 한도(4MB)를 넘으므로,
+  // 그때는 이미 읽은 최근 100개로 판단한다. 그러지 않으면 방금 온 회신도 영영 찾지 못한다.
   async function matchingMail(run, recipient, predicate) {
+    let recent;
     for (const limit of [100,500]) {
       const data=await call(["orchestration","inbox","--environment","local","--run",run,...(recipient ? ["--terminal",recipient] : []),
-        "--full","--limit",String(limit),"--json"]);
-      if (!data?.ok || !Array.isArray(data.result?.messages)) return [];
+        "--full","--limit",String(limit),"--json"]).catch(error=>{ if (!recent) throw error; });
+      if (!data?.ok || !Array.isArray(data.result?.messages)) return recent ? recent.filter(predicate) : [];
       if (limit===500 || data.result.messages.length<limit) return data.result.messages.filter(predicate);
+      recent=data.result.messages;
     }
     return [];
   }
