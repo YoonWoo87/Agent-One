@@ -182,7 +182,8 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
       issue.body.length>3000 ? issue.body.slice(0,3000)+" …" : issue.body,"",
       "1. 결함, 개선 요청, 질문 중 무엇인지 분류하세요.",
       "2. 수정이 필요하면 작업 브랜치를 만들어 담당 PM에게 구현을 맡기고, 본문에 `Closes #"+issue.number+"`를 넣은 PR을 올리게 하세요. PR이 올라오면 검수와 병합, 출시는 Agent-One이 이어서 합니다.",
-      "3. 진행 상황과 결과를 이 이슈에 답글로 남기세요. 수정이 필요 없으면 이유를 답글로 남기고 이슈를 닫으세요.",repoLine].join("\n"),issue.number);
+      "3. 진행 상황과 결과를 이 이슈에 답글로 남기세요. 수정이 필요 없으면 이유를 답글로 남기고 이슈를 닫으세요.",
+      "4. 다른 담당자의 구현 PR을 기다리기만 하면 그 사실을 이슈에 답글로 남기고 이 일의 Item을 닫으세요. 진행 중이나 대기로 두지 않습니다. 그 PR이 올라오면 Agent-One이 맡아 검수를 다시 맡깁니다.",repoLine].join("\n"),issue.number);
   }
 
   // 출시는 그 OS의 서명 담당 계정 PC만 한다.

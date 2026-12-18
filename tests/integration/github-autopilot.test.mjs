@@ -311,7 +311,10 @@ test("rsk0305 is a Windows owner whose PRs, issues and approvals count",()=>{
   const theirs=pr({author:"rsk0305",comments:[{author:"rsk0305",body:reviewMarker("APPROVE",HEAD),at:NOW}]});
   assert.deepEqual(decide(snap({pulls:[theirs]}),state,{side:"windows",now:NOW}).actions,[{type:"merge",target:7,head:HEAD,release:false}]);
   const issue={number:12,title:"버그",body:"재현",url:"u",createdAt:NOW-5000,author:"rsk0305",labels:[],comments:[]};
-  assert.deepEqual(types(decide(snap({issues:[issue]}),state,{side:"windows",now:NOW,me:"rsk0305"})),["comment","wake"]);
+  const issuePlan=decide(snap({issues:[issue]}),state,{side:"windows",now:NOW,me:"rsk0305"});
+  assert.deepEqual(types(issuePlan),["comment","wake"]);
+  // 다른 담당자의 PR만 기다리는 이슈는 Item을 열어 두지 않는다.
+  assert.match(issuePlan.actions[1].text,/구현 PR을 기다리기만 하면[^\n]*Item을 닫으세요/u);
 });
 
 test("two Windows PCs split work by GitHub login, and only the signer's PC releases",()=>{
