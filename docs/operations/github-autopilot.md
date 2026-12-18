@@ -49,7 +49,7 @@ PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --ma
 
 순서는 이렇다.
 
-1. 작업 사본(업데이트 폴더의 `repo`)에서 `release/changelog.mjs release X.Y.Z`로 `vX.Y.Z 변경 기록 확정` PR을 만들고 `auto:release` 라벨을 붙인다. `다음 버전`이 비어 있으면 출시하지 않는다.
+1. 작업 사본(업데이트 폴더의 `repo`)에서 `release/changelog.mjs release X.Y.Z`로 `vX.Y.Z 변경 기록 확정` PR을 만들고 `auto:release` 라벨을 붙인다. `다음 버전`과 `changes/`가 모두 비어 있으면 출시하지 않는다. `changes/`의 파일은 출시 PR에서 CHANGELOG로 옮겨지고 지워진다.
 2. 그 PR도 위 병합 조건을 거친다.
 3. 병합 커밋의 main 검사가 모두 통과하면 각 OS의 게시 단계가 CI 산출물을 받아 해시와 커밋을 대조한다. Windows는 [`autopilot-publish-windows.ps1`](../../release/autopilot-publish-windows.ps1), Mac은 [`autopilot-publish-macos.mjs`](../../release/autopilot-publish-macos.mjs)다. Mac은 4단계 대신 패키지 매니페스트의 해시와 커밋을 대조하고, 5단계에서 `agent-one-release`로 서명한다.
 4. 격리 폴더에서 직전 정식판을 설치하고, 새 판으로 업데이트하고, 직전 판으로 되돌린다.
