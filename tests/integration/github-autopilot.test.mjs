@@ -347,7 +347,10 @@ test("rsk0305 is a Windows owner whose PRs, issues and approvals count",()=>{
   const theirs=pr({author:"rsk0305",comments:[{author:"rsk0305",body:reviewMarker("APPROVE",HEAD),at:NOW}]});
   assert.deepEqual(decide(snap({pulls:[theirs]}),state,{side:"windows",now:NOW}).actions,[{type:"merge",target:7,head:HEAD,branch:"work/x",release:false}]);
   const issue={number:12,title:"버그",body:"재현",url:"u",createdAt:NOW-5000,author:"rsk0305",labels:[],comments:[]};
-  assert.deepEqual(types(decide(snap({issues:[issue]}),state,{side:"windows",now:NOW,me:"rsk0305"})),["comment","wake"]);
+  const issuePlan=decide(snap({issues:[issue]}),state,{side:"windows",now:NOW,me:"rsk0305"});
+  assert.deepEqual(types(issuePlan),["comment","wake"]);
+  // 다른 담당자의 PR만 기다리는 이슈는 Item을 열어 두지 않는다.
+  assert.match(issuePlan.actions[1].text,/구현 PR을 기다리기만 하면[^\n]*Item을 닫으세요/u);
 });
 
 test("two Windows PCs split work by GitHub login, and only the signer's PC releases",()=>{
@@ -368,6 +371,26 @@ test("two Windows PCs split work by GitHub login, and only the signer's PC relea
   assert.equal(RELEASERS.windows,"snetdori");
   assert.deepEqual(decide(snap({merged}),state,{side:"windows",now:NOW,me:"rsk0305"}).actions,[]);
   assert.equal(types(decide(snap({merged}),state,{side:"windows",now:NOW,me:"snetdori"}))[0],"release_prepare");
+});
+
+// GitHub Mac 실행기 줄이 길어도 검수는 Windows 검사가 끝나면 시작한다. 병합은 Mac 검사까지 통과해야 한다.
+test("review starts once the Windows checks pass, and merging still waits for the Mac checks",()=>{
+  const macQueued=[{__typename:"CheckRun",name:"windows",status:"COMPLETED",conclusion:"SUCCESS"},
+    {__typename:"CheckRun",name:"synthetic (windows-latest)",status:"COMPLETED",conclusion:"SUCCESS"},
+    {__typename:"CheckRun",name:"macos",status:"COMPLETED",conclusion:"SUCCESS"},
+    {__typename:"CheckRun",name:"synthetic (macos-latest)",status:"QUEUED",conclusion:null}];
+  const pending=checkState(macQueued);
+  assert.deepEqual(pending,{state:"pending",reviewable:true});
+  const review=decide(snap({pulls:[pr({checks:pending})]}),state,{side:"windows",now:NOW}).actions;
+  assert.equal(review.length,1);
+  assert.equal(review[0].kind,"review");
+  assert.match(review[0].text,/Mac 검사는 아직 진행 중/u);
+  assert.deepEqual(decide(snap({pulls:[pr({checks:pending,comments:[approve]})]}),state,{side:"windows",now:NOW}).actions,[]);
+  // Windows 검사가 아직 돌면 검수도 기다린다.
+  const windowsRunning=macQueued.map(row=>row.name==="synthetic (windows-latest)" ? {...row,status:"IN_PROGRESS",conclusion:null} : row);
+  assert.equal(checkState(windowsRunning).reviewable,false);
+  assert.deepEqual(decide(snap({pulls:[pr({checks:checkState(windowsRunning)})]}),state,{side:"windows",now:NOW}).actions,[]);
+  assert.equal(checkState(macQueued.filter(row=>row.name!=="windows")).reviewable,false);
 });
 
 test("approval carries over a clean merge of main but not a hand-edited one",()=>{

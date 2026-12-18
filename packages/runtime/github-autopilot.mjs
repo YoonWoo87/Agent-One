@@ -66,8 +66,12 @@ export function checkState(contexts) {
     ? {name:node.context,done:node.state!=="PENDING" && node.state!=="EXPECTED",ok:node.state==="SUCCESS"}
     : {name:node.name,done:node.status==="COMPLETED",ok:["SUCCESS","NEUTRAL","SKIPPED"].includes(node.conclusion)});
   if (rows.some(row=>row.done && !row.ok)) return {state:"failed",failed:rows.filter(row=>row.done && !row.ok).map(row=>row.name)};
-  if (!REQUIRED_CHECKS.every(name=>rows.some(row=>row.name===name)) || rows.some(row=>!row.done)) return {state:"pending"};
-  return {state:"passed"};
+  if (!REQUIRED_CHECKS.every(name=>rows.some(row=>row.name===name)) || rows.some(row=>!row.done)) {
+    // GitHub의 Mac 실행기는 자주 줄이 길다. Windows 검사가 다 통과했으면 검수는 Mac 검사와 동시에 시작한다. 병합은 모두 통과한 뒤다.
+    const windows=rows.filter(row=>/windows/iu.test(row.name));
+    return {state:"pending",reviewable:windows.some(row=>row.name==="windows") && windows.every(row=>row.done && row.ok)};
+  }
+  return {state:"passed",reviewable:true};
 }
 
 export function normalize(raw) {
@@ -172,15 +176,16 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
         `검수 댓글의 지적을 같은 브랜치 ${pr.branch}에서 고치세요. 일이 크면 팀원에게 맡기세요. 새 커밋은 다시 검수받아야 합니다.`,repoLine].join("\n"),pr.number);
       continue;
     }
-    if (pr.checks.state!=="passed") continue;
+    if (!pr.checks.reviewable) continue;
     if (verdict!=="APPROVE") {
-      once(`pr:${pr.number}:${head}:review`,"review",[`${ref}의 양 OS 검사가 통과했습니다. 독립 검수가 필요합니다.`,
+      once(`pr:${pr.number}:${head}:review`,"review",[pr.checks.state==="passed" ? `${ref}의 양 OS 검사가 통과했습니다. 독립 검수가 필요합니다.` :
+        `${ref}의 Windows 검사가 통과했습니다. Mac 검사는 아직 진행 중이지만 독립 검수를 지금 시작하세요. 병합은 Mac 검사까지 통과한 뒤에 합니다.`,
         "이 변경을 만들지 않은 검수 봇에게 정확히 이 커밋의 검수를 맡기세요. 검수 봇은 PR 댓글에 확인한 내용과 함께 아래 표식 중 하나를 그대로 남겨야 합니다.",
         reviewMarker("APPROVE",head),reviewMarker("REQUEST_CHANGES",head),
         "병합은 Agent-One이 합니다. 직접 병합하지 마세요.",repoLine].join("\n"),pr.number);
       continue;
     }
-    if (pr.mergeable==="MERGEABLE") actions.push({type:"merge",target:pr.number,head,branch:pr.branch,release:pr.labels.includes(LABELS.release)});
+    if (pr.checks.state==="passed" && pr.mergeable==="MERGEABLE") actions.push({type:"merge",target:pr.number,head,branch:pr.branch,release:pr.labels.includes(LABELS.release)});
   }
 
   for (const issue of snapshot.issues) {
@@ -193,7 +198,8 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
       issue.body.length>3000 ? issue.body.slice(0,3000)+" …" : issue.body,"",
       "1. 결함, 개선 요청, 질문 중 무엇인지 분류하세요.",
       "2. 수정이 필요하면 작업 브랜치를 만들어 구현하고(일이 크면 팀원에게 맡기고), 본문에 `Closes #"+issue.number+"`를 넣은 PR을 올리게 하세요. PR이 올라오면 검수와 병합, 출시는 Agent-One이 이어서 합니다.",
-      "3. 진행 상황과 결과를 이 이슈에 답글로 남기세요. 수정이 필요 없으면 이유를 답글로 남기고 이슈를 닫으세요.",repoLine].join("\n"),issue.number);
+      "3. 진행 상황과 결과를 이 이슈에 답글로 남기세요. 수정이 필요 없으면 이유를 답글로 남기고 이슈를 닫으세요.",
+      "4. 다른 담당자의 구현 PR을 기다리기만 하면 그 사실을 이슈에 답글로 남기고 이 일의 Item을 닫으세요. 진행 중이나 대기로 두지 않습니다. 그 PR이 올라오면 Agent-One이 맡아 검수를 다시 맡깁니다.",repoLine].join("\n"),issue.number);
   }
 
   // 출시는 그 OS의 서명 담당 계정 PC만 한다.
