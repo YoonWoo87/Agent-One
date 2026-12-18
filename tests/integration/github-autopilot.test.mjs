@@ -4,7 +4,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
+import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -74,6 +74,27 @@ test("each PC handles its owner's work, and takes over the other's after an hour
   const plan=decide(snap({pulls:[mine]}),initialState(NOW),{side:"windows",now:NOW});
   assert.deepEqual(types(plan),["comment","wake"]);
   assert.ok(plan.actions[0].body.includes(claimMarker("windows")));
+});
+
+test("a PR the claiming PC left untouched for hours is taken over by the other PC",()=>{
+  const macClaim={author:"YoonWoo87",body:claimMarker("mac"),at:NOW-STALE_CLAIM-60_000};
+  const stuck=pr({author:"rsk0305",createdAt:NOW-2*STALE_CLAIM,updatedAt:NOW-STALE_CLAIM,mergeable:"CONFLICTING",comments:[macClaim]});
+  // 아직 시간이 남았으면 맡은 쪽을 그대로 둔다.
+  const recent={...stuck,updatedAt:NOW-STALE_CLAIM+60_000};
+  assert.equal(handler(recent,"windows",NOW,{},"snetdori"),null);
+  assert.equal(handler(recent,"windows",NOW),null);
+  // 바뀐 것이 없으면 Windows가 넘겨받아 표시를 남기고 충돌 해결을 비서에게 맡긴다.
+  assert.equal(handler(stuck,"windows",NOW,{},"snetdori"),"claim");
+  assert.equal(handler(stuck,"windows",NOW),"claim");
+  assert.deepEqual(types(decide(snap({pulls:[stuck]}),state,{side:"windows",now:NOW,me:"snetdori"})),["comment","wake"]);
+  // 넘겨받은 뒤에는 새 표시가 맡은 쪽이고, 예전 표시를 남긴 Mac은 손대지 않는다.
+  const taken={...stuck,updatedAt:NOW,comments:[macClaim,{author:"snetdori",body:claimMarker("windows"),at:NOW}]};
+  assert.equal(handler(taken,"windows",NOW,{},"snetdori"),"claimed");
+  assert.equal(handler(taken,"mac",NOW,{},"YoonWoo87"),null);
+  // 맡은 쪽 PC는 오래돼도 계속 맡는다. 이슈는 updatedAt을 읽지 않아 넘겨받지 않는다.
+  assert.equal(handler(stuck,"mac",NOW,{},"YoonWoo87"),"claimed");
+  const {updatedAt,...issueLike}=stuck;
+  assert.equal(handler(issueLike,"windows",NOW,{},"snetdori"),null);
 });
 
 test("an auto:paused label from an owner stops everything",()=>{

@@ -13,6 +13,8 @@ export const OWNERS=Object.freeze({snetdori:"windows",YoonWoo87:"mac",rsk0305:"w
 // OS별로 출시 PR을 만들고 자기 키로 서명해 게시하는 계정. 다른 계정의 PC는 출시를 하지 않는다.
 export const RELEASERS=Object.freeze({windows:"snetdori",mac:"YoonWoo87"});
 export const TAKEOVER_AFTER=60*60_000;
+// 맡은 PC가 꺼져 있거나 멈춰 PR이 이 시간 동안 아무 변화(커밋·댓글)도 없으면 다른 PC가 PR을 넘겨받는다.
+export const STALE_CLAIM=6*3600_000;
 // 개발 초기에는 변경이 잦다. 출시 사이 최소 간격, 바로 낼 변경 개수, 변경이 이만큼 기다렸으면 개수와 상관없이 낸다.
 export const RELEASE_GAP=60*60_000;
 export const RELEASE_BATCH=3;
@@ -46,7 +48,7 @@ const labelNames=node=>(node?.labels?.nodes||[]).map(label=>label.name);
 export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
   defaultBranchRef{target{oid}}
   open:pullRequests(states:OPEN,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
-    number title url isDraft isCrossRepository baseRefName headRefName headRefOid mergeable createdAt
+    number title url isDraft isCrossRepository baseRefName headRefName headRefOid mergeable createdAt updatedAt
     author{login} labels(first:20){nodes{name}}
     comments(last:50){nodes{author{login} body createdAt}}
     commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:40){nodes{__typename
@@ -76,7 +78,7 @@ export function normalize(raw) {
   return {
     main:repo.defaultBranchRef?.target?.oid,
     pulls:repo.open.nodes.map(node=>({number:node.number,title:node.title,url:node.url,draft:node.isDraft,fork:node.isCrossRepository,
-      base:node.baseRefName,branch:node.headRefName,head:node.headRefOid,mergeable:node.mergeable,createdAt:Date.parse(node.createdAt),
+      base:node.baseRefName,branch:node.headRefName,head:node.headRefOid,mergeable:node.mergeable,createdAt:Date.parse(node.createdAt),updatedAt:Date.parse(node.updatedAt),
       author:node.author?.login||"",labels:labelNames(node),comments:comments(node),
       checks:checkState(node.commits?.nodes?.[0]?.commit?.oid===node.headRefOid ? node.commits.nodes[0].commit.statusCheckRollup?.contexts?.nodes : [])})),
     merged:repo.merged.nodes.map(node=>({number:node.number,title:node.title,mergedAt:Date.parse(node.mergedAt),author:node.author?.login||"",
@@ -91,22 +93,31 @@ export function normalize(raw) {
 
 // 이 PC가 맡을 차례인지 본다. 이미 표시를 남긴 쪽이 계속 맡고, 주인 PC가 한 시간 동안 표시하지 않으면 넘겨받는다.
 // me는 이 PC의 GitHub 계정이다. 주면 같은 OS의 PC가 여럿이어도 가장 먼저 표시를 남긴 계정 하나만 맡는다.
+// 맡은 쪽이 멈춰 PR이 STALE_CLAIM 동안 바뀌지 않았으면 다른 PC가 새 표시를 남겨 넘겨받는다.
+// 그 뒤로는 넘겨받은 표시가 맡은 쪽이다. 거의 동시에 남긴 표시는 먼저 남긴 쪽이 맡는다.
 export function handler(thing,side,now,claims={},me) {
   if (!allowed(thing.author)) return null;
+  const claim=currentClaim(thing);
+  const stale=!!thing.updatedAt && now-thing.updatedAt>=STALE_CLAIM;
   if (me!==undefined) {
     if (!allowed(me)) return null;
-    const first=thing.comments.filter(c=>allowed(c.author) && CLAIM.test(c.body)).sort((a,b)=>a.at-b.at)[0];
-    if (first) return first.author===me ? "claimed" : null;
+    if (claim) return claim.author===me ? "claimed" : stale ? "claim" : null;
     if (claims[thing.number]) return "claimed";
     if (thing.author===me) return "claim";
     return now-thing.createdAt>=TAKEOVER_AFTER ? "claim" : null;
   }
+  if (claim) return claim.body.match(CLAIM)[1]===side ? "claimed" : stale ? "claim" : null;
   if (claims[thing.number]) return "claimed";
-  const claim=thing.comments.find(c=>allowed(c.author) && CLAIM.test(c.body));
-  if (claim) return claim.body.match(CLAIM)[1]===side ? "claimed" : null;
   const owner=OWNERS[thing.author];
   if (owner===side) return "claim";
   return now-thing.createdAt>=TAKEOVER_AFTER ? "claim" : null;
+}
+
+function currentClaim(thing) {
+  const marks=thing.comments.filter(c=>allowed(c.author) && CLAIM.test(c.body)).sort((a,b)=>a.at-b.at);
+  let owner=marks[0];
+  for (const mark of marks.slice(1)) if (mark.at-owner.at>=STALE_CLAIM) owner=mark;
+  return owner;
 }
 
 const versionOf=tag=>{ const m=TAG.exec(tag||""); return m ? [Number(m[2]),Number(m[3]),Number(m[4])] : null; };
