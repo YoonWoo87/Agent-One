@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
-import {END,NEXT,START,missingEntry,notes,parse,recentBlock,release,syncReadme} from "../../release/changelog.mjs";
+import {END,NEXT,START,fragments,missingEntry,notes,parse,recentBlock,release,syncReadme} from "../../release/changelog.mjs";
 
 const repo=name=>readFileSync(new URL(`../../${name}`,import.meta.url),"utf8");
 const prTemplate=readFileSync(new URL("../../.github/pull_request_template.md",import.meta.url),"utf8");
@@ -71,4 +71,22 @@ test("a pull request that changes user-facing files needs a pending line",()=>{
   assert.equal(missingEntry({changed:["packages/runtime/a.mjs"],before:sample,after:sample,body:"설명\r\n변경 기록 없음\r\n"}),false);
   assert.equal(missingEntry({changed:["packages/runtime/a.mjs"],before:sample,after:sample,body:prTemplate}),true);
   assert.equal(missingEntry({changed:["tests/a.test.mjs","docs/a.md"],before:sample,after:sample}),false);
+});
+
+// PR마다 changes/의 자기 파일에 적으면 병합 때마다 서로 충돌하지 않는다. 출시 때 한 버전 절로 모인다.
+test("pending lines from changes/ files join the release, in file-name order, and are validated",()=>{
+  const files=[{name:"b-fix.md",text:"- **고침** 둘째 조각입니다.\r\n"},{name:"a-feature.md",text:"- **새 기능** 첫 조각입니다.\n"}];
+  const pending=fragments(files);
+  assert.deepEqual(pending,["- **새 기능** 첫 조각입니다.","- **고침** 둘째 조각입니다."]);
+  const updated=release(sample,"1.0.2",{date:"2026-12-03",pending});
+  assert.deepEqual(parse(updated).versions[0].items,["- **새 기능** 비서가 업데이트를 브리핑합니다.",...pending]);
+  const empty=release(sample,"1.0.2",{date:"2026-12-03"}).replace(/\n- \*\*새 기능\*\* 비서가[^\n]*\n(?=\n## v1\.0\.2)/u,"\n");
+  assert.equal(parse(release(empty,"1.0.3",{date:"2026-12-04",pending})).versions[0].items.length,2);
+  assert.throws(()=>fragments([{name:"x.md",text:"- 라벨 없음\n"}]),/changes\/x\.md/u);
+  assert.throws(()=>fragments([{name:"x.md",text:"설명만\n"}]),/줄이 없습니다/u);
+});
+
+test("a pull request that adds a changes/ file has its pending line",()=>{
+  assert.equal(missingEntry({changed:["packages/runtime/a.mjs","changes/my-branch.md"],before:sample,after:sample,added:["changes/my-branch.md"]}),false);
+  assert.equal(missingEntry({changed:["packages/runtime/a.mjs"],before:sample,after:sample,added:[]}),true);
 });
