@@ -814,7 +814,7 @@ test("Four consecutive failed recovery turns in one chat stop the retries and le
   assert.equal(f.item.status,"waiting");
   assert.match(f.item.wait.text,/^Agent-One 막힘 · 대화 실행이 연속 실패해/u);
   assert.match(f.writes.at(-1).body,/chat_turn_failed/u);
-  assert.match(f.writes.at(-1).body,/소유자가 닫기로 답한 Item은 transfer_item_chat으로 옮겨 닫는다/u);
+  assert.match(f.writes.at(-1).body,/list_stuck_item_chats로 이 Item을 찾아 transfer_item_chat으로 옮겨 이어간다/u);
   assert.match(f.writes.at(-1).body,/소유자에게 모델·공급자 변경을 묻지 않는다/u);
   assert.doesNotMatch(f.writes.at(-1).body,/Item을 옮겨 처리하기|남은 작업은 인계 카드/u);
   // 외부 막힘으로 남아 같은 대화를 다시 깨우지 않는다.
@@ -2207,4 +2207,107 @@ test("AO-137-AUTH-01: a transferred Item uses this chat everywhere and cannot be
   }
   assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:f.item.version})).reason,"transferred_elsewhere");
   await assert.rejects(f.call("item_progress",{itemNumber}),/outside the authenticated secretary chat/);
+});
+
+// 원래 대화가 연속 실패(chat_turn_failed)로 멈췄다고 Agent-One이 기록한 Item은 소유자의 닫기 답 없이도 이 대화로 옮길 수 있다.
+// 옮긴 뒤 닫기는 여전히 소유자의 닫기 답이 필요하다.
+const failedBlock={state:"blocked_no_wake",externalBlock:{owner:"사용자",reason:"chat_turn_failed"}};
+function recordBlock(f,{version=8,details=failedBlock}={}) {
+  using db=f.openDatabase();
+  db.prepare("INSERT OR REPLACE INTO runtime_item_block(scope,item,version,details) VALUES(?,?,?,?)")
+    .run(JSON.stringify(["owner","project","library"]),f.item.uid,version,JSON.stringify(details));
+}
+
+test("a chat that Agent-One recorded as failing lets the Item move without the owner's close answer, but closing still needs that answer",async t => {
+  const f=strandedItem(t,{closed:false});
+  f.item.status="planned";
+  recordBlock(f);
+  const moved=await f.call("transfer_item_chat",{itemNumber,expectedVersion:8});
+  assert.equal(moved.state,"transferred");
+  assert.equal(moved.toChat,chatId);
+  assert.match(f.writes[0].body,/^Agent-One Item 대화 이전 .+ · 연속 실패로 이전/u);
+  assert.doesNotMatch(f.writes[0].body,/소유자가 닫기로 답함/u);
+  // 옮겼어도 소유자의 닫기 답이 없으면 닫지 않는다.
+  const refused=await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version});
+  assert.equal(refused.reason,"legacy_completion_not_approved");
+  assert.notEqual(f.item.status,"done");
+  // 소유자가 닫기로 답하면 닫는다.
+  f.events.push({id:"e"+(f.events.length+1),kind:"commented",actor:{kind:"owner"},data:{text:"닫기",answers:"e1"},at:Date.now()});
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version})).state,"completed");
+});
+
+test("without a chat_turn_failed record for this exact Item version the transfer still needs the owner's close answer",async t => {
+  for (const [label,seed] of [["no record",undefined],["another block reason",{details:{state:"blocked_no_wake",externalBlock:{owner:"사용자",reason:"other"}}}],
+    ["a record for an older version",{version:7}]]) {
+    const f=strandedItem(t,{closed:false});
+    if (seed) recordBlock(f,seed);
+    assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"transfer_not_approved",label);
+    assert.deepEqual(f.writes,[],label);
+  }
+});
+
+test("the failed-chat transfer keeps the other gates: a working original chat or an active worker still refuses it",async t => {
+  const working=strandedItem(t,{closed:false,chatState:"working"});
+  recordBlock(working);
+  assert.equal((await working.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"origin_chat_active");
+  const busy=strandedItem(t,{closed:false});
+  busy.item.links.push({kind:"dispatch",state:"working",ref:"still-active"});
+  recordBlock(busy);
+  assert.equal((await busy.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"active_worker");
+  assert.deepEqual([...working.writes,...busy.writes],[]);
+});
+
+test("list_stuck_item_chats shows only this bot's Items whose chat Agent-One recorded as failing, and changes nothing",async t => {
+  const f=strandedItem(t,{closed:false});
+  f.item.status="planned";
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
+  recordBlock(f);
+  const listed=await f.call("list_stuck_item_chats",{});
+  assert.equal(listed.state,"listed");
+  assert.deepEqual(listed.items.map(({itemNumber:number,version,fromChat})=>({number,version,fromChat})),[{number:itemNumber,version:8,fromChat:originChat}]);
+  // 이 대화가 이미 맡은 Item과 막힘 기록의 판본이 낡은 Item은 보이지 않는다.
+  f.item.chat={id:chatId};
+  assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
+  f.item.chat={id:originChat};
+  f.item.version=9;
+  assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
+  assert.deepEqual(f.writes,[]);
+});
+
+test("the failed-chat transfer never moves a formally bound Item or another bot's Item",async t => {
+  const bound=fixture(t);
+  assert.equal((await bound.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("bound-goal")]})).state,"bound");
+  bound.item.chat={id:originChat};
+  bound.chatStates={[originChat]:"done"};
+  recordBlock(bound);
+  assert.equal((await bound.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"formal_binding_exists");
+  const other=strandedItem(t,{closed:false});
+  other.item.owner={botId:"another-bot"};
+  recordBlock(other);
+  assert.equal((await other.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"item_bot_mismatch");
+  // 막힘 기록이 Item보다 새 판본이어도 증거로 쓰지 않는다.
+  const newer=strandedItem(t,{closed:false});
+  recordBlock(newer,{version:9});
+  assert.equal((await newer.call("transfer_item_chat",{itemNumber,expectedVersion:8})).reason,"transfer_not_approved");
+  assert.deepEqual([...bound.writes,...other.writes,...newer.writes],[]);
+});
+
+test("list_stuck_item_chats skips another bot's Items, flags a scan that stopped early, and fails loudly when Orca cannot list",async t => {
+  const f=strandedItem(t,{closed:false});
+  f.item.status="planned";
+  recordBlock(f);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  assert.equal((await f.call("list_stuck_item_chats",{})).truncated,undefined);
+  f.item.assignee={botId:"another-bot"};
+  assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
+  f.item.assignee={botId};
+  let calls=0;
+  f.page=()=>({botId,items:calls++ ? [] : structuredClone(f.items),nextCursor:"more"});
+  const cut=await f.call("list_stuck_item_chats",{});
+  assert.equal(cut.truncated,true);
+  assert.equal(cut.items.length,1);
+  f.page=()=>({botId:"another-bot",items:[]});
+  await assert.rejects(f.call("list_stuck_item_chats",{}),/Orca Item list unavailable/);
+  assert.deepEqual(f.writes,[]);
 });
