@@ -8,11 +8,18 @@ if($active -cnotmatch '^[a-f0-9]{64}$'){throw 'Invalid active Agent-One manifest
 $script=Join-Path $settings.installRoot "releases\$active\packages\runtime\github-autopilot.mjs"
 if(!(Test-Path -LiteralPath $script -PathType Leaf)){exit 0}
 $bots=Join-Path $env:USERPROFILE '.orca\bots'
-$secretary=Get-ChildItem -LiteralPath $bots -Directory | Where-Object {
-    $soul=Join-Path $_.FullName 'SOUL.md'
-    (Test-Path -LiteralPath $soul -PathType Leaf) -and [IO.File]::ReadAllText($soul) -cmatch '(?m)^Agent-One 역할 ID: secretary\s*$'
-} | Select-Object -First 1
-$botId=if($secretary -and (Test-Path -LiteralPath (Join-Path $secretary.FullName 'bot.json'))){(Get-Content -LiteralPath (Join-Path $secretary.FullName 'bot.json') -Raw | ConvertFrom-Json).id}else{'none'}
+# 알림은 Sonnet 개발 PM의 전용 대화가 받고(비서의 무거운 문맥을 알림마다 읽지 않게), 그 대화가 없으면 비서 Home Chat이 열어 준다.
+function Find-RoleBot([string]$role){
+    $found=Get-ChildItem -LiteralPath $bots -Directory | Where-Object {
+        $soul=Join-Path $_.FullName 'SOUL.md'
+        (Test-Path -LiteralPath $soul -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'bot.json')) -and
+            [IO.File]::ReadAllText($soul) -cmatch "(?m)^Agent-One 역할 ID: $role\s*$"
+    } | Select-Object -First 1
+    if($found){(Get-Content -LiteralPath (Join-Path $found.FullName 'bot.json') -Raw | ConvertFrom-Json).id}else{$null}
+}
+$secretary=Find-RoleBot 'secretary'
+$pm=Find-RoleBot 'software_pm'
+$botId=if($pm -and $secretary){"$pm,$secretary"}elseif($pm){$pm}elseif($secretary){$secretary}else{'none'}
 $git=(Get-Command git.exe -ErrorAction Stop).Source
 $env:AGENT_ONE_PWSH=Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime*' | Sort-Object Version -Descending |
     ForEach-Object {Join-Path $_.InstallLocation 'dependencies\native\powershell\pwsh.exe'} |

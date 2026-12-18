@@ -59,15 +59,22 @@ export function baseline({installRoot,gh,run}) {
   return {tag,commit};
 }
 
-// Windows 업데이트와 같은 방식으로 비서 봇을 찾는다. SOUL.md에 역할 ID가 적힌 봇이다.
-export function secretaryBot(botsRoot) {
+// Windows 업데이트와 같은 방식으로 역할 봇을 찾는다. SOUL.md에 역할 ID가 적힌 봇이다.
+export function roleBot(botsRoot,role) {
   if (!existsSync(botsRoot)) return null;
   for (const name of readdirSync(botsRoot)) {
     const soul=join(botsRoot,name,"SOUL.md"), bot=join(botsRoot,name,"bot.json");
-    if (existsSync(soul) && existsSync(bot) && /^Agent-One 역할 ID: secretary\s*$/mu.test(readFileSync(soul,"utf8")))
+    if (existsSync(soul) && existsSync(bot) && new RegExp(`^Agent-One 역할 ID: ${role}\\s*$`,"mu").test(readFileSync(soul,"utf8")))
       return JSON.parse(readFileSync(bot,"utf8")).id;
   }
   return null;
+}
+export const secretaryBot=botsRoot=>roleBot(botsRoot,"secretary");
+
+// GitHub 알림은 Sonnet 개발 PM의 전용 대화가 받고, 그 대화가 없으면 비서 Home Chat이 열어 준다. PM이 없으면 예전처럼 비서가 받는다.
+export function alertBots(botsRoot) {
+  const pm=roleBot(botsRoot,"software_pm"), secretary=secretaryBot(botsRoot);
+  return [pm||secretary,...(pm && secretary ? [secretary] : [])].filter(Boolean).join(",")||null;
 }
 
 // run(file,args,options)은 명령의 표준 출력을 돌려준다. 시험에서는 가짜를 넣는다.
@@ -264,12 +271,12 @@ ${intervalKey(AUTOPILOT_INTERVAL)}<key>RunAtLoad</key><true/>
   return {state:"enabled",label,plist};
 }
 
-// 지금 고른 판본의 감시기를 mac으로 한 번 돌린다. 비서 봇을 찾지 못하면 알림 없이 병합과 출시만 한다.
+// 지금 고른 판본의 감시기를 mac으로 한 번 돌린다. 알림 봇을 찾지 못하면 알림 없이 병합과 출시만 한다.
 export function autopilotArgs({settingsPath,settings,botsRoot=join(homedir(),".orca","bots")}) {
   const selected=readFileSync(join(settings.installRoot,"selected"),"utf8").trim();
   if (!HEX.test(selected)) throw new Error("Invalid installed release selection");
   const script=join(settings.installRoot,"releases",selected,"packages/runtime/github-autopilot.mjs");
-  return [script,join(dirname(settingsPath),"autopilot.json"),"mac",settings.gh,settings.orca,secretaryBot(botsRoot)||"-",settings.git||"/usr/bin/git",
+  return [script,join(dirname(settingsPath),"autopilot.json"),"mac",settings.gh,settings.orca,alertBots(botsRoot)||"-",settings.git||"/usr/bin/git",
     ...(settings.agentOneRepo ? [settings.agentOneRepo] : [])];
 }
 

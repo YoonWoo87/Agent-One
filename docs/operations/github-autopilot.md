@@ -2,15 +2,15 @@
 
 두 담당자(`snetdori`, `YoonWoo87`)와 Windows 참여자 `rsk0305`가 올린 PR과 이슈를 사람이 매번 승인하지 않아도 Agent-One이 병합, 서명, 게시까지 처리한다. 2026-12-12 Windows 담당자가 결정했고, 소유자의 동의는 [#125](https://github.com/YoonWoo87/Agent-One/issues/125)에서 받는다.
 
-코드가 감시하고, 판단이 필요할 때만 비서를 깨운다. 감시는 [`github-autopilot.mjs`](../../packages/runtime/github-autopilot.mjs)가 GraphQL 질의 한 번으로 열린 PR, 최근 병합 PR, 열린 이슈, 릴리스를 읽고 할 일을 정한다. 모델은 호출하지 않는다.
+코드가 감시하고, 판단이 필요할 때만 개발 PM(Sonnet)의 "Agent-One GitHub 자동 처리" 대화를 깨운다. 알림마다 비서(Opus)의 큰 문맥을 다시 읽지 않게 하려는 것이다. 그 대화가 없으면 비서 Home Chat에 한 번 열어 달라고 하고, 개발 PM 봇이 없으면 예전처럼 비서가 받는다. 감시는 [`github-autopilot.mjs`](../../packages/runtime/github-autopilot.mjs)가 GraphQL 질의 한 번으로 열린 PR, 최근 병합 PR, 열린 이슈, 릴리스를 읽고 할 일을 정한다. 모델은 호출하지 않는다.
 
 ## 실행
 
-Windows는 `After-Update.ps1`이 `Agent-One GitHub autopilot` 예약 작업을 만든다. 예약 작업은 5분마다 업데이트 폴더의 `Start-AgentOne-Autopilot.ps1`을 실행하고, 이 스크립트가 활성판의 감시기를 한 번 돌린다. 상태는 업데이트 폴더의 `autopilot.json`, 실행 기록은 `autopilot.log`에 남는다. 비서에게 작업 저장소 경로를 알려 주려면 `settings.json`에 `agentOneRepo`를 넣는다.
+Windows는 `After-Update.ps1`이 `Agent-One GitHub autopilot` 예약 작업을 만든다. 예약 작업은 5분마다 업데이트 폴더의 `Start-AgentOne-Autopilot.ps1`을 실행하고, 이 스크립트가 활성판의 감시기를 한 번 돌린다. 상태는 업데이트 폴더의 `autopilot.json`, 실행 기록은 `autopilot.log`에 남는다. 알림 대화에 작업 저장소 경로를 알려 주려면 `settings.json`에 `agentOneRepo`를 넣는다.
 
 Mac은 자동 업데이트가 `com.agent-one.autopilot.…` 로그인 항목을 만들어 같은 감시기를 `mac`으로 5분마다 돌린다. 예전 1분 주기 항목은 업데이트 때 5분으로 바뀐다.
 
-감시기는 깨어날 때마다 GitHub를 읽지 않는다. 할 일이 없으면 마지막 확인에서 20분이 지났을 때만 읽는다. 출시 PR이나 게시가 진행 중이거나, 직전 확인에서 병합·댓글·비서 알림 같은 일을 했거나, 보내지 못한 알림이 남아 있으면 5분마다 읽는다. 그래서 일이 없을 때 새 PR·이슈·`release:now`를 알아채기까지 최대 20분쯤 걸리고, 그다음 병합과 출시는 5분 간격으로 이어진다. 더 빨리 돌리려면 Windows는 `Start-ScheduledTask -TaskName 'Agent-One GitHub autopilot'`, Mac은 `launchctl kickstart gui/$(id -u)/com.agent-one.autopilot.…`로 한 번 실행한다. 이렇게 직접 실행해도 20분 규칙은 같으므로 급하면 `updater/autopilot.json`의 `lastRun`을 지운 뒤 실행한다. 설정은 [macOS 운영서](macos.md#github-자동-처리와-mac-전용판-게시)에 있다.
+감시기는 깨어날 때마다 GitHub를 읽지 않는다. 할 일이 없으면 마지막 확인에서 20분이 지났을 때만 읽는다. 출시 PR이나 게시가 진행 중이거나, 직전 확인에서 병합·댓글·알림 같은 일을 했거나, 보내지 못한 알림이 남아 있으면 5분마다 읽는다. 그래서 일이 없을 때 새 PR·이슈·`release:now`를 알아채기까지 최대 20분쯤 걸리고, 그다음 병합과 출시는 5분 간격으로 이어진다. 더 빨리 돌리려면 Windows는 `Start-ScheduledTask -TaskName 'Agent-One GitHub autopilot'`, Mac은 `launchctl kickstart gui/$(id -u)/com.agent-one.autopilot.…`로 한 번 실행한다. 이렇게 직접 실행해도 20분 규칙은 같으므로 급하면 `updater/autopilot.json`의 `lastRun`을 지운 뒤 실행한다. 설정은 [macOS 운영서](macos.md#github-자동-처리와-mac-전용판-게시)에 있다.
 
 ## 누가 맡는가
 
@@ -28,13 +28,17 @@ PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --ma
 2. 위 세 계정 중 하나의 댓글에 `<!-- agent-one-review verdict=APPROVE head=<head> -->` 표식이 있다. 다른 커밋을 승인한 표식은 세지 않는다.
 3. GitHub가 충돌 없음(`MERGEABLE`)으로 판정했다.
 
-검수는 그 변경을 만들지 않은 검수 봇이 한다. 검사가 통과했는데 승인 표식이 없으면 비서를 깨워 검수를 맡기게 한다. 검사 실패, 충돌, 수정 요청(`REQUEST_CHANGES`), 병합 실패도 비서를 깨워 같은 브랜치에서 고치게 한다. 비서를 깨우는 일은 PR, head 커밋, 사유마다 한 번뿐이다. 새 커밋이 올라오면 다시 판단한다. GitHub의 auto-merge 기능과 강제 푸시는 쓰지 않는다.
+검수는 그 변경을 만들지 않은 검수 봇이 한다. 검사가 통과했는데 승인 표식이 없으면 알림 대화를 깨워 검수를 맡기게 한다. 검사 실패, 충돌, 수정 요청(`REQUEST_CHANGES`), 병합 실패도 알림 대화를 깨워 같은 브랜치에서 고치게 한다. 알림 대화를 깨우는 일은 PR, head 커밋, 사유마다 한 번뿐이다. 새 커밋이 올라오면 다시 판단한다. GitHub의 auto-merge 기능과 강제 푸시는 쓰지 않는다.
+
+승인받은 커밋에 최신 main을 병합만 한 새 커밋은 승인을 이어받는다. 감시기가 같은 두 부모를 자기 저장소 사본에서 다시 병합해 충돌 없이 똑같은 결과가 나올 때만 인정하고, 손으로 푼 충돌이나 다른 변경이 섞이면 다시 검수한다. 마지막 판정이 수정 요청이면 이어받지 않는다. 검사는 새 커밋에서 다시 통과해야 한다. 충돌을 풀 때마다 처음부터 다시 검수받느라 그사이 main이 또 바뀌어 줄이 계속 도는 것을 막는다.
+
+병합하면 그 PR 브랜치를 지운다. 지우지 못해도 병합은 그대로이고, 지운 브랜치는 PR 화면에서 되살릴 수 있다.
 
 비서와 PM의 배정은 기존 동시 실행 한도(3개, 깊은 작업 1개)를 그대로 따른다.
 
 ## 이슈
 
-자동 처리를 켠 뒤 두 담당자가 연 이슈는 비서에게 한 번 넘긴다. 비서는 분류하고, 수정이 필요하면 담당 PM에게 구현을 맡겨 `Closes #번호`가 든 PR을 올리게 하고, 결과를 이슈에 답글로 남긴다. 그 PR은 위 조건으로 병합된다. `auto:skip`, `release:now`, `auto:paused` 라벨이 붙은 이슈는 넘기지 않는다.
+자동 처리를 켠 뒤 담당자가 연 이슈는 알림 대화에 한 번 넘긴다. 개발 PM은 분류하고, 수정이 필요하면 직접 또는 팀원에게 구현을 맡겨 `Closes #번호`가 든 PR을 올리게 하고, 결과를 이슈에 답글로 남긴다. 그 PR은 위 조건으로 병합된다. `auto:skip`, `release:now`, `auto:paused` 라벨이 붙은 이슈는 넘기지 않는다.
 
 ## 출시
 
@@ -58,7 +62,7 @@ PR의 현재 head 커밋에 아래가 모두 있어야 `gh pr merge --merge --ma
 6. 초안에 올리고, 다시 내려받아 해시와 서명을 확인한 뒤 `--latest=false`로 게시한다. 태그가 같은 커밋을 가리키는지 확인한다.
 7. 설치는 각 PC의 자동 업데이트가 일하는 Agent-One 대화를 체크포인트에서 멈추게 한 뒤 한다. [업데이트 우선 설치](update-priority.md)
 
-어느 단계든 실패하면 출시를 멈추고 비서에게 이유를 알린다. 같은 번호는 두 OS 모두 같은 커밋이어야 하므로, main이 바뀌면 같은 커밋으로 한 번만 다시 시도하고 또 실패하면 그 번호를 건너뛴다. 코드 수정은 다음 출시 PR의 새 번호로 두 OS가 함께 낸다. 실패를 무시하고 게시하지 않는다.
+어느 단계든 실패하면 출시를 멈추고 알림 대화에 이유를 알린다. 같은 번호는 두 OS 모두 같은 커밋이어야 하므로, main이 바뀌면 같은 커밋으로 한 번만 다시 시도하고 또 실패하면 그 번호를 건너뛴다. 코드 수정은 다음 출시 PR의 새 번호로 두 OS가 함께 낸다. 실패를 무시하고 게시하지 않는다.
 
 `-CheckOnly`를 붙이면 4단계까지만 확인하고 아무것도 게시하지 않는다.
 
