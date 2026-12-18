@@ -4,7 +4,7 @@ import {existsSync,mkdirSync,mkdtempDisposableSync,readFileSync,readdirSync,real
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {leadPluginsOff,syncLeadModel,syncReplyLanguage,syncRoleTeam,syncSoul} from "../../packages/profile-binding/team-sync.mts";
+import {leadPluginsOff,syncLeadModel,syncReplyLanguage,syncRoleTeam,syncSoul,syncToolScope,userTools} from "../../packages/profile-binding/team-sync.mts";
 
 const scratch=()=>mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"team-sync-"));
 const template=(rule:string)=>`# 개발 PM\n\n## 핵심 규칙\n\n${rule}\n\n## 팀원 활용\n\n팀원에게 맡긴다.\n\n## 인계 카드\n\n카드를 쓴다.\n\n## 반환 계약\n\n짧게 답한다.\n`;
@@ -82,7 +82,7 @@ test("the owner's encoding, trailing spaces and own sections are respected",()=>
 });
 
 // PM과 독립 검수는 책임연구원과 같은 모델로 일을 나누고 대조한다. 비서와 다른 봇의 모델은 건드리지 않는다.
-test("PMs run on the standard model, review on the deep model, and the secretary only gets the compaction window",()=>{
+test("PMs run on the standard model, review on the deep model, and the secretary keeps its model",()=>{
   using dir=scratch();
   const next=release(dir.path,"next","규칙"), pm=join(dir.path,"pm"), secretary=join(dir.path,"secretary"), table=join(dir.path,"providers.json");
   for (const home of [pm,secretary]) {
@@ -94,7 +94,7 @@ test("PMs run on the standard model, review on the deep model, and the secretary
   assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
   assert.equal(syncRoleTeam({home:pm,role:"software_pm",release:next}).model,"verified");
   assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"updated");
-  assert.deepEqual(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:150_000,disableClaudeAiConnectors:true,language:"korean"});
   assert.equal(syncRoleTeam({home:secretary,role:"secretary",release:next}).model,"verified");
   assert.equal(syncRoleTeam({home:secretary,role:"wiki",release:next}).model,"not_lead");
   writeFileSync(table,JSON.stringify({providers:{claude:{standard:{model:"fixture-standard",effort:"medium"},deep:{model:"fixture-deep",effort:"high"}}}}));
@@ -211,4 +211,47 @@ test("a model the owner set is kept, only Agent-One's own value is replaced, and
   writeFileSync(table,JSON.stringify({providers:{claude:{deep:{model:"fixture-deep",effort:"high"}}}}));
   assert.equal(syncRoleTeam({home:reviewer,role:"ot",release:next,tiers:table}).model,"updated");
   assert.equal(read(reviewer).model,"fixture-deep");
+});
+
+test("each bot keeps only its role's personal skills and plugins, and the owner's choices stay",()=>{
+  using dir=scratch();
+  const user={skills:["obsidian-save","ui-ux-pro-max","orca-cli","grill-me","own-skill"],plugins:["github@claude-plugins-official","frontend-design@claude-plugins-official","understand-anything@understand-anything"]};
+  const wiki=join(dir.path,"wiki"), ui=join(dir.path,"ui"), quant=join(dir.path,"quant");
+  for (const home of [wiki,ui,quant]) mkdirSync(join(home,".claude"),{recursive:true});
+  mkdirSync(join(wiki,".claude","skills","own-skill"),{recursive:true});
+  assert.equal(syncToolScope(wiki,"wiki",user).state,"updated");
+  const settings=JSON.parse(readFileSync(join(wiki,".claude","settings.json"),"utf8"));
+  assert.deepEqual(settings.skillOverrides,{"ui-ux-pro-max":"off","grill-me":"off"});
+  assert.deepEqual(settings.enabledPlugins,{"github@claude-plugins-official":false,"frontend-design@claude-plugins-official":false,"understand-anything@understand-anything":false});
+  assert.equal(settings.disableClaudeAiConnectors,true);
+  assert.deepEqual(JSON.parse(readFileSync(join(wiki,".claude","settings.local.json"),"utf8")),{syncClaudeAiSkills:false,syncClaudeAiPlugins:false});
+  assert.equal(syncToolScope(wiki,"wiki",user).state,"verified");
+  syncToolScope(ui,"ui_ux_pm",user);
+  const uiSettings=JSON.parse(readFileSync(join(ui,".claude","settings.json"),"utf8"));
+  assert.equal(uiSettings.skillOverrides["ui-ux-pro-max"],undefined);
+  assert.equal(uiSettings.enabledPlugins["frontend-design@claude-plugins-official"],undefined);
+  // 퀀트 PM은 claude.ai 금융 플러그인을 계속 받는다.
+  syncToolScope(quant,"quant_pm",user);
+  assert.deepEqual(JSON.parse(readFileSync(join(quant,".claude","settings.local.json"),"utf8")),{syncClaudeAiSkills:false});
+  // 소유자가 켠 스킬·플러그인·연결 도구는 그대로 둔다.
+  writeFileSync(join(wiki,".claude","settings.json"),JSON.stringify({disableClaudeAiConnectors:false,skillOverrides:{"grill-me":"on"},enabledPlugins:{"github@claude-plugins-official":true}}));
+  syncToolScope(wiki,"wiki",user);
+  const kept=JSON.parse(readFileSync(join(wiki,".claude","settings.json"),"utf8"));
+  assert.equal(kept.disableClaudeAiConnectors,false);
+  assert.equal(kept.skillOverrides["grill-me"],"on");
+  assert.equal(kept.skillOverrides["ui-ux-pro-max"],"off");
+  assert.equal(kept.enabledPlugins["github@claude-plugins-official"],true);
+  writeFileSync(join(wiki,".claude","settings.json"),"{broken");
+  assert.equal(syncToolScope(wiki,"wiki",user).state,"preserved_custom");
+});
+
+test("personal skills and enabled plugins are read from the user's Claude folder",()=>{
+  using dir=scratch();
+  mkdirSync(join(dir.path,".claude","skills","a"),{recursive:true});
+  writeFileSync(join(dir.path,".claude","skills","a","SKILL.md"),"---\nname: a\n---\n");
+  mkdirSync(join(dir.path,".claude","skills","no-skill-file"),{recursive:true});
+  mkdirSync(join(dir.path,".claude","skills",".trash"),{recursive:true});
+  writeFileSync(join(dir.path,".claude","settings.json"),JSON.stringify({enabledPlugins:{"p@m":true,"q@m":false}}));
+  assert.deepEqual(userTools(dir.path),{skills:["a"],plugins:["p@m"]});
+  assert.deepEqual(userTools(join(dir.path,"missing")),{skills:[],plugins:[]});
 });
