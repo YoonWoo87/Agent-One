@@ -513,3 +513,58 @@ test("readSnapshot reads the jobs of cancelled runs and treats a failed lookup a
   assert.equal(four.state,"failed");
   assert.deepEqual(five.rerun,["500"]);
 });
+
+const cancelledRaw=(id)=>({data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},
+  open:{nodes:[{number:7,title:"t",url:"u",isDraft:false,isCrossRepository:false,baseRefName:"main",headRefName:"b",headRefOid:HEAD,mergeable:"MERGEABLE",
+    createdAt:"2026-12-12T00:00:00Z",updatedAt:"2026-12-12T00:00:00Z",author:{login:"snetdori"},labels:{nodes:[]},comments:{nodes:[]},
+    commits:{nodes:[{commit:{oid:HEAD,statusCheckRollup:{contexts:{nodes:[...passed,cancelledRun(id)]}}}}]}}]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}});
+
+test("a jobs lookup that keeps failing waits two ticks and then fails the check so the PM is woken once",()=>{
+  const run=(file,args)=>{ if (args[1]==="graphql") return JSON.stringify(cancelledRaw(555)); throw new Error("boom"); };
+  const failures={};
+  const check=()=>readSnapshot({gh:"gh",run,failures}).pulls[0].checks;
+  for (const n of [1,2]) {
+    const c=check();
+    assert.deepEqual(c,{state:"pending",reviewable:true});
+    assert.equal(failures["555"],n);
+  }
+  const third=check();
+  assert.equal(third.state,"failed");
+  assert.ok(third.failed.some(name=>name.includes("실행 정보를 읽지 못함")));
+  assert.equal(third.rerun,undefined);
+});
+
+test("a successful jobs lookup clears the failure count, and ids no longer seen are dropped",()=>{
+  let ok=false;
+  const run=(file,args)=>{
+    if (args[1]==="graphql") return JSON.stringify(cancelledRaw(555));
+    if (!ok) throw new Error("boom");
+    return JSON.stringify({jobs:[{conclusion:"cancelled",runner_name:"",steps:[]}]});
+  };
+  const failures={999:2};
+  readSnapshot({gh:"gh",run,failures});
+  readSnapshot({gh:"gh",run,failures});
+  assert.deepEqual(failures,{555:2});
+  ok=true;
+  assert.deepEqual(readSnapshot({gh:"gh",run,failures}).pulls[0].checks.rerun,["555"]);
+  assert.deepEqual(failures,{});
+  ok=false;
+  readSnapshot({gh:"gh",run,failures});
+  assert.deepEqual(failures,{555:1});
+});
+
+test("tick counts jobs lookup failures across ticks, alerts once on the third and saves jobFailures",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const statePath=join(dir,"autopilot.json");
+  const run=(file,args)=>{ if (args[1]==="graphql") return JSON.stringify(cancelledRaw(555)); if (args[1]==="user") return "snetdori\n"; if (args[0]==="api" && /\/jobs/u.test(args[1])) throw new Error("boom"); return ""; };
+  const go=n=>tick({statePath,side:"windows",now:NOW+n*CHECK_EVERY,run,gh:"gh",publish:()=>({state:"waiting"})});
+  const alerts=()=>JSON.parse(readFileSync(statePath,"utf8")).queue.filter(q=>JSON.stringify(q).includes("ci_failed")||JSON.stringify(q).includes("실행 정보를 읽지 못함")).length;
+  go(0); go(1);
+  assert.equal(alerts(),0);
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).jobFailures["555"],2);
+  go(2);
+  assert.equal(alerts(),1);
+  assert.equal(JSON.parse(readFileSync(statePath,"utf8")).jobFailures["555"],3);
+  go(3);
+  assert.equal(alerts(),1);
+});

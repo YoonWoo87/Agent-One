@@ -26,6 +26,7 @@ export const MERGE_RETRY=15*60_000;
 export const CHECK_EVERY=20*60_000;
 // 취소된 검사를 다시 돌리는 횟수와 간격.
 export const RERUN_LIMIT=3, RERUN_GAP=30*60*1000;
+export const JOBS_FAIL_LIMIT=3;
 export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip"});
 const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
@@ -66,7 +67,7 @@ const runIdOf=node=>(String(node.detailsUrl||"").match(/\/actions\/runs\/(\d+)\/
 
 // 검사 결과를 통과, 대기, 실패 중 하나로 줄인다. 필수 검사가 아직 없으면 대기다.
 // 취소된 검사는 jobs[실행 번호]로 가른다. "idle"(러너 없음·단계 0개)만 대기+재실행이고, "progressed"(단계가 진행된 뒤 취소)와
-// 실행 번호를 못 뽑은 취소는 코드 실패와 같이 실패다. 그 밖의 값(조회 실패 포함)은 이번에는 대기만 하고 재실행하지 않는다.
+// 실행 번호를 못 뽑은 취소는 코드 실패와 같이 실패다. "unreadable"(jobs 조회가 연속 JOBS_FAIL_LIMIT틱 실패)도 실패다. 그 밖의 값(조회 실패 1~2틱)은 이번에는 대기만 하고 재실행하지 않는다.
 export function checkState(contexts,jobs={}) {
   const rows=(contexts||[]).map(node=>{
     if (node.__typename==="StatusContext") return {name:node.context,done:node.state!=="PENDING" && node.state!=="EXPECTED",ok:node.state==="SUCCESS"};
@@ -74,6 +75,7 @@ export function checkState(contexts,jobs={}) {
     if (node.conclusion!=="CANCELLED") return row;
     const id=runIdOf(node);
     if (!id || jobs[id]==="progressed") return {name:`${node.name} (취소됨)`,done:true,ok:false};
+    if (jobs[id]==="unreadable") return {name:`${node.name} (취소됨, 실행 정보를 읽지 못함)`,done:true,ok:false};
     return jobs[id]==="idle" ? {...row,run:id} : row;
   });
   if (rows.some(row=>row.done && !row.ok)) return {state:"failed",failed:rows.filter(row=>row.done && !row.ok).map(row=>row.name)};
@@ -332,10 +334,11 @@ export function deliverWakes(state,{orca,botId,openerId=botId,run,dir,now}) {
 
 const ghJson=(run,gh,args)=>JSON.parse(run(gh,args)||"null");
 
-export function readSnapshot({gh,run}) {
+// failures는 실행 번호별 연속 조회 실패 횟수이고 제자리에서 갱신한다.
+export function readSnapshot({gh,run,failures={}}) {
   const [owner,name]=REPO.split("/");
   const raw=ghJson(run,gh,["api","graphql","-f",`query=${SNAPSHOT_QUERY}`,"-F",`owner=${owner}`,"-F",`name=${name}`]);
-  // 취소된 검사는 GraphQL만으로 러너를 잡았는지 알 수 없어 실행마다 jobs(REST)를 읽어 가른다. 조회가 실패한 실행은 값을 비워 이번 틱은 대기만 한다.
+  // 취소된 검사는 GraphQL만으로 러너를 잡았는지 알 수 없어 실행마다 jobs(REST)를 읽어 가른다. 조회가 실패한 실행은 연속 JOBS_FAIL_LIMIT번째까지 값을 비워 대기하고, 그 뒤에는 "unreadable"로 실패 처리한다.
   const ids=new Set();
   for (const node of raw?.data?.repository?.open?.nodes||[])
     for (const context of node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes||[])
@@ -343,11 +346,16 @@ export function readSnapshot({gh,run}) {
   const jobs={};
   for (const id of ids) {
     try {
-      const cancelled=(ghJson(run,gh,["api",`repos/${REPO}/actions/runs/${id}/jobs`])?.jobs||[]).filter(job=>job.conclusion==="cancelled");
+      const cancelled=(ghJson(run,gh,["api",`repos/${REPO}/actions/runs/${id}/jobs?per_page=100`])?.jobs||[]).filter(job=>job.conclusion==="cancelled");
       // 조회는 됐는데 취소된 작업이 없으면(다른 결론뿐이거나 첫 쪽 밖) 러너를 못 잡았다고 확인할 수 없으므로 진행된 것으로 보고 한 번 알린다.
       jobs[id]=cancelled.length && cancelled.every(job=>!job.runner_name && !(job.steps||[]).length) ? "idle" : "progressed";
-    } catch { /* 다음 틱에 다시 읽는다 */ }
+      delete failures[id];
+    } catch {
+      failures[id]=(failures[id]||0)+1;
+      if (failures[id]>=JOBS_FAIL_LIMIT) jobs[id]="unreadable";
+    }
   }
+  for (const id of Object.keys(failures)) if (!ids.has(id)) delete failures[id];
   return normalize(raw,jobs);
 }
 
@@ -536,7 +544,9 @@ export function tick(ctx) {
   let state=readState(statePath,now);
   const busy=["pr","publish"].includes(state.release?.stage) || state.queue.length>0 || state.active===true;
   if (!busy && Number.isFinite(state.lastRun) && now-state.lastRun<CHECK_EVERY) return {skipped:true};
-  const snapshot=readSnapshot({gh,run});
+  const failures={...(state.jobFailures||{})};
+  const snapshot=readSnapshot({gh,run,failures});
+  state.jobFailures=failures;
   // 이 PC의 GitHub 계정. 같은 OS의 다른 담당자 PC와 일을 나누는 데 쓴다.
   const me=ctx.me ?? run(gh,["api","user","--jq",".login"]).trim();
   if (!me) throw new Error("GitHub login is unknown");
