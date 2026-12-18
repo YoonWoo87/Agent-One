@@ -24,6 +24,8 @@ export const URGENT_RETRY=30*60_000;
 export const MERGE_RETRY=15*60_000;
 // 예약 작업은 5분마다 돈다. 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 직전 확인에서 한 일이 있거나 보내지 못한 알림이 있으면 5분마다 읽는다.
 export const CHECK_EVERY=20*60_000;
+// 취소된 검사를 다시 돌리는 횟수와 간격.
+export const RERUN_LIMIT=3, RERUN_GAP=30*60*1000;
 export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip"});
 const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
@@ -51,7 +53,7 @@ export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owne
     author{login} labels(first:20){nodes{name}}
     comments(last:50){nodes{author{login} body createdAt}}
     commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:40){nodes{__typename
-      ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}
+      ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state}}}}}}}}}
   merged:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
     number title mergedAt author{login} labels(first:20){nodes{name}} mergeCommit{oid}}}
   issues(states:OPEN,first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
@@ -64,12 +66,15 @@ export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owne
 export function checkState(contexts) {
   const rows=(contexts||[]).map(node=>node.__typename==="StatusContext"
     ? {name:node.context,done:node.state!=="PENDING" && node.state!=="EXPECTED",ok:node.state==="SUCCESS"}
-    : {name:node.name,done:node.status==="COMPLETED",ok:["SUCCESS","NEUTRAL","SKIPPED"].includes(node.conclusion)});
+    : {name:node.name,done:node.status==="COMPLETED" && node.conclusion!=="CANCELLED",ok:["SUCCESS","NEUTRAL","SKIPPED"].includes(node.conclusion),
+      run:node.conclusion==="CANCELLED" ? (String(node.detailsUrl||"").match(/\/actions\/runs\/(\d+)\//u)||[])[1] : undefined});
   if (rows.some(row=>row.done && !row.ok)) return {state:"failed",failed:rows.filter(row=>row.done && !row.ok).map(row=>row.name)};
+  // 취소된 검사(대개 GitHub Mac 실행기를 못 잡아 시간 초과)는 코드 실패가 아니므로 PM을 깨우지 않고 Agent-One이 다시 돌린다.
+  const rerun=[...new Set(rows.map(row=>row.run).filter(Boolean))];
   if (!REQUIRED_CHECKS.every(name=>rows.some(row=>row.name===name)) || rows.some(row=>!row.done)) {
     // GitHub의 Mac 실행기는 자주 줄이 길다. Windows 검사가 다 통과했으면 검수는 Mac 검사와 동시에 시작한다. 병합은 모두 통과한 뒤다.
     const windows=rows.filter(row=>/windows/iu.test(row.name));
-    return {state:"pending",reviewable:windows.some(row=>row.name==="windows") && windows.every(row=>row.done && row.ok)};
+    return {state:"pending",reviewable:windows.some(row=>row.name==="windows") && windows.every(row=>row.done && row.ok),...(rerun.length && {rerun})};
   }
   return {state:"passed",reviewable:true};
 }
@@ -176,6 +181,7 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
         `검수 댓글의 지적을 같은 브랜치 ${pr.branch}에서 고치세요. 일이 크면 팀원에게 맡기세요. 새 커밋은 다시 검수받아야 합니다.`,repoLine].join("\n"),pr.number);
       continue;
     }
+    if (pr.checks.rerun) actions.push({type:"rerun",target:pr.number,head,runs:pr.checks.rerun});
     if (!pr.checks.reviewable) continue;
     if (verdict!=="APPROVE") {
       once(`pr:${pr.number}:${head}:review`,"review",[pr.checks.state==="passed" ? `${ref}의 양 OS 검사가 통과했습니다. 독립 검수가 필요합니다.` :
@@ -387,6 +393,18 @@ export function apply(plan,state,ctx) {
         if (action.claim) next.claims[action.target]=now;
       }
       else if (action.type==="wake") { next.wakes[action.key]=now; next.queue.push({kind:action.kind,target:action.target,text:action.text}); }
+      else if (action.type==="rerun") {
+        // 같은 실행은 30분 간격으로 세 번까지만 다시 돌린다. 그래도 취소되면 GitHub 쪽 문제이므로 기다린다.
+        let ran=0;
+        for (const id of action.runs) {
+          const key=`rerun:${id}`, [count=0,at=0]=next.wakes[key]||[];
+          if (count>=RERUN_LIMIT || now-at<RERUN_GAP) continue;
+          next.wakes[key]=[count+1,now];
+          run(gh,["api","-X","POST",`repos/${REPO}/actions/runs/${id}/rerun-failed-jobs`]);
+          ran++;
+        }
+        if (!ran) continue;
+      }
       else if (action.type==="merge") {
         const key=`merge:${action.target}:${action.head}`;
         const earlier=next.wakes[key];

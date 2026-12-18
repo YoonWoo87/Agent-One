@@ -424,3 +424,17 @@ test("a merged branch is deleted, and a failed delete does not undo the merge",(
   assert.deepEqual(result.state.queue,[]);
   assert.match(calls[1],/^api -X DELETE repos\/YoonWoo87\/Agent-One\/git\/refs\/heads\/work\/x$/u);
 });
+
+test("a cancelled check is re-run by Agent-One instead of waking the PM, at most three times 30 minutes apart",()=>{
+  const cancelled={__typename:"CheckRun",name:"synthetic (macos-latest)",status:"COMPLETED",conclusion:"CANCELLED",detailsUrl:"https://github.com/YoonWoo87/Agent-One/actions/runs/555/job/1"};
+  const checks=checkState([...passed,cancelled]);
+  assert.equal(checks.state,"pending");
+  assert.deepEqual(checks.rerun,["555"]);
+  const plan=decide(snap({pulls:[pr({comments:[approve],checks})]}),state,{side:"windows",now:NOW});
+  assert.deepEqual(plan.actions,[{type:"rerun",target:7,head:HEAD,runs:["555"]}]);
+  const calls=[]; const ctx=now=>({gh:"gh",run:(cmd,args)=>calls.push(args.join(" ")),now});
+  let s=state;
+  for (const at of [NOW,NOW+60_000,NOW+31*60_000,NOW+62*60_000,NOW+93*60_000]) s=apply(plan,s,ctx(at)).state;
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(c=>c==="api -X POST repos/YoonWoo87/Agent-One/actions/runs/555/rerun-failed-jobs"));
+});
