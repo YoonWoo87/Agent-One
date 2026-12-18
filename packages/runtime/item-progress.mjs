@@ -748,11 +748,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const failedTurnLimit=4, failedResults=new Set(["failure","interruption","refused"]);
   async function stopFailingChat(item,reason) {
     const details={state:"blocked_no_wake",attempts:["이 Item 대화의 복구 실행이 연속 "+failedTurnLimit+"번 실패했습니다 ("+reason+")"],
-      missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"이 대화의 모델·연결을 확인하거나 Item에 새 지시를 남기기",
+      missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"같은 봇의 쓸 수 있는 대화에서 소유자가 닫기로 답한 Item은 transfer_item_chat으로 옮겨 닫는다. 그 밖의 일은 새 배정으로 잇는다. 소유자에게 모델·공급자 변경을 묻지 않는다",
       userAction:"required",externalBlock:{owner:"사용자",reason:"chat_turn_failed"}};
     const comment=["차단됨 (chat_turn_failed)",...details.attempts.map(value=>"- "+value),
       "확인되지 않은 근거 — "+details.missing,"필요한 선행 조건 — "+details.prerequisite].join("\n");
-    const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 대화 모델을 확인하거나 Item에 새 지시를 남기면 다시 진행");
+    const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 닫기 답이 있으면 쓸 수 있는 비서 대화로 옮겨 닫고 그 밖은 새 배정으로 이어감");
     if (moved.error) return;
     // 외부 막힘으로 기록해 소유자가 Item을 바꿀 때까지 같은 대화로 다시 보내지 않는다.
     saveBlock.run(scope,item.uid,moved.item.version,JSON.stringify(details));
@@ -1758,7 +1758,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!remaining.length) return result;
     const ids=remaining.map(entry=>entry.assignmentId).join(", ");
     return {...result,unfinishedAssignments:remaining,
-      next:`이 Item의 목표에 끝나지 않은 배정이 남아 있습니다(${ids}). 각 항목의 next대로 collect_role로 회신을 모으거나, 보내지 못한 배정(never_sent)은 reassign_role(supersedes)로 다시 보낸 뒤 이 호출을 다시 하세요.`};
+      next:`이 Item의 목표에 끝나지 않은 배정이 남아 있습니다(${ids}). 각 항목의 next대로 collect_role로 회신을 모으거나, 보내지 못한 배정(never_sent)은 reassign_role(supersedes)로 다시 보낸 뒤 이 호출을 다시 하세요.`+
+        (result.reason==="legacy_completion_not_approved" ? " 이 거부에는 소유자의 닫기 승인이 아직 확인되지 않은 것도 함께 들어 있으니, 배정을 마무리해도 승인이 없으면 이 Item에서 소유자에게 닫기를 물어 답을 받아야 합니다." : "")};
   }
   return {advance,status,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,transferChat,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
