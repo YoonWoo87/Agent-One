@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {DatabaseSync} from "node:sqlite";
-import {openWorkCapacity} from "../../packages/runtime/work-capacity.mjs";
+import {capacityLimits,openWorkCapacity} from "../../packages/runtime/work-capacity.mjs";
 
-function fixture(t) {
+// 시나리오는 3개·어려운 일 1개 상한으로 검증한다. 기본값은 아래 시험이 따로 확인한다.
+function fixture(t, limits={total:3, deep:1}) {
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
   db.exec(`CREATE TABLE runtime_assignment(scope TEXT, goal TEXT, revision INTEGER, assignment TEXT,
@@ -21,7 +22,7 @@ function fixture(t) {
     state.sent.push({target,text});
     return {ok:true,result:{receipt:{orcaSessionId:target.slice("orca_session_id:".length),requestId}}};
   };
-  const capacity=openWorkCapacity({db,orca,send,now:()=>state.clock,paused:()=>state.update});
+  const capacity=openWorkCapacity({db,orca,send,limits,now:()=>state.clock,paused:()=>state.update});
   const request=(assignmentId,tier)=>({scope:"s",goalId:"g",revision:1,assignmentId,tier,chat:"secretary"});
   return {db,state,assign,capacity,request};
 }
@@ -191,4 +192,22 @@ test("an assignment's own earlier hold is not counted when it is sent again, but
   const held=await f.capacity.admit(f.request("a4"));
   assert.equal(held.state,"capacity_full");
   assert.equal(held.reserved.admitted,1);
+});
+
+// 2026-12-19 완화: 기본 상한은 배정 대화 5개, 어려운 일(deep·critical) 2개다.
+test("default limits admit a fifth assignment and a second heavy one, and hold the sixth",async t=>{
+  assert.deepEqual({...capacityLimits},{total:5,deep:2});
+  const f=fixture(t,capacityLimits);
+  f.assign("a1","pm-1"); f.assign("a2","pm-2"); f.assign("a3","pm-3"); f.assign("d1","pm-d1","deep");
+  f.state.working=["pm-1","pm-2","pm-3","pm-d1"];
+  assert.equal(await f.capacity.admit(f.request("c1","critical")),undefined);
+  f.assign("c1","pm-c1","critical");
+  f.state.working.push("pm-c1");
+  f.state.clock+=3*60_000+1;
+  const held=await f.capacity.admit(f.request("a6"));
+  assert.equal(held.state,"capacity_full");
+  assert.equal(held.running,5);
+  // 어려운 일 2개가 일하는 중이면 자리가 있어도 세 번째 어려운 일은 보류한다.
+  f.state.working=["pm-d1","pm-c1"];
+  assert.equal((await f.capacity.admit(f.request("d3","deep"))).state,"capacity_full");
 });
