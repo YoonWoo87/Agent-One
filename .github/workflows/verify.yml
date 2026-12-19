@@ -9,7 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # dev 대상 PR은 Windows만 확인한다. Mac은 dev 푸시 빌드와 dev→main 묶음 출시 PR에서 확인한다.
+        os: ${{ fromJSON(github.base_ref == 'dev' && '["windows-latest"]' || '["macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -19,7 +20,7 @@ jobs:
         with:
           node-version: '26.13.0'
       - name: Changelog entry for user-facing changes
-        if: github.event_name == 'pull_request' && runner.os == 'macOS'
+        if: github.event_name == 'pull_request' && runner.os == (github.base_ref == 'dev' && 'Windows' || 'macOS')
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node release/changelog.mjs require-entry HEAD^1

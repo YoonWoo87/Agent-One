@@ -202,4 +202,6 @@ Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLit
 
 Agent-One Dashboard는 별도 선택 설치입니다. macOS arm64와 Windows x64용 설치 파일을 제공합니다. 정식 대시보드는 같은 main 커밋에서 만든 Mac·Windows 패키지를 하나의 서명 릴리스로 게시합니다. Windows에서 자동 업데이트를 켜면 호환 정식 패키지를 적용합니다. 대시보드 상단에서 Orca·Agent-One·대시보드의 실행 정보를 확인할 수 있습니다. [설치 안내](docs/optional/dashboard.md) · [버전 표시 안내](docs/optional/dashboard.md#화면-크기와-첨부)
 
+개발 단계에는 수정을 `dev` 브랜치에 쌓고 주 1회 또는 요청 때 묶어서 출시합니다. PC는 `dev`를 바로 받아 쓸 수 있습니다. [개발 브랜치와 묶음 출시](docs/operations/dev-branch.md)
+
 개발 및 운영 담당자는 [현재 상태](STATUS.md), [구현 계획과 작업 목록](docs/plan/TASKS.md), [업데이트마다 문서를 확인하는 절차](AGENTS.md)를 참고하세요. 변경 기록을 쓰고 출시 노트를 만드는 방법은 [변경 기록 쓰는 방법](CHANGELOG.md#이-기록을-쓰는-방법)에 있습니다.

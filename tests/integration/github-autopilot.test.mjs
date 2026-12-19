@@ -5,7 +5,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,readSnapshot,reviewMarker,tagFor,tick}
+import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,prepareRelease,readSnapshot,reviewMarker,tagFor,tick}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -45,7 +45,7 @@ test("approval from someone outside the two owners does not count",()=>{
 });
 
 test("forks, drafts, other bases and other authors are left alone",()=>{
-  for (const extra of [{fork:true},{draft:true},{base:"dev"},{author:"stranger"}])
+  for (const extra of [{fork:true},{draft:true},{base:"feature"},{author:"stranger"}])
     assert.deepEqual(decide(snap({pulls:[pr({comments:[approve],...extra})]}),state,{side:"windows",now:NOW}).actions,[]);
 });
 
@@ -124,25 +124,33 @@ test("versions follow the highest tag of either kind, drafts included",()=>{
   assert.equal(tagFor("mac","1.1.25"),"agent-one-macos-arm64-v1.1.25");
 });
 
-test("releases go out after three merges or a six-hour wait, an hour apart, or right away on release:now",()=>{
-  const pr=(number,age,labels=[])=>({number,mergedAt:NOW-age,author:"snetdori",labels,commit:"d".repeat(40)});
-  const releases=publishedAgo=>[{tag:"agent-one-windows-x64-v1.1.21",draft:false,publishedAt:NOW-publishedAgo}];
-  const merged=[pr(30,1000)];
+test("main hotfixes go out right away, dev changes once a week an hour apart, or right away on release:now",()=>{
+  const pr=(number,age,labels=[],base="dev")=>({number,mergedAt:NOW-age,base,author:"snetdori",labels,commit:"d".repeat(40)});
+  const releases=publishedAgo=>[{tag:"agent-one-windows-x64-v1.1.21",draft:false,publishedAt:NOW-publishedAgo,commitAt:NOW-publishedAgo}];
+  const dev={ahead:2,behind:0};
   assert.deepEqual(decideRelease(snap(),state,{side:"windows",now:NOW}),[]);
-  assert.deepEqual(decideRelease(snap({merged}),state,{side:"windows",now:NOW}),[]);
-  const urgent=decideRelease(snap({merged:[{...merged[0],labels:[LABELS.now]}]}),state,{side:"windows",now:NOW});
-  assert.deepEqual(urgent,[{type:"release_prepare",version:"1.1.22",changes:[30],urgent:[30]}]);
-  // 아직 열린 PR의 release:now는 병합될 때까지 기다린다.
-  assert.deepEqual(decideRelease(snap({merged,pulls:[{number:31,author:"snetdori",labels:[LABELS.now],title:"fix"}]}),state,{side:"windows",now:NOW}),[]);
-  // 변경 하나가 6시간 안이면 기다리고, 6시간이 지나면 낸다.
-  assert.deepEqual(decideRelease(snap({merged:[pr(30,5*3600_000)],releases:releases(8*3600_000)}),state,{side:"windows",now:NOW}),[]);
-  assert.equal(decideRelease(snap({merged:[pr(30,6*3600_000)],releases:releases(8*3600_000)}),state,{side:"windows",now:NOW})[0].type,"release_prepare");
-  // 변경 세 개면 바로 내지만 직전 출시나 출시 시도와 한 시간은 띄운다.
-  const three=[pr(30,1000),pr(31,2000),pr(32,3000)];
-  assert.equal(decideRelease(snap({merged:three,releases:releases(2*3600_000)}),state,{side:"windows",now:NOW})[0].type,"release_prepare");
-  assert.deepEqual(decideRelease(snap({merged:three,releases:releases(30*60_000)}),state,{side:"windows",now:NOW}),[]);
-  assert.deepEqual(decideRelease(snap({merged:three,releases:releases(2*3600_000)}),{...state,lastReleaseCheck:NOW-30*60_000},{side:"windows",now:NOW}),[]);
-  assert.deepEqual(decideRelease(snap({merged:three,releases:releases(2*3600_000)}),state,{side:"mac",now:NOW}),[]);
+  // dev 변경은 일주일이 되기 전에는 기다린다.
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,1000)],dev}),state,{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,6*24*3600_000)],dev,releases:releases(8*24*3600_000)}),state,{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,7*24*3600_000)],dev,releases:releases(8*24*3600_000)}),state,{side:"windows",now:NOW}),
+    [{type:"release_prepare",version:"1.1.22",from:"dev",changes:[30],urgent:[]}]);
+  // 직전 출시나 출시 시도와 한 시간은 띄운다.
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,7*24*3600_000)],dev,releases:releases(8*24*3600_000)}),{...state,lastReleaseCheck:NOW-30*60_000},{side:"windows",now:NOW}),[]);
+  // dev에 쌓인 것이 없으면(비교가 0이거나 dev가 없으면) 내지 않고, main을 아직 dev에 넣지 못했으면 기다린다.
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,8*24*3600_000)],dev:{ahead:0,behind:0},releases:releases(9*24*3600_000)}),state,{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,8*24*3600_000)],releases:releases(9*24*3600_000)}),state,{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,8*24*3600_000)],dev:{ahead:2,behind:1},releases:releases(9*24*3600_000)}),state,{side:"windows",now:NOW}),[]);
+  // 변경 PR을 찾지 못해도 dev가 앞서기 시작한 시각부터 일주일을 센다.
+  assert.equal(decideRelease(snap({dev,releases:releases(8*24*3600_000)}),{...state,devPendingSince:NOW-7*24*3600_000},{side:"windows",now:NOW})[0].from,"dev");
+  // release:now는 병합된 dev PR이나 열린 이슈에 붙으면 바로 낸다. 열린 PR에 붙은 것은 병합될 때까지 기다린다.
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,1000,[LABELS.now])],dev}),state,{side:"windows",now:NOW}),
+    [{type:"release_prepare",version:"1.1.22",from:"dev",changes:[30],urgent:[30]}]);
+  assert.equal(decideRelease(snap({dev,issues:[{number:50,author:"snetdori",labels:[LABELS.now]}]}),state,{side:"windows",now:NOW})[0].from,"dev");
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,1000)],dev,pulls:[{number:31,author:"snetdori",labels:[LABELS.now],title:"fix"}]}),state,{side:"windows",now:NOW}),[]);
+  // main에 바로 병합된 급한 수정은 dev 변경을 섞지 않고 main에서 바로 낸다.
+  assert.deepEqual(decideRelease(snap({merged:[pr(30,1000),pr(33,500,[],"main")],dev}),state,{side:"windows",now:NOW}),
+    [{type:"release_prepare",version:"1.1.22",from:"main",changes:[33],urgent:[]}]);
+  assert.deepEqual(decideRelease(snap({merged:[pr(33,500,[],"main")]}),{...state,lastReleaseCheck:NOW-10*60_000},{side:"windows",now:NOW}),[]);
 });
 
 test("the release follows its PR through merge, publish and retry after a failure",()=>{
@@ -240,9 +248,9 @@ test("tick reads one snapshot, saves state and labels once",()=>{
   assert.deepEqual(result.actions.map(a=>a.type),["comment","merge"]);
   assert.ok(calls.includes("pr merge"));
   assert.ok(calls.includes("api user"));
-  assert.equal(calls.filter(c=>c==="label create").length,4);
+  assert.equal(calls.filter(c=>c==="label create").length,5);
   const saved=JSON.parse(readFileSync(join(dir,"autopilot.json"),"utf8"));
-  assert.equal(saved.labels,true);
+  assert.equal(saved.labels,2);
   assert.equal(saved.claims["7"],NOW);
   assert.equal(saved.active,true);
 });
@@ -319,18 +327,21 @@ test("changes are counted from the tag commit, so a late-published release does 
   const late={tag:"agent-one-v1.1.23",draft:false,publishedAt:NOW-60_000,commitAt:NOW-3*3600_000,commit:"c".repeat(40)};
   const merged=[{number:31,mergedAt:NOW-2*3600_000,author:"snetdori",labels:[LABELS.now],commit:"d".repeat(40)}];
   assert.deepEqual(decideRelease(snap({merged,releases:[late]}),initialState(NOW),{side:"windows",now:NOW}),
-    [{type:"release_prepare",version:"1.1.24",changes:[31],urgent:[31]}]);
+    [{type:"release_prepare",version:"1.1.24",from:"main",changes:[31],urgent:[31]}]);
 });
 
 test("Mac prepares a release PR only when Windows has not done it within an hour",()=>{
-  const releases=[{tag:"agent-one-macos-arm64-v1.1.24",draft:false,publishedAt:NOW-30*3600_000,commitAt:NOW-30*3600_000}];
-  const fresh=[{number:41,mergedAt:NOW-10*60_000,author:"YoonWoo87",labels:[],commit:"d".repeat(40)}];
+  const releases=[{tag:"agent-one-macos-arm64-v1.1.24",draft:false,publishedAt:NOW-30*24*3600_000,commitAt:NOW-30*24*3600_000}];
+  const dev={ahead:1,behind:0};
+  const fresh=[{number:41,mergedAt:NOW-10*60_000,base:"main",author:"YoonWoo87",labels:[],commit:"d".repeat(40)}];
   assert.deepEqual(decideRelease(snap({merged:fresh,releases}),initialState(NOW),{side:"mac",now:NOW}),[]);
-  // Windows가 낼 때(6시간)보다 한 시간 늦게 Mac이 넘겨받는다.
-  const due=[{...fresh[0],mergedAt:NOW-6*3600_000-10*60_000}];
-  assert.deepEqual(decideRelease(snap({merged:due,releases}),initialState(NOW),{side:"mac",now:NOW}),[]);
-  const stale=[{...fresh[0],mergedAt:NOW-6*3600_000-TAKEOVER_AFTER}];
-  assert.equal(decideRelease(snap({merged:stale,releases}),initialState(NOW),{side:"mac",now:NOW})[0].type,"release_prepare");
+  assert.equal(decideRelease(snap({merged:[{...fresh[0],mergedAt:NOW-TAKEOVER_AFTER}],releases}),initialState(NOW),{side:"mac",now:NOW})[0].from,"main");
+  // Windows가 낼 때(일주일)보다 한 시간 늦게 Mac이 넘겨받는다.
+  const week=7*24*3600_000;
+  const due=[{...fresh[0],base:"dev",mergedAt:NOW-week-10*60_000}];
+  assert.deepEqual(decideRelease(snap({merged:due,releases,dev}),initialState(NOW),{side:"mac",now:NOW}),[]);
+  const stale=[{...fresh[0],base:"dev",mergedAt:NOW-week-TAKEOVER_AFTER}];
+  assert.equal(decideRelease(snap({merged:stale,releases,dev}),initialState(NOW),{side:"mac",now:NOW})[0].type,"release_prepare");
 });
 
 test("a publish that is still waiting keeps its version and PR even when it followed the other PC",()=>{
@@ -613,4 +624,153 @@ test("an alert chat opened by another bot is found although Orca puts the sender
   assert.deepEqual(sent,["orca_session_id:pm-alerts"]);
   assert.equal(next.chat,"pm-alerts");
   assert.equal(next.queue.length,0);
+});
+
+test("a dev PR merges once the Windows checks pass and it has no conflict, without a review",()=>{
+  const windowsOnly=[{__typename:"CheckRun",name:"macos",status:"COMPLETED",conclusion:"SKIPPED"},{__typename:"CheckRun",name:"windows",status:"COMPLETED",conclusion:"SUCCESS"}];
+  assert.equal(checkState(windowsOnly.slice(1),{},["windows"]).state,"passed");
+  assert.equal(checkState(windowsOnly.slice(1)).state,"pending");
+  const devPr=pr({base:"dev",checks:checkState(windowsOnly,{},["windows"])});
+  assert.deepEqual(decide(snap({pulls:[devPr]}),state,{side:"windows",now:NOW}).actions,[{type:"merge",target:7,head:HEAD,branch:"work/x",release:false}]);
+  // 검사가 진행 중이거나 충돌하면 병합하지 않고, 실패나 충돌은 PM을 한 번 깨운다.
+  assert.deepEqual(decide(snap({pulls:[{...devPr,checks:{state:"pending"}}]}),state,{side:"windows",now:NOW}).actions,[]);
+  const conflict=decide(snap({pulls:[{...devPr,mergeable:"CONFLICTING"}]}),state,{side:"windows",now:NOW}).actions[0];
+  assert.equal(conflict.kind,"conflict");
+  assert.match(conflict.text,/최신 dev를 병합/u);
+  assert.equal(decide(snap({pulls:[{...devPr,checks:{state:"failed",failed:["windows"]}}]}),state,{side:"windows",now:NOW}).actions[0].kind,"ci_failed");
+  // 맡을 때 남기는 댓글은 dev 병합 조건을 알린다.
+  const claim=decide(snap({pulls:[devPr]}),initialState(NOW),{side:"windows",now:NOW}).actions[0];
+  assert.match(claim.body,/dev에 병합/u);
+  // normalize는 base에 맞는 필수 검사로 상태를 정한다.
+  const node=base=>({number:7,title:"t",url:"u",isDraft:false,isCrossRepository:false,baseRefName:base,headRefName:"work/x",headRefOid:HEAD,mergeable:"MERGEABLE",
+    createdAt:"2026-12-12T05:00:00Z",author:{login:"snetdori"},labels:{nodes:[]},comments:{nodes:[]},commits:{nodes:[{commit:{oid:HEAD,statusCheckRollup:{contexts:{nodes:windowsOnly.slice(1)}}}}]}});
+  const raw=base=>({data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[node(base)]},
+    merged:{nodes:[{number:3,title:"x",mergedAt:"2026-12-12T05:00:00Z",baseRefName:"dev",author:{login:"snetdori"},labels:{nodes:[]},mergeCommit:{oid:HEAD}}]},issues:{nodes:[]},releases:{nodes:[]}}}});
+  assert.equal(normalize(raw("dev")).pulls[0].checks.state,"passed");
+  assert.equal(normalize(raw("main")).pulls[0].checks.state,"pending");
+  assert.equal(normalize(raw("dev")).merged[0].base,"dev");
+});
+
+test("main is brought into dev by fast-forward when dev has nothing new, otherwise by a merge, and a conflict wakes the PM once",()=>{
+  const main="m".repeat(40);
+  assert.deepEqual(decide(snap({dev:{ahead:0,behind:2}}),state,{side:"windows",now:NOW,me:"snetdori"}).actions,[{type:"sync_dev",main,fastForward:true}]);
+  assert.deepEqual(decide(snap({dev:{ahead:3,behind:2}}),state,{side:"windows",now:NOW,me:"snetdori"}).actions,[{type:"sync_dev",main,fastForward:false}]);
+  assert.deepEqual(decide(snap({dev:{ahead:3,behind:0}}),state,{side:"windows",now:NOW,me:"snetdori"}).actions,[]);
+  // 출시하지 않는 PC는 동기화하지 않는다.
+  assert.deepEqual(decide(snap({dev:{ahead:0,behind:2}}),state,{side:"windows",now:NOW,me:"rsk0305"}).actions,[]);
+  const calls=[];
+  apply({actions:[{type:"sync_dev",main,fastForward:true}]},initialState(NOW),{gh:"gh",run:(f,a)=>{ calls.push(a); return ""; },now:NOW});
+  assert.deepEqual(calls[0],["api","-X","PATCH","repos/YoonWoo87/Agent-One/git/refs/heads/dev","-f",`sha=${main}`,"-F","force=false"]);
+  calls.length=0;
+  apply({actions:[{type:"sync_dev",main,fastForward:false}]},initialState(NOW),{gh:"gh",run:(f,a)=>{ calls.push(a); return ""; },now:NOW});
+  assert.deepEqual(calls[0].slice(0,6),["api","-X","POST","repos/YoonWoo87/Agent-One/merges","-f","base=dev"]);
+  const conflict=()=>{ const error=new Error("gh: Merge conflict (HTTP 409)"); throw error; };
+  const first=apply({actions:[{type:"sync_dev",main,fastForward:false}]},initialState(NOW),{gh:"gh",run:conflict,now:NOW});
+  assert.equal(first.state.queue[0].kind,"dev_conflict");
+  assert.ok(first.results[0].error);
+  // 같은 main에서는 다시 시도하지도 다시 깨우지도 않는다.
+  assert.deepEqual(decide(snap({dev:{ahead:3,behind:2}}),first.state,{side:"windows",now:NOW,me:"snetdori"}).actions,[]);
+  const other=apply({actions:[{type:"sync_dev",main,fastForward:false}]},initialState(NOW),{gh:"gh",run:()=>{ throw new Error("502"); },now:NOW});
+  assert.equal(other.state.queue[0].kind,"dev_sync_failed");
+});
+
+test("readSnapshot reads how far dev is from main, and a missing dev branch is null",()=>{
+  const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}};
+  const run=compare=>(file,args)=>{
+    if (args[1]==="graphql") return JSON.stringify(raw);
+    if (String(args[1]).startsWith("repos/YoonWoo87/Agent-One/compare/main...dev")) return compare();
+    return "";
+  };
+  assert.deepEqual(readSnapshot({gh:"gh",run:run(()=>JSON.stringify({ahead:4,behind:1}))}).dev,{ahead:4,behind:1});
+  assert.equal(readSnapshot({gh:"gh",run:run(()=>{ throw new Error("HTTP 404"); })}).dev,null);
+});
+
+test("a dev release is cut from dev and a hotfix release from main",()=>{
+  for (const from of ["dev","main"]) {
+    const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+    const calls=[];
+    const run=(file,args)=>{ calls.push([file,...args]); return file==="gh" && args[1]==="create" ? "https://github.com/YoonWoo87/Agent-One/pull/90\n" : ""; };
+    const result=prepareRelease({version:"1.1.30",from,changes:[1],urgent:[]},{git:"git",gh:"gh",node:"node",run,dir});
+    assert.equal(result.pr,90);
+    const applied=apply({actions:[{type:"release_prepare",version:"1.1.30",from,changes:[1],urgent:[]}]},initialState(NOW),{git:"git",gh:"gh",node:"node",run,dir:mkdtempSync(join(tmpdir(),"autopilot-")),now:NOW});
+    assert.equal(applied.state.devCutAt,from==="dev" ? NOW : undefined);
+    assert.ok(calls.some(c=>c[0]==="git" && c.includes("fetch") && c.at(-1)===from));
+    assert.ok(calls.some(c=>c[0]==="git" && c.includes("checkout") && c.at(-1)===`origin/${from}`));
+    const create=calls.find(c=>c[0]==="gh" && c[2]==="create");
+    assert.equal(create[create.indexOf("--label")+1],from==="dev" ? "auto:release,release:dev" : "auto:release");
+    assert.equal(create[create.indexOf("--base")+1],"main");
+  }
+});
+
+test("a main PR with nothing to release does not hold dev back, and the week counts from when dev first got ahead",()=>{
+  const week=7*24*3600_000;
+  const releases=[{tag:"agent-one-windows-x64-v1.1.21",draft:false,publishedAt:NOW-30*24*3600_000,commitAt:NOW-30*24*3600_000}];
+  const docs={number:1,mergedAt:NOW-15*24*3600_000,base:"main",author:"snetdori",labels:[],commit:"d".repeat(40)};
+  const dev={ahead:5,behind:0};
+  const before=decideRelease(snap({merged:[docs],dev,releases}),state,{side:"windows",now:NOW})[0];
+  assert.equal(before.from,"main");
+  // 출시할 변경 기록이 없었으면 그 급한 수정은 다시 세지 않고 dev로 넘어간다.
+  const empty=apply({actions:[before]},state,{gh:"gh",git:"git",node:"node",dir:mkdtempSync(join(tmpdir(),"autopilot-")),now:NOW,
+    run:(file,args)=>{ if (file==="node") { const error=new Error("x"); error.stderr="변경이 없습니다"; throw error; } return ""; }});
+  assert.equal(empty.state.hotfixHandledAt,NOW);
+  assert.equal(decideRelease(snap({merged:[docs],dev,releases}),{...empty.state,lastReleaseCheck:0,devPendingSince:NOW-week},{side:"windows",now:NOW+60_000})[0].from,"dev");
+  // 보이는 dev 병합이 없어도 dev가 앞서기 시작한 시각부터 일주일을 센다.
+  assert.deepEqual(decideRelease(snap({dev,releases}),{...state,devPendingSince:NOW-week+60_000},{side:"windows",now:NOW}),[]);
+  assert.equal(decideRelease(snap({dev,releases}),{...state,devPendingSince:NOW-week},{side:"windows",now:NOW})[0].from,"dev");
+  // 출시 PR 검수 중 dev에 병합이 생겨 ahead가 0이 되지 않았어도, 다음 묶음은 직전 출시부터 일주일을 기다린다.
+  const recent=[{tag:"agent-one-windows-x64-v1.1.22",draft:false,publishedAt:NOW-2*3600_000,commitAt:NOW-2*3600_000}];
+  const late=[{number:40,mergedAt:NOW-3600_000,base:"dev",author:"snetdori",labels:[],commit:"d".repeat(40)}];
+  assert.deepEqual(decideRelease(snap({merged:late,dev:{ahead:3,behind:0},releases:recent}),{...state,devPendingSince:NOW-9*24*3600_000,devCutAt:NOW-3*3600_000},{side:"windows",now:NOW}),[]);
+  // 다른 PC가 만든 묶음 출시도 release:dev 라벨로 알아보고 같은 하한을 쓴다.
+  const bundle={number:39,title:"v1.1.22 변경 기록 확정",mergedAt:NOW-2*3600_000,base:"main",author:"snetdori",labels:[LABELS.release,LABELS.dev],commit:"e".repeat(40)};
+  for (const side of ["windows","mac"])
+    assert.deepEqual(decideRelease(snap({merged:[bundle,...late],dev:{ahead:3,behind:0},releases:[...recent,{...recent[0],tag:"agent-one-macos-arm64-v1.1.22"}]}),{...state,devPendingSince:NOW-9*24*3600_000},{side,now:NOW+TAKEOVER_AFTER}),[]);
+  // 급한 수정 출시는 dev 시계를 되돌리지 않는다: 하루 전 급한 수정이 나갔어도 dev가 7일 넘게 기다렸으면 낸다.
+  assert.equal(decideRelease(snap({dev:{ahead:3,behind:0},releases:[{...recent[0],publishedAt:NOW-24*3600_000,commitAt:NOW-24*3600_000}]}),
+    {...state,devPendingSince:NOW-7*24*3600_000-60_000,devCutAt:NOW-20*24*3600_000},{side:"windows",now:NOW})[0].from,"dev");
+  // 다른 브랜치로 병합된 PR은 급한 수정이 아니다.
+  assert.deepEqual(decideRelease(snap({merged:[{...docs,base:"feature"}],releases}),state,{side:"windows",now:NOW}),[]);
+});
+
+test("tick remembers when dev first got ahead and forgets it once dev is released",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const statePath=join(dir,"autopilot.json");
+  const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}};
+  let compare={ahead:2,behind:0};
+  const run=(file,args)=>args[1]==="graphql" ? JSON.stringify(raw) : String(args[1]).includes("/compare/") ? JSON.stringify(compare) : "";
+  const go=at=>{ tick({statePath,side:"windows",now:at,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})}); return JSON.parse(readFileSync(statePath,"utf8")); };
+  writeFileSync(statePath,JSON.stringify({...initialState(NOW),labels:true}));
+  assert.equal(go(NOW).devPendingSince,NOW);
+  assert.equal(go(NOW+CHECK_EVERY).devPendingSince,NOW);
+  compare={ahead:0,behind:0};
+  assert.equal(go(NOW+2*CHECK_EVERY).devPendingSince,undefined);
+  // 다른 PC가 낸 묶음 출시가 보이면 그 병합 시각을 저장해, 목록에서 빠진 뒤에도 하한으로 쓴다.
+  raw.data.repository.merged.nodes=[{number:39,title:"v1.1.22 변경 기록 확정",mergedAt:new Date(NOW-3600_000).toISOString(),baseRefName:"main",author:{login:"YoonWoo87"},labels:{nodes:[{name:"auto:release"},{name:"release:dev"}]},mergeCommit:{oid:"e".repeat(40)}}];
+  assert.equal(go(NOW+3*CHECK_EVERY).devCutAt,NOW-3600_000);
+  raw.data.repository.merged.nodes=[];
+  assert.equal(go(NOW+4*CHECK_EVERY).devCutAt,NOW-3600_000);
+});
+
+test("a sync failure other than a conflict is retried but reported once per main commit",()=>{
+  const main="m".repeat(40);
+  const denied=()=>{ throw new Error("HTTP 403 protected branch"); };
+  const first=apply({actions:[{type:"sync_dev",main,fastForward:true}]},initialState(NOW),{gh:"gh",run:denied,now:NOW});
+  assert.equal(first.state.queue[0].kind,"dev_sync_failed");
+  assert.deepEqual(decide(snap({dev:{ahead:0,behind:1}}),first.state,{side:"windows",now:NOW,me:"snetdori"}).actions.map(a=>a.type),["sync_dev"]);
+  const second=apply({actions:[{type:"sync_dev",main,fastForward:true}]},first.state,{gh:"gh",run:denied,now:NOW+60_000});
+  assert.equal(second.state.queue.length,1);
+});
+
+test("a PC that made the labels before release:dev existed makes them once more",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const statePath=join(dir,"autopilot.json");
+  const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}};
+  const created=[];
+  const run=(file,args)=>{ if (args[0]==="label") created.push(args[2]); return args[1]==="graphql" ? JSON.stringify(raw) : ""; };
+  writeFileSync(statePath,JSON.stringify({...initialState(NOW),labels:true}));
+  tick({statePath,side:"windows",now:NOW,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})});
+  assert.ok(created.includes("release:dev"));
+  created.length=0;
+  tick({statePath,side:"windows",now:NOW+CHECK_EVERY,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})});
+  assert.deepEqual(created,[]);
 });

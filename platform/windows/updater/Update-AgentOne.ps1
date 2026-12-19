@@ -34,6 +34,10 @@ $receiptPath = Join-Path $PSScriptRoot "$channel-result.json"
 $lock = [IO.File]::Open((Join-Path $PSScriptRoot "$channel.lock"), 'OpenOrCreate', 'ReadWrite', 'None')
 $statePath = Join-Path $PSScriptRoot 'last-applied.json'
 $attemptPath = Join-Path $PSScriptRoot 'last-attempt.json'
+$devStatePath = Join-Path $PSScriptRoot 'dev-applied.json'
+$devPendingPath = Join-Path $PSScriptRoot 'dev-pending.json'
+# dev 빌드는 자주 바뀌므로 일하는 봇이 없을 때 설치한다. 새 dev 빌드가 이 시간 넘게 설치되지 못했을 때만 일하는 대화를 체크포인트에서 멈추게 한다.
+$devDrainAfter = [TimeSpan]::FromHours(2)
 $pointer = Join-Path $install 'installation.json'
 
 function Write-Json([string]$path, $data) {
@@ -121,109 +125,174 @@ try {
     $current = Read-Install
     $module = Join-Path $install "releases\$($current.digest)\packages\runtime\update-drain.mjs"
     if (!$StageOnly -and $settings.orca -and (Test-Path -LiteralPath $module -PathType Leaf)) { $script:drainModule = $module }
-    $tagPattern = '^agent-one(?:-windows-x64)?-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
-    $list = & $settings.gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
-    if ($LASTEXITCODE -ne 0) { throw 'GitHub release listing failed' }
-    $stable = @($list | ForEach-Object {
-        if ($_ -cmatch $tagPattern) {
-            [pscustomobject]@{ tag = $_; version = [version]$Matches[1] }
+    # settings.json의 "channel": "dev"이면 정식판 대신 dev 브랜치의 CI 빌드를 설치한다. 업데이트 스크립트 자체는 서명된 정식판에서만 바뀐다.
+    $devChannel = !$StageOnly -and $settings.channel -ceq 'dev'
+    $devState = if (Test-Path -LiteralPath $devStatePath) { Get-Content -LiteralPath $devStatePath -Raw | ConvertFrom-Json }
+    if ($devChannel) {
+        # 개발 단계(dev 채널): 서명·출시 없이 dev 브랜치의 최신 CI 빌드를 받는다. Windows 빌드가 통과한 가장 최근 dev 푸시를 고른다.
+        $runs = & $settings.gh run list --repo $repo --workflow release-assets.yml --branch dev --event push --json 'databaseId,headSha,status' --limit 20
+        if ($LASTEXITCODE -ne 0) { throw 'Dev build listing failed' }
+        $build = $null
+        foreach ($candidate in @($runs | ConvertFrom-Json | Where-Object { $_.status -ceq 'completed' -and $_.headSha -cmatch '^[a-f0-9]{40}$' })) {
+            $conclusion = & $settings.gh api "repos/$repo/actions/runs/$($candidate.databaseId)/jobs?per_page=100" --jq '.jobs[] | select(.name == "windows") | .conclusion'
+            if ($LASTEXITCODE -eq 0 -and "$conclusion".Trim() -ceq 'success') { $build = $candidate; break }
         }
-    } | Sort-Object version -Descending)
-    if (!$stable.Count) { throw 'No stable Windows release found' }
-    $tag = $stable[0].tag
-    $version = $stable[0].version
-    if ($stable.Count -gt 1 -and $stable[1].version -eq $version) { throw 'Ambiguous Windows release version' }
-    $raw = & $settings.gh release view $tag --repo $repo --json targetCommitish,isDraft,isPrerelease,assets
-    if ($LASTEXITCODE -ne 0) { throw 'Stable release metadata unavailable' }
-    $metadata = $raw | ConvertFrom-Json
-    $commit = $metadata.targetCommitish
-    if ($metadata.isDraft -or $metadata.isPrerelease -or $commit -cnotmatch '^[a-f0-9]{40}$') {
-        throw 'Release is not bound to an exact stable commit'
-    }
-    $tagCommit = & $settings.gh api "repos/$repo/commits/$tag" --jq '.sha'
-    if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $commit) { throw 'Release tag differs from its published target' }
-    $last = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json }
-        else { [pscustomobject]@{ tag = $baselineTag; commit = $baselineCommit } }
-    if ($last.tag -cnotmatch $tagPattern -or $last.commit -cnotmatch '^[a-f0-9]{40}$') {
-        throw 'Invalid local update receipt'
-    }
-    $lastVersion = [version]($last.tag -creplace $tagPattern, '$1')
-    if ($version -lt $lastVersion -or ($version -eq $lastVersion -and ($commit -cne $last.commit -or $tag -cne $last.tag))) {
-        throw 'Stable release regressed or its published target changed'
-    }
-    if ($commit -ceq $current.commit) {
-        $processes = @(Get-AgentOneProcesses)
-        $stale = @($processes | Where-Object { !$_.CommandLine.Contains($current.digest, [StringComparison]::OrdinalIgnoreCase) })
-        $status = if ($stale.Count) { 'installed_waiting_for_runtime_reconnect' } elseif ($processes.Count) {
-            'installed_current_runtime_observed'
-        } else { 'installed_current_runtime_not_started' }
-        $viewer = @($processes | Where-Object { $_.CommandLine -match '(?i)\sviewer(?:\s|$)' })
-        $health = 'not_running'
-        if ($viewer.Count -eq 1) {
-            try {
-                $registry = Get-Content -LiteralPath $settings.portRegistry -Raw | ConvertFrom-Json
-                $project = $registry.projects | Where-Object { $_.id -ceq 'agent-one' }
-                $profile = $project.profiles | Where-Object { $_.id -ceq 'i02-windows' }
-                $service = $profile.services | Where-Object { $_.id -ceq 'viewer' }
-                if (@($service).Count -ne 1 -or $service.port -lt 1 -or $service.port -gt 65535) { throw 'Viewer port is unavailable' }
-                $response = Invoke-WebRequest -Uri ('http://127.0.0.1:' + $service.port + '/__agent_one_local_health') -TimeoutSec 3 -MaximumRedirection 0
-                $body = if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
-                $health = if ($response.StatusCode -eq 200 -and $body -ceq 'ready') { 'ready' } else { 'unverified' }
-            } catch { $health = 'unverified' }
-        }
-        Write-Result $status @{ tag = $tag; commit = $commit; runningManagedProcesses = $processes.Count; staleProcesses = $stale.Count; viewerHealth = $health }
-        return
-    }
-    if (!$StageOnly -and $tag -ceq $last.tag) {
-        Write-Result 'held_after_local_rollback' @{ tag = $tag; current = $current.commit }
-        return
-    }
-    if (!$StageOnly -and (Test-Path -LiteralPath $attemptPath)) {
-        $attempt = Get-Content -LiteralPath $attemptPath -Raw | ConvertFrom-Json
-        if ($attempt.tag -ceq $tag) {
-            Write-Result 'held_after_activation_attempt' @{ tag = $tag; current = $current.commit }
+        if (!$build) {
+            Write-Result 'dev_build_unavailable' @{ current = $current.commit }
             return
         }
-    }
+        $commit = $build.headSha
+        $tag = 'dev-' + $commit.Substring(0, 7)
+        # dev 브랜치 이력에 있는 커밋만 받는다(다른 브랜치의 같은 이름 실행을 막는다).
+        $placement = & $settings.gh api "repos/$repo/compare/$commit...dev" --jq '.status'
+        if ($LASTEXITCODE -ne 0 -or "$placement".Trim() -notin @('identical', 'ahead')) { throw 'Dev build is not on the dev branch' }
+        if ($commit -ceq $current.commit) {
+            if (Test-Path -LiteralPath $devPendingPath) { Remove-Item -LiteralPath $devPendingPath -Force }
+            Write-Result 'dev_current' @{ tag = $tag; commit = $commit; runningManagedProcesses = @(Get-AgentOneProcesses).Count }
+            return
+        }
+        $pending = if (Test-Path -LiteralPath $devPendingPath) { Get-Content -LiteralPath $devPendingPath -Raw | ConvertFrom-Json }
+        if (!$pending) {
+            $pending = [pscustomobject]@{ since = [DateTimeOffset]::Now.ToString('o') }
+            Write-Json $devPendingPath $pending
+        }
+        $devOverdue = [DateTimeOffset]::Now - [DateTimeOffset]::Parse($pending.since) -ge $devDrainAfter
+        if (Test-Path -LiteralPath $attemptPath) {
+            $attempt = Get-Content -LiteralPath $attemptPath -Raw | ConvertFrom-Json
+            if ($attempt.tag -ceq $tag) {
+                Write-Result 'held_after_activation_attempt' @{ tag = $tag; current = $current.commit }
+                return
+            }
+        }
+        $short = $commit.Substring(0, 7)
+        $zip = "Agent-One-windows-x64-$short.zip"
+        $cacheRoot = Join-Path $PSScriptRoot 'releases'
+        $cache = Join-Path $cacheRoot $tag
+        if (!(Test-Path -LiteralPath $cache -PathType Container)) {
+            $stage = Join-Path $cacheRoot ('.download-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $stage -Force | Out-Null
+            & $settings.gh run download $build.databaseId --repo $repo --name "agent-one-windows-$commit" --dir $stage
+            if ($LASTEXITCODE -ne 0) { throw 'Dev build artifact could not be fetched' }
+            [IO.Directory]::Move($stage, $cache)
+        }
+        # 서명 대신 CI 빌드 기록의 커밋과 해시를 대조한다.
+        $archive = Join-Path $cache $zip
+        $core = Get-Content -LiteralPath (Join-Path $cache 'windows-core.json') -Raw | ConvertFrom-Json
+        if ($core.commit -cne $commit -or $core.sha256 -cne (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()) {
+            throw 'Dev package differs from its build record'
+        }
+    } else {
+        $tagPattern = '^agent-one(?:-windows-x64)?-v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$'
+        $list = & $settings.gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+        if ($LASTEXITCODE -ne 0) { throw 'GitHub release listing failed' }
+        $stable = @($list | ForEach-Object {
+            if ($_ -cmatch $tagPattern) {
+                [pscustomobject]@{ tag = $_; version = [version]$Matches[1] }
+            }
+        } | Sort-Object version -Descending)
+        if (!$stable.Count) { throw 'No stable Windows release found' }
+        $tag = $stable[0].tag
+        $version = $stable[0].version
+        if ($stable.Count -gt 1 -and $stable[1].version -eq $version) { throw 'Ambiguous Windows release version' }
+        $raw = & $settings.gh release view $tag --repo $repo --json targetCommitish,isDraft,isPrerelease,assets
+        if ($LASTEXITCODE -ne 0) { throw 'Stable release metadata unavailable' }
+        $metadata = $raw | ConvertFrom-Json
+        $commit = $metadata.targetCommitish
+        if ($metadata.isDraft -or $metadata.isPrerelease -or $commit -cnotmatch '^[a-f0-9]{40}$') {
+            throw 'Release is not bound to an exact stable commit'
+        }
+        $tagCommit = & $settings.gh api "repos/$repo/commits/$tag" --jq '.sha'
+        if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $commit) { throw 'Release tag differs from its published target' }
+        $last = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json }
+            else { [pscustomobject]@{ tag = $baselineTag; commit = $baselineCommit } }
+        if ($last.tag -cnotmatch $tagPattern -or $last.commit -cnotmatch '^[a-f0-9]{40}$') {
+            throw 'Invalid local update receipt'
+        }
+        $lastVersion = [version]($last.tag -creplace $tagPattern, '$1')
+        if ($version -lt $lastVersion -or ($version -eq $lastVersion -and ($commit -cne $last.commit -or $tag -cne $last.tag))) {
+            throw 'Stable release regressed or its published target changed'
+        }
+        if ($commit -ceq $current.commit) {
+            $processes = @(Get-AgentOneProcesses)
+            $stale = @($processes | Where-Object { !$_.CommandLine.Contains($current.digest, [StringComparison]::OrdinalIgnoreCase) })
+            $status = if ($stale.Count) { 'installed_waiting_for_runtime_reconnect' } elseif ($processes.Count) {
+                'installed_current_runtime_observed'
+            } else { 'installed_current_runtime_not_started' }
+            $viewer = @($processes | Where-Object { $_.CommandLine -match '(?i)\sviewer(?:\s|$)' })
+            $health = 'not_running'
+            if ($viewer.Count -eq 1) {
+                try {
+                    $registry = Get-Content -LiteralPath $settings.portRegistry -Raw | ConvertFrom-Json
+                    $project = $registry.projects | Where-Object { $_.id -ceq 'agent-one' }
+                    $profile = $project.profiles | Where-Object { $_.id -ceq 'i02-windows' }
+                    $service = $profile.services | Where-Object { $_.id -ceq 'viewer' }
+                    if (@($service).Count -ne 1 -or $service.port -lt 1 -or $service.port -gt 65535) { throw 'Viewer port is unavailable' }
+                    $response = Invoke-WebRequest -Uri ('http://127.0.0.1:' + $service.port + '/__agent_one_local_health') -TimeoutSec 3 -MaximumRedirection 0
+                    $body = if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
+                    $health = if ($response.StatusCode -eq 200 -and $body -ceq 'ready') { 'ready' } else { 'unverified' }
+                } catch { $health = 'unverified' }
+            }
+            Write-Result $status @{ tag = $tag; commit = $commit; runningManagedProcesses = $processes.Count; staleProcesses = $stale.Count; viewerHealth = $health }
+            return
+        }
+        # dev 채널에서 정식판으로 돌아온 경우는 되돌린 것이 아니므로 같은 정식판을 다시 설치한다.
+        if (!$StageOnly -and $tag -ceq $last.tag -and !($devState -and $devState.commit -ceq $current.commit)) {
+            Write-Result 'held_after_local_rollback' @{ tag = $tag; current = $current.commit }
+            return
+        }
+        if (!$StageOnly -and (Test-Path -LiteralPath $attemptPath)) {
+            $attempt = Get-Content -LiteralPath $attemptPath -Raw | ConvertFrom-Json
+            if ($attempt.tag -ceq $tag) {
+                Write-Result 'held_after_activation_attempt' @{ tag = $tag; current = $current.commit }
+                return
+            }
+        }
 
-    $short = $commit.Substring(0, 7)
-    $zip = "Agent-One-windows-x64-$short.zip"
-    $sums = "SHA256SUMS-$short.txt"
-    $signature = "$sums.sig"
-    $signer = if ($tag -clike 'agent-one-windows-x64-v*') { 'agent-one-windows-release' } else { 'agent-one-release' }
-    $files = @($zip, $sums, $signature)
-    foreach ($name in $files) {
-        if (@($metadata.assets | Where-Object { $_.name -ceq $name }).Count -ne 1) { throw "Release asset unavailable: $name" }
-    }
-    $cacheRoot = Join-Path $PSScriptRoot 'releases'
-    $cache = Join-Path $cacheRoot "$tag-$short"
-    if (!(Test-Path -LiteralPath $cache -PathType Container)) {
-        $stage = Join-Path $cacheRoot ('.download-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $stage -Force | Out-Null
-        $arguments = @('release', 'download', $tag, '--repo', $repo, '--dir', $stage)
-        foreach ($name in $files) { $arguments += @('--pattern', $name) }
-        & $settings.gh @arguments
-        if ($LASTEXITCODE -ne 0) { throw 'Official release assets could not be fetched' }
-        [IO.Directory]::Move($stage, $cache)
-    }
-    $allowed = Join-Path $cache 'allowed-signers'
-    [IO.File]::WriteAllText($allowed, $signer + ' ' + $trustedKeys[$signer] + [char]10)
-    $verifySignature = @'
+        $short = $commit.Substring(0, 7)
+        $zip = "Agent-One-windows-x64-$short.zip"
+        $sums = "SHA256SUMS-$short.txt"
+        $signature = "$sums.sig"
+        $signer = if ($tag -clike 'agent-one-windows-x64-v*') { 'agent-one-windows-release' } else { 'agent-one-release' }
+        $files = @($zip, $sums, $signature)
+        foreach ($name in $files) {
+            if (@($metadata.assets | Where-Object { $_.name -ceq $name }).Count -ne 1) { throw "Release asset unavailable: $name" }
+        }
+        $cacheRoot = Join-Path $PSScriptRoot 'releases'
+        $cache = Join-Path $cacheRoot "$tag-$short"
+        if (!(Test-Path -LiteralPath $cache -PathType Container)) {
+            $stage = Join-Path $cacheRoot ('.download-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $stage -Force | Out-Null
+            $arguments = @('release', 'download', $tag, '--repo', $repo, '--dir', $stage)
+            foreach ($name in $files) { $arguments += @('--pattern', $name) }
+            & $settings.gh @arguments
+            if ($LASTEXITCODE -ne 0) { throw 'Official release assets could not be fetched' }
+            [IO.Directory]::Move($stage, $cache)
+        }
+        $allowed = Join-Path $cache 'allowed-signers'
+        [IO.File]::WriteAllText($allowed, $signer + ' ' + $trustedKeys[$signer] + [char]10)
+        $verifySignature = @'
 const fs = require("node:fs"), cp = require("node:child_process");
 const [ssh, allowed, signer, signature, sums] = process.argv.slice(1);
 const r = cp.spawnSync(ssh, ["-Y","verify","-f",allowed,"-I",signer,
     "-n",signer,"-s",signature], {input: fs.readFileSync(sums), timeout: 10000, windowsHide: true});
 if (r.status !== 0) process.exit(1);
 '@
-    & $settings.node -e $verifySignature $settings.sshKeygen $allowed $signer (Join-Path $cache $signature) (Join-Path $cache $sums)
-    if ($LASTEXITCODE -ne 0) { throw 'Release checksum signature rejected' }
-    $sumsText = Get-Content -LiteralPath (Join-Path $cache $sums) -Raw
-    $entry = [regex]::Matches($sumsText, '(?m)^([a-fA-F0-9]{64})[ \t]+\*?' + [regex]::Escape($zip) + '\r?$')
-    $archive = Join-Path $cache $zip
-    if ($entry.Count -ne 1 -or (Get-FileHash -LiteralPath $archive).Hash -ne $entry[0].Groups[1].Value) {
-        throw 'Windows asset checksum rejected'
+        & $settings.node -e $verifySignature $settings.sshKeygen $allowed $signer (Join-Path $cache $signature) (Join-Path $cache $sums)
+        if ($LASTEXITCODE -ne 0) { throw 'Release checksum signature rejected' }
+        $sumsText = Get-Content -LiteralPath (Join-Path $cache $sums) -Raw
+        $entry = [regex]::Matches($sumsText, '(?m)^([a-fA-F0-9]{64})[ \t]+\*?' + [regex]::Escape($zip) + '\r?$')
+        $archive = Join-Path $cache $zip
+        if ($entry.Count -ne 1 -or (Get-FileHash -LiteralPath $archive).Hash -ne $entry[0].Groups[1].Value) {
+            throw 'Windows asset checksum rejected'
+        }
     }
-    if (!$StageOnly -and (Test-InUse) -and !(Invoke-UpdateDrain $tag $commit $current)) { return }
+    if (!$StageOnly -and (Test-InUse)) {
+        if ($devChannel -and !$devOverdue) {
+            Write-Result 'dev_waiting_for_quiet_window' @{ tag = $tag; commit = $commit; current = $current.commit; pendingSince = $pending.since }
+            return
+        }
+        if (!(Invoke-UpdateDrain $tag $commit $current)) { return }
+    }
     $script:installCleared = $true
 
     $expanded = Join-Path $cache ('.install-' + [guid]::NewGuid().ToString('N'))
@@ -285,7 +354,14 @@ const [from, to] = process.argv.slice(1);
         }
         throw
     }
-    Write-Json $statePath @{tag = $tag; commit = $commit}
+    if ($devChannel) {
+        Write-Json $devStatePath @{tag = $tag; commit = $commit}
+        if (Test-Path -LiteralPath $devPendingPath) { Remove-Item -LiteralPath $devPendingPath -Force }
+    }
+    else {
+        Write-Json $statePath @{tag = $tag; commit = $commit}
+        if (Test-Path -LiteralPath $devStatePath) { Remove-Item -LiteralPath $devStatePath -Force }
+    }
     Complete-UpdateDrain 'installed'
     Write-Result 'installed_next_connection_expected' @{ tag = $tag; commit = $commit; previous = $current.commit }
 } catch {
