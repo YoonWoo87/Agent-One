@@ -73,6 +73,15 @@ test("a pull request that changes user-facing files needs a pending line",()=>{
   assert.equal(missingEntry({changed:["tests/a.test.mjs","docs/a.md"],before:sample,after:sample}),false);
 });
 
+test("a release pull request with a new version section is not missing an entry",()=>{
+  const changed=["packages/runtime/a.mjs"];
+  const released=release(sample,"1.0.2",{date:"2026-12-03"}).replace(/\n- \*\*새 기능\*\* 비서가[^\n]*\n(?=\n## v1\.0\.2)/u,"\n");
+  const emptyNext=sample.replace("- **새 기능** 비서가 업데이트를 브리핑합니다.\n","");
+  assert.equal(missingEntry({changed,before:emptyNext,after:release(sample,"1.0.2",{date:"2026-12-03"})}),false);
+  assert.equal(missingEntry({changed,before:emptyNext,after:emptyNext}),true);
+  assert.equal(missingEntry({changed,before:released,after:released}),true);
+});
+
 // PR마다 changes/의 자기 파일에 적으면 병합 때마다 서로 충돌하지 않는다. 출시 때 한 버전 절로 모인다.
 test("pending lines from changes/ files join the release, in file-name order, and are validated",()=>{
   const files=[{name:"b-fix.md",text:"- **고침** 둘째 조각입니다.\r\n"},{name:"a-feature.md",text:"- **새 기능** 첫 조각입니다.\n"}];

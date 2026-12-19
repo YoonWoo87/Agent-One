@@ -97,6 +97,10 @@ export function missingEntry({changed,before,after,body="",added=[]}) {
   if (!changed.some(path=>USER_FACING.test(path))) return false;
   if (added.length) return false;
   const items=text=>{ try { return parse(text).next.items.join("\n"); } catch { return ""; } };
+  // 출시 PR은 다음 버전 줄을 새 버전 절로 이미 옮겼으니, before에 없던 버전 절이 생겼으면 기록이 확정된 것으로 본다.
+  const versions=text=>{ try { return parse(text).versions.map(section=>section.version); } catch { return []; } };
+  const known=new Set(versions(before));
+  if (versions(after).some(version=>!known.has(version))) return false;
   return items(before)===items(after);
 }
 
