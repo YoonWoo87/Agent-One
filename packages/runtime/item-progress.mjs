@@ -41,7 +41,8 @@ const revisionConfirmation = label => {
 };
 // 소유자에게 묻는 질문의 종류. 이 밖의 결정(배포, Item 닫기, 계속 기다릴지, 구현 방법)은 비서가 정하고 근거를 남긴다.
 const askKinds = {ui:"사용자에게 보이는 UI·제품 결정",scope:"목표·범위 변경",cost:"새 비용",irreversible:"되돌리기 어려운 일",
-  external:"외부 발송·돈",permission:"권한 확대",owner_action:"소유자만 할 수 있는 조치"};
+  external:"외부 발송·돈",permission:"권한 확대",owner_action:"소유자만 할 수 있는 조치",
+  operation:"운영 스크립트 실행"};
 const deploySucceeded = new Set(["succeeded","deployed"]);
 const ownerCloseWords = new Set(["닫기","닫아","닫아줘","닫아 주세요","종료","완료 처리","close"]);
 // 소유자가 열어 두라고 답했으면 비서가 스스로 닫지 않는다.
