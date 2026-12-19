@@ -178,7 +178,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(reports.length,0);
     assert.equal((await producer("goal_status",goal)).officialReport.delivery,"verified");
     // The accepted goal still takes one librarian promotion; other roles stay closed.
-    assert.equal((await producer("assign_role",result.libraryPromotion)).state,"replied");
+    // 사서 기본 답은 disposition도 requiredOutputs도 없는 자유 서술이라 이제 회신이 아니라 blocked_no_wake다(이슈 246).
+    assert.equal((await producer("assign_role",result.libraryPromotion)).state,"blocked_no_wake");
     assert.match(handoffs.at(-1).body,/PROMOTE: /);
     assert.equal(handoffs.filter(h=>h.body.includes("PROMOTE: ")).length,1);
     await producer("assign_role",result.libraryPromotion);
