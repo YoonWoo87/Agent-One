@@ -726,7 +726,8 @@ test("A second owner question on one Item needs a reason why the earlier answers
   const refused=await ask("Deploy the corrected release?");
   assert.equal(refused.reason,"approval_review_required");
   assert.deepEqual(refused.previousQuestions,["Deploy the release?"]);
-  assert.equal((await ask("Deploy the corrected release?"," ")).reason,"invalid_approval_review");
+  // 빈 이유는 없는 것으로 보고 같은 거부를 돌려준다.
+  assert.equal((await ask("Deploy the corrected release?"," ")).reason,"approval_review_required");
   assert.equal(f.writes.length,1);
   const review="The first answer covered the application only. This step changes the database schema.";
   assert.equal((await ask("Change the schema and deploy?",review)).state,"needs_you");
@@ -786,11 +787,15 @@ test("A user-visible choice can offer its own options, and only for ui or scope"
   const f=fixture(t);
   f.item.status="planned";
   const approvalQuestion="첫 화면 로고는 어느 시안으로 할까요?";
-  assert.equal((await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion,approvalOptions:["A","B"]})).reason,
-    "invalid_approval_options");
-  for (const approvalOptions of [["A"],["A","A"],["A","B","C","D","E"],["A",""]])
-    assert.equal((await f.call("advance_item",{...noWake,approvalKind:"ui",approvalQuestion,approvalOptions})).reason,"invalid_approval_options");
-  assert.deepEqual(f.writes,[]);
+  // 맞지 않는 선택지는 거부하지 않고 기본 선택지(승인·보류)로 올린다.
+  for (const [approvalKind,approvalOptions] of [["cost",["A","B"]],["ui",["A"]],["ui",["A","A"]],["ui",["A","B","C","D","E"]],["ui",["A",""]]]) {
+    const g=fixture(t);
+    g.item.status="planned";
+    const posted=await g.call("advance_item",{...noWake,approvalKind,approvalQuestion,approvalOptions});
+    assert.equal(posted.state,"needs_you");
+    assert.deepEqual(posted.normalized,["approvalOptions"]);
+    assert.deepEqual(g.item.question.decisions[0].replies.map(reply=>reply.label),["승인","보류"]);
+  }
   const result=await f.call("advance_item",{...noWake,approvalKind:"ui",approvalQuestion,approvalOptions:["시안 A","시안 B","시안 C"]});
   assert.equal(result.state,"needs_you");
   assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["시안 A","시안 B","시안 C"]);
@@ -810,8 +815,7 @@ test("A scope question can offer the goal revision confirmation line as a choice
     ["ui",confirmation],["scope",confirmation+" "],["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.toUpperCase()})],
     ["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.slice(1)})],
     ["scope",JSON.stringify({digest,decision:"approve_goal_revision"})],
-    ["scope",JSON.stringify({decision:"other",digest})],["scope",JSON.stringify({decision:"approve_goal_revision",digest,extra:1})],
-    ["scope","x".repeat(41)]];
+    ["scope",JSON.stringify({decision:"approve_goal_revision",digest,extra:1})]];
   for (const [approvalKind,label] of bad)
     assert.equal((await f.call("advance_item",{...noWake,approvalKind,approvalQuestion,approvalOptions:[label,"보류"]})).reason,"invalid_approval_options");
   assert.deepEqual(f.writes,[]);
@@ -969,7 +973,7 @@ test("An operation question accepts a long scope with every script's full sha256
   const prerequisite=hashes.map((h,i)=>`스크립트 ${i+1} sha256 ${h} · 효과: 운영 DB에 새 표 17개와 빈 값 허용 열 21개, 인덱스 38개를 만들고 웹·앱 역할에 권한을 준다 · 되돌리기: 만든 것만 역순으로 지우고 새 표에 데이터가 있으면 멈춘다`).join("\n");
   assert.ok(prerequisite.length>500);
   const request={...noWake,prerequisite,approvalKind:"operation",approvalQuestion:"운영 DB 새 표 적용 스크립트 실행을 승인할까요?"};
-  assert.deepEqual((await f.call("advance_item",{...request,prerequisite:"x".repeat(2001)})).missingFields,["prerequisite"]);
+  assert.deepEqual((await f.call("advance_item",{...request,prerequisite:"x".repeat(6001)})).missingFields,["prerequisite"]);
   assert.equal((await f.call("advance_item",request)).state,"needs_you");
   for (const h of hashes) assert.ok(f.writes[0].body.includes(h));
 });
@@ -977,10 +981,8 @@ test("An operation question accepts a long scope with every script's full sha256
 test("An owner decision requires evidence and is posted even while work is active",async t => {
   const f=fixture(t);
   const request={...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"};
-  assert.equal((await f.call("advance_item",{...request,attempts:[]})).reason,"approval_requires_blocker");
   assert.equal((await f.call("advance_item",{...request,wakeId})).reason,"approval_conflicting_route");
-  assert.equal((await f.call("advance_item",{...request,approvalQuestion:"First line\nSecond line?"})).reason,
-    "invalid_approval_question");
+  assert.equal((await f.call("advance_item",{...request,approvalQuestion:" ? "})).reason,"invalid_approval_question");
   // 일하는 담당이 있어도 소유자 질문은 질문 카드로 올린다. 돌려보내면 비서가 댓글로 묻고 Item은 '대기'로 숨는다.
   f.item.links.push({kind:"dispatch",state:"working",ref:"worker-followup"});
   assert.equal((await f.call("advance_item",request)).state,"needs_you");
@@ -988,19 +990,27 @@ test("An owner decision requires evidence and is posted even while work is activ
   assert.equal(f.writes[0].status,"needs-you");
 });
 
-test("A rejected owner decision names the missing evidence fields",async t => {
-  const f=fixture(t);
+test("A malformed owner question is repaired and posted as a card instead of refused",async t => {
   const request={...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"};
-  for (const [change,fields] of [
+  const long="운영 서버를 새 판으로 바꾸고 작업기 수집을 켜고 앱 서버를 교체한 뒤 웹·앱 두 화면이 같은 기록을 보여 주는지 확인하는 순서로 진행해도 될까요 그리고 실패하면 이전 판으로 되돌리는 것도 포함합니다".repeat(2);
+  for (const [change,fields,check] of [
     [{attempts:[]},["attempts"]],
     [{missing:""},["missing"]],
-    [{prerequisite:""},["prerequisite"]],
+    [{prerequisite:""},["prerequisite"],f=>assert.ok(f.writes[0].body.endsWith("승인이 필요한 범위 — Approve the isolated run?"))],
     [{attempts:[],missing:"",prerequisite:""},["attempts","missing","prerequisite"]],
+    [{approvalQuestion:"First line\nSecond line"},["approvalQuestion"],f=>assert.equal(f.item.question.decisions[0].question,"First line Second line?")],
+    [{approvalQuestion:long},["approvalQuestion"],f=>{
+      const asked=f.item.question.decisions[0].question;
+      assert.ok(asked.length<140 && asked.endsWith("…?"));
+      assert.ok(f.writes[0].body.includes("질문 전문 — "+long+"?"));
+    }],
   ]) {
+    const f=fixture(t);
     const result=await f.call("advance_item",{...request,...change});
-    assert.equal(result.reason,"approval_requires_blocker");
-    assert.deepEqual(result.missingFields,fields);
-    assert.ok(result.next.length>0);
+    assert.equal(result.state,"needs_you");
+    assert.deepEqual(result.normalized,fields);
+    assert.equal(f.writes.length,1);
+    check?.(f);
   }
 });
 
@@ -2752,4 +2762,35 @@ test("A large Item's progress carries split advice, and a small one does not",as
   const big=(await f.call("item_progress",{itemNumber})).split;
   assert.equal(big.assignments,40);
   assert.match(big.next,/남은 묶음은 묶음마다 새 Item/u);
+});
+
+// 비서가 카드 대신 댓글로 확인 값을 적어 물었고 소유자가 Item 댓글로 "승인"이라고만 답한 경우(2026-12-19 Item 180 모양).
+test("A plain 승인 comment answering the secretary's written request that carries the confirmation registers the revision",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"plain-comment",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  const push=(kind,actor,data)=>{
+    const n=Number(f.item.lastEventId.slice(1))+1;
+    f.events.push({id:"e"+n,kind,actor,data,at:Date.now()});
+    f.item.version+=1; f.item.lastEventId="e"+n;
+    return "e"+n;
+  };
+  const bot={kind:"bot",botId,chatId};
+  f.item.status="in_progress";
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  // 확인 값이 없는 요청 글에 단 승인은 인정하지 않는다.
+  push("commented",bot,{text:"범위를 rev2로 바꿔도 될까요?"});
+  await assert.rejects(apply(push("commented",{kind:"owner"},{text:"승인",requestId:"r1",plain:true})),/not verified/);
+  push("commented",bot,{text:"범위 변경 승인 요청\n범위 변경 확인 값 — "+confirmation});
+  push("commented",bot,{text:"차단됨 (blocked_no_wake)"});
+  // "보류"는 승인이 아니다.
+  await assert.rejects(apply(push("commented",{kind:"owner"},{text:"보류",requestId:"r2",plain:true})),/not verified/);
+  push("commented",bot,{text:"다시 여쭙니다\n범위 변경 확인 값 — "+confirmation});
+  const id=push("commented",{kind:"owner"},{text:"승인",requestId:"r3",plain:true});
+  push("status",bot,{from:"waiting",to:"in_progress"});
+  assert.equal((await apply(id)).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
 });
