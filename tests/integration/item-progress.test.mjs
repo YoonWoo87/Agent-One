@@ -976,6 +976,22 @@ test("An owner decision requires evidence and is posted even while work is activ
   assert.equal(f.writes[0].status,"needs-you");
 });
 
+test("A rejected owner decision names the missing evidence fields",async t => {
+  const f=fixture(t);
+  const request={...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"};
+  for (const [change,fields] of [
+    [{attempts:[]},["attempts"]],
+    [{missing:""},["missing"]],
+    [{prerequisite:""},["prerequisite"]],
+    [{attempts:[],missing:"",prerequisite:""},["attempts","missing","prerequisite"]],
+  ]) {
+    const result=await f.call("advance_item",{...request,...change});
+    assert.equal(result.reason,"approval_requires_blocker");
+    assert.deepEqual(result.missingFields,fields);
+    assert.ok(result.next.length>0);
+  }
+});
+
 test("Failed recovery turns retain their lineage across restarts and retry with capped backoff",async t => {
   t.mock.timers.enable({apis:["Date"],now:Date.now()});
   const f=fixture(t);
