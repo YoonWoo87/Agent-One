@@ -179,3 +179,16 @@ test("while an update waits to be installed, new assignments are held and nobody
   assert.match(f.state.sent[0].text,/a1/);
   assert.equal(await f.capacity.admit(f.request("a1")),undefined);
 });
+
+// 보낼 배정 자신의 hold는 자리로 세지 않는다. 검증 오류로 보내지 못한 배정을 같은 ID로 다시 보내도 자리가 있어야 한다(이슈 246).
+test("an assignment's own earlier hold is not counted when it is sent again, but another assignment's hold is",async t=>{
+  const f=fixture(t);
+  for(const [id,chat] of [["a1","pm-1"],["a2","pm-2"]])f.assign(id,chat);
+  f.state.working=["pm-1","pm-2"];
+  assert.equal(await f.capacity.admit(f.request("a3")),undefined);
+  f.state.clock+=60_000;
+  assert.equal(await f.capacity.admit(f.request("a3")),undefined);
+  const held=await f.capacity.admit(f.request("a4"));
+  assert.equal(held.state,"capacity_full");
+  assert.equal(held.reserved.admitted,1);
+});

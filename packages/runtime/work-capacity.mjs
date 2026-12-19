@@ -33,11 +33,13 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
     tier TEXT NOT NULL, held_at INTEGER NOT NULL, PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);
   // Adds assignments admitted moments ago and secretaries woken to resend, so two callers cannot take one slot.
-  function withPending(use, {holds=true, woken=true}={}) {
+  function withPending(use, {holds=true, woken=true, skip}={}) {
     const at = now();
     const counted = {...use, reserved:{admitted:0, woken:0}};
     const add = (tier, kind) => { counted.total += 1; counted.reserved[kind] += 1; if (heavy(tier)) counted.deep += 1; };
-    if (holds) for (const row of db.prepare("SELECT tier FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor)) add(row.tier, "admitted");
+    // skip는 지금 보내려는 배정의 key다. 이전 시도가 남긴 이 배정 자신의 hold는 세지 않는다.
+    if (holds) for (const row of db.prepare("SELECT tier,scope,goal,revision,assignment FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor))
+      if (!skip || row.scope !== skip[0] || row.goal !== skip[1] || row.revision !== skip[2] || row.assignment !== skip[3]) add(row.tier, "admitted");
     if (woken) for (const row of db.prepare("SELECT tier FROM runtime_capacity_wait WHERE woken_at>=?").all(at - rewakeAfter)) add(row.tier, "woken");
     return counted;
   }
@@ -87,7 +89,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
       // This caller's own wake is its reserved slot.
       const own = db.prepare("SELECT woken_at,tier FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key);
-      counted = withPending(use);
+      counted = withPending(use, {skip:key});
       if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) {
         counted.total -= 1; counted.reserved.woken -= 1; if (heavy(own.tier)) counted.deep -= 1;
       }
