@@ -109,7 +109,8 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
       throw new Error("Stable release regressed or its published target changed");
     // 같은 설치 폴더를 쓰는 다른 프로젝트가 먼저 바꿨으면 이 설정에도 같은 판본의 --upgrade를 실행한다.
     if (commit===current && last.tag===tag)
-      return {status:"current",tag,commit,briefing:await briefAgain({settings,root,selected,tag,run,botsRoot})};
+      return {status:"current",tag,commit,briefing:await briefAgain({settings,root,selected,tag,run,botsRoot}),
+        items:await checkItemsAgain({settings,root,selected,tag,run,botsRoot})};
     if (last.tag===tag) return {status:"held_after_local_rollback",tag,current};
     const attemptPath=join(stateDir,"last-attempt.json");
     if (readJson(attemptPath)?.tag===tag) return {status:"held_after_activation_attempt",tag,current};
@@ -187,6 +188,18 @@ async function briefAgain({settings,root,selected,tag,run,botsRoot}) {
   try {
     const {deliverBriefing}=await import(pathToFileURL(module));
     return deliverBriefing({statePath,toTag:tag,botId,orca:settings.orca,gh:settings.gh,run,platform:"mac"});
+  } catch (error) { return {state:"unconfirmed",reason:error.message}; }
+}
+
+// 열린 Item을 규칙으로 점검해 멈춘 Item만 담당 대화에 알린다. 점검기 스스로 1시간에 한 번만 돈다.
+async function checkItemsAgain({settings,root,selected,tag,run,botsRoot}) {
+  const module=join(root,"releases",selected,"packages/runtime/item-health.mjs");
+  if (!existsSync(module)) return undefined;
+  const botId=secretaryBot(botsRoot);
+  if (!botId) return {state:"skipped",reason:"secretary bot is not found"};
+  try {
+    const {checkItems}=await import(pathToFileURL(module));
+    return checkItems({statePath:join(dirname(settings.config),"item-health.json"),tag,botId,orca:settings.orca,gh:settings.gh,run});
   } catch (error) { return {state:"unconfirmed",reason:error.message}; }
 }
 
