@@ -4,7 +4,7 @@ import { sendLocal } from "./receive-github-review.mjs";
 
 const local = ["--environment", "local", "--json"];
 // Every Claude bot shares one Claude Max account. The secretary is not counted.
-export const capacityLimits = Object.freeze({total:3, deep:1});
+export const capacityLimits = Object.freeze({total:5, deep:2});
 // 책임연구원(deep)과 수석연구원(critical) 배정은 어려운 일 자리 하나를 함께 쓴다.
 const heavy = tier => tier === "deep" || tier === "critical";
 // A woken chat that does not come back in this time is woken again.
