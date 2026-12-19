@@ -786,6 +786,7 @@ test("A scope question can offer the goal revision confirmation line as a choice
   const bad=[
     ["ui",confirmation],["scope",confirmation+" "],["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.toUpperCase()})],
     ["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.slice(1)})],
+    ["scope",JSON.stringify({digest,decision:"approve_goal_revision"})],
     ["scope",JSON.stringify({decision:"other",digest})],["scope",JSON.stringify({decision:"approve_goal_revision",digest,extra:1})],
     ["scope","x".repeat(41)]];
   for (const [approvalKind,label] of bad)
@@ -794,6 +795,33 @@ test("A scope question can offer the goal revision confirmation line as a choice
   const result=await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion,approvalOptions:[confirmation,"보류"]});
   assert.equal(result.state,"needs_you");
   assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),[confirmation,"보류"]);
+});
+
+test("A goal revision approved by choosing the confirmation option on its scope question is verified",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-choice",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  f.item.status="planned";
+  const asked=await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion:"목표 범위를 rev2로 바꿀까요?",approvalOptions:[confirmation,"보류"]});
+  assert.equal(asked.state,"needs_you");
+  const other=JSON.stringify({decision:"approve_goal_revision",digest:"0".repeat(64)});
+  const answer=(data,id)=>{
+    const n=Number(f.item.lastEventId.slice(1));
+    f.item.question=undefined; f.item.status="in_progress";
+    f.events.push({id:"e"+(n+1),kind:"commented",actor:{kind:"owner"},data,at:Date.now()},
+      {id:"e"+(n+2),kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+    f.item.version=n+2; f.item.lastEventId="e"+(n+2);
+    return "e"+(n+1);
+  };
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  for (const data of [{requestId:"r1",answers:["보류"]},{requestId:"r1",answers:[other]},{requestId:"r1",answers:[confirmation,"보류"]},{answers:[confirmation]}])
+    await assert.rejects(apply(answer(data)),/not verified/);
+  const id=answer({requestId:"r1",answers:[confirmation]});
+  assert.equal((await apply(id)).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
 });
 
 test("A lost owner decision write is recovered when Orca trims the approval context",async t => {

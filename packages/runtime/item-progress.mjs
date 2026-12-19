@@ -35,8 +35,8 @@ const approvalOptions = ["승인","보류"];
 const revisionConfirmation = label => {
   try {
     const value=JSON.parse(label);
-    return Object.keys(value).length===2 && value.decision==="approve_goal_revision" && /^[0-9a-f]{64}$/u.test(value.digest) &&
-      JSON.stringify(value)===label;
+    return value.decision==="approve_goal_revision" && /^[0-9a-f]{64}$/u.test(value.digest) &&
+      JSON.stringify({decision:value.decision,digest:value.digest})===label;
   } catch { return false; }
 };
 // 소유자에게 묻는 질문의 종류. 이 밖의 결정(배포, Item 닫기, 계속 기다릴지, 구현 방법)은 비서가 정하고 근거를 남긴다.
@@ -327,7 +327,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       resumed.actor?.kind==="owner" && resumed.data?.cause==="answer";
     if (item.uid!==route.itemUid || !(item.lastEventId===eventId && events.length===1 || answered) || nextCursor ||
         event?.id!==eventId || event.kind!=="commented" || event.actor?.kind!=="owner" ||
-        event.data?.ask || event.data?.text!==confirmation ||
+        event.data?.ask || !(event.data?.text===confirmation ||
+          // 질문 카드의 선택지를 누른 답은 text 없이 answers에 선택한 label만 남는다.
+          safeId.test(event.data?.requestId ?? "") && Array.isArray(event.data.answers) && event.data.answers.length===1 &&
+          event.data.answers[0]===confirmation) ||
         !(isWorking(item.status) || item.status==="planned") || item.wait || item.question || item.snoozedUntil>Date.now())
       throw Error("Current owner confirmation for this baseline was not verified");
     const {item:fresh}=await show(route.itemNumber);
