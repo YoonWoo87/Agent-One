@@ -589,3 +589,15 @@ test("tick counts jobs lookup failures across ticks, alerts once on the third an
   go(3);
   assert.equal(alerts(),1);
 });
+
+test("an alert chat opened by another bot is found although Orca puts the sender's name before its title",()=>{
+  const sent=[];
+  const run=(cmd,args)=>{
+    if (args[0]==="bot") return JSON.stringify({chats:[{id:"pm-alerts",title:`Agent-One BISEO: ${SUBJECT}`,lastActivityAt:1},{id:"other",title:"Agent-One BISEO: 다른 일"}]});
+    sent.push(args[2]); return "{}";
+  };
+  const next=deliverWakes({...initialState(NOW),queue:[{kind:"review",target:7,text:"x"}]},{orca:"orca",botId:"pm",openerId:"sec",run,dir:"/tmp",now:NOW});
+  assert.deepEqual(sent,["orca_session_id:pm-alerts"]);
+  assert.equal(next.chat,"pm-alerts");
+  assert.equal(next.queue.length,0);
+});
