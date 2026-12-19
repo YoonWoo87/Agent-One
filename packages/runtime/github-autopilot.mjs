@@ -284,7 +284,8 @@ export function decideRelease(snapshot,state,{side,now}) {
   const since=last.commitAt ?? last.publishedAt;
   const fresh=snapshot.merged.filter(pr=>pr.mergedAt>since && !pr.labels.includes(LABELS.release) && !RELEASE_TITLE.test(pr.title));
   // main에 바로 병합된 PR은 급한 수정이므로 바로 낸다. 그 출시는 main에서 만들어 dev에 쌓인 미검수 변경이 섞이지 않는다.
-  const hotfixes=fresh.filter(pr=>pr.base!==DEV);
+  // 변경 기록이 없어 출시할 것이 없던 급한 수정(문서·CI 등)은 다시 세지 않는다. 세면 dev 출시가 계속 막힌다.
+  const hotfixes=fresh.filter(pr=>(pr.base ?? "main")==="main" && pr.mergedAt>(state.hotfixHandledAt||0));
   // dev의 미출시 변경은 main...dev 비교로 센다. main을 아직 dev에 넣지 못했으면(behind) 동기화가 끝난 뒤 낸다.
   const devReady=snapshot.dev?.ahead>0 && snapshot.dev.behind===0;
   const devChanges=fresh.filter(pr=>pr.base===DEV);
@@ -298,8 +299,9 @@ export function decideRelease(snapshot,state,{side,now}) {
   // 열린 PR의 release:now는 그 PR이 병합된 뒤에 센다. 먼저 내면 그 수정이 빠진 판이 나간다.
   const urgent=[...changes,...snapshot.issues].filter(x=>allowed(x.author) && x.labels.includes(LABELS.now)).map(x=>x.number);
   const retryUrgent=(hotfixes.length || urgent.length) && now-(state.lastReleaseCheck||0)>=URGENT_RETRY;
-  // dev 묶음은 가장 오래된 미출시 변경이 일주일 기다렸으면 낸다. 그 PR을 찾지 못하면(출시 PR을 만든 뒤 병합된 변경 등) 마지막 정식판 커밋 시각부터 센다.
-  const oldest=devChanges.length ? Math.min(...devChanges.map(pr=>pr.mergedAt)) : since;
+  // dev 묶음은 가장 오래된 미출시 변경이 일주일 기다렸으면 낸다. 최근 병합 목록(30개)에 다 보이지 않을 수 있으므로
+  // 이 PC가 dev가 main보다 앞선 것을 처음 본 시각(devPendingSince)과 보이는 dev 병합 중 이른 쪽부터 센다.
+  const oldest=Math.min(state.devPendingSince ?? now,...devChanges.map(pr=>pr.mergedAt));
   const due=!hotfixes.length && at-last.publishedAt>=RELEASE_GAP && now-(state.lastReleaseCheck||0)>=RELEASE_GAP && at-oldest>=DEV_RELEASE_WAIT;
   if (!retryUrgent && !due) return [];
   return [{type:"release_prepare",version:nextVersion(snapshot.releases),from:hotfixes.length ? "main" : DEV,changes:changes.map(pr=>pr.number),urgent}];
@@ -502,17 +504,25 @@ export function apply(plan,state,ctx) {
           if (action.fastForward) run(gh,["api","-X","PATCH",`repos/${REPO}/git/refs/heads/${DEV}`,"-f",`sha=${action.main}`,"-F","force=false"]);
           else run(gh,["api","-X","POST",`repos/${REPO}/merges`,"-f",`base=${DEV}`,"-f","head=main","-f",`commit_message=main을 dev에 병합 (Agent-One 자동 동기화)`]);
         } catch (error) {
-          const key=`sync:${action.main}`;
-          if (/409|conflict/iu.test(String(error.stderr||error.message)) && !next.wakes[key]) {
-            next.wakes[key]=now;
-            next.queue.push({kind:"dev_conflict",target:0,text:[`main(${action.main})을 dev에 자동으로 병합하다 충돌했습니다.`,
-              "dev에서 작업 브랜치를 만들어 origin/main을 병합하고 충돌을 푼 뒤 dev 대상 PR로 올리세요. 강제 푸시는 하지 않습니다. 충돌이 풀릴 때까지 dev 묶음 출시는 미뤄집니다."].join("\n")});
+          const reason=String(error.stderr||error.message);
+          if (/409|conflict/iu.test(reason)) {
+            // 충돌은 같은 main으로 다시 시도하지 않는다(decide가 건너뛴다).
+            if (!next.wakes[`sync:${action.main}`]) {
+              next.wakes[`sync:${action.main}`]=now;
+              next.queue.push({kind:"dev_conflict",target:0,text:[`main(${action.main})을 dev에 자동으로 병합하다 충돌했습니다.`,
+                "dev에서 작업 브랜치를 만들어 origin/main을 병합하고 충돌을 푼 뒤 dev 대상 PR로 올리세요. 강제 푸시는 하지 않습니다. 충돌이 풀릴 때까지 dev 묶음 출시는 미뤄집니다."].join("\n")});
+            }
+          } else if (!next.wakes[`syncfail:${action.main}`]) {
+            // 권한·보호 규칙 같은 다른 실패는 다음 확인에 다시 시도하되, main 커밋마다 한 번 알린다.
+            next.wakes[`syncfail:${action.main}`]=now;
+            next.queue.push({kind:"dev_sync_failed",target:0,text:`main(${action.main})을 dev에 넣지 못했습니다: ${reason.slice(0,300)}\n권한이나 dev 보호 규칙을 확인하세요. 넣을 때까지 dev 묶음 출시는 미뤄지고, Agent-One이 다음 확인 때 다시 시도합니다.`});
           }
           throw error;
         }
       } else if (action.type==="release_prepare") {
         next.lastReleaseCheck=now;
         const prepared=prepareRelease(action,ctx);
+        if (prepared.state==="nothing_to_release" && action.from!==DEV) next.hotfixHandledAt=now;
         if (prepared.state==="pr") next.release={stage:"pr",version:action.version,pr:prepared.pr,notes:prepared.notes,urgent:action.urgent,at:now};
       } else if (action.type==="release_adopt") {
         next.release={stage:"pr",version:action.version,pr:action.pr,urgent:[],at:now};
@@ -603,6 +613,8 @@ export function tick(ctx) {
   const me=ctx.me ?? run(gh,["api","user","--jq",".login"]).trim();
   if (!me) throw new Error("GitHub login is unknown");
   if (!state.labels) { ensureLabels({gh,run}); state.labels=true; }
+  // dev가 main보다 앞서기 시작한 시각. 묶음 출시의 일주일을 여기서부터 센다. 비교를 읽지 못하면 그대로 둔다.
+  if (snapshot.dev) state.devPendingSince=snapshot.dev.ahead>0 ? state.devPendingSince ?? now : undefined;
   const carried=ctx.git ? carriedApprovals(snapshot,{...ctx,dir:dirname(statePath)}) : {};
   for (const pr of snapshot.pulls) if (carried[pr.number]) pr.carriedApproval=carried[pr.number];
   const plan=decide(snapshot,state,{side,now,repoPath:ctx.repoPath,me});

@@ -140,8 +140,8 @@ test("main hotfixes go out right away, dev changes once a week an hour apart, or
   assert.deepEqual(decideRelease(snap({merged:[pr(30,8*24*3600_000)],dev:{ahead:0,behind:0},releases:releases(9*24*3600_000)}),state,{side:"windows",now:NOW}),[]);
   assert.deepEqual(decideRelease(snap({merged:[pr(30,8*24*3600_000)],releases:releases(9*24*3600_000)}),state,{side:"windows",now:NOW}),[]);
   assert.deepEqual(decideRelease(snap({merged:[pr(30,8*24*3600_000)],dev:{ahead:2,behind:1},releases:releases(9*24*3600_000)}),state,{side:"windows",now:NOW}),[]);
-  // 변경 PR을 찾지 못해도 dev가 앞서 있으면 마지막 정식판 커밋부터 일주일을 센다.
-  assert.equal(decideRelease(snap({dev,releases:releases(7*24*3600_000)}),state,{side:"windows",now:NOW})[0].from,"dev");
+  // 변경 PR을 찾지 못해도 dev가 앞서기 시작한 시각부터 일주일을 센다.
+  assert.equal(decideRelease(snap({dev,releases:releases(8*24*3600_000)}),{...state,devPendingSince:NOW-7*24*3600_000},{side:"windows",now:NOW})[0].from,"dev");
   // release:now는 병합된 dev PR이나 열린 이슈에 붙으면 바로 낸다. 열린 PR에 붙은 것은 병합될 때까지 기다린다.
   assert.deepEqual(decideRelease(snap({merged:[pr(30,1000,[LABELS.now])],dev}),state,{side:"windows",now:NOW}),
     [{type:"release_prepare",version:"1.1.22",from:"dev",changes:[30],urgent:[30]}]);
@@ -671,7 +671,7 @@ test("main is brought into dev by fast-forward when dev has nothing new, otherwi
   // 같은 main에서는 다시 시도하지도 다시 깨우지도 않는다.
   assert.deepEqual(decide(snap({dev:{ahead:3,behind:2}}),first.state,{side:"windows",now:NOW,me:"snetdori"}).actions,[]);
   const other=apply({actions:[{type:"sync_dev",main,fastForward:false}]},initialState(NOW),{gh:"gh",run:()=>{ throw new Error("502"); },now:NOW});
-  assert.equal(other.state.queue.length,0);
+  assert.equal(other.state.queue[0].kind,"dev_sync_failed");
 });
 
 test("readSnapshot reads how far dev is from main, and a missing dev branch is null",()=>{
@@ -697,4 +697,47 @@ test("a dev release is cut from dev and a hotfix release from main",()=>{
     const create=calls.find(c=>c[0]==="gh" && c[2]==="create");
     assert.equal(create[create.indexOf("--base")+1],"main");
   }
+});
+
+test("a main PR with nothing to release does not hold dev back, and the week counts from when dev first got ahead",()=>{
+  const week=7*24*3600_000;
+  const releases=[{tag:"agent-one-windows-x64-v1.1.21",draft:false,publishedAt:NOW-30*24*3600_000,commitAt:NOW-30*24*3600_000}];
+  const docs={number:1,mergedAt:NOW-15*24*3600_000,base:"main",author:"snetdori",labels:[],commit:"d".repeat(40)};
+  const dev={ahead:5,behind:0};
+  const before=decideRelease(snap({merged:[docs],dev,releases}),state,{side:"windows",now:NOW})[0];
+  assert.equal(before.from,"main");
+  // 출시할 변경 기록이 없었으면 그 급한 수정은 다시 세지 않고 dev로 넘어간다.
+  const empty=apply({actions:[before]},state,{gh:"gh",git:"git",node:"node",dir:mkdtempSync(join(tmpdir(),"autopilot-")),now:NOW,
+    run:(file,args)=>{ if (file==="node") { const error=new Error("x"); error.stderr="변경이 없습니다"; throw error; } return ""; }});
+  assert.equal(empty.state.hotfixHandledAt,NOW);
+  assert.equal(decideRelease(snap({merged:[docs],dev,releases}),{...empty.state,lastReleaseCheck:0,devPendingSince:NOW-week},{side:"windows",now:NOW+60_000})[0].from,"dev");
+  // 보이는 dev 병합이 없어도 dev가 앞서기 시작한 시각부터 일주일을 센다.
+  assert.deepEqual(decideRelease(snap({dev,releases}),{...state,devPendingSince:NOW-week+60_000},{side:"windows",now:NOW}),[]);
+  assert.equal(decideRelease(snap({dev,releases}),{...state,devPendingSince:NOW-week},{side:"windows",now:NOW})[0].from,"dev");
+  // 다른 브랜치로 병합된 PR은 급한 수정이 아니다.
+  assert.deepEqual(decideRelease(snap({merged:[{...docs,base:"feature"}],releases}),state,{side:"windows",now:NOW}),[]);
+});
+
+test("tick remembers when dev first got ahead and forgets it once dev is released",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const statePath=join(dir,"autopilot.json");
+  const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}};
+  let compare={ahead:2,behind:0};
+  const run=(file,args)=>args[1]==="graphql" ? JSON.stringify(raw) : String(args[1]).includes("/compare/") ? JSON.stringify(compare) : "";
+  const go=at=>{ tick({statePath,side:"windows",now:at,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})}); return JSON.parse(readFileSync(statePath,"utf8")); };
+  writeFileSync(statePath,JSON.stringify({...initialState(NOW),labels:true}));
+  assert.equal(go(NOW).devPendingSince,NOW);
+  assert.equal(go(NOW+CHECK_EVERY).devPendingSince,NOW);
+  compare={ahead:0,behind:0};
+  assert.equal(go(NOW+2*CHECK_EVERY).devPendingSince,undefined);
+});
+
+test("a sync failure other than a conflict is retried but reported once per main commit",()=>{
+  const main="m".repeat(40);
+  const denied=()=>{ throw new Error("HTTP 403 protected branch"); };
+  const first=apply({actions:[{type:"sync_dev",main,fastForward:true}]},initialState(NOW),{gh:"gh",run:denied,now:NOW});
+  assert.equal(first.state.queue[0].kind,"dev_sync_failed");
+  assert.deepEqual(decide(snap({dev:{ahead:0,behind:1}}),first.state,{side:"windows",now:NOW,me:"snetdori"}).actions.map(a=>a.type),["sync_dev"]);
+  const second=apply({actions:[{type:"sync_dev",main,fastForward:true}]},first.state,{gh:"gh",run:denied,now:NOW+60_000});
+  assert.equal(second.state.queue.length,1);
 });
