@@ -166,3 +166,30 @@ test("a reply in a busy Run is collected even when the full mailbox exceeds Orca
     runtime.close();
   }
 });
+
+// 메일함 읽기가 실패한 것을 "아직 회신 없음(sent)"으로 알리면 이미 온 회신이 없는 것처럼 보인다(이슈 242).
+test("a failed mailbox read is unknown, not sent, and calling collect_role again finds the reply", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-mailbox-timeout-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic mailbox timeout");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-mailbox-timeout",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const review=fixture.job(goal,"ui_ux_pm","mailbox-timeout-review");
+    await execute("assign_role",review);
+    fixture.reply(review.assignmentId);
+    fixture.onHistoryRead(()=>{
+      fixture.onHistoryRead(undefined);
+      throw Error("Orca request timed out");
+    });
+    const first=await execute("collect_role",review);
+    assert.equal(first.state,"unknown");
+    assert.match(first.reason,/메일함/u);
+    assert.equal((await execute("collect_role",review)).state,"replied");
+  } finally {
+    runtime.close();
+  }
+});

@@ -1955,6 +1955,28 @@ test("An unreadable Item history during an owner close is reported as a read fai
   assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:8})).state,"completed");
 });
 
+// Orca가 15초 안에 답하지 않으면 거절 문구 없이 MCP 오류로 끝나 비서가 이유를 알 수 없었다(이슈 242).
+test("A timed-out first Item read is rejected as item_unreadable before any write, and the same call works again",async t => {
+  const timeout=()=>{ throw Error("Orca request timed out"); };
+  const f=fixture(t);
+  f.events.push({id:"e1",kind:"commented",actor:{kind:"bot",botId,chatId},data:{text:"닫을까요?",ask:{questions:[{prompt:"닫을까요?"}]}},at:Date.now()},
+    {id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"닫기",answers:"e1"},at:Date.now()});
+  f.beforeShow=()=>{ f.beforeShow=undefined; timeout(); };
+  const closed=await f.call("complete_existing_item",{itemNumber,expectedVersion:8});
+  assert.equal(closed.state,"rejected");
+  assert.equal(closed.reason,"item_unreadable");
+  assert.match(closed.detail,/expectedVersion/u);
+  assert.deepEqual(f.writes,[]);
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:8})).state,"completed");
+  const done=strandedItem(t);
+  done.beforeShow=()=>{ done.beforeShow=undefined; timeout(); };
+  const moved=await done.call("transfer_item_chat",{itemNumber,expectedVersion:8});
+  assert.equal(moved.state,"rejected");
+  assert.equal(moved.reason,"item_unreadable");
+  assert.deepEqual(done.writes,[]);
+  assert.equal((await done.call("transfer_item_chat",{itemNumber,expectedVersion:8})).state,"transferred");
+});
+
 test("Formal Item reconciles the exact lost completion receipt and rejects outside done transitions",async t => {
   for (const source of ["outside","lost","wrong actor"]) await t.test(source,async t=>{
     const f=fixture(t);
