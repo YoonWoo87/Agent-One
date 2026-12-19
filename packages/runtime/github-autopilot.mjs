@@ -30,6 +30,7 @@ export const CHECK_EVERY=20*60_000;
 // 취소된 검사를 다시 돌리는 횟수와 간격.
 export const RERUN_LIMIT=3, RERUN_GAP=30*60*1000;
 export const JOBS_FAIL_LIMIT=3;
+export const LABELS_VERSION=2;
 export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip",dev:"release:dev"});
 const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
@@ -622,7 +623,8 @@ export function tick(ctx) {
   // 이 PC의 GitHub 계정. 같은 OS의 다른 담당자 PC와 일을 나누는 데 쓴다.
   const me=ctx.me ?? run(gh,["api","user","--jq",".login"]).trim();
   if (!me) throw new Error("GitHub login is unknown");
-  if (!state.labels) { ensureLabels({gh,run}); state.labels=true; }
+  // 라벨이 늘면 LABELS_VERSION을 올린다. 이미 돌던 PC도 새 라벨(release:dev)을 한 번 만든다. 없으면 출시 PR 생성이 실패한다.
+  if (state.labels!==LABELS_VERSION) { ensureLabels({gh,run}); state.labels=LABELS_VERSION; }
   // dev가 main보다 앞서기 시작한 시각. 묶음 출시의 일주일을 여기서부터 센다. 비교를 읽지 못하면 그대로 둔다.
   if (snapshot.dev) state.devPendingSince=snapshot.dev.ahead>0 ? state.devPendingSince ?? now : undefined;
   // 다른 PC가 낸 묶음 출시 시각도 저장해 둔다. 최근 병합 목록(30개)에서 빠져도 주간 시계의 하한이 남는다.

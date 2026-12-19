@@ -250,7 +250,7 @@ test("tick reads one snapshot, saves state and labels once",()=>{
   assert.ok(calls.includes("api user"));
   assert.equal(calls.filter(c=>c==="label create").length,5);
   const saved=JSON.parse(readFileSync(join(dir,"autopilot.json"),"utf8"));
-  assert.equal(saved.labels,true);
+  assert.equal(saved.labels,2);
   assert.equal(saved.claims["7"],NOW);
   assert.equal(saved.active,true);
 });
@@ -759,4 +759,18 @@ test("a sync failure other than a conflict is retried but reported once per main
   assert.deepEqual(decide(snap({dev:{ahead:0,behind:1}}),first.state,{side:"windows",now:NOW,me:"snetdori"}).actions.map(a=>a.type),["sync_dev"]);
   const second=apply({actions:[{type:"sync_dev",main,fastForward:true}]},first.state,{gh:"gh",run:denied,now:NOW+60_000});
   assert.equal(second.state.queue.length,1);
+});
+
+test("a PC that made the labels before release:dev existed makes them once more",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const statePath=join(dir,"autopilot.json");
+  const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}};
+  const created=[];
+  const run=(file,args)=>{ if (args[0]==="label") created.push(args[2]); return args[1]==="graphql" ? JSON.stringify(raw) : ""; };
+  writeFileSync(statePath,JSON.stringify({...initialState(NOW),labels:true}));
+  tick({statePath,side:"windows",now:NOW,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})});
+  assert.ok(created.includes("release:dev"));
+  created.length=0;
+  tick({statePath,side:"windows",now:NOW+CHECK_EVERY,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})});
+  assert.deepEqual(created,[]);
 });
