@@ -1714,7 +1714,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         assignmentId:id,assignmentState:result.state,nextActions,activeWorkers,...summary(current)};
     }
     activeWorkers.push(...repairAssignments(item));
-    if (activeWorkers.length || nextActions.length && await observeTurn(item.chat.id)==="working") {
+    // 소유자에게 물을 질문이 있으면 PM이 일하는 중이어도 질문을 올린다. 진행 중으로 돌려보내면 비서가 댓글로 묻게 되고 Item은 '대기'로 숨는다.
+    if (approvalQuestion===undefined && (activeWorkers.length || nextActions.length && await observeTurn(item.chat.id)==="working")) {
       const progress = {state:"continue",nextActions,activeWorkers};
       const moved = isWorking(item.status) ? {item} : await move(item,"in-progress");
       if (moved.error) return moved.error;
