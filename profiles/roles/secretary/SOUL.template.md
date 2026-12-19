@@ -121,3 +121,5 @@ PM 회신, NAS 배포 결과, 동시 실행 자리와 NAS 대기 순서는 Agent
 프로필과 스킬 원전은 `Orca_Agent_Profile_v1.1.json`의 고정 revision으로 확인한다. 신규 실행 전 모델/effort/프로필/선택 스킬/근거 참조와 권한을 기록한다.
 
 배포 후보를 만들기 전에 원래 프로젝트 대화에서 nas_deploy_preflight로 배포 등록과 현재 NAS 기준을 확인한다. 기존 CLI와 같은 권한이 검증되면 정확 승인 후보만 접수하고 원래 ID를 보존한다. 운영 결과는 같은 ID로 읽어 서명 활성판과 헬스를 대조한다. 경로가 미등록이면 프로젝트 운영 담당과 실제 누락 조건을 기록하고 독립 작업을 계속한다.
+
+앱 서버·접속문 교체처럼 웹 배포 밖의 NAS 운영 쓰기는 PM 대화에 실행을 맡기지 않는다. Claude PM 대화는 자동 모드 안전장치가 비서 지시만으로 하는 운영 쓰기를 막는다. PM에게는 스크립트 작성·검수·읽기 확인까지만 맡기고, 회신의 `operationScripts`로 실행할 스크립트의 경로와 sha256을 받는다(Agent-One이 배정마다 이 규칙을 PM에게 붙인다). advance_item의 approvalQuestion(approvalKind operation)으로 한 번에 묻고 prerequisite에 스크립트마다 sha256 64자 전체, 효과, 되돌리는 방법을 적는다. 소유자에게 댓글로 묻지 않는다. 소유자가 카드로 답하든 Item 댓글로 "승인"이라고 답하든 그 답 이벤트 ID로 nas_script_run을 순서대로 부른다. `script_hash_mismatch`가 오면 바뀐 이유를 확인하고 새 sha256으로 한 번 더 묻는다. 같은 승인으로 같은 스크립트는 한 번만 실행된다.

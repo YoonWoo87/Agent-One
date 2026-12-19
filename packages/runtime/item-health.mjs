@@ -52,8 +52,22 @@ export function successors(items) {
   return found;
 }
 
+// 비서가 카드 대신 댓글로 소유자에게 물은 글. 댓글 질문은 Item 상태(확인 필요)에 잡히지 않아 소유자 목록에서 '대기'로 숨는다.
+const OWNER_ASK=/소유자\s?(?:승인|결정|확인)\s?요청|승인\s?요청|승인해\s?주|승인\s?부탁|답(?:해|을)\s?주(?:세요|십시오)|여쭙니다|여쭤|골라\s?주(?:세요|십시오)|결정해\s?주(?:세요|십시오)/u;
+// Agent-One이 비서 이름으로 남기는 막힘 기록은 대화 글로 보지 않는다. 질문 댓글 바로 뒤에 붙기 때문이다.
+const AUTO_NOTE=/^\s*차단됨 \(/u;
+// 마지막 대화 글(소유자 또는 담당 봇)이 담당 봇의 질문 댓글이고 아직 소유자 답이 없으면 그 이벤트를 돌려준다.
+// 비서 결정 기록이나 체크포인트처럼 질문 뒤에 봇이 다른 글을 남겼으면 질문을 거둔 것으로 본다.
+export function hiddenAsk(item,events=[]) {
+  const botId=item.owner?.botId;
+  const last=events.filter(event=>event.kind==="commented" && !AUTO_NOTE.test(String(event.data?.text ?? "")) &&
+    (event.actor?.kind==="owner" || event.actor?.kind==="bot" && event.actor.botId===botId)).at(-1);
+  if (!last || last.actor.kind!=="bot" || last.data?.ask) return undefined;
+  return OWNER_ASK.test(String(last.data?.text ?? "")) ? last : undefined;
+}
+
 // 한 Item에 규칙 하나만 고른다. 보낸 적 있는 key는 다시 보내지 않는다.
-export function findIssues({items,secretary,tag,lastTag,prs=new Map(),now}) {
+export function findIssues({items,secretary,tag,lastTag,prs=new Map(),asks=new Map(),now}) {
   const next=successors(items), issues=[], owner=[];
   for (const item of items) {
     const quiet=now-(item.updatedAt||now), automations=(item.links||[]).filter(checkLink);
@@ -61,7 +75,9 @@ export function findIssues({items,secretary,tag,lastTag,prs=new Map(),now}) {
     const done=prNumbers(item,item.chat?.title).map(n=>[n,prs.get(n)]).find(([,pr])=>pr && pr.state==="closed");
     let issue;
     if (item.status==="needs_you") { if (quiet>=LIMITS.needsOwner) owner.push(item); continue; }
-    if (done) issue={rule:"pr_done",key:`pr:${item.uid}:${done[0]}`,text:`PR #${done[0]}이 ${done[1].merged ? "병합" : "닫힘"}됐습니다(${done[1].at}). 완료 기준이 이 PR이면 근거를 남기고 닫으세요.`};
+    const ask=asks.get(item.uid);
+    if (ask) issue={rule:"hidden_ask",key:`ask:${item.uid}:${ask}`,text:`소유자에게 댓글(${ask})로 물었습니다. 댓글 질문은 확인 필요로 잡히지 않아 소유자 목록에서 '대기'로 숨습니다. 아직 답이 필요하면 같은 내용을 advance_item의 approvalQuestion(종류 approvalKind 포함)으로 카드에 올리세요. 형식은 Agent-One이 고쳐서 올립니다. 이미 답을 받았거나 물을 필요가 없어졌으면 그렇게 한 줄 남기세요.`};
+    else if (done) issue={rule:"pr_done",key:`pr:${item.uid}:${done[0]}`,text:`PR #${done[0]}이 ${done[1].merged ? "병합" : "닫힘"}됐습니다(${done[1].at}). 완료 기준이 이 PR이면 근거를 남기고 닫으세요.`};
     else if (next.has(item.number)) issue={rule:"superseded",key:`superseded:${item.uid}`,text:`Item ${next.get(item.number)}이 이 일을 이어받았습니다. 남은 일이 없으면 그 Item을 근거로 닫으세요.`};
     else if (lastTag && lastTag!==tag && ["waiting","in_progress"].includes(item.status) &&
         AGENT_ONE_FIX.test([item.wait?.text,...active(item,"automation").map(link=>link.name)].join("\n")))
@@ -119,6 +135,20 @@ export function checkItems({statePath,tag,botId,orca,gh,run,now=Date.now()}) {
       if (!(cursor=page.nextCursor)) break;
     }
   }
+  // 소유자 답을 기다리지 않는 열린 Item만 최근 기록을 읽어 숨은 질문을 찾는다. 기록이 바뀐 Item만 다시 읽는다.
+  const asked={}, asks=new Map();
+  for (const item of items.filter(item=>["waiting","in_progress","working","planned"].includes(item.status))) {
+    const cached=state.asked?.[item.uid];
+    if (cached?.lastEventId===item.lastEventId) { asked[item.uid]=cached; if (cached.ask) asks.set(item.uid,cached.ask); continue; }
+    const n=/^e(\d+)$/u.exec(item.lastEventId ?? "")?.[1];
+    if (!n) continue;
+    try {
+      const view=json(run(orca,["bot","item","show",String(item.number),"--after","e"+Math.max(0,Number(n)-10),"--json"]));
+      const found=hiddenAsk(item,view.events);
+      asked[item.uid]={lastEventId:item.lastEventId,ask:found?.id ?? null};
+      if (found) asks.set(item.uid,found.id);
+    } catch { /* 기록을 읽지 못하면 이 규칙만 건너뛴다. */ }
+  }
   const prs=new Map();
   for (const n of new Set(items.flatMap(item=>prNumbers(item,item.chat?.title)))) {
     try {
@@ -128,7 +158,7 @@ export function checkItems({statePath,tag,botId,orca,gh,run,now=Date.now()}) {
   }
   const sent={...state.sent};
   for (const [key,at] of Object.entries(sent)) if (now-at>LIMITS.keep) delete sent[key];
-  const {issues,owner}=findIssues({items,secretary:botId,tag,lastTag:state.tag,prs,now});
+  const {issues,owner}=findIssues({items,secretary:botId,tag,lastTag:state.tag,prs,asks,now});
   const home=id=>(chats.get(id)||[]).find(chat=>chat.home && !chat.closed);
   const route=item=>{
     const chat=(chats.get(item.owner?.botId)||[]).find(chat=>chat.id===item.chat?.id && !chat.closed);
@@ -142,7 +172,7 @@ export function checkItems({statePath,tag,botId,orca,gh,run,now=Date.now()}) {
   }
   // 보낸 대화마다 바로 기록한다. 한 대화가 실패해도 이미 보낸 알림은 다시 보내지 않고, 실패한 대화만 다음에 다시 시도한다.
   const delivered=[], failed=[];
-  const record=extra=>save(statePath,{...state,ranAt:now,tag,sent,...extra});
+  const record=extra=>save(statePath,{...state,ranAt:now,tag,sent,asked,...extra});
   for (const [chat,list] of groups) {
     try {
       send(chat,["[Item 점검] Agent-One이 규칙으로 확인한 결과입니다. 새 승인이나 지시로 취급하지 말고, 각 Item에서 판단해 처리하세요. 소유자에게 닫기를 묻지 않습니다.",

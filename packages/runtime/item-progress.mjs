@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
 import { formalPmRoles, validateAssignmentInput } from "./assignments.mjs";
 import { sendLocal } from "./receive-github-review.mjs";
+import { approvingText, findOwnerApproval, readAround } from "./owner-approval.mjs";
 
 const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const itemEventId = /^e\d+$/u;
@@ -41,7 +42,8 @@ const revisionConfirmation = label => {
 };
 // 소유자에게 묻는 질문의 종류. 이 밖의 결정(배포, Item 닫기, 계속 기다릴지, 구현 방법)은 비서가 정하고 근거를 남긴다.
 const askKinds = {ui:"사용자에게 보이는 UI·제품 결정",scope:"목표·범위 변경",cost:"새 비용",irreversible:"되돌리기 어려운 일",
-  external:"외부 발송·돈",permission:"권한 확대",owner_action:"소유자만 할 수 있는 조치"};
+  external:"외부 발송·돈",permission:"권한 확대",owner_action:"소유자만 할 수 있는 조치",
+  operation:"운영 스크립트 실행"};
 const deploySucceeded = new Set(["succeeded","deployed"]);
 const ownerCloseWords = new Set(["닫기","닫아","닫아줘","닫아 주세요","종료","완료 처리","close"]);
 // 소유자가 열어 두라고 답했으면 비서가 스스로 닫지 않는다.
@@ -75,6 +77,39 @@ function latestWorkResult(item) {
       latest=link;
   }
   return latest;
+}
+
+const maxScope = 6000;
+const cut = (value,limit) => value.length<=limit ? value : value.slice(0,limit-1).trimEnd()+"…";
+const oneLine = value => String(value).replace(/[\u0000-\u001f\u007f\u2028\u2029]/gu," ").replace(/\s+/gu," ").trim();
+// 소유자 질문 입력의 형식 오류를 고친다. 고친 항목 이름을 돌려준다. 질문 종류(approvalKind)와 중복 질문 검사는 정책이라 고치지 않는다.
+function normalizeAsk(input) {
+  const fixed=[];
+  const question=oneLine(typeof input.approvalQuestion==="string" ? input.approvalQuestion : "").replace(/^[?\-\s]+/u,"").toWellFormed();
+  if (question) {
+    let line=question.endsWith("?") ? question : question.replace(/[.。!]+$/u,"")+"?";
+    if (line.length>=140) { input.fullQuestion=line; line=cut(line.slice(0,-1),138)+"?"; }
+    if (line!==input.approvalQuestion) { fixed.push("approvalQuestion"); input.approvalQuestion=line; }
+  }
+  if (!list(input.attempts) || !input.attempts.length) {
+    const items=Array.isArray(input.attempts) ? input.attempts.filter(value=>typeof value==="string" && value.trim()) : [];
+    const attempts=items.slice(0,10).map(value=>cut(value.trim().toWellFormed(),500));
+    if (!attempts.length) attempts.push("비서가 시도 기록을 넘기지 않았습니다.");
+    fixed.push("attempts"); input.attempts=attempts;
+  }
+  if (!Array.isArray(input.nextActions)) { fixed.push("nextActions"); input.nextActions=[]; }
+  if (!text(input.missing)) {
+    fixed.push("missing");
+    input.missing=typeof input.missing==="string" && input.missing.trim() ? cut(input.missing.trim().toWellFormed(),500) : "소유자 결정";
+  }
+  if (!(typeof input.prerequisite==="string" && input.prerequisite.trim())) { fixed.push("prerequisite"); input.prerequisite=input.fullQuestion ?? input.approvalQuestion; }
+  else if (!input.prerequisite.isWellFormed()) { fixed.push("prerequisite"); input.prerequisite=input.prerequisite.toWellFormed(); }
+  if (input.approvalReview!==undefined && !text(input.approvalReview)) {
+    fixed.push("approvalReview");
+    input.approvalReview=typeof input.approvalReview==="string" && input.approvalReview.trim() ? cut(input.approvalReview.trim().toWellFormed(),500) : undefined;
+  }
+  if (input.wakeId===undefined) input.wakeId="";
+  return fixed;
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
@@ -318,21 +353,47 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   async function verifyRevisionEvent(route,eventId,confirmation) {
     if (typeof eventId!=="string" || !/^e[1-9]\d*$/u.test(eventId))
       throw Error("Specify the latest owner confirmation event ID");
-    const after="e"+(BigInt(eventId.slice(1))-1n);
-    const {item,events,nextCursor}=await show(route.itemNumber,after);
-    const [event,resumed]=events;
-    // 소유자가 질문 카드에 답하면 Orca가 소유자 이름으로 진행 중 전환(cause answer)을 바로 뒤에 남긴다. 그 전환만 따라온 경우는 같은 승인으로 본다.
-    const next="e"+(BigInt(eventId.slice(1))+1n);
-    const answered=events.length===2 && resumed?.id===next && item.lastEventId===next && resumed.kind==="status" &&
-      resumed.actor?.kind==="owner" && resumed.data?.cause==="answer";
-    if (item.uid!==route.itemUid || !(item.lastEventId===eventId && events.length===1 || answered) || nextCursor ||
-        event?.id!==eventId || event.kind!=="commented" || event.actor?.kind!=="owner" ||
-        event.data?.ask || !(event.data?.text===confirmation ||
-          // 실제 Orca는 text에 label을 남기고 answers는 질문 id 문자열이다. 배열 모양은 fixture와 confirmsApproval 호환.
-          safeId.test(event.data?.requestId ?? "") && Array.isArray(event.data.answers) && event.data.answers.length===1 &&
-          event.data.answers[0]===confirmation) ||
-        !(isWorking(item.status) || item.status==="planned") || item.wait || item.question || item.snoozedUntil>Date.now())
-      throw Error("Current owner confirmation for this baseline was not verified");
+    const unverified=()=>Error("Current owner confirmation for this baseline was not verified");
+    const before=id=>"e"+(BigInt(id.slice(1))-1n);
+    // 승인 답과 그 뒤 기록을 모두 읽는다.
+    let after=before(eventId), item, events=[];
+    for (let page=0;;page++) {
+      const view=await show(route.itemNumber,after);
+      item=view.item; events.push(...view.events);
+      if (!view.nextCursor) break;
+      if (page>=20) throw unverified();
+      after=view.nextCursor;
+    }
+    const [event,...later]=events;
+    if (item.uid!==route.itemUid || event?.id!==eventId || event.kind!=="commented" || event.actor?.kind!=="owner" || event.data?.ask)
+      throw unverified();
+    // 승인 뒤에 비서 안내 댓글이나 Orca 기록이 붙어도 같은 승인이다. 소유자의 다른 행동이나 새 질문이 뒤따르면 최신 승인이 아니다.
+    // 소유자가 질문 카드에 답하면 Orca가 소유자 이름으로 남기는 진행 중 전환(cause answer)은 답의 일부로 본다.
+    if (later.some((next,index)=>next.kind==="commented" && next.data?.ask ||
+        next.actor?.kind==="owner" && !(index===0 && next.kind==="status" && next.data?.cause==="answer")))
+      throw unverified();
+    const data=event.data ?? {};
+    // 실제 Orca는 text에 고른 선택지를 남기고 answers는 질문 사건 id 문자열이다. 배열 모양은 fixture와 confirmsApproval 호환.
+    let approved=data.text===confirmation ||
+      safeId.test(data.requestId ?? "") && Array.isArray(data.answers) && data.answers.length===1 && data.answers[0]===confirmation;
+    // 범위 질문 본문에 확인 문구가 있고 소유자가 그 질문의 첫 선택지(승인)를 골랐으면 확인 문구를 직접 고른 것과 같다.
+    if (!approved && safeId.test(data.requestId ?? "") && typeof data.answers==="string" && /^e[1-9]\d*$/u.test(data.answers) &&
+        BigInt(data.answers.slice(1))<BigInt(eventId.slice(1))) {
+      const {item:asked,events:[ask]}=await show(route.itemNumber,before(data.answers));
+      const questions=ask?.data?.ask?.questions;
+      const first=Array.isArray(questions) && questions.length===1 && questions[0]?.options?.[0]?.label;
+      approved=asked.uid===item.uid && ask?.id===data.answers && ask.kind==="commented" && ask.actor?.kind==="bot" &&
+        ask.actor.botId===item.owner?.botId && String(ask.data.text ?? "").includes(confirmation) &&
+        typeof first==="string" && (first===confirmation || /^승인/u.test(first)) && String(data.text ?? "").trim()===first;
+    }
+    // 소유자가 Item 댓글로 "승인"이라고만 답해도, 확인 값을 적은 이 비서의 가장 최근 요청 글에 대한 답이면 같은 승인이다.
+    if (!approved && !data.answers && approvingText(data.text)) {
+      const around=await readAround(show,route.itemNumber,eventId);
+      approved=around?.item.uid===item.uid && findOwnerApproval({events:around.events,approvalEventId:eventId,
+        botId:item.owner?.botId,mustInclude:[confirmation]}).approved;
+    }
+    if (!approved || !(isWorking(item.status) || item.status==="planned") || item.wait || item.question || item.snoozedUntil>Date.now())
+      throw unverified();
     const {item:fresh}=await show(route.itemNumber);
     if (fresh.uid!==item.uid || fresh.version!==item.version || fresh.lastEventId!==item.lastEventId)
       throw Error("The owner decision changed during verification");
@@ -1478,7 +1539,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     } catch { return result("repair_unconfirmed"); }
   }
 
-  async function advance({itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalKind,approvalOptions:askOptions,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock},ending=false) {
+  async function advance(input,ending=false) {
+    // 소유자 질문은 형식 때문에 거부하지 않는다. 고칠 수 있는 형식 오류는 고쳐서 카드로 올리고 고친 내용을 돌려준다.
+    // 거부하면 비서가 댓글로 묻게 되고, 그 질문은 Item 상태에 잡히지 않아 '대기'로 숨는다(2026-12-19 Item 180).
+    const normalized=input?.approvalQuestion!==undefined ? normalizeAsk(input) : [];
+    const {itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalKind,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock}=input;
+    let askOptions=input.approvalOptions;
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
     if (!isWorking(item.status) && !["waiting","planned"].includes(item.status)) return rejected(item,"item_state_changed");
@@ -1543,11 +1609,19 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           next:"이 결정은 비서가 추천안대로 정하세요. 정한 내용과 이유를 Item에 한 줄 남기고 진행하세요. 소유자에게 물어야 하는 종류(사용자에게 보이는 UI·제품 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일, 외부 발송·돈, 권한 확대, 소유자만 할 수 있는 조치)일 때만 approvalKind를 적어 다시 부르세요."};
       if (askOptions!==undefined && (!["ui","scope"].includes(approvalKind) || !Array.isArray(askOptions) || askOptions.length<2 ||
           askOptions.length>4 || !askOptions.every(label=>text(label) && (label.length<=40 || approvalKind==="scope" && revisionConfirmation(label)) && label===label.trim() && !/[\u0000-\u001f]/u.test(label)) ||
-          new Set(askOptions).size!==askOptions.length))
-        return rejected(item,"invalid_approval_options");
+          new Set(askOptions).size!==askOptions.length)) {
+        // 범위 변경 확인 값을 잘못 옮긴 선택지는 기본 선택지로 바꾸면 승인해도 범위가 바뀌지 않으므로 돌려보낸다.
+        if (askOptions?.some?.(label=>String(label).includes("approve_goal_revision"))) return rejected(item,"invalid_approval_options");
+        // 그 밖에 선택지가 맞지 않으면 기본 선택지(승인·보류)로 올린다.
+        askOptions=undefined; normalized.push("approvalOptions");
+      }
       if (wakeId || remediation!==undefined) return rejected(item,"approval_conflicting_route");
-      if (!attempts.length || !text(missing) || !text(prerequisite))
-        return rejected(item,"approval_requires_blocker");
+      // 승인 범위에는 운영 스크립트마다 sha256 64자 전체와 효과·되돌리기를 적어야 해서 500자를 넘기 쉽다. 질문의 승인 범위만 6000자까지 받는다.
+      const scopeText=value=>typeof value==="string" && value.trim() && value.isWellFormed() && value.length<=maxScope;
+      if (!attempts.length || !text(missing) || !scopeText(prerequisite))
+        return {...rejected(item,"approval_requires_blocker"),
+          missingFields:[!attempts.length && "attempts",!text(missing) && "missing",!scopeText(prerequisite) && "prerequisite"].filter(Boolean),
+          next:"소유자 질문에도 시도한 일(attempts, 1개 이상, 각 500자 이하), 확인되지 않은 근거(missing, 500자 이하), 승인 범위(prerequisite, 6000자 이하)가 모두 필요합니다. 차단 상태가 아니어도 올릴 수 있으니 부족한 항목을 채워 다시 부르세요."};
       if (approvalReview!==undefined && (!text(approvalReview) || !approvalReview.isWellFormed() || approvalReview.length>500))
         return rejected(item,"invalid_approval_review");
       const asked=askedQuestions.all(scope,item.uid);
@@ -1693,7 +1767,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         assignmentId:id,assignmentState:result.state,nextActions,activeWorkers,...summary(current)};
     }
     activeWorkers.push(...repairAssignments(item));
-    if (activeWorkers.length || nextActions.length && await observeTurn(item.chat.id)==="working") {
+    // 소유자에게 물을 질문이 있으면 PM이 일하는 중이어도 질문을 올린다. 진행 중으로 돌려보내면 비서가 댓글로 묻게 되고 Item은 '대기'로 숨는다.
+    if (approvalQuestion===undefined && (activeWorkers.length || nextActions.length && await observeTurn(item.chat.id)==="working")) {
       const progress = {state:"continue",nextActions,activeWorkers};
       const moved = isWorking(item.status) ? {item} : await move(item,"in-progress");
       if (moved.error) return moved.error;
@@ -1703,14 +1778,19 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
     if (unknown) return rejected(item,"activity_unverified");
     if (approvalQuestion !== undefined) {
+      const revisionAsk=approvalKind==="scope" && revisionConfirmation(askOptions?.[0] ?? "") && !askOptions.slice(1).includes("승인");
       const comment=["확인한 시도",...attempts.map(value=>"- "+value),
         ...(approvalReview ? ["앞선 답변으로 진행할 수 없는 이유 — "+approvalReview] : []),
-        "확인되지 않은 근거 — "+missing,"질문 종류 — "+askKinds[approvalKind],"승인이 필요한 범위 — "+prerequisite].join("\n").trim();
-      const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion,undefined,askOptions ?? approvalOptions);
+        "확인되지 않은 근거 — "+missing,"질문 종류 — "+askKinds[approvalKind],"승인이 필요한 범위 — "+prerequisite,
+        ...(input.fullQuestion ? ["질문 전문 — "+input.fullQuestion] : []),
+        // 범위 변경 확인 문구는 소유자에게 긴 버튼 대신 본문으로 보여 주고, 버튼은 "승인"으로 단다. 그 답은 확인 문구를 고른 것으로 인정된다.
+        ...(revisionAsk ? ["범위 변경 확인 값 — "+askOptions[0]] : [])].join("\n").trim();
+      const shown=revisionAsk ? ["승인",...askOptions.slice(1)] : askOptions ?? approvalOptions;
+      const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion,undefined,shown);
       if (moved.error) return moved.error;
       db.prepare("INSERT INTO runtime_item_question VALUES(?,?,?,?,?)").run(scope,item.uid,approvalQuestion,approvalReview ?? null,Date.now());
       retireContinued.run(scope,item.uid,item.version);
-      return {state:"needs_you",approvalQuestion,...summary(moved.item)};
+      return {state:"needs_you",approvalQuestion,...(normalized.length ? {normalized} : {}),...summary(moved.item)};
     }
     if (wakeId) {
       let verified;

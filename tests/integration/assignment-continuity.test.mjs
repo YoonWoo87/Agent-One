@@ -163,6 +163,8 @@ test("a closed chat continues in a new chat with the specialist's handoff",async
   assert.equal(first.spec.handoffFile,"handoff/first.md");
   assert.match(first.spec.teamRule,/dev-scout[\s\S]*dev-builder[\s\S]*dev-reviewer/u);
   assert.match(first.spec.workspaceRule,/\.worktrees\/<name>[\s\S]*\.agent-one\/<assignment>\/[\s\S]*C:\\wt/u);
+  // PM 대화는 운영 쓰기를 실행하지 않고 스크립트와 sha256을 회신한다(2026-12-19 Item 153).
+  assert.match(first.spec.operationRule,/Never run writes to the NAS[\s\S]*operationScripts[\s\S]*sha256/u);
   assert.match(first.spec.itemRule,/Do not open a new Item[\s\S]*mark it done/u);
   assert.equal(first.spec.previousWork,undefined);
   fixture.reply("first");

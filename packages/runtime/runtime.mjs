@@ -2,6 +2,7 @@
 import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
 import { openNasDeployment } from "./nas-deployment.mjs";
+import { openNasScript } from "./nas-script.mjs";
 import { openWorkCapacity } from "./work-capacity.mjs";
 import { activeDrain } from "./update-drain.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
@@ -77,6 +78,8 @@ export function openRuntime(config, directory, dependencies = {}) {
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
   const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession,
     trialStatus:dependencies.readProtectedTrial,send:dependencies.sendWake});
+  const nasScript = openNasScript({dir:directory,db,scope,orca:callOrca,nativeSession,
+    ...(dependencies.runNasScript ? {runScript:dependencies.runNasScript} : {})});
   const terminalHandle = dependencies.callOrca ? dependencies.terminalHandle : process.env.ORCA_TERMINAL_HANDLE?.trim();
   const briefDirectory = config.projectBriefDirectory ?? directory;
   const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
@@ -588,6 +591,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
       if (action==="nas_deploy_status") return nasDeployment.status(input);
+      if (action==="nas_script_run") return nasScript.execute(input);
       if (action==="resume_item_wait") return items.resume(input);
       if (action==="bind_formal_item") return items.bindFormal(input);
       if (action==="complete_formal_item") return items.completeFormal(input);
