@@ -774,6 +774,28 @@ test("A user-visible choice can offer its own options, and only for ui or scope"
   assert.match(f.writes[0].body,/질문 종류 — 사용자에게 보이는 UI·제품 결정/u);
 });
 
+test("A scope question can offer the goal revision confirmation line as a choice despite its length",async t => {
+  const f=fixture(t);
+  const goal={goalId:"scope-choice",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:{...goal,revision:2,objective:"Save only"}})).revisionProposal;
+  f.item.status="planned";
+  const approvalQuestion="목표 범위를 rev2로 바꿀까요?";
+  const digest=JSON.parse(confirmation).digest;
+  const bad=[
+    ["ui",confirmation],["scope",confirmation+" "],["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.toUpperCase()})],
+    ["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.slice(1)})],
+    ["scope",JSON.stringify({decision:"other",digest})],["scope",JSON.stringify({decision:"approve_goal_revision",digest,extra:1})],
+    ["scope","x".repeat(41)]];
+  for (const [approvalKind,label] of bad)
+    assert.equal((await f.call("advance_item",{...noWake,approvalKind,approvalQuestion,approvalOptions:[label,"보류"]})).reason,"invalid_approval_options");
+  assert.deepEqual(f.writes,[]);
+  const result=await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion,approvalOptions:[confirmation,"보류"]});
+  assert.equal(result.state,"needs_you");
+  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),[confirmation,"보류"]);
+});
+
 test("A lost owner decision write is recovered when Orca trims the approval context",async t => {
   const f=fixture(t);
   f.item.status="planned";

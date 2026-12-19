@@ -31,6 +31,14 @@ const summary = item => ({itemNumber:item.number,version:item.version});
 const rejected = (item,reason) => ({state:"rejected",reason,...summary(item),itemStatus:item.status});
 const compareGoalIds = (a,b) => a.goalId === b.goalId ? 0 : a.goalId < b.goalId ? -1 : 1;
 const approvalOptions = ["승인","보류"];
+// 목표 범위 변경 승인 문구(goal_status의 revisionProposal.confirmation)는 40자를 넘어도 선택지로 허용한다.
+const revisionConfirmation = label => {
+  try {
+    const value=JSON.parse(label);
+    return Object.keys(value).length===2 && value.decision==="approve_goal_revision" && /^[0-9a-f]{64}$/u.test(value.digest) &&
+      JSON.stringify(value)===label;
+  } catch { return false; }
+};
 // 소유자에게 묻는 질문의 종류. 이 밖의 결정(배포, Item 닫기, 계속 기다릴지, 구현 방법)은 비서가 정하고 근거를 남긴다.
 const askKinds = {ui:"사용자에게 보이는 UI·제품 결정",scope:"목표·범위 변경",cost:"새 비용",irreversible:"되돌리기 어려운 일",
   external:"외부 발송·돈",permission:"권한 확대",owner_action:"소유자만 할 수 있는 조치"};
@@ -1517,7 +1525,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         return {...rejected(item,"decide_yourself"),askKinds:Object.keys(askKinds),
           next:"이 결정은 비서가 추천안대로 정하세요. 정한 내용과 이유를 Item에 한 줄 남기고 진행하세요. 소유자에게 물어야 하는 종류(사용자에게 보이는 UI·제품 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일, 외부 발송·돈, 권한 확대, 소유자만 할 수 있는 조치)일 때만 approvalKind를 적어 다시 부르세요."};
       if (askOptions!==undefined && (!["ui","scope"].includes(approvalKind) || !Array.isArray(askOptions) || askOptions.length<2 ||
-          askOptions.length>4 || !askOptions.every(label=>text(label) && label.length<=40 && label===label.trim() && !/[\u0000-\u001f]/u.test(label)) ||
+          askOptions.length>4 || !askOptions.every(label=>text(label) && (label.length<=40 || approvalKind==="scope" && revisionConfirmation(label)) && label===label.trim() && !/[\u0000-\u001f]/u.test(label)) ||
           new Set(askOptions).size!==askOptions.length))
         return rejected(item,"invalid_approval_options");
       if (wakeId || remediation!==undefined) return rejected(item,"approval_conflicting_route");
