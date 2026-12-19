@@ -307,7 +307,8 @@ const json=raw=>{
 export function deliverWakes(state,{orca,botId,openerId=botId,run,dir,now}) {
   if (!state.queue.length) return state;
   const chats=json(run(orca,["bot","chats","--bot",botId,"--json"])).chats||[];
-  const open=chats.filter(chat=>!chat.closed && chat.title===SUBJECT);
+  // Orca는 다른 봇이 연 대화 제목 앞에 "보낸 봇 이름: "을 붙이므로 끝부분으로 찾는다.
+  const open=chats.filter(chat=>!chat.closed && (chat.title===SUBJECT || String(chat.title||"").endsWith(`: ${SUBJECT}`)));
   const chat=open.find(c=>c.id===state.chat) || open.sort((a,b)=>(b.lastActivityAt||0)-(a.lastActivityAt||0))[0];
   if (!chat) {
     if (state.requested && now-state.requested<24*3600_000) return state;
