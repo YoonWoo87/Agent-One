@@ -434,6 +434,29 @@ for (const pm of ["working","waiting-on-own-wake","idle"]) test("An ending turn 
   assert.equal(f.writes.length,0);
 });
 
+// PM이 "팀원에게 맡겼다"는 중간 안내로 차례를 끝내도 회신이나 작업 종료로 처리하면 안 된다(이슈 246).
+for (const [kind,text,expected] of [["interim note","팀원에게 맡겼고 진행 중입니다.","blocked_no_wake"],
+  ["ready role result",JSON.stringify({disposition:"ready"}),"replied"]]) test("A trace answer that is an "+kind+" is collected as "+expected,async t=>{
+  const f=fixture(t), goalId="trace-interim", revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build",requiredTestIds:["proof"],chatId});
+  const sent=await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"trace-1",skill:"tdd",
+    criteria:["proof"],instructions:"Build the bundle"});
+  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+  const handoff=f.handoff();
+  f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body},{role:"assistant",kind:"message",text}];
+  f.chatStates={[workerChat]:"done"};
+  const before=f.calls.length;
+  const result=await f.call("collect_role",{goalId,revision,assignmentId:"trace-1"});
+  assert.equal(result.state,expected,JSON.stringify(result));
+  const updates=f.calls.slice(before).filter(args=>args[0]==="orchestration" && args[1]==="task-update");
+  if (expected==="blocked_no_wake") {
+    assert.equal(result.lastMessage,text);
+    assert.equal(updates.length,0);
+    assert.equal(result.reply,undefined);
+    assert.equal((await f.call("collect_role",{goalId,revision,assignmentId:"trace-1"})).state,"blocked_no_wake");
+  } else assert.equal(result.reply,text);
+});
+
 // 자리를 기다리는 배정은 자리가 나면 Agent-One이 이 대화를 깨운다. 그 사이를 막힘으로 표시하면 안 된다(Item 153).
 // 정식 Item이 아니어도 목표를 Item에 묶으면, PM이 일하는 동안 막힘으로 표시하지 않는다(Item 184).
 for (const link of ["at-registration","later","none"]) test("An ending turn keeps a plain Item whose linked goal has a working PM: "+link,async t => {

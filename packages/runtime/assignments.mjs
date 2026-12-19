@@ -1036,16 +1036,17 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       ["run:"+row.run,row.sender].includes(m.to_handle) && m.thread_id===request &&
       typeof m.body==="string" && Boolean(m.body.trim()) && isBotAnswer(m,request);
   }
-  function roleAnswers(row,answers,request) {
+  // 메일 경로와 trace 경로가 같은 기준으로 역할 결과(disposition 또는 requiredOutputs 키)만 인정한다.
+  function isRoleResult(row,body) {
     const required=JSON.parse(row.snapshot).lock.requiredOutputs;
-    return answers.filter(m=>{
-      if (!isReplyFor(row,request,m)) return false;
-      try {
-        const out=JSON.parse(m.body);
-        return ["ready","completed","blocked","needs_owner"].includes(out.disposition)
-          || required.some(name=>Object.hasOwn(out.requiredOutputs ?? out,name));
-      } catch { return false; }
-    });
+    try {
+      const out=JSON.parse(body);
+      return ["ready","completed","blocked","needs_owner"].includes(out.disposition)
+        || required.some(name=>Object.hasOwn(out.requiredOutputs ?? out,name));
+    } catch { return false; }
+  }
+  function roleAnswers(row,answers,request) {
+    return answers.filter(m=>isReplyFor(row,request,m) && isRoleResult(row,m.body));
   }
 
   async function outgoingHandoff(row, chat) {
@@ -1185,13 +1186,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         }
         const trace=await readAssignmentTrace(row,chat);
         if (trace) {
-          const reply=trace.done ? trace.answer : null;
+          // 중간 안내 같은 자유 서술은 역할 결과가 아니므로 회신으로 저장하거나 작업을 닫지 않는다.
+          const reply=trace.done && typeof trace.answer==="string" && isRoleResult(row,trace.answer) ? trace.answer : null;
           if (!fresh()) return {state:"stale"};
           const stored=await rememberChat(a,chat,reply);
           if (!stored) return {state:"unknown"};
           if (stored.reply!==null) return response(stored,chat,stored.reply);
           if (trace.done) return {state:"blocked_no_wake",chat,
-            reason:"The assigned chat ended without a verified role response."};
+            reason:"The assigned chat ended without a verified role response.",
+            ...(typeof trace.answer==="string" && trace.answer ? {lastMessage:trace.answer} : {})};
           return {state:"waiting",chat};
         }
         if (sessionNameOf(row) && (row.chat || await outgoingHandoff(row,chat)) && fresh())
