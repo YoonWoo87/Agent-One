@@ -7,6 +7,7 @@ import {basename,isAbsolute,join,parse} from "node:path";
 import {promisify} from "node:util";
 
 import {deploymentAdapters} from "./nas-deployment.mjs";
+import {findOwnerApproval,readAround} from "./owner-approval.mjs";
 
 const run=promisify(execFile);
 const sha256=/^[a-f0-9]{64}$/u, eventId=/^e(\d+)$/u;
@@ -14,8 +15,6 @@ const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 const maxScript=65536, maxOutput=6000;
 // 같은 NAS에서 접수 중이거나 진행 중인 웹 배포가 있으면 실행하지 않는다(nas-deployment.mjs와 같은 기준).
 const submittingWindow=15*60_000, runningWindow=2*60*60_000;
-// 답이 승인인지 본다. 여러 질문에 한 번에 답하면 Orca는 "질문 → 답"을 줄마다 적는다.
-const approves=text=>typeof text==="string" && !/보류|거절|취소/u.test(text) && /^\s*승인|→\s*승인/u.test(text);
 const absoluteExecutable=path=>typeof path==="string" && isAbsolute(path) && (process.platform!=="win32" || parse(path).root.length>1);
 
 // 등록된 실행기(pc-nas-admin.py run)를 부른다. 시험에서는 가짜를 넣는다.
@@ -53,12 +52,6 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (!response?.ok || response.result?.item?.number!==number) throw Error("Orca Item is unreadable");
     return response.result;
   };
-  // --after는 그 이벤트 다음부터 돌려주므로 하나 앞 번호를 넘겨 정확한 이벤트를 읽는다.
-  const event=async(number,id)=>{
-    const n=Number(eventId.exec(id)?.[1]);
-    if (!Number.isSafeInteger(n) || n<1) return undefined;
-    return (await show(number,n>1 ? "e"+(n-1) : undefined)).events?.find(entry=>entry.id===id);
-  };
 
   // 같은 NAS의 웹 배포가 접수 중이거나 진행 중인지 저장된 상태로 본다.
   function nasBusy(config,project) {
@@ -83,7 +76,8 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (item.chat?.id!==nativeSession || item.chat.gone || !item.owner?.botId || item.assignee?.botId!==item.owner.botId)
       throw Error("Use the original authenticated Orca secretary chat");
     if (item.version!==expectedVersion) return {state:"item_changed",version:item.version};
-    if (!["in_progress","working"].includes(item.status)) return {state:"item_not_active",status:item.status};
+    // 대기(waiting)는 Agent-One이 걸어 둔 보류라 소유자 승인 뒤 바로 실행할 수 있다.
+    if (!["in_progress","working","waiting"].includes(item.status)) return {state:"item_not_active",status:item.status};
     if (item.question?.decisions?.length) return {state:"decision_pending",version:item.version};
     const config=registration();
     const route=Object.hasOwn(config,project) ? config[project] : undefined;
@@ -91,14 +85,12 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (!route || route.bot!==item.owner.botId || !absoluteExecutable(runner?.python) || !isAbsolute(runner?.runner ?? "") ||
         !sha256.test(runner?.runnerSha256 ?? "")) return {state:"script_runner_not_registered"};
 
-    // 승인은 사람의 답이다. 소유자가 이 비서의 질문에 답했고, 그 질문 글에 이 스크립트의 sha256 전체가 적혀 있어야 한다.
-    const approval=await event(itemNumber,approvalEventId);
-    const asked=approval?.data?.answers && await event(itemNumber,approval.data.answers);
-    if (approval?.kind!=="commented" || approval.actor?.kind!=="owner" || !approves(approval.data?.text) ||
-        asked?.kind!=="commented" || asked.actor?.kind!=="bot" || asked.actor.botId!==item.owner.botId ||
-        !String(asked.data?.text ?? "").toLowerCase().includes(scriptSha256))
-      return {state:"approval_not_found",
-        next:"advance_item의 approvalQuestion(approvalKind operation)으로 묻고, prerequisite에 스크립트마다 sha256 64자 전체와 효과·되돌리는 방법을 적으세요. 소유자가 승인으로 답한 그 이벤트 ID를 approvalEventId로 넘기세요. advance_item 호출에는 attempts(1개 이상), missing, prerequisite도 필요합니다. 소유자가 Item에 단 일반 댓글은 이 경로의 승인으로 인정되지 않으며, 질문 카드에 대한 답이어야 합니다."};
+    // 승인은 사람의 답이다. 소유자가 이 비서의 요청 글(카드든 댓글이든)에 승인으로 답했고, 그 글에 이 스크립트의 sha256 전체가 적혀 있어야 한다.
+    const around=await readAround(show,itemNumber,approvalEventId).catch(()=>undefined);
+    const approval=around && findOwnerApproval({events:around.events,approvalEventId,botId:item.owner.botId,mustInclude:[scriptSha256]});
+    if (!approval?.approved)
+      return {state:"approval_not_found",reason:approval?.reason ?? "approval_event_unreadable",
+        next:"advance_item의 approvalQuestion(approvalKind operation)으로 묻고, prerequisite에 스크립트마다 sha256 64자 전체와 효과·되돌리는 방법을 적으세요. 소유자가 그 질문 카드에 답하거나 Item 댓글로 \"승인\"이라고 답한 이벤트 ID를 approvalEventId로 넘기세요."};
 
     let bytes;
     try { bytes=readFileSync(scriptPath); } catch { return {state:"script_unreadable"}; }

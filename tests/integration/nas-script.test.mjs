@@ -27,8 +27,6 @@ function fixture(t) {
     {id:"e10",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},
       data:{text:`승인이 필요한 범위 — family_fix4_apply.py sha256 ${scriptSha}, 실패 시 rollback`}},
     {id:"e11",kind:"commented",actor:{kind:"owner"},data:{text:"승인",answers:"e10"}},
-    {id:"e12",kind:"commented",actor:{kind:"owner"},data:{text:"보류",answers:"e10"}},
-    {id:"e13",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},data:{text:"승인",answers:"e10"}},
   ];
   const state={item,events,runs:[],write,scriptFile,dir:dir.path};
   state.orca=async args=>{
@@ -63,6 +61,8 @@ test("an owner-approved script runs once from a verified copy, and the same appr
 
 test("only the owner's approving answer to this bot's question naming the exact hash admits a script",async t=>{
   const f=fixture(t);
+  f.events.push({id:"e12",kind:"commented",actor:{kind:"owner"},data:{text:"보류",answers:"e10"}},
+    {id:"e13",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},data:{text:"승인",answers:"e10"}});
   assert.equal((await f.open().execute({...f.input,approvalEventId:"e12"})).state,"approval_not_found");
   assert.equal((await f.open().execute({...f.input,approvalEventId:"e13"})).state,"approval_not_found");
   assert.equal((await f.open().execute({...f.input,approvalEventId:"e10"})).state,"approval_not_found");
@@ -84,7 +84,7 @@ test("a changed script, changed runner, missing runner or another chat runs noth
   assert.equal(f.runs.length,0);
 });
 
-test("a stale Item version, an open question or a waiting Item runs nothing",async t=>{
+test("a stale Item version, an open question or an Item awaiting the owner runs nothing",async t=>{
   const f=fixture(t);
   assert.equal((await f.open().execute({...f.input,expectedVersion:8})).state,"item_changed");
   f.item.question={decisions:[{question:"승인?"}]};
@@ -106,4 +106,55 @@ test("an open web deployment on the same NAS holds the script",async t=>{
   const result=await held.execute(f.input);
   assert.equal(result.state,"nas_busy");
   assert.equal(result.blockingItem,180);
+});
+
+// Item 180(2026-12-19)의 실제 기록 모양: 비서가 댓글로 sha256을 적어 승인을 청했고, 소유자는 Item 댓글로 "승인"이라고만 답했다.
+test("an owner's plain 승인 comment to the secretary's written request admits the script (Item 180 replay)",async t=>{
+  const f=fixture(t);
+  const bot={kind:"bot",botId:"biseo",chatId:"chat-travel"};
+  f.item.status="waiting";
+  f.events.splice(0,f.events.length,
+    {id:"e5392",kind:"commented",actor:bot,data:{text:`소유자 승인 요청 — 운영 DB에 빠진 새 표 적용\n- 적용 apply_missing.py ${scriptSha}\n- 되돌리기 rollback_missing.py`}},
+    {id:"e5393",kind:"commented",actor:bot,data:{text:"차단됨 (blocked_no_wake)"}},
+    {id:"e5394",kind:"status",actor:bot,data:{from:"waiting",to:"waiting",note:"Agent-One 막힘"}},
+    {id:"e5416",kind:"commented",actor:{kind:"owner"},data:{text:"승인",requestId:"f8f5f833-08e5-48b2-b0c7-15c66a6ce227",plain:true}},
+    {id:"e5417",kind:"status",actor:bot,data:{from:"waiting",to:"working"}});
+  const ran=await f.open().execute({...f.input,approvalEventId:"e5416"});
+  assert.equal(ran.state,"completed");
+  assert.equal(f.runs.length,1);
+});
+
+test("a plain comment approves only the latest written request that names the hash and was not superseded",async t=>{
+  const f=fixture(t);
+  const bot={kind:"bot",botId:"biseo",chatId:"chat-travel"};
+  const request={id:"e20",kind:"commented",actor:bot,data:{text:`승인 요청 — sha256 ${scriptSha}`}};
+  const plain=id=>({id,kind:"commented",actor:{kind:"owner"},data:{text:"승인",requestId:"r",plain:true}});
+  // 요청 뒤 새 카드 질문이 끼면 그 "승인"은 새 질문의 답일 수 있다.
+  f.events.splice(0,f.events.length,request,
+    {id:"e21",kind:"commented",actor:bot,data:{text:"다른 질문",ask:{questions:[{prompt:"화면 A?",options:[{label:"승인"},{label:"보류"}]}]}}},plain("e22"));
+  assert.equal((await f.open().execute({...f.input,approvalEventId:"e22"})).state,"approval_not_found");
+  // 해시가 없는 요청 글에는 승인할 수 없다.
+  f.events.splice(0,f.events.length,{...request,data:{text:"승인 요청 — 스크립트 실행"}},plain("e22"));
+  assert.equal((await f.open().execute({...f.input,approvalEventId:"e22"})).state,"approval_not_found");
+  // 승인 뒤 소유자가 보류하면 그 승인은 쓰지 않는다.
+  f.events.splice(0,f.events.length,request,plain("e22"),{id:"e23",kind:"commented",actor:{kind:"owner"},data:{text:"잠깐 보류",plain:true}});
+  assert.equal((await f.open().execute({...f.input,approvalEventId:"e22"})).state,"approval_not_found");
+  // 다른 봇의 요청 글에 단 승인도 아니다.
+  f.events.splice(0,f.events.length,{...request,actor:{kind:"bot",botId:"pm",chatId:"chat-pm"}},plain("e22"));
+  assert.equal((await f.open().execute({...f.input,approvalEventId:"e22"})).state,"approval_not_found");
+  assert.equal(f.runs.length,0);
+});
+
+// Item 180의 실제 카드 여러 답: "질문 → 답" 줄마다 고른 답이 적힌다.
+test("a multi-question card answer approves only through an approving choice",async t=>{
+  const f=fixture(t);
+  const bot={kind:"bot",botId:"biseo",chatId:"chat-travel"};
+  const ask={questions:[{prompt:"운영 스크립트를 실행할까요?",options:[{label:"진행"},{label:"보류"}]},
+    {prompt:"스크롤은 이번에 줄일까요?",options:[{label:"이번에 줄이기"},{label:"다음에 줄이기"}]}]};
+  const answer=text=>({id:"e31",kind:"commented",actor:{kind:"owner"},data:{text,requestId:"r",answers:"e30"}});
+  f.events.splice(0,f.events.length,{id:"e30",kind:"commented",actor:bot,data:{text:`범위 — sha256 ${scriptSha}`,ask}},
+    answer("운영 스크립트를 실행할까요? → 보류\n스크롤은 이번에 줄일까요? → 이번에 줄이기"));
+  assert.equal((await f.open().execute({...f.input,approvalEventId:"e31"})).state,"approval_not_found");
+  f.events[1]=answer("운영 스크립트를 실행할까요? → 진행\n스크롤은 이번에 줄일까요? → 다음에 줄이기");
+  assert.equal((await f.open().execute({...f.input,approvalEventId:"e31"})).state,"completed");
 });
