@@ -312,8 +312,10 @@ export function deliverWakes(state,{orca,botId,openerId=botId,run,dir,now}) {
   const chat=open.find(c=>c.id===state.chat) || open.sort((a,b)=>(b.lastActivityAt||0)-(a.lastActivityAt||0))[0];
   if (!chat) {
     if (state.requested && now-state.requested<24*3600_000) return state;
-    const openers=openerId===botId ? chats : json(run(orca,["bot","chats","--bot",openerId,"--json"])).chats||[];
-    const home=openers.find(c=>c.home && !c.closed);
+    // 알림 봇이 자기 Home Chat에서 직접 열면 Orca가 제목 앞에 다른 봇 이름을 붙이지 않는다. Home Chat이 없을 때만 여는 봇에게 맡긴다.
+    const own=chats.find(c=>c.home && !c.closed);
+    const openers=own || openerId===botId ? chats : json(run(orca,["bot","chats","--bot",openerId,"--json"])).chats||[];
+    const home=own || openers.find(c=>c.home && !c.closed);
     if (!home) throw new Error("The bot that opens the alert chat has no open Home Chat");
     const file=join(dir,"autopilot-open.md");
     if (file.includes("'")) throw new Error("The handoff file path cannot be quoted");

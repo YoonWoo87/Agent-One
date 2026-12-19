@@ -199,7 +199,7 @@ test("wakes go to the dedicated chat, or ask the Home Chat to open it first",()=
   assert.equal(sent[1][2],"orca_session_id:news");
 });
 
-test("the alert bot's chat is opened by another bot's Home Chat when given",()=>{
+test("the alert bot's chat is opened by another bot's Home Chat only when the alert bot has none",()=>{
   const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
   const sent=[];
   const queued={...initialState(NOW),queue:[{kind:"review",target:7,text:"hi"}]};
@@ -211,6 +211,19 @@ test("the alert bot's chat is opened by another bot's Home Chat when given",()=>
   assert.equal(request[2],"orca_session_id:sec-home");
   assert.match(request[3],/--to bot:pm --chat new/u);
   assert.throws(()=>deliverWakes(queued,{orca:"orca",botId:"pm",openerId:"pm",dir,now:NOW,run}),/no open Home Chat/u);
+});
+
+test("the alert bot opens its own alert chat from its Home Chat, so Orca puts no other bot's name on it",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const sent=[];
+  const queued={...initialState(NOW),queue:[{kind:"review",target:7,text:"hi"}]};
+  const lists={pm:{chats:[{id:"pm-home",home:true}]},sec:{chats:[{id:"sec-home",home:true}]}};
+  const run=(file,args)=>{ sent.push(args); return JSON.stringify(args[0]==="bot" ? lists[args[3]] : {}); };
+  deliverWakes(queued,{orca:"orca",botId:"pm",openerId:"sec",dir,now:NOW,run});
+  const request=sent.find(args=>args[0]==="agent");
+  assert.equal(request[2],"orca_session_id:pm-home");
+  assert.match(request[3],/--to bot:pm --chat new/u);
+  assert.ok(!sent.some(args=>args[0]==="bot" && args[3]==="sec"));
 });
 
 test("tick reads one snapshot, saves state and labels once",()=>{
