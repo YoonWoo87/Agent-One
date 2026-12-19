@@ -714,6 +714,10 @@ test("a main PR with nothing to release does not hold dev back, and the week cou
   // 보이는 dev 병합이 없어도 dev가 앞서기 시작한 시각부터 일주일을 센다.
   assert.deepEqual(decideRelease(snap({dev,releases}),{...state,devPendingSince:NOW-week+60_000},{side:"windows",now:NOW}),[]);
   assert.equal(decideRelease(snap({dev,releases}),{...state,devPendingSince:NOW-week},{side:"windows",now:NOW})[0].from,"dev");
+  // 출시 PR 검수 중 dev에 병합이 생겨 ahead가 0이 되지 않았어도, 다음 묶음은 직전 출시부터 일주일을 기다린다.
+  const recent=[{tag:"agent-one-windows-x64-v1.1.22",draft:false,publishedAt:NOW-2*3600_000,commitAt:NOW-2*3600_000}];
+  const late=[{number:40,mergedAt:NOW-3600_000,base:"dev",author:"snetdori",labels:[],commit:"d".repeat(40)}];
+  assert.deepEqual(decideRelease(snap({merged:late,dev:{ahead:3,behind:0},releases:recent}),{...state,devPendingSince:NOW-9*24*3600_000},{side:"windows",now:NOW}),[]);
   // 다른 브랜치로 병합된 PR은 급한 수정이 아니다.
   assert.deepEqual(decideRelease(snap({merged:[{...docs,base:"feature"}],releases}),state,{side:"windows",now:NOW}),[]);
 });

@@ -301,7 +301,8 @@ export function decideRelease(snapshot,state,{side,now}) {
   const retryUrgent=(hotfixes.length || urgent.length) && now-(state.lastReleaseCheck||0)>=URGENT_RETRY;
   // dev 묶음은 가장 오래된 미출시 변경이 일주일 기다렸으면 낸다. 최근 병합 목록(30개)에 다 보이지 않을 수 있으므로
   // 이 PC가 dev가 main보다 앞선 것을 처음 본 시각(devPendingSince)과 보이는 dev 병합 중 이른 쪽부터 센다.
-  const oldest=Math.min(state.devPendingSince ?? now,...devChanges.map(pr=>pr.mergedAt));
+  // 출시 PR을 검수하는 사이 dev에 병합이 생기면 출시 뒤에도 ahead가 0이 되지 않으므로, 직전 정식판 커밋 시각보다 이른 시작 시각은 쓰지 않는다.
+  const oldest=Math.min(Math.max(state.devPendingSince ?? now,since),...devChanges.map(pr=>pr.mergedAt));
   const due=!hotfixes.length && at-last.publishedAt>=RELEASE_GAP && now-(state.lastReleaseCheck||0)>=RELEASE_GAP && at-oldest>=DEV_RELEASE_WAIT;
   if (!retryUrgent && !due) return [];
   return [{type:"release_prepare",version:nextVersion(snapshot.releases),from:hotfixes.length ? "main" : DEV,changes:changes.map(pr=>pr.number),urgent}];
