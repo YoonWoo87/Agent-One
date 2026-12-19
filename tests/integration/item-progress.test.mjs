@@ -962,6 +962,18 @@ test("An ambiguous owner decision requires matching fresh history and approval s
   });
 });
 
+test("An operation question accepts a long scope with every script's full sha256",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  const hashes=["a","b","c"].map(c=>c.repeat(64));
+  const prerequisite=hashes.map((h,i)=>`스크립트 ${i+1} sha256 ${h} · 효과: 운영 DB에 새 표 17개와 빈 값 허용 열 21개, 인덱스 38개를 만들고 웹·앱 역할에 권한을 준다 · 되돌리기: 만든 것만 역순으로 지우고 새 표에 데이터가 있으면 멈춘다`).join("\n");
+  assert.ok(prerequisite.length>500);
+  const request={...noWake,prerequisite,approvalKind:"operation",approvalQuestion:"운영 DB 새 표 적용 스크립트 실행을 승인할까요?"};
+  assert.deepEqual((await f.call("advance_item",{...request,prerequisite:"x".repeat(2001)})).missingFields,["prerequisite"]);
+  assert.equal((await f.call("advance_item",request)).state,"needs_you");
+  for (const h of hashes) assert.ok(f.writes[0].body.includes(h));
+});
+
 test("An owner decision requires evidence and is posted even while work is active",async t => {
   const f=fixture(t);
   const request={...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"};

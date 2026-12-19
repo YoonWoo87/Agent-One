@@ -1567,10 +1567,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           new Set(askOptions).size!==askOptions.length))
         return rejected(item,"invalid_approval_options");
       if (wakeId || remediation!==undefined) return rejected(item,"approval_conflicting_route");
-      if (!attempts.length || !text(missing) || !text(prerequisite))
+      // 승인 범위에는 운영 스크립트마다 sha256 64자 전체와 효과·되돌리기를 적어야 해서 500자를 넘기 쉽다. 질문의 승인 범위만 2000자까지 받는다.
+      const scopeText=value=>typeof value==="string" && value.trim() && value.isWellFormed() && value.length<=2000;
+      if (!attempts.length || !text(missing) || !scopeText(prerequisite))
         return {...rejected(item,"approval_requires_blocker"),
-          missingFields:[!attempts.length && "attempts",!text(missing) && "missing",!text(prerequisite) && "prerequisite"].filter(Boolean),
-          next:"소유자 질문에도 시도한 일(attempts, 1개 이상), 확인되지 않은 근거(missing), 승인 범위(prerequisite)가 모두 필요합니다. 차단 상태가 아니어도 올릴 수 있으니 부족한 항목을 채워 다시 부르세요."};
+          missingFields:[!attempts.length && "attempts",!text(missing) && "missing",!scopeText(prerequisite) && "prerequisite"].filter(Boolean),
+          next:"소유자 질문에도 시도한 일(attempts, 1개 이상, 각 500자 이하), 확인되지 않은 근거(missing, 500자 이하), 승인 범위(prerequisite, 2000자 이하)가 모두 필요합니다. 차단 상태가 아니어도 올릴 수 있으니 부족한 항목을 채워 다시 부르세요."};
       if (approvalReview!==undefined && (!text(approvalReview) || !approvalReview.isWellFormed() || approvalReview.length>500))
         return rejected(item,"invalid_approval_review");
       const asked=askedQuestions.all(scope,item.uid);
