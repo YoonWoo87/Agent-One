@@ -697,8 +697,7 @@ test("a dev release is cut from dev and a hotfix release from main",()=>{
     assert.ok(calls.some(c=>c[0]==="git" && c.includes("fetch") && c.at(-1)===from));
     assert.ok(calls.some(c=>c[0]==="git" && c.includes("checkout") && c.at(-1)===`origin/${from}`));
     const create=calls.find(c=>c[0]==="gh" && c[2]==="create");
-    const labels=calls.find(c=>c[0]==="gh" && c[2]==="edit");
-    assert.equal(labels.at(-1),from==="dev" ? "auto:release,release:dev" : "auto:release");
+    assert.equal(create[create.indexOf("--label")+1],from==="dev" ? "auto:release,release:dev" : "auto:release");
     assert.equal(create[create.indexOf("--base")+1],"main");
   }
 });
@@ -745,6 +744,11 @@ test("tick remembers when dev first got ahead and forgets it once dev is release
   assert.equal(go(NOW+CHECK_EVERY).devPendingSince,NOW);
   compare={ahead:0,behind:0};
   assert.equal(go(NOW+2*CHECK_EVERY).devPendingSince,undefined);
+  // 다른 PC가 낸 묶음 출시가 보이면 그 병합 시각을 저장해, 목록에서 빠진 뒤에도 하한으로 쓴다.
+  raw.data.repository.merged.nodes=[{number:39,title:"v1.1.22 변경 기록 확정",mergedAt:new Date(NOW-3600_000).toISOString(),baseRefName:"main",author:{login:"YoonWoo87"},labels:{nodes:[{name:"auto:release"},{name:"release:dev"}]},mergeCommit:{oid:"e".repeat(40)}}];
+  assert.equal(go(NOW+3*CHECK_EVERY).devCutAt,NOW-3600_000);
+  raw.data.repository.merged.nodes=[];
+  assert.equal(go(NOW+4*CHECK_EVERY).devCutAt,NOW-3600_000);
 });
 
 test("a sync failure other than a conflict is retried but reported once per main commit",()=>{

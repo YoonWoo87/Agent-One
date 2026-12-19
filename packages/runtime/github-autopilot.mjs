@@ -303,13 +303,16 @@ export function decideRelease(snapshot,state,{side,now}) {
   // 이 PC가 dev가 main보다 앞선 것을 처음 본 시각(devPendingSince)과 보이는 dev 병합 중 이른 쪽부터 센다.
   // 출시 PR을 검수하는 사이 dev에 병합이 생기면 출시 뒤에도 ahead가 0이 되지 않으므로, 이 PC가 마지막으로 dev 묶음 출시 PR을 만든 시각(devCutAt)보다
   // 이른 시작 시각은 쓰지 않는다. 급한 수정 출시는 dev를 내지 않으므로 이 시계를 되돌리지 않는다.
-  // 다른 PC가 만든 묶음 출시도 보이도록 GitHub의 release:dev 라벨이 붙은 출시 PR 병합 시각도 함께 본다.
-  const cut=Math.max(state.devCutAt||0,...snapshot.merged.filter(pr=>pr.labels.includes(LABELS.dev) && RELEASE_TITLE.test(pr.title)).map(pr=>pr.mergedAt));
+  // 다른 PC가 만든 묶음 출시도 보이도록 GitHub의 release:dev 라벨이 붙은 출시 PR 병합 시각도 함께 본다(tick이 devCutAt에 저장한다).
+  const cut=Math.max(state.devCutAt||0,...devBundles(snapshot));
   const oldest=Math.min(Math.max(state.devPendingSince ?? now,cut),...devChanges.filter(pr=>pr.mergedAt>cut).map(pr=>pr.mergedAt));
   const due=!hotfixes.length && at-last.publishedAt>=RELEASE_GAP && now-(state.lastReleaseCheck||0)>=RELEASE_GAP && at-oldest>=DEV_RELEASE_WAIT;
   if (!retryUrgent && !due) return [];
   return [{type:"release_prepare",version:nextVersion(snapshot.releases),from:hotfixes.length ? "main" : DEV,changes:changes.map(pr=>pr.number),urgent}];
 }
+
+// 병합된 dev 묶음 출시 PR의 병합 시각들.
+const devBundles=snapshot=>snapshot.merged.filter(pr=>allowed(pr.author) && (pr.base ?? "main")==="main" && pr.labels.includes(LABELS.dev) && RELEASE_TITLE.test(pr.title)).map(pr=>pr.mergedAt);
 
 export const initialState=now=>({since:now,wakes:{},claims:{},release:null,queue:[]});
 
@@ -426,10 +429,11 @@ export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
     from===DEV ? "dev에 쌓인 변경을 main으로 묶어 내는 출시입니다. 독립 검수는 이 PR의 전체 변경을 봅니다." : "main에 바로 들어간 급한 수정을 내는 출시입니다.",
     action.urgent.length ? `release:now 요청: ${action.urgent.map(n=>"#"+n).join(", ")}` : from===DEV ? "주 1회 묶음 출시입니다." : "","",
     "검수와 양 OS 검사가 통과하면 Agent-One이 병합합니다. 병합 커밋으로 Windows와 Mac이 각자 자기 판을 확인하고 서명해 게시합니다. 서로 게시를 요청하지 않습니다."].join("\n");
-  const url=run(gh,["pr","create","--repo",REPO,"--base","main","--head",branch,"--title",`v${action.version} 변경 기록 확정`,"--body",body]).trim();
+  // 라벨은 만들 때 함께 붙인다. 따로 붙이다 끊기면 이어받은 PR에 release:dev가 없어 두 PC의 주간 시계가 어긋난다.
+  const labels=from===DEV ? `${LABELS.release},${LABELS.dev}` : LABELS.release;
+  const url=run(gh,["pr","create","--repo",REPO,"--base","main","--head",branch,"--title",`v${action.version} 변경 기록 확정`,"--body",body,"--label",labels]).trim();
   const pr=Number(url.match(/\/pull\/(\d+)/u)?.[1]);
   if (!pr) throw new Error("Release PR number is unknown");
-  run(gh,["pr","edit",String(pr),"--repo",REPO,"--add-label",from===DEV ? `${LABELS.release},${LABELS.dev}` : LABELS.release]);
   return {state:"pr",pr,branch,notes};
 }
 
@@ -621,6 +625,9 @@ export function tick(ctx) {
   if (!state.labels) { ensureLabels({gh,run}); state.labels=true; }
   // dev가 main보다 앞서기 시작한 시각. 묶음 출시의 일주일을 여기서부터 센다. 비교를 읽지 못하면 그대로 둔다.
   if (snapshot.dev) state.devPendingSince=snapshot.dev.ahead>0 ? state.devPendingSince ?? now : undefined;
+  // 다른 PC가 낸 묶음 출시 시각도 저장해 둔다. 최근 병합 목록(30개)에서 빠져도 주간 시계의 하한이 남는다.
+  const bundled=Math.max(state.devCutAt||0,...devBundles(snapshot));
+  if (bundled) state.devCutAt=bundled;
   const carried=ctx.git ? carriedApprovals(snapshot,{...ctx,dir:dirname(statePath)}) : {};
   for (const pr of snapshot.pulls) if (carried[pr.number]) pr.carriedApproval=carried[pr.number];
   const plan=decide(snapshot,state,{side,now,repoPath:ctx.repoPath,me});
