@@ -962,16 +962,18 @@ test("An ambiguous owner decision requires matching fresh history and approval s
   });
 });
 
-test("An owner decision requires evidence and yields to active work",async t => {
+test("An owner decision requires evidence and is posted even while work is active",async t => {
   const f=fixture(t);
   const request={...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"};
   assert.equal((await f.call("advance_item",{...request,attempts:[]})).reason,"approval_requires_blocker");
   assert.equal((await f.call("advance_item",{...request,wakeId})).reason,"approval_conflicting_route");
   assert.equal((await f.call("advance_item",{...request,approvalQuestion:"First line\nSecond line?"})).reason,
     "invalid_approval_question");
+  // 일하는 담당이 있어도 소유자 질문은 질문 카드로 올린다. 돌려보내면 비서가 댓글로 묻고 Item은 '대기'로 숨는다.
   f.item.links.push({kind:"dispatch",state:"working",ref:"worker-followup"});
-  assert.equal((await f.call("advance_item",request)).state,"continue");
-  assert.equal(f.writes.length,0);
+  assert.equal((await f.call("advance_item",request)).state,"needs_you");
+  assert.equal(f.writes.length,1);
+  assert.equal(f.writes[0].status,"needs-you");
 });
 
 test("Failed recovery turns retain their lineage across restarts and retry with capped backoff",async t => {
