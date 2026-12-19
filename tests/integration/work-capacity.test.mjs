@@ -211,3 +211,42 @@ test("default limits admit a fifth assignment and a second heavy one, and hold t
   f.state.working=["pm-d1","pm-c1"];
   assert.equal((await f.capacity.admit(f.request("d3","deep"))).state,"capacity_full");
 });
+
+// 방금 보낸 배정의 대화가 이미 일하는 대화로 세어졌으면 3분 예약(hold)으로 또 세지 않는다(이슈 255).
+test("a just-admitted assignment already counted as a working chat is not counted again by its hold",async t=>{
+  const f=fixture(t);
+  f.assign("a1","pm-1");
+  f.state.working=["pm-1"];
+  assert.equal(await f.capacity.admit(f.request("a2")),undefined);
+  f.assign("a2","pm-2");
+  f.state.working=["pm-1","pm-2"];
+  assert.equal(await f.capacity.admit(f.request("a3")),undefined);
+});
+
+test("a hold keeps reserving its slot while the assignment chat is not yet working",async t=>{
+  const f=fixture(t);
+  f.assign("a1","pm-1");
+  f.state.working=["pm-1"];
+  assert.equal(await f.capacity.admit(f.request("a2")),undefined);
+  f.assign("a2","pm-2");
+  f.assign("a3","pm-3");
+  f.state.working=["pm-1","pm-3"];
+  const held=await f.capacity.admit(f.request("a4"));
+  assert.equal(held.state,"capacity_full");
+  assert.equal(held.reserved.admitted,1);
+});
+
+test("reconcile does not count a working assignment chat twice through its hold",async t=>{
+  const f=fixture(t);
+  f.assign("a1","pm-1");
+  f.state.working=["pm-1"];
+  assert.equal(await f.capacity.admit(f.request("a2")),undefined);
+  f.assign("a2","pm-2");
+  f.assign("a3","pm-3");
+  f.state.working=["pm-1","pm-2","pm-3"];
+  assert.equal((await f.capacity.admit(f.request("w1"))).state,"capacity_full");
+  f.state.working=["pm-1","pm-2"];
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,1);
+  assert.match(f.state.sent[0].text,/w1/);
+});

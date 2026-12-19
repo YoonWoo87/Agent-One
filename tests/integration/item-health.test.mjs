@@ -130,3 +130,52 @@ test("a failed send is retried later without repeating the chats that already go
   assert.equal(later.digest,null);
   assert.deepEqual(sent,["orca_session_id:a","orca_session_id:home","orca_session_id:b"]);
 });
+
+// Item 180(2026-12-19)의 실제 기록 모양: 카드가 거부돼 비서가 댓글로 승인을 청했고, 바로 뒤에 Agent-One 막힘 기록이 붙었다.
+const bot={kind:"bot",botId:SECRETARY,chatId:"travel"};
+const asking=[
+  {id:"e5387",kind:"commented",actor:bot,data:{text:"483ea003 운영 확인 결과(개발 PM). 표를 만드는 일은 운영 DB 변경이라 스크립트와 sha256이 준비되면 한 번에 승인을 여쭙겠습니다."}},
+  {id:"e5392",kind:"commented",actor:bot,data:{text:"소유자 승인 요청 — 운영 DB에 빠진 새 표 적용 (Agent-One이 승인 질문 등록을 거부해 댓글로 요청합니다)"}},
+  {id:"e5393",kind:"commented",actor:bot,data:{text:"차단됨 (blocked_no_wake)\n확인되지 않은 근거 — 현재 실행 또는 검증된 회신 경로 없음"}},
+  {id:"e5394",kind:"status",actor:bot,data:{from:"waiting",to:"waiting",note:"Agent-One 막힘"}}];
+
+test("a question the secretary asked in a plain comment is found, but not once answered, carded or followed by its own decision",async()=>{
+  const {hiddenAsk}=await import("../../packages/runtime/item-health.mjs");
+  const owned=item(180,{status:"waiting"});
+  assert.equal(hiddenAsk(owned,asking)?.id,"e5392");
+  assert.equal(hiddenAsk(owned,[...asking,{id:"e5416",kind:"commented",actor:{kind:"owner"},data:{text:"승인",plain:true}}]),undefined);
+  assert.equal(hiddenAsk(owned,[...asking,{id:"e5395",kind:"commented",actor:bot,data:{text:"비서 결정 — 다음 판에 함께 적용한다."}}]),undefined);
+  assert.equal(hiddenAsk(owned,[{...asking[1],data:{...asking[1].data,ask:{questions:[{prompt:"적용할까요?"}]}}}]),undefined);
+  // 다른 봇이 단 글은 이 Item의 질문이 아니다.
+  assert.equal(hiddenAsk(owned,[{...asking[1],actor:{kind:"bot",botId:OT}}]),undefined);
+  assert.equal(hiddenAsk(owned,[asking[0]]),undefined);
+});
+
+test("a hidden comment question is sent once to the Item's chat to post it as a card",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"item-health-"));
+  const statePath=join(dir.path,"item-health.json"), sent=[], shows=[];
+  let events=asking;
+  const run=(file,args)=>{
+    const key=args.slice(0,3).join(" ");
+    if (key==="bot list --json") return JSON.stringify({ok:true,result:{bots:[{id:SECRETARY,name:"Agent-One BISEO"}]}});
+    if (key==="bot chats --bot") return JSON.stringify({ok:true,result:{chats:[{id:"home",home:true},{id:"travel",lastActivityAt:NOW}]}});
+    if (key==="bot item list") return JSON.stringify({ok:true,result:{items:[item(180,{status:"waiting",lastEventId:events.at(-1).id,updatedAt:NOW-10*60_000,
+      links:[{kind:"automation",active:true}]})]}});
+    if (key==="bot item show") { shows.push(args.slice(3)); return JSON.stringify({ok:true,result:{item:{},events}}); }
+    if (args[0]==="agent") { sent.push(args[3]); return JSON.stringify({ok:true,result:{status:"accepted"}}); }
+    throw new Error("unexpected "+args.join(" "));
+  };
+  const first=checkItems({statePath,tag:"v2",botId:SECRETARY,orca:"orca",gh:"gh",run,now:NOW});
+  assert.deepEqual(first.delivered.map(row=>[row.item,row.rule]),[[180,"hidden_ask"]]);
+  assert.deepEqual(shows,[["180","--after","e5384","--json"]]);
+  assert.match(sent[0],/댓글\(e5392\)로 물었습니다[^\n]*approvalQuestion/u);
+  // 기록이 그대로면 다시 읽지도 보내지도 않는다.
+  const again=checkItems({statePath,tag:"v2",botId:SECRETARY,orca:"orca",gh:"gh",run,now:NOW+LIMITS.run});
+  assert.deepEqual(again.delivered,[]);
+  assert.equal(shows.length,1);
+  // 소유자가 답하면 기록이 바뀌어 다시 읽고, 숨은 질문이 없으니 보내지 않는다.
+  events=[...asking,{id:"e5416",kind:"commented",actor:{kind:"owner"},data:{text:"승인",plain:true}}];
+  const answered=checkItems({statePath,tag:"v2",botId:SECRETARY,orca:"orca",gh:"gh",run,now:NOW+2*LIMITS.run});
+  assert.deepEqual(answered.delivered,[]);
+  assert.equal(shows.length,2);
+});

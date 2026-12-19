@@ -1,6 +1,10 @@
 // 양쪽 설치물에서 동일한 역할별 MCP 표준입출력 인터페이스를 제공한다.
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { formalPmRoles } from "./assignments.mjs";
+import { installedViewerRelease } from "./viewer-proof.mjs";
 const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","FAIL","UNPROVEN","NOT_RUN"]};
 const strings={type:"array",items:string};
 const candidate={goalId:string,revision:integer,candidateSha256:string};
@@ -26,9 +30,9 @@ const progressFields={...item,nextActions:strings,attempts:strings,missing:strin
 const tools={
   advance_item:["producer","Manage progress in the original Item chat. Pass its current version and executable next actions. Only a linked live one-shot event can start a wait; use an empty wakeId if absent. Record attempts, missing evidence and the prerequisite. When the cause needs an authorized specialist, supply remediation for a goal registered in this chat. Agent-One assigns it once and links the verified reply back to this Item. When an explicit owner decision is the remaining prerequisite, use approvalQuestion to post Needs you in the original Item. Otherwise recovery_queued wakes this chat for diagnosis. On item_changed reread the Item.",{...object(progressFields),properties:{...progressFields,
     failedFollowupId:{type:"string",maxLength:128,description:"Exact original ID of a failed handoff or a handoff whose execution cannot be proven. Use an empty wakeId and omit remediation and approvalQuestion. Agent-One checks the recovery turn without resending the external operation."},
-    approvalQuestion:{type:"string",maxLength:139,description:"One line ending in ? asking the owner to approve a specific next step. Include the exact scope in prerequisite. Omit when work can proceed without approval. Use an empty wakeId and omit remediation. Requires approvalKind."},
-    approvalKind:{enum:["ui","scope","cost","irreversible","external","permission","owner_action"],description:"Why only the owner can decide: ui (user-visible UI or product choice), scope (changing or widening the goal), cost (new paid service, subscription or usage over the limit), irreversible (deleting source data, irreversible DB change or migration), external (sending to others, real money), permission (widening access), owner_action (login, materials or a device check only the owner can do). Deployment, closing an Item, whether to keep waiting, and how to do the work are not owner decisions: decide them and record why. A question without a valid kind is refused."},
-    approvalOptions:{type:"array",minItems:2,maxItems:4,items:{type:"string",maxLength:120},description:"Only for ui or scope: 2 to 4 choices for the owner, such as design options, each up to 40 characters. Defaults to 승인 and 보류. For a goal revision (scope), put goal_status revisionProposal.confirmation as the first choice (the only choice allowed over 40 characters); the owner's answer then works as approvalEventId."},
+    approvalQuestion:{type:"string",maxLength:2000,description:"One line ending in ? asking the owner to approve a specific next step. Include the exact scope in prerequisite (up to 6000 characters). Agent-One repairs format problems instead of refusing: a missing ?, line breaks, a question of 140 characters or more (shortened on the card, full text in the body), empty attempts, missing or prerequisite, and options that do not fit (default 승인/보류); the result lists them in normalized. Always ask the owner through this card, never in a plain comment. Omit when work can proceed without approval. Use an empty wakeId and omit remediation. Requires approvalKind."},
+    approvalKind:{enum:["ui","scope","cost","irreversible","external","permission","owner_action","operation"],description:"Why only the owner can decide: ui (user-visible UI or product choice), scope (changing or widening the goal), cost (new paid service, subscription or usage over the limit), irreversible (deleting source data, irreversible DB change or migration), external (sending to others, real money), permission (widening access), owner_action (login, materials or a device check only the owner can do), operation (a NAS admin script to run with nas_script_run; put each script's full sha256, effect and rollback in prerequisite). Deployment, closing an Item, whether to keep waiting, and how to do the work are not owner decisions: decide them and record why. A question without a valid kind is refused."},
+    approvalOptions:{type:"array",minItems:2,maxItems:4,items:{type:"string",maxLength:120},description:"Only for ui or scope: 2 to 4 choices for the owner, such as design options, each up to 40 characters. Defaults to 승인 and 보류. For a goal revision (scope), put goal_status revisionProposal.confirmation as the first choice (the only choice allowed over 40 characters). Agent-One shows it in the question body and labels the button 승인; the owner's 승인 answer then works as approvalEventId. Never ask the owner to paste the confirmation."},
     approvalReview:{type:"string",maxLength:500,description:"Needed when the owner already answered a question on this Item: why none of those answers covers this step. Bundle every remaining decision into this one question."},
     externalBlock:{...object({evidenceId:string,owner:string}),description:"The owner comment must be the latest native Item event, or be followed only by the owner's automatic answer status change. It contains exactly the compact JSON produced by JSON.stringify({state:\"external_block_confirmed\",itemUid,owner,missing,prerequisite}) in that order. Pass its native event ID. Applicable only when the original chat is idle and there is no active worker, wake, owner decision or verified registered wait. Send it with empty nextActions and wakeId, and put the work to resume afterwards in attempts or prerequisite."},
     undeliveredLinks:object({...candidate,links:{type:"array",minItems:2,maxItems:2,
@@ -44,6 +48,8 @@ const tools={
   nas_deploy_preflight:["producer","Read the NAS baseline for this Item's registered project before planning deployment.",object({itemNumber:integer,project:string})],
   nas_deploy_submit:["producer","Submit this Item's exact preapproved candidate through the existing registered NAS deployment service, or recover its original request without resubmitting. If the NAS still has no record of that original request (absent) 15 minutes after it was sent, calling this again with the same candidate resends it under the same request ID.",object({itemNumber:integer,expectedVersion:integer,project:string,candidate:string})],
   nas_deploy_status:["producer","Read the original NAS request registered to this Item and candidate.",object({itemNumber:integer,project:string,requestId:string})],
+  nas_script_run:["producer","Run one NAS admin script (such as an app server or gateway swap) through the registered runner after the owner approved it on this Item. The owner's approval is either the answer to your question card or the owner's plain Item comment starting with 승인 or 진행 after your latest request; that question or request must hold the script's full sha256, effect and rollback. A later owner comment that holds back or cancels withdraws it. Agent-One checks the hash, runs a copy once per approval and script, and refuses while a web deployment on the same NAS is open. Use it instead of asking a PM chat to run production NAS writes.",
+    object({...item,project:string,scriptPath:string,scriptSha256:string,approvalEventId:string,purpose:{type:"string",maxLength:300},timeout:{type:"integer",minimum:1,maximum:600}})],
   item_progress:["producer","Read the current Item version, verify active Orca work and registered replies, and record an idle blocker as Planned.",object({itemNumber:integer})],
   resume_item_wait:["producer","In the original Item chat, resume a guarded wait only when Orca confirms its exact event and run. On item_changed, read the Item again.",object(item)],
   bind_formal_item:["producer","In the original Item chat at intake, record the full approved set of unused goal IDs, their project references and each responsible PM role before registering any goal. The binding is fixed inside this Agent-One installation.",object({...item,goals:{type:"array",minItems:1,items:object({goalId:string,projectRef:string,pmRole:{enum:formalPmRoles}})}})],
@@ -112,23 +118,78 @@ const tools={
     object({...candidate,unresolved:integer})],
 };
 
-export async function serveTools(runtime,role) {
+const hex64=/^[a-f0-9]{64}$/u;
+// 설치 폴더 releases/<해시> 안에서 실행 중일 때, 새 판본이 설치되면 같은 명령으로 새 판본 MCP 프로세스를 띄운다.
+// 개발 checkout이나 시험에서는 undefined다. 대화는 그대로 두고 도구만 새 판본으로 넘기기 위해 쓴다.
+export function releaseSwitch({packageRoot=resolve(import.meta.dirname,"../.."),argv=process.argv,execArgv=process.execArgv,
+  platform=process.platform,start=spawn}={}) {
+  const own=basename(packageRoot), releases=dirname(packageRoot), root=dirname(releases);
+  if (!hex64.test(own) || basename(releases)!=="releases" || !argv[1]) return;
+  return () => {
+    let next;
+    try { next=JSON.parse(readFileSync(join(root,"installation.json"),"utf8").replace(/^\uFEFF/u,"")).active; } catch { return; }
+    if (!hex64.test(next ?? "") || next===own) return;
+    const target=join(releases,next);
+    // 설치 관리자가 받아 둔 판본만 쓴다(판본 폴더 이름이 그 판본 설명 파일의 해시와 같아야 함).
+    if (installedViewerRelease(target,platform)!==next) return;
+    // Windows는 판본 안의 operate.mjs를 직접 실행하고, Mac은 설치 폴더의 manage.mjs가 새 판본을 고른다.
+    const entry=argv[1].startsWith(packageRoot+sep) ? join(target,relative(packageRoot,argv[1])) : argv[1];
+    if (!existsSync(entry)) return;
+    return start(argv[0],[...execArgv,entry,...argv.slice(2)],{stdio:["pipe","pipe","inherit"],windowsHide:true});
+  };
+}
+
+export async function serveTools(runtime,role,{nextRelease=releaseSwitch(),input=process.stdin,output=process.stdout,checkEvery=5000,
+  childExited=code=>process.exit(code ?? 0)}={}) {
   if (role === "librarian" && !runtime.hasLibrarian) throw new Error("No read-only librarian binding");
   const available=Object.entries(tools).filter(([name,t])=>{
     if (role === "librarian") return t[0] === "librarian" || name === "search";
     if (name === "checkpoint" || name === "replay_checkpoint") return role === "producer" && runtime.checkpointCapture;
     return t[0]===role || t[0]==="both";
   });
-  for await (const line of createInterface({input:process.stdin,crlfDelay:Infinity})) {
+  // 새 판본으로 넘긴 뒤에는 모든 요청을 새 프로세스에 그대로 전달하고, 도구 목록이 바뀌었다고 대화에 알린다.
+  let child, initialize, checkedAt=0, closed=false;
+  const handOver=async()=>{
+    if (!nextRelease || !initialize || Date.now()-checkedAt<checkEvery) return;
+    checkedAt=Date.now();
+    let started;
+    try { started=nextRelease(); } catch { return; }
+    if (!started) return;
+    const handshake="agent-one-release-switch";
+    const ready=new Promise((resolve,reject)=>{
+      started.once("error",reject);
+      started.once("exit",()=>reject(Error("exited")));
+      createInterface({input:started.stdout,crlfDelay:Infinity}).on("line",line=>{
+        let id;
+        try { id=JSON.parse(line).id; } catch { /* 그대로 전달한다. */ }
+        if (id===handshake) return resolve();
+        output.write(line+"\n");
+      });
+    });
+    started.stdin.write(JSON.stringify({jsonrpc:"2.0",id:handshake,method:"initialize",params:initialize})+"\n");
+    started.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
+    try { await ready; } catch { started.kill(); return; }
+    // 새 판본 프로세스가 끝나면 이 프로세스도 끝내서 대화가 연결이 끊긴 것을 알게 한다.
+    started.on("exit",code=>{ if (!closed) childExited(code); });
+    child=started;
+    output.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/tools/list_changed"})+"\n");
+  };
+  for await (const line of createInterface({input,crlfDelay:Infinity})) {
     let msg;
-    const send=(value)=>process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:msg?.id??null,...value})+"\n");
+    const send=(value)=>output.write(JSON.stringify({jsonrpc:"2.0",id:msg?.id??null,...value})+"\n");
+    if (child) { child.stdin.write(line+"\n"); continue; }
     try {
       msg=JSON.parse(line);
       if (!Object.hasOwn(msg,"id")) continue;
+      if (msg.method==="tools/list" || msg.method==="tools/call") {
+        await handOver();
+        if (child) { child.stdin.write(line+"\n"); continue; }
+      }
       if (msg.method==="initialize") {
+        initialize=msg.params ?? {};
         const offered=msg.params?.protocolVersion;
         send({result:{protocolVersion:["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].includes(offered)?offered:"2025-06-18",
-          capabilities:{tools:{}},serverInfo:{name:"agent-one",version:"1.0.0"}}});
+          capabilities:{tools:{listChanged:true}},serverInfo:{name:"agent-one",version:"1.0.0"}}});
       } else if(msg.method==="ping") send({result:{}});
       else if(msg.method==="tools/list") send({result:{tools:available.map(([name,[,description,inputSchema]])=>({name,description,inputSchema}))}});
       else if(msg.method==="tools/call" && available.some(([name])=>name===msg.params?.name)) {
@@ -139,6 +200,8 @@ export async function serveTools(runtime,role) {
       } else send({error:{code:-32601,message:"Unknown method or tool"}});
     } catch {send({error:{code:-32600,message:"Invalid request"}});}
   }
+  closed=true;
+  child?.stdin.end();
 }
 
 // Reuse the existing host lifetime. No LLM calls or consuming mailbox checks.

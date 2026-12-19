@@ -726,7 +726,8 @@ test("A second owner question on one Item needs a reason why the earlier answers
   const refused=await ask("Deploy the corrected release?");
   assert.equal(refused.reason,"approval_review_required");
   assert.deepEqual(refused.previousQuestions,["Deploy the release?"]);
-  assert.equal((await ask("Deploy the corrected release?"," ")).reason,"invalid_approval_review");
+  // 빈 이유는 없는 것으로 보고 같은 거부를 돌려준다.
+  assert.equal((await ask("Deploy the corrected release?"," ")).reason,"approval_review_required");
   assert.equal(f.writes.length,1);
   const review="The first answer covered the application only. This step changes the database schema.";
   assert.equal((await ask("Change the schema and deploy?",review)).state,"needs_you");
@@ -786,11 +787,15 @@ test("A user-visible choice can offer its own options, and only for ui or scope"
   const f=fixture(t);
   f.item.status="planned";
   const approvalQuestion="첫 화면 로고는 어느 시안으로 할까요?";
-  assert.equal((await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion,approvalOptions:["A","B"]})).reason,
-    "invalid_approval_options");
-  for (const approvalOptions of [["A"],["A","A"],["A","B","C","D","E"],["A",""]])
-    assert.equal((await f.call("advance_item",{...noWake,approvalKind:"ui",approvalQuestion,approvalOptions})).reason,"invalid_approval_options");
-  assert.deepEqual(f.writes,[]);
+  // 맞지 않는 선택지는 거부하지 않고 기본 선택지(승인·보류)로 올린다.
+  for (const [approvalKind,approvalOptions] of [["cost",["A","B"]],["ui",["A"]],["ui",["A","A"]],["ui",["A","B","C","D","E"]],["ui",["A",""]]]) {
+    const g=fixture(t);
+    g.item.status="planned";
+    const posted=await g.call("advance_item",{...noWake,approvalKind,approvalQuestion,approvalOptions});
+    assert.equal(posted.state,"needs_you");
+    assert.deepEqual(posted.normalized,["approvalOptions"]);
+    assert.deepEqual(g.item.question.decisions[0].replies.map(reply=>reply.label),["승인","보류"]);
+  }
   const result=await f.call("advance_item",{...noWake,approvalKind:"ui",approvalQuestion,approvalOptions:["시안 A","시안 B","시안 C"]});
   assert.equal(result.state,"needs_you");
   assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["시안 A","시안 B","시안 C"]);
@@ -810,14 +815,15 @@ test("A scope question can offer the goal revision confirmation line as a choice
     ["ui",confirmation],["scope",confirmation+" "],["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.toUpperCase()})],
     ["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.slice(1)})],
     ["scope",JSON.stringify({digest,decision:"approve_goal_revision"})],
-    ["scope",JSON.stringify({decision:"other",digest})],["scope",JSON.stringify({decision:"approve_goal_revision",digest,extra:1})],
-    ["scope","x".repeat(41)]];
+    ["scope",JSON.stringify({decision:"approve_goal_revision",digest,extra:1})]];
   for (const [approvalKind,label] of bad)
     assert.equal((await f.call("advance_item",{...noWake,approvalKind,approvalQuestion,approvalOptions:[label,"보류"]})).reason,"invalid_approval_options");
   assert.deepEqual(f.writes,[]);
   const result=await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion,approvalOptions:[confirmation,"보류"]});
   assert.equal(result.state,"needs_you");
-  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),[confirmation,"보류"]);
+  // 긴 확인 문구는 본문에 싣고 버튼은 "승인"으로 단다.
+  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["승인","보류"]);
+  assert.ok(f.writes[0].body.endsWith("범위 변경 확인 값 — "+confirmation));
 });
 
 test("A goal revision approved by choosing the confirmation option on its scope question is verified",async t=>{
@@ -872,6 +878,64 @@ test("A goal revision approved with the real Orca answer shape (text is the chos
   assert.equal((await f.call("goal_status",next)).goal.revision,2);
 });
 
+test("The owner's 승인 button on a scope question that carries the confirmation registers the revision",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-button",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  f.item.status="planned";
+  await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion:"목표 범위를 rev2로 바꿀까요?",approvalOptions:[confirmation,"보류"]});
+  const askId=f.item.question.eventId;
+  const answer=(text,answers=askId,actor={kind:"owner"})=>{
+    const n=Number(f.item.lastEventId.slice(1));
+    f.item.question=undefined; f.item.status="in_progress";
+    f.events.push({id:"e"+(n+1),kind:"commented",actor,data:{text,requestId:"r-"+n,answers},at:Date.now()},
+      {id:"e"+(n+2),kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+    f.item.version=n+2; f.item.lastEventId="e"+(n+2);
+    return "e"+(n+1);
+  };
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  // 다른 선택지, 다른 질문에 단 답, 소유자가 아닌 답은 인정하지 않는다.
+  await assert.rejects(apply(answer("보류")),/not verified/);
+  await assert.rejects(apply(answer("승인","e1")),/not verified/);
+  await assert.rejects(apply(answer("승인",askId,{kind:"bot",botId,chatId})),/not verified/);
+  const id=answer("승인");
+  // 승인 뒤 소유자의 다른 댓글은 승인을 무효로 한다.
+  const n=Number(f.item.lastEventId.slice(1));
+  f.events.push({id:"e"+(n+1),kind:"commented",actor:{kind:"owner"},data:{text:"잠깐 멈춰"},at:Date.now()});
+  f.item.version=n+1; f.item.lastEventId="e"+(n+1);
+  await assert.rejects(apply(id),/not verified/);
+  f.events.pop(); f.item.version=n; f.item.lastEventId="e"+n;
+  // 비서의 안내 댓글이 뒤따라도 같은 승인이다.
+  f.events.push({id:"e"+(n+1),kind:"commented",actor:{kind:"bot",botId,chatId},data:{text:"승인 확인했습니다."},at:Date.now()});
+  f.item.version=n+1; f.item.lastEventId="e"+(n+1);
+  assert.equal((await apply(id)).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
+});
+
+test("A scope question the secretary wrote with its own 승인 label and the confirmation in the text is honored",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-legacy",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  const add=(...events)=>{ for (const e of events) { const n=Number(f.item.lastEventId.slice(1))+1; f.events.push({...e,id:"e"+n,at:Date.now()}); f.item.version=n; f.item.lastEventId="e"+n; } return f.item.lastEventId; };
+  const askText=text=>({kind:"commented",actor:{kind:"bot",botId,chatId},data:{text,ask:{context:text,questions:[{prompt:"줄일까요?",options:[{label:"승인(추천)"},{label:"보류"}]}]}}});
+  const reply=(ask,text)=>[{kind:"commented",actor:{kind:"owner"},data:{text,requestId:"r-"+ask,answers:ask}},
+    {kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"}}];
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  // 질문 본문에 확인 문구가 없으면 인정하지 않는다.
+  let ask=add(askText("완료 기준을 줄입니다."));
+  add(...reply(ask,"승인(추천)"));
+  await assert.rejects(apply("e"+(Number(ask.slice(1))+1)),/not verified/);
+  ask=add(askText("완료 기준을 줄입니다. 확인 값 "+confirmation));
+  add(...reply(ask,"승인(추천)"));
+  assert.equal((await apply("e"+(Number(ask.slice(1))+1))).state,"registered");
+});
+
 test("A lost owner decision write is recovered when Orca trims the approval context",async t => {
   const f=fixture(t);
   f.item.status="planned";
@@ -902,16 +966,52 @@ test("An ambiguous owner decision requires matching fresh history and approval s
   });
 });
 
-test("An owner decision requires evidence and yields to active work",async t => {
+test("An operation question accepts a long scope with every script's full sha256",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  const hashes=["a","b","c"].map(c=>c.repeat(64));
+  const prerequisite=hashes.map((h,i)=>`스크립트 ${i+1} sha256 ${h} · 효과: 운영 DB에 새 표 17개와 빈 값 허용 열 21개, 인덱스 38개를 만들고 웹·앱 역할에 권한을 준다 · 되돌리기: 만든 것만 역순으로 지우고 새 표에 데이터가 있으면 멈춘다`).join("\n");
+  assert.ok(prerequisite.length>500);
+  const request={...noWake,prerequisite,approvalKind:"operation",approvalQuestion:"운영 DB 새 표 적용 스크립트 실행을 승인할까요?"};
+  assert.deepEqual((await f.call("advance_item",{...request,prerequisite:"x".repeat(6001)})).missingFields,["prerequisite"]);
+  assert.equal((await f.call("advance_item",request)).state,"needs_you");
+  for (const h of hashes) assert.ok(f.writes[0].body.includes(h));
+});
+
+test("An owner decision requires evidence and is posted even while work is active",async t => {
   const f=fixture(t);
   const request={...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"};
-  assert.equal((await f.call("advance_item",{...request,attempts:[]})).reason,"approval_requires_blocker");
   assert.equal((await f.call("advance_item",{...request,wakeId})).reason,"approval_conflicting_route");
-  assert.equal((await f.call("advance_item",{...request,approvalQuestion:"First line\nSecond line?"})).reason,
-    "invalid_approval_question");
+  assert.equal((await f.call("advance_item",{...request,approvalQuestion:" ? "})).reason,"invalid_approval_question");
+  // 일하는 담당이 있어도 소유자 질문은 질문 카드로 올린다. 돌려보내면 비서가 댓글로 묻고 Item은 '대기'로 숨는다.
   f.item.links.push({kind:"dispatch",state:"working",ref:"worker-followup"});
-  assert.equal((await f.call("advance_item",request)).state,"continue");
-  assert.equal(f.writes.length,0);
+  assert.equal((await f.call("advance_item",request)).state,"needs_you");
+  assert.equal(f.writes.length,1);
+  assert.equal(f.writes[0].status,"needs-you");
+});
+
+test("A malformed owner question is repaired and posted as a card instead of refused",async t => {
+  const request={...noWake,approvalKind:"cost",approvalQuestion:"Approve the isolated run?"};
+  const long="운영 서버를 새 판으로 바꾸고 작업기 수집을 켜고 앱 서버를 교체한 뒤 웹·앱 두 화면이 같은 기록을 보여 주는지 확인하는 순서로 진행해도 될까요 그리고 실패하면 이전 판으로 되돌리는 것도 포함합니다".repeat(2);
+  for (const [change,fields,check] of [
+    [{attempts:[]},["attempts"]],
+    [{missing:""},["missing"]],
+    [{prerequisite:""},["prerequisite"],f=>assert.ok(f.writes[0].body.endsWith("승인이 필요한 범위 — Approve the isolated run?"))],
+    [{attempts:[],missing:"",prerequisite:""},["attempts","missing","prerequisite"]],
+    [{approvalQuestion:"First line\nSecond line"},["approvalQuestion"],f=>assert.equal(f.item.question.decisions[0].question,"First line Second line?")],
+    [{approvalQuestion:long},["approvalQuestion"],f=>{
+      const asked=f.item.question.decisions[0].question;
+      assert.ok(asked.length<140 && asked.endsWith("…?"));
+      assert.ok(f.writes[0].body.includes("질문 전문 — "+long+"?"));
+    }],
+  ]) {
+    const f=fixture(t);
+    const result=await f.call("advance_item",{...request,...change});
+    assert.equal(result.state,"needs_you");
+    assert.deepEqual(result.normalized,fields);
+    assert.equal(f.writes.length,1);
+    check?.(f);
+  }
 });
 
 test("Failed recovery turns retain their lineage across restarts and retry with capped backoff",async t => {
@@ -2327,12 +2427,10 @@ test("A goal revision approved from a question card is verified despite Orca's a
   const review=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
   const apply=()=>f.call("register_chat_goal",{...next,chatId,approvalEventId:"e8"});
   f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:review.confirmation,requestId:"r1",answers:"e7"}});
-  // 다른 상태 전환이나 비서 댓글이 뒤따르면 인정하지 않는다.
+  // 소유자가 직접 한 다른 상태 전환이 뒤따르면 인정하지 않는다.
   f.item.version=9; f.item.lastEventId="e9";
-  const resume={id:"e9",kind:"status",actor:{kind:"bot"},data:{from:"needs_you",to:"working",cause:"answer"}};
+  const resume={id:"e9",kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"working",cause:"manual"}};
   f.events.push(resume);
-  await assert.rejects(apply(),/not verified/);
-  resume.actor={kind:"owner"}; resume.data.cause="manual";
   await assert.rejects(apply(),/not verified/);
   // 답에 따라 Orca가 남긴 소유자 진행 전환만 따라오면 같은 승인이다.
   resume.data.cause="answer";
@@ -2664,4 +2762,35 @@ test("A large Item's progress carries split advice, and a small one does not",as
   const big=(await f.call("item_progress",{itemNumber})).split;
   assert.equal(big.assignments,40);
   assert.match(big.next,/남은 묶음은 묶음마다 새 Item/u);
+});
+
+// 비서가 카드 대신 댓글로 확인 값을 적어 물었고 소유자가 Item 댓글로 "승인"이라고만 답한 경우(2026-12-19 Item 180 모양).
+test("A plain 승인 comment answering the secretary's written request that carries the confirmation registers the revision",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"plain-comment",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  const push=(kind,actor,data)=>{
+    const n=Number(f.item.lastEventId.slice(1))+1;
+    f.events.push({id:"e"+n,kind,actor,data,at:Date.now()});
+    f.item.version+=1; f.item.lastEventId="e"+n;
+    return "e"+n;
+  };
+  const bot={kind:"bot",botId,chatId};
+  f.item.status="in_progress";
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  // 확인 값이 없는 요청 글에 단 승인은 인정하지 않는다.
+  push("commented",bot,{text:"범위를 rev2로 바꿔도 될까요?"});
+  await assert.rejects(apply(push("commented",{kind:"owner"},{text:"승인",requestId:"r1",plain:true})),/not verified/);
+  push("commented",bot,{text:"범위 변경 승인 요청\n범위 변경 확인 값 — "+confirmation});
+  push("commented",bot,{text:"차단됨 (blocked_no_wake)"});
+  // "보류"는 승인이 아니다.
+  await assert.rejects(apply(push("commented",{kind:"owner"},{text:"보류",requestId:"r2",plain:true})),/not verified/);
+  push("commented",bot,{text:"다시 여쭙니다\n범위 변경 확인 값 — "+confirmation});
+  const id=push("commented",{kind:"owner"},{text:"승인",requestId:"r3",plain:true});
+  push("status",bot,{from:"waiting",to:"in_progress"});
+  assert.equal((await apply(id)).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
 });

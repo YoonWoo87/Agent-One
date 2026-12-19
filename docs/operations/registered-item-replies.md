@@ -38,7 +38,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 별도로 해결할 수 있는 원인은 `advance_item`의 `remediation`에 현재 목표 판본과 승인된 역할·스킬, 수행 범위·검증 기준을 지정합니다. Agent-One이 원인과 배정 ID를 Item에 기록하고 기존 역할 경로로 한 번 배정합니다. 같은 원래 배정의 회신이 확인되면 뷰어가 기존 Item 대화를 다시 열고, 비서는 `collect_role`로 결과를 확인한 뒤 다음 실제 작업을 진행합니다. 회신 없는 종료, 충돌 또는 구판 배정도 확인된 상태로 알려 후속 판단을 이어갑니다.
 
-실행할 다음 조치와 활성 담당 작업이 없고 소유자만 정할 수 있는 결정이 필요하면 `advance_item`의 `approvalQuestion`에 구체적인 질문을 넣고 `approvalKind`에 종류를 적습니다. 종류는 `ui`(사용자에게 보이는 UI·제품 결정), `scope`(목표·범위 변경), `cost`(새 비용), `irreversible`(원본 삭제, 되돌릴 수 없는 DB 변경), `external`(외부 발송·돈), `permission`(권한 확대), `owner_action`(로그인·자료 제공처럼 소유자만 할 수 있는 조치)입니다. 종류가 없으면 `decide_yourself`로 거부되고, 비서는 추천안대로 정한 뒤 `record_decision`으로 결정과 이유를 남깁니다. `ui`와 `scope`는 `approvalOptions`에 2~4개 선택지를 적을 수 있습니다. 비서의 셸에서 `orca bot item set --ask`나 `--status needs-you`로 직접 묻는 호출은 훅이 거부합니다. `record_decision`과 근거로 닫은 Item은 하루 한 번 "Agent-One 업데이트 소식" 대화에 요약됩니다. 그 대화가 아직 없으면 요약은 생길 때까지 모아 둡니다. 질문을 올릴 때는 `prerequisite`에 승인 범위를 적습니다. 원래 Item에 Needs you 질문과 승인·보류 선택지가 표시됩니다. 명령 응답이 유실되면 같은 Item 활동에서 승인 범위, 질문, 선택지, 상태 전환을 대조합니다. 사용자의 답변은 같은 대화로 돌아오며 Item을 진행 중으로 옮깁니다. 비서는 답변을 확인하고 승인된 범위에서 다음 작업을 실행합니다. 사용자 답변으로 해결할 수 없는 외부 조건은 Item에 증거와 함께 기록합니다.
+실행할 다음 조치와 활성 담당 작업이 없고 소유자만 정할 수 있는 결정이 필요하면 `advance_item`의 `approvalQuestion`에 구체적인 질문을 넣고 `approvalKind`에 종류를 적습니다. 종류는 `ui`(사용자에게 보이는 UI·제품 결정), `scope`(목표·범위 변경), `cost`(새 비용), `irreversible`(원본 삭제, 되돌릴 수 없는 DB 변경), `external`(외부 발송·돈), `permission`(권한 확대), `owner_action`(로그인·자료 제공처럼 소유자만 할 수 있는 조치)입니다. 종류가 없으면 `decide_yourself`로 거부되고, 비서는 추천안대로 정한 뒤 `record_decision`으로 결정과 이유를 남깁니다. `ui`와 `scope`는 `approvalOptions`에 2~4개 선택지를 적을 수 있습니다. 비서의 셸에서 `orca bot item set --ask`나 `--status needs-you`로 직접 묻는 호출은 훅이 거부합니다. `record_decision`과 근거로 닫은 Item은 하루 한 번 "Agent-One 업데이트 소식" 대화에 요약됩니다. 그 대화가 아직 없으면 요약은 생길 때까지 모아 둡니다. 질문을 올릴 때는 `prerequisite`에 승인 범위를 적습니다. `attempts`, `missing`, `prerequisite`(6000자 이하)를 채웁니다. 형식 오류는 거부하지 않고 고쳐서 카드로 올립니다. 물음표가 없거나 줄바꿈이 있는 질문, 140자 이상인 질문(카드에는 줄여 싣고 본문에 전문), 빈 `attempts`·`missing`·`prerequisite`, 맞지 않는 선택지(기본 승인·보류로)를 고치고, 고친 항목을 응답의 `normalized`에 돌려줍니다. 질문 종류가 없거나 앞선 답으로 충분한 질문은 정책이라 지금처럼 돌려보냅니다. 비서는 소유자에게 댓글로 묻지 않고 항상 이 카드로 묻습니다. 원래 Item에 Needs you 질문과 승인·보류 선택지가 표시됩니다. 명령 응답이 유실되면 같은 Item 활동에서 승인 범위, 질문, 선택지, 상태 전환을 대조합니다. 사용자의 답변은 같은 대화로 돌아오며 Item을 진행 중으로 옮깁니다. 소유자 승인은 카드 버튼, 카드 여러 답의 "질문 → 답" 줄, Item에 단 "승인"·"진행" 댓글 어느 모양이든 같은 규칙으로 인정합니다(`packages/runtime/owner-approval.mjs`). 댓글 승인은 비서의 가장 최근 요청 글에 대한 답으로 보고, 그 글에 필요한 값(스크립트 sha256, 범위 변경 확인 값)이 있어야 합니다. 요청과 승인 사이에 소유자의 다른 댓글이나 새 질문 카드가 있으면, 또는 승인 뒤 소유자가 보류·취소하면 인정하지 않습니다. `nas_script_run`과 범위 변경 등록(`register_chat_goal`의 `approvalEventId`)이 이 규칙을 씁니다. 비서는 답변을 확인하고 승인된 범위에서 다음 작업을 실행합니다. 사용자 답변으로 해결할 수 없는 외부 조건은 Item에 증거와 함께 기록합니다.
 
 전문 역할의 배정에는 이 일이 충족하려는 완료 기준을 `criteria`에 목표의 `requiredTestIds`로 적습니다. 어느 기준에도 해당하지 않는 일은 배정이 거부되므로 별도 Item에서 다룹니다. 새 요구는 소유자가 승인한 목표 판본에 추가합니다. 같은 기준을 두 번 고치고도 통과하지 못했으면 다음 수정에는 `reassessment`가 필요합니다. 막힌 단계를 요구하는 규칙이나 사용자 지시, 앞선 수정이 실패한 이유, 이번에 달라진 점을 적습니다. 근거가 없는 단계는 빼고 원래 목표를 진행합니다. 독립 검수(`ot`)와 도서관(`wiki`) 배정에는 이 입력이 필요하지 않습니다.
 
@@ -64,6 +64,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 | `fixedRequestId` | V3의 고정 요청 ID 지원을 확인한 뒤 true로 전환 |
 | `approved` | 정확 후보 SHA별 `itemUid`, `main`, `active`, `checkout`, `localReport` 및 여행의 `bundle` 경로 |
 | `history` | 기존 정확 NAS 요청 ID별 원래 `itemUid`, `candidate`. 조회에 사용 |
+| `scriptRunner` | 선택 항목. `nas_script_run`이 쓰는 NAS 관리 실행기. `python`(절대 경로), `runner`(pc-nas-admin.py 절대 경로), `runnerSha256` |
 
 읽기 전용 전환에서는 `approved`를 생략하고 `anchoredSubmit`을 false로 둡니다. 배포 코드는 `readerRoot`의 검토된 도구에서 불러오며 작업 폴더인 `checkout`에서 정확 후보 Git 객체를 준비합니다. 도구의 관리자 설정은 담당자가 관리하고, 비서나 후보 소스에는 수정 권한을 주지 않습니다.
 
@@ -72,6 +73,16 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 원래 대화에서 `nas_deploy_preflight`를 호출해 연결과 NAS 기준판을 확인합니다. 확인된 후보는 `nas_deploy_submit`으로 접수합니다. 접수 뒤에는 Agent-One이 원래 ID의 상태를 추적합니다. 연결이 끊겨도 이 도구는 기존 요청의 조회만 실행합니다. `submission_unconfirmed`가 반환되면 기존 보호 원장과 공식 복구 경로에서 원래 ID를 대조합니다. 요청이 없음을 확인하기 전에는 새 접수가 필요하다고 판단하지 않습니다.
 
 새 접수에는 후보가 수정할 수 없는 위치의 Python 실행 파일을 등록하고 `nas_deploy_preflight`의 `submissionEnabled`가 true인지 확인합니다. Windows 로컬 경로에는 드라이브 문자도 포함합니다. 원래 Item에 열린 사용자 결정이 있으면 기존 요청은 조회할 수 있고 새 요청은 결정이 끝날 때까지 접수하지 않습니다.
+
+### 승인된 NAS 관리 스크립트 실행
+
+앱 서버·접속문 교체처럼 웹 배포 서비스 밖의 운영 쓰기는 `nas_script_run`으로 실행합니다. Orca의 Claude 봇 대화는 자동 모드 안전장치가 비서 지시만으로 하는 운영 쓰기를 거부하므로, 승인은 소유자가 Item에서 하고 실행은 Agent-One 코드가 합니다.
+
+1. 비서는 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 묻고, `prerequisite`에 스크립트마다 sha256 64자 전체, 효과, 되돌리는 방법을 적습니다.
+2. 소유자가 승인으로 답하면 비서는 그 답 이벤트 ID를 `approvalEventId`로 넘겨 `nas_script_run`을 부릅니다.
+3. Agent-One은 답이 소유자의 승인이고 그 질문 글에 sha256이 있는지, 파일 해시와 `scriptRunner.runnerSha256`이 맞는지 확인합니다. 확인한 바이트의 사본을 실행하고, 같은 승인·같은 스크립트는 한 번만 실행합니다. 같은 NAS에 열린 웹 배포 요청이 있으면 실행하지 않습니다.
+
+`scriptRunner`가 없으면 `script_runner_not_registered`를 돌려주고 아무것도 실행하지 않습니다.
 
 루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.
 ## Travel의 시험 전용 보호 회신
@@ -107,7 +118,7 @@ Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합�
 
 같은 목표에서 목적이나 필수 시험을 바꿀 때 비서는 원래 Item 대화에서 `goal_status`에 `goalId`와 `proposedRevision`을 전달합니다. 제안에는 바로 다음 `revision`, 새 `objective`, 전체 `requiredTestIds`를 적습니다. 반환된 `revisionProposal.previous`와 `proposed`를 소유자에게 보여 주고, 어떤 시험을 추가하거나 제외하는지 설명합니다. 제안 조회만으로 기준선이 바뀌지는 않습니다.
 
-동의한 소유자는 원래 Item에 반환된 `confirmation` 한 줄을 그대로 댓글로 남깁니다. 질문 카드로 묻는다면 `advance_item`에서 `approvalKind`를 `scope`로 하고 `approvalOptions`의 첫 선택지로 `confirmation`을 그대로 넣습니다(이 문구만 40자 제한에서 제외). 소유자가 그 선택지를 누르면 선택한 label이 답 댓글의 `text`로 남아 확인 문구와 일치하므로, 그 답의 이벤트 ID를 `approvalEventId`로 쓰면 승인으로 인정됩니다. 다른 선택지나 다른 문구를 고른 답은 인정하지 않습니다. 비서는 그 댓글의 이벤트 ID를 `approvalEventId`로 넣어 같은 내용으로 `register_chat_goal`을 호출합니다. 승인 댓글이 최신 이벤트이고 원래 비서·대화·Item·목표 판본과 일치할 때 새 기준선과 승인 영수증이 함께 기록됩니다. 이후에 `submit`으로 새 판본의 산출물을 제출합니다. 원래 기준을 그대로 적용하는 보완은 `assign_rework`와 `replace_candidate`를 사용합니다.
+소유자에게는 질문 카드로 묻습니다. `advance_item`에서 `approvalKind`를 `scope`로 하고 `approvalOptions`의 첫 선택지로 `confirmation`을 그대로 넣습니다(이 문구만 40자 제한에서 제외). Agent-One은 이 문구를 카드 본문의 "범위 변경 확인 값" 줄로 옮기고 첫 버튼을 "승인"으로 바꿔 올립니다. 소유자가 "승인"을 누르면, 확인 문구가 본문에 있는 그 질문의 첫 선택지를 고른 답이므로 확인 문구를 고른 것과 같이 인정됩니다. 소유자가 `confirmation` 한 줄을 그대로 댓글로 남겨도 됩니다. 다른 선택지나 다른 문구를 고른 답은 인정하지 않습니다. 비서는 그 답의 이벤트 ID를 `approvalEventId`로 넣어 같은 내용으로 `register_chat_goal`을 호출합니다. 승인 답 뒤에 비서 댓글이나 Orca 기록이 붙어도 되지만, 소유자의 다른 행동이나 새 질문이 뒤따르면 최신 승인이 아니므로 거절합니다. 원래 비서·대화·Item·목표 판본과 일치할 때 새 기준선과 승인 영수증이 함께 기록됩니다. 소유자에게 확인 문구를 복사해 붙이라고 요청하지 않습니다. 이후에 `submit`으로 새 판본의 산출물을 제출합니다. 원래 기준을 그대로 적용하는 보완은 `assign_rework`와 `replace_candidate`를 사용합니다.
 
 원래 Item과 대화 연결이 저장되지 않은 과거 목표는 기존 판본에서 계속 사용할 수 있습니다. 해당 목표에서 원래 소유자의 승인을 확인할 수 없으므로 새 판본 등록은 보류됩니다.
 
