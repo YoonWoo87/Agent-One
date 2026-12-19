@@ -774,6 +774,81 @@ test("A user-visible choice can offer its own options, and only for ui or scope"
   assert.match(f.writes[0].body,/질문 종류 — 사용자에게 보이는 UI·제품 결정/u);
 });
 
+test("A scope question can offer the goal revision confirmation line as a choice despite its length",async t => {
+  const f=fixture(t);
+  const goal={goalId:"scope-choice",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:{...goal,revision:2,objective:"Save only"}})).revisionProposal;
+  f.item.status="planned";
+  const approvalQuestion="목표 범위를 rev2로 바꿀까요?";
+  const digest=JSON.parse(confirmation).digest;
+  const bad=[
+    ["ui",confirmation],["scope",confirmation+" "],["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.toUpperCase()})],
+    ["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.slice(1)})],
+    ["scope",JSON.stringify({digest,decision:"approve_goal_revision"})],
+    ["scope",JSON.stringify({decision:"other",digest})],["scope",JSON.stringify({decision:"approve_goal_revision",digest,extra:1})],
+    ["scope","x".repeat(41)]];
+  for (const [approvalKind,label] of bad)
+    assert.equal((await f.call("advance_item",{...noWake,approvalKind,approvalQuestion,approvalOptions:[label,"보류"]})).reason,"invalid_approval_options");
+  assert.deepEqual(f.writes,[]);
+  const result=await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion,approvalOptions:[confirmation,"보류"]});
+  assert.equal(result.state,"needs_you");
+  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),[confirmation,"보류"]);
+});
+
+test("A goal revision approved by choosing the confirmation option on its scope question is verified",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-choice",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  f.item.status="planned";
+  const asked=await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion:"목표 범위를 rev2로 바꿀까요?",approvalOptions:[confirmation,"보류"]});
+  assert.equal(asked.state,"needs_you");
+  const other=JSON.stringify({decision:"approve_goal_revision",digest:"0".repeat(64)});
+  const answer=(data,id)=>{
+    const n=Number(f.item.lastEventId.slice(1));
+    f.item.question=undefined; f.item.status="in_progress";
+    f.events.push({id:"e"+(n+1),kind:"commented",actor:{kind:"owner"},data,at:Date.now()},
+      {id:"e"+(n+2),kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+    f.item.version=n+2; f.item.lastEventId="e"+(n+2);
+    return "e"+(n+1);
+  };
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  for (const data of [{requestId:"r1",answers:["보류"]},{requestId:"r1",answers:[other]},{requestId:"r1",answers:[confirmation,"보류"]},{answers:[confirmation]}])
+    await assert.rejects(apply(answer(data)),/not verified/);
+  const id=answer({requestId:"r1",answers:[confirmation]});
+  assert.equal((await apply(id)).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
+});
+
+test("A goal revision approved with the real Orca answer shape (text is the chosen label) is verified by text",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-real",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  f.item.status="planned";
+  await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion:"목표 범위를 rev2로 바꿀까요?",approvalOptions:[confirmation,"보류"]});
+  const askId=f.item.question.eventId;
+  const other=JSON.stringify({decision:"approve_goal_revision",digest:"0".repeat(64)});
+  const answer=text=>{
+    const n=Number(f.item.lastEventId.slice(1));
+    f.item.question=undefined; f.item.status="in_progress";
+    f.events.push({id:"e"+(n+1),kind:"commented",actor:{kind:"owner"},data:{text,requestId:"r-"+n,answers:askId},at:Date.now()},
+      {id:"e"+(n+2),kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+    f.item.version=n+2; f.item.lastEventId="e"+(n+2);
+    return "e"+(n+1);
+  };
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  for (const text of ["보류",other]) await assert.rejects(apply(answer(text)),/not verified/);
+  assert.equal((await apply(answer(confirmation))).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
+});
+
 test("A lost owner decision write is recovered when Orca trims the approval context",async t => {
   const f=fixture(t);
   f.item.status="planned";
