@@ -692,6 +692,8 @@ test("a dev release is cut from dev and a hotfix release from main",()=>{
     const run=(file,args)=>{ calls.push([file,...args]); return file==="gh" && args[1]==="create" ? "https://github.com/YoonWoo87/Agent-One/pull/90\n" : ""; };
     const result=prepareRelease({version:"1.1.30",from,changes:[1],urgent:[]},{git:"git",gh:"gh",node:"node",run,dir});
     assert.equal(result.pr,90);
+    const applied=apply({actions:[{type:"release_prepare",version:"1.1.30",from,changes:[1],urgent:[]}]},initialState(NOW),{git:"git",gh:"gh",node:"node",run,dir:mkdtempSync(join(tmpdir(),"autopilot-")),now:NOW});
+    assert.equal(applied.state.devCutAt,from==="dev" ? NOW : undefined);
     assert.ok(calls.some(c=>c[0]==="git" && c.includes("fetch") && c.at(-1)===from));
     assert.ok(calls.some(c=>c[0]==="git" && c.includes("checkout") && c.at(-1)===`origin/${from}`));
     const create=calls.find(c=>c[0]==="gh" && c[2]==="create");
@@ -717,7 +719,10 @@ test("a main PR with nothing to release does not hold dev back, and the week cou
   // 출시 PR 검수 중 dev에 병합이 생겨 ahead가 0이 되지 않았어도, 다음 묶음은 직전 출시부터 일주일을 기다린다.
   const recent=[{tag:"agent-one-windows-x64-v1.1.22",draft:false,publishedAt:NOW-2*3600_000,commitAt:NOW-2*3600_000}];
   const late=[{number:40,mergedAt:NOW-3600_000,base:"dev",author:"snetdori",labels:[],commit:"d".repeat(40)}];
-  assert.deepEqual(decideRelease(snap({merged:late,dev:{ahead:3,behind:0},releases:recent}),{...state,devPendingSince:NOW-9*24*3600_000},{side:"windows",now:NOW}),[]);
+  assert.deepEqual(decideRelease(snap({merged:late,dev:{ahead:3,behind:0},releases:recent}),{...state,devPendingSince:NOW-9*24*3600_000,devCutAt:NOW-3*3600_000},{side:"windows",now:NOW}),[]);
+  // 급한 수정 출시는 dev 시계를 되돌리지 않는다: 하루 전 급한 수정이 나갔어도 dev가 7일 넘게 기다렸으면 낸다.
+  assert.equal(decideRelease(snap({dev:{ahead:3,behind:0},releases:[{...recent[0],publishedAt:NOW-24*3600_000,commitAt:NOW-24*3600_000}]}),
+    {...state,devPendingSince:NOW-7*24*3600_000-60_000,devCutAt:NOW-20*24*3600_000},{side:"windows",now:NOW})[0].from,"dev");
   // 다른 브랜치로 병합된 PR은 급한 수정이 아니다.
   assert.deepEqual(decideRelease(snap({merged:[{...docs,base:"feature"}],releases}),state,{side:"windows",now:NOW}),[]);
 });

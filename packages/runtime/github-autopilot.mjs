@@ -301,8 +301,10 @@ export function decideRelease(snapshot,state,{side,now}) {
   const retryUrgent=(hotfixes.length || urgent.length) && now-(state.lastReleaseCheck||0)>=URGENT_RETRY;
   // dev 묶음은 가장 오래된 미출시 변경이 일주일 기다렸으면 낸다. 최근 병합 목록(30개)에 다 보이지 않을 수 있으므로
   // 이 PC가 dev가 main보다 앞선 것을 처음 본 시각(devPendingSince)과 보이는 dev 병합 중 이른 쪽부터 센다.
-  // 출시 PR을 검수하는 사이 dev에 병합이 생기면 출시 뒤에도 ahead가 0이 되지 않으므로, 직전 정식판 커밋 시각보다 이른 시작 시각은 쓰지 않는다.
-  const oldest=Math.min(Math.max(state.devPendingSince ?? now,since),...devChanges.map(pr=>pr.mergedAt));
+  // 출시 PR을 검수하는 사이 dev에 병합이 생기면 출시 뒤에도 ahead가 0이 되지 않으므로, 이 PC가 마지막으로 dev 묶음 출시 PR을 만든 시각(devCutAt)보다
+  // 이른 시작 시각은 쓰지 않는다. 급한 수정 출시는 dev를 내지 않으므로 이 시계를 되돌리지 않는다.
+  const cut=state.devCutAt||0;
+  const oldest=Math.min(Math.max(state.devPendingSince ?? now,cut),...devChanges.filter(pr=>pr.mergedAt>cut).map(pr=>pr.mergedAt));
   const due=!hotfixes.length && at-last.publishedAt>=RELEASE_GAP && now-(state.lastReleaseCheck||0)>=RELEASE_GAP && at-oldest>=DEV_RELEASE_WAIT;
   if (!retryUrgent && !due) return [];
   return [{type:"release_prepare",version:nextVersion(snapshot.releases),from:hotfixes.length ? "main" : DEV,changes:changes.map(pr=>pr.number),urgent}];
@@ -524,6 +526,7 @@ export function apply(plan,state,ctx) {
         next.lastReleaseCheck=now;
         const prepared=prepareRelease(action,ctx);
         if (prepared.state==="nothing_to_release" && action.from!==DEV) next.hotfixHandledAt=now;
+        if (prepared.state==="pr" && action.from===DEV) next.devCutAt=now;
         if (prepared.state==="pr") next.release={stage:"pr",version:action.version,pr:prepared.pr,notes:prepared.notes,urgent:action.urgent,at:now};
       } else if (action.type==="release_adopt") {
         next.release={stage:"pr",version:action.version,pr:action.pr,urgent:[],at:now};
