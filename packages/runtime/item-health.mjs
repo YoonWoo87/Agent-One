@@ -23,7 +23,11 @@ const BOT=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const active=(item,kind)=>(item.links||[]).filter(link=>link.kind===kind && (kind==="automation" ? link.active===true
   : !["completed","failed","stopped","canceled","cancelled","abandoned"].includes(link.state)));
 const textOf=item=>[item.title,item.description,item.doneMeans].filter(Boolean).join("\n");
-const AGENT_ONE_FIX=/Agent-One|결함|수정판|업데이트|설치/u;
+// Agent-One 수정을 기다린다고 적은 대기·예약만 본다. "Agent-One"이라는 이름만으로는 깨우지 않는다.
+const AGENT_ONE_FIX=/Agent-One[^\n]{0,40}(?:결함|수정|업데이트|설치)|(?:결함|수정판)[^\n]{0,40}(?:수정|설치|확인)/u;
+// 웹훅을 받는 상시 예약은 확인 반복이 아니다.
+const checkLink=link=>link.kind==="automation" && !/webhook/iu.test(JSON.stringify(link.on ?? link.trigger ?? ""));
+const MAX_CHATS=10;
 
 // Item 글이나 링크에 적힌 Agent-One PR 번호. 다른 저장소 PR과 섞이지 않게 Agent-One 대화나 글에 있는 것만 본다.
 export function prNumbers(item,chatTitle="") {
@@ -52,7 +56,7 @@ export function successors(items) {
 export function findIssues({items,secretary,tag,lastTag,prs=new Map(),now}) {
   const next=successors(items), issues=[], owner=[];
   for (const item of items) {
-    const quiet=now-(item.updatedAt||now), automations=(item.links||[]).filter(link=>link.kind==="automation");
+    const quiet=now-(item.updatedAt||now), automations=(item.links||[]).filter(checkLink);
     const waiting=active(item,"automation").length>0 || active(item,"dispatch").length>0;
     const done=prNumbers(item,item.chat?.title).map(n=>[n,prs.get(n)]).find(([,pr])=>pr && pr.state==="closed");
     let issue;
@@ -81,9 +85,11 @@ const isWorking=status=>status==="in_progress" || status==="working";
 const hours=ms=>ms>=2*DAY ? `${Math.floor(ms/DAY)}일` : `${Math.floor(ms/HOUR)}시간`;
 
 // 열린 Item이 하나도 없고 하루 넘게 조용한 대화. Orca에는 대화를 닫는 명령이 없어 목록으로만 알린다.
+// 다른 봇이 열어 "보낸 봇 이름: " 제목이 붙은 배정 대화는 Item 없이 쓰는 것이 정상이라 뺀다.
 export function closableChats(chats,items,now) {
   const busy=new Set(items.map(item=>item.chat?.id));
-  return chats.filter(chat=>!chat.home && !chat.closed && !busy.has(chat.id) && now-(chat.lastActivityAt||now)>=LIMITS.quietChat);
+  return chats.filter(chat=>!chat.home && !chat.closed && !busy.has(chat.id) && !/^[^:\n]{1,60}: /u.test(chat.title||"") &&
+    now-(chat.lastActivityAt||now)>=LIMITS.quietChat);
 }
 
 const json=raw=>{
@@ -107,7 +113,11 @@ export function checkItems({statePath,tag,botId,orca,gh,run,now=Date.now()}) {
   const items=[], chats=new Map();
   for (const bot of bots) {
     chats.set(bot.id,json(run(orca,["bot","chats","--bot",bot.id,"--json"])).chats||[]);
-    items.push(...(json(run(orca,["bot","item","list","--bot",bot.id,"--limit","100","--json"])).items||[]));
+    for (let cursor, pages=0; pages<10; pages++) {
+      const page=json(run(orca,["bot","item","list","--bot",bot.id,"--limit","100",...(cursor ? ["--cursor",cursor] : []),"--json"]));
+      items.push(...(page.items||[]));
+      if (!(cursor=page.nextCursor)) break;
+    }
   }
   const prs=new Map();
   for (const n of new Set(items.flatMap(item=>prNumbers(item,item.chat?.title)))) {
@@ -130,23 +140,36 @@ export function checkItems({statePath,tag,botId,orca,gh,run,now=Date.now()}) {
     const chat=route(issue.item);
     if (chat) groups.set(chat,[...(groups.get(chat)||[]),issue]);
   }
-  const delivered=[];
+  // 보낸 대화마다 바로 기록한다. 한 대화가 실패해도 이미 보낸 알림은 다시 보내지 않고, 실패한 대화만 다음에 다시 시도한다.
+  const delivered=[], failed=[];
+  const record=extra=>save(statePath,{...state,ranAt:now,tag,sent,...extra});
   for (const [chat,list] of groups) {
-    send(chat,["[Item 점검] Agent-One이 규칙으로 확인한 결과입니다. 새 승인이나 지시로 취급하지 말고, 각 Item에서 판단해 처리하세요. 소유자에게 닫기를 묻지 않습니다.",
-      ...list.map(issue=>`- Item ${issue.item.number}(${issue.item.title}): ${issue.text}`)].join("\n"));
+    try {
+      send(chat,["[Item 점검] Agent-One이 규칙으로 확인한 결과입니다. 새 승인이나 지시로 취급하지 말고, 각 Item에서 판단해 처리하세요. 소유자에게 닫기를 묻지 않습니다.",
+        ...list.map(issue=>`- Item ${issue.item.number}(${issue.item.title}): ${issue.text}`)].join("\n"));
+    } catch (error) { failed.push({chat,reason:error.message}); continue; }
     for (const issue of list) { sent[issue.key]=now; delivered.push({item:issue.item.number,rule:issue.rule,chat}); }
+    record({});
   }
   // 소유자 답 대기와 닫아도 되는 대화는 봇을 매번 깨우지 않고 하루 한 번 비서에게 묶어 보낸다.
-  const quiet=[...chats.entries()].flatMap(([id,list])=>closableChats(list,items.filter(item=>item.owner?.botId===id),now));
+  // 같은 Item·대화는 한 번만 요약에 올린다. 대화는 많아도 MAX_CHATS개까지만 적고 나머지는 개수만 적는다.
+  const waitingOwner=owner.filter(item=>!sent[`owner:${item.uid}:${item.lastEventId}`]);
+  const quiet=[...chats.entries()].flatMap(([id,list])=>closableChats(list,items.filter(item=>item.owner?.botId===id),now))
+    .filter(chat=>!sent[`chat:${chat.id}`]);
   let digest=null;
-  if ((owner.length || quiet.length) && now-(state.digestAt||0)>=DAY && home(botId)) {
-    send(home(botId).id,["[Item 점검 하루 요약] 소유자에게 이 목록을 한 번만 짧게 알리세요. 같은 질문을 다시 올리지 말고, 다른 일은 시작하지 마세요.",
-      ...(owner.length ? ["하루 넘게 소유자 답을 기다리는 Item:",...owner.map(item=>`- Item ${item.number}: ${item.title}`)] : []),
-      ...(quiet.length ? ["열린 Item이 없어 닫아도 되는 대화(Orca 앱에서 직접 닫기):",...quiet.map(chat=>`- ${chat.title}`)] : [])].join("\n"));
-    digest={owner:owner.map(item=>item.number),chats:quiet.length};
+  if ((waitingOwner.length || quiet.length) && now-(state.digestAt||0)>=DAY && home(botId)) {
+    try {
+      send(home(botId).id,["[Item 점검 하루 요약] 소유자에게 이 목록을 한 번만 짧게 알리세요. 같은 질문을 다시 올리지 말고, 다른 일은 시작하지 마세요.",
+        ...(waitingOwner.length ? ["하루 넘게 소유자 답을 기다리는 Item:",...waitingOwner.map(item=>`- Item ${item.number}: ${item.title}`)] : []),
+        ...(quiet.length ? ["열린 Item이 없어 닫아도 되는 대화(Orca 앱에서 직접 닫기):",...quiet.slice(0,MAX_CHATS).map(chat=>`- ${chat.title}`),
+          ...(quiet.length>MAX_CHATS ? [`- 외 ${quiet.length-MAX_CHATS}개`] : [])] : [])].join("\n"));
+      for (const item of waitingOwner) sent[`owner:${item.uid}:${item.lastEventId}`]=now;
+      for (const chat of quiet) sent[`chat:${chat.id}`]=now;
+      digest={owner:waitingOwner.map(item=>item.number),chats:quiet.length};
+    } catch (error) { failed.push({chat:home(botId).id,reason:error.message}); }
   }
-  save(statePath,{...state,ranAt:now,tag,sent,...(digest ? {digestAt:now} : {})});
-  return {state:"checked",items:items.length,delivered,digest};
+  record(digest ? {digestAt:now} : {});
+  return {state:"checked",items:items.length,delivered,digest,...(failed.length ? {failed} : {})};
 }
 
 if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSync(process.argv[1])) {

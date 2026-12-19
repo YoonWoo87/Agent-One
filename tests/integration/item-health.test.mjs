@@ -58,9 +58,17 @@ test("a merged PR, an update and repeated checks are named before the time rules
   assert.equal(key(10),key(19));
 });
 
-test("a chat with no open Item is listed as closable after a quiet day",()=>{
-  const chats=[{id:"home",home:true},{id:"busy",lastActivityAt:0},{id:"old",title:"V2",lastActivityAt:NOW-2*24*H},{id:"new",lastActivityAt:NOW-H}];
+test("a chat with no open Item is listed as closable after a quiet day, but assignment chats are not",()=>{
+  const chats=[{id:"home",home:true},{id:"busy",lastActivityAt:0},{id:"old",title:"V2",lastActivityAt:NOW-2*24*H},{id:"new",lastActivityAt:NOW-H},
+    {id:"pm",title:"Agent-One BISEO: [개발] travel · 화면 수정",lastActivityAt:NOW-2*24*H}];
   assert.deepEqual(closableChats(chats,[item(1,{chat:{id:"busy"}})],NOW).map(chat=>chat.id),["old"]);
+});
+
+test("only waits for an Agent-One fix wake an Item after an update, and webhook automations are not repeated checks",()=>{
+  const waits=[item(1,{links:[{kind:"automation",active:true,name:"Agent-One 결함 수정 확인"}]}),
+    item(2,{links:[{kind:"automation",active:true,name:"Agent-One BISEO 회신 확인"}]}),
+    item(3,{links:Array.from({length:6},()=>({kind:"automation",active:true,on:{webhook:"github"}}))})];
+  assert.deepEqual(rules(waits,{lastTag:"v1"}),{1:"agent_one_updated"});
 });
 
 test("findings go once to the Item's chat, or to Home when that chat is closed",()=>{
@@ -91,4 +99,34 @@ test("findings go once to the Item's chat, or to Home when that chat is closed",
   assert.deepEqual(again.delivered,[]);
   assert.equal(again.digest,null);
   assert.equal(JSON.parse(readFileSync(statePath,"utf8")).tag,"v2");
+});
+
+test("a failed send is retried later without repeating the chats that already got it, and the digest lists each chat once",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"item-health-"));
+  const statePath=join(dir.path,"item-health.json"), sent=[];
+  let broken=true;
+  const quietChats=Array.from({length:12},(_,n)=>({id:`q${n}`,title:`조용한 대화 ${n}`,lastActivityAt:NOW-3*24*H}));
+  const run=(file,args)=>{
+    const key=args.slice(0,3).join(" ");
+    if (key==="bot list --json") return JSON.stringify({ok:true,result:{bots:[{id:SECRETARY,name:"Agent-One BISEO"}]}});
+    if (key==="bot chats --bot") return JSON.stringify({ok:true,result:{chats:[{id:"home",home:true},{id:"a"},{id:"b"},...quietChats]}});
+    if (key==="bot item list") return JSON.stringify({ok:true,result:args.includes("--cursor")
+      ? {items:[item(2,{chat:{id:"b"},updatedAt:NOW-3*H})]}
+      : {items:[item(1,{chat:{id:"a"},updatedAt:NOW-3*H})],nextCursor:"next"}});
+    if (args[0]==="agent") {
+      if (args[2]==="orca_session_id:b" && broken) throw new Error("session closed");
+      sent.push(args[2]); return JSON.stringify({ok:true,result:{status:"accepted"}});
+    }
+    throw new Error("unexpected "+args.join(" "));
+  };
+  const first=checkItems({statePath,tag:"v2",botId:SECRETARY,orca:"orca",gh:"gh",run,now:NOW});
+  assert.deepEqual(first.delivered.map(row=>row.item),[1]);
+  assert.deepEqual(first.failed.map(row=>row.chat),["b"]);
+  assert.equal(first.digest.chats,12);
+  assert.equal(sent.filter(chat=>chat==="orca_session_id:home").length,1);
+  broken=false;
+  const later=checkItems({statePath,tag:"v2",botId:SECRETARY,orca:"orca",gh:"gh",run,now:NOW+2*24*H});
+  assert.deepEqual(later.delivered.map(row=>row.item),[2]);
+  assert.equal(later.digest,null);
+  assert.deepEqual(sent,["orca_session_id:a","orca_session_id:home","orca_session_id:b"]);
 });
