@@ -1,6 +1,7 @@
 // 설치판이 바뀔 때 역할 봇의 팀원 파일, SOUL의 팀 운영 구간, Claude 응답 언어 설정을 새 판본 기준으로 맞춘다.
 import {createHash,randomUUID} from "node:crypto";
-import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
+import {copyFileSync,existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
+import {homedir} from "node:os";
 import {isAbsolute,join} from "node:path";
 import {explicitClaudeTiers,installTeam,leadRoles,readTiers} from "./team-agents.mts";
 
@@ -161,19 +162,94 @@ export function syncLeadModel(home:string,role:string,model:string,explicit=fals
   return {state:stat ? "updated" : "added",...(lead && chosen!==undefined && {model:chosen})};
 }
 
-export function syncRoleTeam({home,role,release,baseline,backups,tiers}:{home:string;role:string;release:string;baseline?:string;backups?:string;tiers?:string}) {
+// 사용자 폴더(~/.claude)의 개인 스킬과 플러그인은 모든 봇의 매 호출에 실린다. 봇에서는 역할에 필요한 것만 켜고 나머지는 끈다.
+// orca-cli와 orchestration은 Orca가 넣는 스킬이라 모든 역할에서 켜 둔다. 봇 폴더의 전용 스킬은 건드리지 않는다.
+// 소유자가 봇 설정에 이미 적은 값(스킬을 "on"으로 둔 것, 플러그인을 켠 것)은 그대로 둔다.
+const orcaSkills=["orca-cli","orchestration","orca-computer-use"];
+export const roleSkillsOn:Record<string,string[]>={
+  secretary:["travel-planning-orchestrator"],
+  ui_ux_pm:["ui-ux-pro-max","web-design-guidelines"],
+  quant_pm:["quant-analyst"],
+  wiki:["obsidian-save"],
+};
+// 개발 PM은 코드 분석 플러그인을, 퀀트 PM은 claude.ai에서 동기화되는 금융 데이터 플러그인을 쓴다.
+export const rolePluginsOn:Record<string,string[]>={
+  software_pm:["understand-anything@understand-anything"],
+  ui_ux_pm:["frontend-design@claude-plugins-official","frontend-design@suji-father-marketplace"],
+};
+const syncedPluginRoles=["quant_pm"];
+const readJson=(path:string)=>{
+  const raw=readFileSync(path);
+  const bom=raw[0]===0xef && raw[1]===0xbb && raw[2]===0xbf;
+  const value=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw.subarray(bom ? 3 : 0)));
+  if (!value || typeof value!=="object" || Array.isArray(value)) throw Error("not an object");
+  return {value:value as Record<string,unknown>,bom};
+};
+const objectOf=(value:unknown)=>value && typeof value==="object" && !Array.isArray(value) ? value as Record<string,unknown> : {};
+function writeJson(path:string,value:Record<string,unknown>,bom:boolean) {
+  const temporary=path+"."+randomUUID()+".tmp";
+  try {
+    writeFileSync(temporary,Buffer.concat([bom ? Buffer.from([0xef,0xbb,0xbf]) : Buffer.alloc(0),Buffer.from(JSON.stringify(value,null,2)+"\n","utf8")]),{flag:"wx"});
+    renameSync(temporary,path);
+  } finally { rmSync(temporary,{force:true}); }
+}
+export function userTools(userHome=homedir()) {
+  const root=join(userHome,".claude");
+  let skills:string[]=[], plugins:string[]=[];
+  try { skills=readdirSync(join(root,"skills"),{withFileTypes:true}).filter(entry=>!entry.name.startsWith(".") && existsSync(join(root,"skills",entry.name,"SKILL.md"))).map(entry=>entry.name); } catch {}
+  try { plugins=Object.entries(objectOf(readJson(join(root,"settings.json")).value.enabledPlugins)).filter(([,on])=>on===true).map(([id])=>id); } catch {}
+  return {skills,plugins};
+}
+// claude.ai 연결 도구는 모든 봇에서 끈다. claude.ai 동기화 스킬·플러그인은 프로젝트 설정으로 끌 수 없어 봇 폴더의 settings.local.json에 쓴다.
+export function syncToolScope(home:string,role:string,user=userTools(),roleSkills:string[]=[]) {
+  const dir=join(home,".claude"), path=join(dir,"settings.json"), local=join(dir,"settings.local.json");
+  const dirStat=lstatSync(dir,{throwIfNoEntry:false});
+  if (dirStat && !dirStat.isDirectory()) return {state:"preserved_custom"};
+  for (const file of [path,local]) { const stat=lstatSync(file,{throwIfNoEntry:false}); if (stat && !stat.isFile()) return {state:"preserved_custom"}; }
+  let settings:Record<string,unknown>={}, bom=false, localSettings:Record<string,unknown>={}, localBom=false;
+  try { if (existsSync(path)) ({value:settings,bom}=readJson(path)); if (existsSync(local)) ({value:localSettings,bom:localBom}=readJson(local)); }
+  catch { return {state:"preserved_custom"}; }
+  let own:string[]=[];
+  try { own=readdirSync(join(dir,"skills")); } catch {}
+  const keepSkills=new Set([...orcaSkills,...(roleSkillsOn[role] ?? []),...roleSkills,...own]);
+  const keepPlugins=new Set(rolePluginsOn[role] ?? []);
+  const overrides=objectOf(settings.skillOverrides), plugins=objectOf(settings.enabledPlugins);
+  const skillOverrides={...Object.fromEntries(user.skills.filter(name=>!keepSkills.has(name)).map(name=>[name,"off"])),...overrides};
+  const enabledPlugins={...Object.fromEntries(user.plugins.filter(id=>!keepPlugins.has(id)).map(id=>[id,false])),...plugins};
+  const next={...settings,disableClaudeAiConnectors:settings.disableClaudeAiConnectors ?? true,
+    ...(Object.keys(skillOverrides).length && {skillOverrides}),...(Object.keys(enabledPlugins).length && {enabledPlugins})};
+  const nextLocal={...localSettings,syncClaudeAiSkills:localSettings.syncClaudeAiSkills ?? false,...(!syncedPluginRoles.includes(role) && {syncClaudeAiPlugins:localSettings.syncClaudeAiPlugins ?? false})};
+  const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+  const changed=!same(next,settings), localChanged=!same(nextLocal,localSettings);
+  if (!changed && !localChanged) return {state:"verified"};
+  mkdirSync(dir,{recursive:true});
+  if (changed) writeJson(path,next,bom);
+  if (localChanged) writeJson(local,nextLocal,localBom);
+  return {state:"updated",skillsOff:Object.values(skillOverrides).filter(v=>v==="off").length,pluginsOff:Object.values(enabledPlugins).filter(v=>v===false).length};
+}
+
+// 역할 스킬은 설치 순서상 봇 skills/에 복사되기 전에 이 동기화가 돌 수 있으므로 profiles/roles.json에서 직접 읽어 끄지 않는다.
+export function releaseRoleSkills(release:string,role:string) {
+  try {
+    const roles=JSON.parse(readFileSync(join(release,"profiles","roles.json"),"utf8").replace(/^\uFEFF/u,"")) ?? {};
+    return (roles[role]?.skills ?? []).map((skill:unknown)=>typeof skill==="string" ? skill : (skill as {source?:string})?.source).filter((name:unknown):name is string=>typeof name==="string" && !!name);
+  } catch { return []; }
+}
+
+export function syncRoleTeam({home,role,release,baseline,backups,tiers,user}:{home:string;role:string;release:string;baseline?:string;backups?:string;tiers?:string;user?:{skills:string[];plugins:string[]}}) {
   if (!isAbsolute(home) || !isAbsolute(release)) throw Error("Use absolute bot and release paths");
   const table=readTiers(tiers);
   const team=installTeam(home,role,table);
   const language=syncReplyLanguage(home).state;
   const model=syncLeadModel(home,role,table.claude[leadModelTier(role)].model,explicitClaudeTiers(tiers).has(leadModelTier(role))).state;
+  const tools=syncToolScope(home,role,user ?? userTools(),releaseRoleSkills(release,role)).state;
   const template=join(release,"profiles","roles",role,"SOUL.template.md");
-  if (!existsSync(template)) return {role,team,language,model,soul:"no_template"};
+  if (!existsSync(template)) return {role,team,language,model,tools,soul:"no_template"};
   if (backups) mkdirSync(backups,{recursive:true,mode:0o700});
   const name=home.split(/[\\/]/u).filter(Boolean).at(-1);
   const backup=backups ? join(backups,`${name}-SOUL-before-${release.split(/[\\/]/u).filter(Boolean).at(-1)!.slice(0,8)}.md`) : undefined;
   const base=baseline ? join(baseline,"profiles","roles",role,"SOUL.template.md") : undefined;
-  return {role,team,language,model,soul:syncSoul(join(home,"SOUL.md"),role,template,base,backup).state};
+  return {role,team,language,model,tools,soul:syncSoul(join(home,"SOUL.md"),role,template,base,backup).state};
 }
 
 if (import.meta.main) {
