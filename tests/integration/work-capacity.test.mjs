@@ -207,4 +207,7 @@ test("default limits admit a fifth assignment and a second heavy one, and hold t
   const held=await f.capacity.admit(f.request("a6"));
   assert.equal(held.state,"capacity_full");
   assert.equal(held.running,5);
+  // 어려운 일 2개가 일하는 중이면 자리가 있어도 세 번째 어려운 일은 보류한다.
+  f.state.working=["pm-d1","pm-c1"];
+  assert.equal((await f.capacity.admit(f.request("d3","deep"))).state,"capacity_full");
 });
