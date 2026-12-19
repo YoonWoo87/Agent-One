@@ -150,6 +150,15 @@ try {
         Write-Receipt 'cleanup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');result=($raw | ConvertFrom-Json)})
     }
 } catch {Write-Receipt 'cleanup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');state='failed';reason=$_.Exception.Message})}
+# Agent-One 봇들의 열린 Item을 모델 없이 규칙으로 점검해 멈춘 Item만 담당 대화에 알린다. 점검기 스스로 1시간에 한 번만 돈다.
+try {
+    $health=Join-Path $release 'packages\runtime\item-health.mjs'
+    if($botId -and $settings.orca -and $settings.gh -and $applied.tag -and (Test-Path -LiteralPath $health -PathType Leaf)){
+        $raw=& $settings.node $health (Join-Path $UpdaterRoot 'item-health.json') $applied.tag $botId $settings.orca $settings.gh
+        if($LASTEXITCODE -ne 0){throw 'Item health check failed'}
+        Write-Receipt 'item-health-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');result=($raw | ConvertFrom-Json)})
+    }
+} catch {Write-Receipt 'item-health-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');state='failed';reason=$_.Exception.Message})}
 # 6. GitHub 자동 처리 예약 작업. 5분마다 깨어나고, 할 일이 없으면 20분마다만 두 담당자의 PR·이슈를 확인한다. 1분 주기는 실행의 95% 이상이 할 일 없이 끝났다.
 # 이미 있으면 그대로 두고, 예전 1분 주기만 5분으로 바꾼다. 실행 중인 처리는 끊기지 않는다.
 try {

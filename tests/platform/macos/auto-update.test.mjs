@@ -174,11 +174,13 @@ test("an install already on the newest release only retries a missing briefing",
   writeFileSync(join(w.state,"last-applied.json"),JSON.stringify({tag:"agent-one-v1.2.0",commit:NEW}));
   mkdirSync(join(release,"packages","runtime"),{recursive:true});
   writeFileSync(join(release,"packages","runtime","update-briefing.mjs"),"export const deliverBriefing=options=>({state:'briefed',tag:options.toTag,bot:options.botId,platform:options.platform});\n");
+  writeFileSync(join(release,"packages","runtime","item-health.mjs"),"export const checkItems=options=>({state:'checked',tag:options.tag,bot:options.botId,state_file:options.statePath.endsWith('item-health.json')});\n");
   mkdirSync(join(folder.path,"bots","s"),{recursive:true});
   writeFileSync(join(folder.path,"bots","s","SOUL.md"),"Agent-One 역할 ID: secretary\n");
   writeFileSync(join(folder.path,"bots","s","bot.json"),JSON.stringify({id:"sec"}));
   const result=await checkOnce(w.base);
   assert.deepEqual([result.status,result.briefing],["current",{state:"briefed",tag:"agent-one-v1.2.0",bot:"sec",platform:"mac"}]);
+  assert.deepEqual(result.items,{state:"checked",tag:"agent-one-v1.2.0",bot:"sec",state_file:true});
   assert.ok(!w.calls.some(call=>call[1]==="download"));
 });
 

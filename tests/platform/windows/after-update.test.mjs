@@ -57,6 +57,10 @@ test("After-Update installs the release's updater, reports local-only scripts an
   run();
   assert.deepEqual([read("drift-result.json").replaced].flat(), []);
   assert.equal(read("briefing-result.json").reason, "secretary bot is not found");
+  // 비서 봇이 없으면 Item 점검도 돌지 않고 결과 파일도 남기지 않는다.
+  copyFileSync(join(repo, "packages", "runtime", "item-health.mjs"), join(release, "packages", "runtime", "item-health.mjs"));
+  run();
+  assert.equal(existsSync(join(updater, "item-health-result.json")), false);
   // A rolled-back release keeps the current scripts, because it may carry older trust keys.
   writeFileSync(join(updater, "last-applied.json"), JSON.stringify({ tag: "agent-one-windows-x64-v9.9.9", commit: "e".repeat(40) }));
   writeFileSync(join(updater, "Update-AgentOne.ps1"), "# 현재 판\n");
