@@ -824,6 +824,31 @@ test("A goal revision approved by choosing the confirmation option on its scope 
   assert.equal((await f.call("goal_status",next)).goal.revision,2);
 });
 
+test("A goal revision approved with the real Orca answer shape (text is the chosen label) is verified by text",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-real",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  f.item.status="planned";
+  await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion:"목표 범위를 rev2로 바꿀까요?",approvalOptions:[confirmation,"보류"]});
+  const askId=f.item.question.eventId;
+  const other=JSON.stringify({decision:"approve_goal_revision",digest:"0".repeat(64)});
+  const answer=text=>{
+    const n=Number(f.item.lastEventId.slice(1));
+    f.item.question=undefined; f.item.status="in_progress";
+    f.events.push({id:"e"+(n+1),kind:"commented",actor:{kind:"owner"},data:{text,requestId:"r-"+n,answers:askId},at:Date.now()},
+      {id:"e"+(n+2),kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+    f.item.version=n+2; f.item.lastEventId="e"+(n+2);
+    return "e"+(n+1);
+  };
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  for (const text of ["보류",other]) await assert.rejects(apply(answer(text)),/not verified/);
+  assert.equal((await apply(answer(confirmation))).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
+});
+
 test("A lost owner decision write is recovered when Orca trims the approval context",async t => {
   const f=fixture(t);
   f.item.status="planned";

@@ -328,7 +328,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (item.uid!==route.itemUid || !(item.lastEventId===eventId && events.length===1 || answered) || nextCursor ||
         event?.id!==eventId || event.kind!=="commented" || event.actor?.kind!=="owner" ||
         event.data?.ask || !(event.data?.text===confirmation ||
-          // 질문 카드의 선택지를 누른 답은 text 없이 answers에 선택한 label만 남는다.
+          // 실제 Orca는 text에 label을 남기고 answers는 질문 id 문자열이다. 배열 모양은 fixture와 confirmsApproval 호환.
           safeId.test(event.data?.requestId ?? "") && Array.isArray(event.data.answers) && event.data.answers.length===1 &&
           event.data.answers[0]===confirmation) ||
         !(isWorking(item.status) || item.status==="planned") || item.wait || item.question || item.snoozedUntil>Date.now())
