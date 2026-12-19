@@ -817,7 +817,9 @@ test("A scope question can offer the goal revision confirmation line as a choice
   assert.deepEqual(f.writes,[]);
   const result=await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion,approvalOptions:[confirmation,"보류"]});
   assert.equal(result.state,"needs_you");
-  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),[confirmation,"보류"]);
+  // 긴 확인 문구는 본문에 싣고 버튼은 "승인"으로 단다.
+  assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["승인","보류"]);
+  assert.ok(f.writes[0].body.endsWith("범위 변경 확인 값 — "+confirmation));
 });
 
 test("A goal revision approved by choosing the confirmation option on its scope question is verified",async t=>{
@@ -870,6 +872,64 @@ test("A goal revision approved with the real Orca answer shape (text is the chos
   for (const text of ["보류",other]) await assert.rejects(apply(answer(text)),/not verified/);
   assert.equal((await apply(answer(confirmation))).state,"registered");
   assert.equal((await f.call("goal_status",next)).goal.revision,2);
+});
+
+test("The owner's 승인 button on a scope question that carries the confirmation registers the revision",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-button",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  f.item.status="planned";
+  await f.call("advance_item",{...noWake,approvalKind:"scope",approvalQuestion:"목표 범위를 rev2로 바꿀까요?",approvalOptions:[confirmation,"보류"]});
+  const askId=f.item.question.eventId;
+  const answer=(text,answers=askId,actor={kind:"owner"})=>{
+    const n=Number(f.item.lastEventId.slice(1));
+    f.item.question=undefined; f.item.status="in_progress";
+    f.events.push({id:"e"+(n+1),kind:"commented",actor,data:{text,requestId:"r-"+n,answers},at:Date.now()},
+      {id:"e"+(n+2),kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"},at:Date.now()});
+    f.item.version=n+2; f.item.lastEventId="e"+(n+2);
+    return "e"+(n+1);
+  };
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  // 다른 선택지, 다른 질문에 단 답, 소유자가 아닌 답은 인정하지 않는다.
+  await assert.rejects(apply(answer("보류")),/not verified/);
+  await assert.rejects(apply(answer("승인","e1")),/not verified/);
+  await assert.rejects(apply(answer("승인",askId,{kind:"bot",botId,chatId})),/not verified/);
+  const id=answer("승인");
+  // 승인 뒤 소유자의 다른 댓글은 승인을 무효로 한다.
+  const n=Number(f.item.lastEventId.slice(1));
+  f.events.push({id:"e"+(n+1),kind:"commented",actor:{kind:"owner"},data:{text:"잠깐 멈춰"},at:Date.now()});
+  f.item.version=n+1; f.item.lastEventId="e"+(n+1);
+  await assert.rejects(apply(id),/not verified/);
+  f.events.pop(); f.item.version=n; f.item.lastEventId="e"+n;
+  // 비서의 안내 댓글이 뒤따라도 같은 승인이다.
+  f.events.push({id:"e"+(n+1),kind:"commented",actor:{kind:"bot",botId,chatId},data:{text:"승인 확인했습니다."},at:Date.now()});
+  f.item.version=n+1; f.item.lastEventId="e"+(n+1);
+  assert.equal((await apply(id)).state,"registered");
+  assert.equal((await f.call("goal_status",next)).goal.revision,2);
+});
+
+test("A scope question the secretary wrote with its own 승인 label and the confirmation in the text is honored",async t=>{
+  const f=fixture(t);
+  const goal={goalId:"card-legacy",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
+  const next={...goal,revision:2,objective:"Save only"};
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goal.goalId)]});
+  await f.call("register_chat_goal",{...goal,chatId});
+  const {confirmation}=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
+  const add=(...events)=>{ for (const e of events) { const n=Number(f.item.lastEventId.slice(1))+1; f.events.push({...e,id:"e"+n,at:Date.now()}); f.item.version=n; f.item.lastEventId="e"+n; } return f.item.lastEventId; };
+  const askText=text=>({kind:"commented",actor:{kind:"bot",botId,chatId},data:{text,ask:{context:text,questions:[{prompt:"줄일까요?",options:[{label:"승인(추천)"},{label:"보류"}]}]}}});
+  const reply=(ask,text)=>[{kind:"commented",actor:{kind:"owner"},data:{text,requestId:"r-"+ask,answers:ask}},
+    {kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"in_progress",cause:"answer"}}];
+  const apply=id=>f.call("register_chat_goal",{...next,chatId,approvalEventId:id});
+  // 질문 본문에 확인 문구가 없으면 인정하지 않는다.
+  let ask=add(askText("완료 기준을 줄입니다."));
+  add(...reply(ask,"승인(추천)"));
+  await assert.rejects(apply("e"+(Number(ask.slice(1))+1)),/not verified/);
+  ask=add(askText("완료 기준을 줄입니다. 확인 값 "+confirmation));
+  add(...reply(ask,"승인(추천)"));
+  assert.equal((await apply("e"+(Number(ask.slice(1))+1))).state,"registered");
 });
 
 test("A lost owner decision write is recovered when Orca trims the approval context",async t => {
@@ -2327,12 +2387,10 @@ test("A goal revision approved from a question card is verified despite Orca's a
   const review=(await f.call("goal_status",{goalId:goal.goalId,proposedRevision:next})).revisionProposal;
   const apply=()=>f.call("register_chat_goal",{...next,chatId,approvalEventId:"e8"});
   f.events.push({id:"e8",kind:"commented",actor:{kind:"owner"},data:{text:review.confirmation,requestId:"r1",answers:"e7"}});
-  // 다른 상태 전환이나 비서 댓글이 뒤따르면 인정하지 않는다.
+  // 소유자가 직접 한 다른 상태 전환이 뒤따르면 인정하지 않는다.
   f.item.version=9; f.item.lastEventId="e9";
-  const resume={id:"e9",kind:"status",actor:{kind:"bot"},data:{from:"needs_you",to:"working",cause:"answer"}};
+  const resume={id:"e9",kind:"status",actor:{kind:"owner"},data:{from:"needs_you",to:"working",cause:"manual"}};
   f.events.push(resume);
-  await assert.rejects(apply(),/not verified/);
-  resume.actor={kind:"owner"}; resume.data.cause="manual";
   await assert.rejects(apply(),/not verified/);
   // 답에 따라 Orca가 남긴 소유자 진행 전환만 따라오면 같은 승인이다.
   resume.data.cause="answer";

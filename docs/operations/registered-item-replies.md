@@ -118,7 +118,7 @@ Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합�
 
 같은 목표에서 목적이나 필수 시험을 바꿀 때 비서는 원래 Item 대화에서 `goal_status`에 `goalId`와 `proposedRevision`을 전달합니다. 제안에는 바로 다음 `revision`, 새 `objective`, 전체 `requiredTestIds`를 적습니다. 반환된 `revisionProposal.previous`와 `proposed`를 소유자에게 보여 주고, 어떤 시험을 추가하거나 제외하는지 설명합니다. 제안 조회만으로 기준선이 바뀌지는 않습니다.
 
-동의한 소유자는 원래 Item에 반환된 `confirmation` 한 줄을 그대로 댓글로 남깁니다. 질문 카드로 묻는다면 `advance_item`에서 `approvalKind`를 `scope`로 하고 `approvalOptions`의 첫 선택지로 `confirmation`을 그대로 넣습니다(이 문구만 40자 제한에서 제외). 소유자가 그 선택지를 누르면 선택한 label이 답 댓글의 `text`로 남아 확인 문구와 일치하므로, 그 답의 이벤트 ID를 `approvalEventId`로 쓰면 승인으로 인정됩니다. 다른 선택지나 다른 문구를 고른 답은 인정하지 않습니다. 비서는 그 댓글의 이벤트 ID를 `approvalEventId`로 넣어 같은 내용으로 `register_chat_goal`을 호출합니다. 승인 댓글이 최신 이벤트이고 원래 비서·대화·Item·목표 판본과 일치할 때 새 기준선과 승인 영수증이 함께 기록됩니다. 이후에 `submit`으로 새 판본의 산출물을 제출합니다. 원래 기준을 그대로 적용하는 보완은 `assign_rework`와 `replace_candidate`를 사용합니다.
+소유자에게는 질문 카드로 묻습니다. `advance_item`에서 `approvalKind`를 `scope`로 하고 `approvalOptions`의 첫 선택지로 `confirmation`을 그대로 넣습니다(이 문구만 40자 제한에서 제외). Agent-One은 이 문구를 카드 본문의 "범위 변경 확인 값" 줄로 옮기고 첫 버튼을 "승인"으로 바꿔 올립니다. 소유자가 "승인"을 누르면, 확인 문구가 본문에 있는 그 질문의 첫 선택지를 고른 답이므로 확인 문구를 고른 것과 같이 인정됩니다. 소유자가 `confirmation` 한 줄을 그대로 댓글로 남겨도 됩니다. 다른 선택지나 다른 문구를 고른 답은 인정하지 않습니다. 비서는 그 답의 이벤트 ID를 `approvalEventId`로 넣어 같은 내용으로 `register_chat_goal`을 호출합니다. 승인 답 뒤에 비서 댓글이나 Orca 기록이 붙어도 되지만, 소유자의 다른 행동이나 새 질문이 뒤따르면 최신 승인이 아니므로 거절합니다. 원래 비서·대화·Item·목표 판본과 일치할 때 새 기준선과 승인 영수증이 함께 기록됩니다. 소유자에게 확인 문구를 복사해 붙이라고 요청하지 않습니다. 이후에 `submit`으로 새 판본의 산출물을 제출합니다. 원래 기준을 그대로 적용하는 보완은 `assign_rework`와 `replace_candidate`를 사용합니다.
 
 원래 Item과 대화 연결이 저장되지 않은 과거 목표는 기존 판본에서 계속 사용할 수 있습니다. 해당 목표에서 원래 소유자의 승인을 확인할 수 없으므로 새 판본 등록은 보류됩니다.
 

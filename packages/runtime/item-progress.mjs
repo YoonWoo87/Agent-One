@@ -319,21 +319,41 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   async function verifyRevisionEvent(route,eventId,confirmation) {
     if (typeof eventId!=="string" || !/^e[1-9]\d*$/u.test(eventId))
       throw Error("Specify the latest owner confirmation event ID");
-    const after="e"+(BigInt(eventId.slice(1))-1n);
-    const {item,events,nextCursor}=await show(route.itemNumber,after);
-    const [event,resumed]=events;
-    // 소유자가 질문 카드에 답하면 Orca가 소유자 이름으로 진행 중 전환(cause answer)을 바로 뒤에 남긴다. 그 전환만 따라온 경우는 같은 승인으로 본다.
-    const next="e"+(BigInt(eventId.slice(1))+1n);
-    const answered=events.length===2 && resumed?.id===next && item.lastEventId===next && resumed.kind==="status" &&
-      resumed.actor?.kind==="owner" && resumed.data?.cause==="answer";
-    if (item.uid!==route.itemUid || !(item.lastEventId===eventId && events.length===1 || answered) || nextCursor ||
-        event?.id!==eventId || event.kind!=="commented" || event.actor?.kind!=="owner" ||
-        event.data?.ask || !(event.data?.text===confirmation ||
-          // 실제 Orca는 text에 label을 남기고 answers는 질문 id 문자열이다. 배열 모양은 fixture와 confirmsApproval 호환.
-          safeId.test(event.data?.requestId ?? "") && Array.isArray(event.data.answers) && event.data.answers.length===1 &&
-          event.data.answers[0]===confirmation) ||
-        !(isWorking(item.status) || item.status==="planned") || item.wait || item.question || item.snoozedUntil>Date.now())
-      throw Error("Current owner confirmation for this baseline was not verified");
+    const unverified=()=>Error("Current owner confirmation for this baseline was not verified");
+    const before=id=>"e"+(BigInt(id.slice(1))-1n);
+    // 승인 답과 그 뒤 기록을 모두 읽는다.
+    let after=before(eventId), item, events=[];
+    for (let page=0;;page++) {
+      const view=await show(route.itemNumber,after);
+      item=view.item; events.push(...view.events);
+      if (!view.nextCursor) break;
+      if (page>=20) throw unverified();
+      after=view.nextCursor;
+    }
+    const [event,...later]=events;
+    if (item.uid!==route.itemUid || event?.id!==eventId || event.kind!=="commented" || event.actor?.kind!=="owner" || event.data?.ask)
+      throw unverified();
+    // 승인 뒤에 비서 안내 댓글이나 Orca 기록이 붙어도 같은 승인이다. 소유자의 다른 행동이나 새 질문이 뒤따르면 최신 승인이 아니다.
+    // 소유자가 질문 카드에 답하면 Orca가 소유자 이름으로 남기는 진행 중 전환(cause answer)은 답의 일부로 본다.
+    if (later.some((next,index)=>next.kind==="commented" && next.data?.ask ||
+        next.actor?.kind==="owner" && !(index===0 && next.kind==="status" && next.data?.cause==="answer")))
+      throw unverified();
+    const data=event.data ?? {};
+    // 실제 Orca는 text에 고른 선택지를 남기고 answers는 질문 사건 id 문자열이다. 배열 모양은 fixture와 confirmsApproval 호환.
+    let approved=data.text===confirmation ||
+      safeId.test(data.requestId ?? "") && Array.isArray(data.answers) && data.answers.length===1 && data.answers[0]===confirmation;
+    // 범위 질문 본문에 확인 문구가 있고 소유자가 그 질문의 첫 선택지(승인)를 골랐으면 확인 문구를 직접 고른 것과 같다.
+    if (!approved && safeId.test(data.requestId ?? "") && typeof data.answers==="string" && /^e[1-9]\d*$/u.test(data.answers) &&
+        BigInt(data.answers.slice(1))<BigInt(eventId.slice(1))) {
+      const {item:asked,events:[ask]}=await show(route.itemNumber,before(data.answers));
+      const questions=ask?.data?.ask?.questions;
+      const first=Array.isArray(questions) && questions.length===1 && questions[0]?.options?.[0]?.label;
+      approved=asked.uid===item.uid && ask?.id===data.answers && ask.kind==="commented" && ask.actor?.kind==="bot" &&
+        ask.actor.botId===item.owner?.botId && String(ask.data.text ?? "").includes(confirmation) &&
+        typeof first==="string" && (first===confirmation || /^승인/u.test(first)) && String(data.text ?? "").trim()===first;
+    }
+    if (!approved || !(isWorking(item.status) || item.status==="planned") || item.wait || item.question || item.snoozedUntil>Date.now())
+      throw unverified();
     const {item:fresh}=await show(route.itemNumber);
     if (fresh.uid!==item.uid || fresh.version!==item.version || fresh.lastEventId!==item.lastEventId)
       throw Error("The owner decision changed during verification");
@@ -1704,10 +1724,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
     if (unknown) return rejected(item,"activity_unverified");
     if (approvalQuestion !== undefined) {
+      const revisionAsk=approvalKind==="scope" && revisionConfirmation(askOptions?.[0] ?? "") && !askOptions.slice(1).includes("승인");
       const comment=["확인한 시도",...attempts.map(value=>"- "+value),
         ...(approvalReview ? ["앞선 답변으로 진행할 수 없는 이유 — "+approvalReview] : []),
-        "확인되지 않은 근거 — "+missing,"질문 종류 — "+askKinds[approvalKind],"승인이 필요한 범위 — "+prerequisite].join("\n").trim();
-      const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion,undefined,askOptions ?? approvalOptions);
+        "확인되지 않은 근거 — "+missing,"질문 종류 — "+askKinds[approvalKind],"승인이 필요한 범위 — "+prerequisite,
+        // 범위 변경 확인 문구는 소유자에게 긴 버튼 대신 본문으로 보여 주고, 버튼은 "승인"으로 단다. 그 답은 확인 문구를 고른 것으로 인정된다.
+        ...(revisionAsk ? ["범위 변경 확인 값 — "+askOptions[0]] : [])].join("\n").trim();
+      const shown=revisionAsk ? ["승인",...askOptions.slice(1)] : askOptions ?? approvalOptions;
+      const moved=await move(item,"needs-you","--comment-file",comment,undefined,approvalQuestion,undefined,shown);
       if (moved.error) return moved.error;
       db.prepare("INSERT INTO runtime_item_question VALUES(?,?,?,?,?)").run(scope,item.uid,approvalQuestion,approvalReview ?? null,Date.now());
       retireContinued.run(scope,item.uid,item.version);
