@@ -2,7 +2,7 @@
 
 두 담당자(`snetdori`, `YoonWoo87`)와 Windows 참여자 `rsk0305`가 올린 PR과 이슈를 사람이 매번 승인하지 않아도 Agent-One이 병합, 서명, 게시까지 처리한다. 2026-12-12 Windows 담당자가 결정했고, 소유자의 동의는 [#125](https://github.com/YoonWoo87/Agent-One/issues/125)에서 받는다.
 
-코드가 감시하고, 판단이 필요할 때만 개발 PM(Sonnet)의 "Agent-One GitHub 자동 처리" 대화를 깨운다. 알림마다 비서(Opus)의 큰 문맥을 다시 읽지 않게 하려는 것이다. 그 대화가 없으면 비서 Home Chat에 한 번 열어 달라고 하고, 개발 PM 봇이 없으면 예전처럼 비서가 받는다. 감시는 [`github-autopilot.mjs`](../../packages/runtime/github-autopilot.mjs)가 GraphQL 질의 한 번으로 열린 PR, 최근 병합 PR, 열린 이슈, 릴리스를 읽고 할 일을 정한다. 모델은 호출하지 않는다.
+코드가 감시하고, 판단이 필요할 때만 개발 PM(Sonnet)의 "Agent-One GitHub 자동 처리" 대화를 깨운다. 알림마다 비서(Opus)의 큰 문맥을 다시 읽지 않게 하려는 것이다. 그 대화가 없으면 개발 PM 자신의 Home Chat에 한 번 열어 달라고 하고(PM Home Chat이 없을 때만 비서 Home Chat에), 이 대화는 계속 이어 쓴다. 다른 봇이 열어 준 대화는 Orca가 제목 앞에 "그 봇 이름: "을 붙이므로 그런 제목도 같은 대화로 본다. 개발 PM 봇이 없으면 예전처럼 비서가 받는다. 감시는 [`github-autopilot.mjs`](../../packages/runtime/github-autopilot.mjs)가 GraphQL 질의 한 번으로 열린 PR, 최근 병합 PR, 열린 이슈, 릴리스를 읽고 할 일을 정한다. 모델은 호출하지 않는다.
 
 ## 실행
 

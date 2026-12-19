@@ -1,0 +1,1 @@
+- **바뀜** GitHub 자동 처리 알림을 받을 개발 PM 대화를 PM이 자기 Home Chat에서 직접 엽니다. 비서가 열어 주면 Orca가 제목 앞에 "Agent-One BISEO: "를 붙여 비서 대화처럼 보였습니다. PM Home Chat이 없을 때만 비서가 엽니다.
