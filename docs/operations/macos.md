@@ -87,6 +87,8 @@ node release/prepare-macos-operations.mjs "$PACKAGE" "$TRUSTED_MANIFEST_SHA256" 
 
 ## 자동 업데이트
 
+개발 단계에는 `updater/settings.json`에 `"channel": "dev"`를 넣어 정식판 대신 `dev` 브랜치의 최신 CI 빌드를 서명 없이 받을 수 있다. [개발 브랜치와 묶음 출시](dev-branch.md#pc에서-바로-쓰기dev-채널)
+
 자동 업데이트를 켜면 10분마다 새 Mac 전용판(`agent-one-macos-arm64-v…`)과 예전 공동 정식판(`agent-one-v…`)을 확인한다. Windows 전용 정식판은 받지 않는다. 체크섬 서명을 고정된 `agent-one-release` 키로 확인하고, Mac 배포 파일 해시와 패키지 매니페스트 해시·커밋을 대조한다. 일하는 Agent-One 대화를 체크포인트에서 멈추게 한 뒤([업데이트 우선 설치](update-priority.md)) 위의 `--upgrade` 명령을 그 판본의 준비 스크립트로 실행하며, 끝나면 비서가 업데이트 브리핑을 한다. 같은 판본의 업그레이드가 실패하면 다시 시도하지 않는다. 사용자가 이전 판본으로 되돌리면 그 판본에 머문다.
 
 자동 업데이트가 들어 있는 판본을 위 절차로 한 번 설치한 뒤, 프로젝트의 개인 설정마다 한 번 실행한다. `gh`는 로그인되어 있어야 하며, PATH에 없으면 개인 설정의 `githubExecutable`에 절대 경로를 적는다.

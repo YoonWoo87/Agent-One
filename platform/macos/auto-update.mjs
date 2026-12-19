@@ -94,48 +94,57 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     const selected=readFileSync(join(root,"selected"),"utf8").trim();
     if (!HEX.test(selected)) throw new Error("Invalid installed release selection");
     const current=JSON.parse(readFileSync(join(root,"releases",selected,"manifest.json"),"utf8")).commit;
-    const tags=run(settings.gh,["api","--paginate",`repos/${REPO}/releases?per_page=100`,"--jq",
-      ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split(/\r?\n/u).filter(Boolean);
-    const tag=latestTag(tags);
-    const metadata=JSON.parse(run(settings.gh,["release","view",tag,"--repo",REPO,"--json","targetCommitish,isDraft,isPrerelease,assets"]));
-    const commit=metadata.targetCommitish;
-    if (metadata.isDraft || metadata.isPrerelease || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Release is not bound to an exact stable commit");
-    if (run(settings.gh,["api",`repos/${REPO}/commits/${tag}`,"--jq",".sha"]).trim()!==commit) throw new Error("Release tag differs from its published target");
-    // 이 개인 설정에 마지막으로 적용한 정식판. 켤 때(setup) 기록하며, 정식판이 아닌 설치는 자동으로 바꾸지 않는다.
-    const appliedPath=join(stateDir,"last-applied.json"), last=readJson(appliedPath);
-    if (!last) return {status:"held_without_baseline",tag};
-    if (!last.tag) return {status:"held_untagged_install",tag,current};
-    if (compare(version(tag),version(last.tag))<0 || (tag===last.tag && commit!==last.commit))
-      throw new Error("Stable release regressed or its published target changed");
-    // 같은 설치 폴더를 쓰는 다른 프로젝트가 먼저 바꿨으면 이 설정에도 같은 판본의 --upgrade를 실행한다.
-    if (commit===current && last.tag===tag)
-      return {status:"current",tag,commit,briefing:await briefAgain({settings,root,selected,tag,run,botsRoot}),
-        items:await checkItemsAgain({settings,root,selected,tag,run,botsRoot})};
-    if (last.tag===tag) return {status:"held_after_local_rollback",tag,current};
-    const attemptPath=join(stateDir,"last-attempt.json");
-    if (readJson(attemptPath)?.tag===tag) return {status:"held_after_activation_attempt",tag,current};
+    const appliedPath=join(stateDir,"last-applied.json"), devAppliedPath=join(stateDir,"dev-applied.json"), attemptPath=join(stateDir,"last-attempt.json");
+    // settings.json의 "channel": "dev"이면 정식판 대신 dev 브랜치의 CI 빌드를 설치한다.
+    const dev=settings.channel==="dev" ? resolveDev({settings,stateDir,run,current,now,arch,attemptPath}) : null;
+    if (dev?.status) return dev;
+    let tag=dev?.tag, commit=dev?.commit, archive=dev?.archive;
+    if (!dev) {
+      const tags=run(settings.gh,["api","--paginate",`repos/${REPO}/releases?per_page=100`,"--jq",
+        ".[] | select(.draft == false and .prerelease == false) | .tag_name"]).split(/\r?\n/u).filter(Boolean);
+      tag=latestTag(tags);
+      const metadata=JSON.parse(run(settings.gh,["release","view",tag,"--repo",REPO,"--json","targetCommitish,isDraft,isPrerelease,assets"]));
+      commit=metadata.targetCommitish;
+      if (metadata.isDraft || metadata.isPrerelease || !/^[a-f0-9]{40}$/u.test(commit)) throw new Error("Release is not bound to an exact stable commit");
+      if (run(settings.gh,["api",`repos/${REPO}/commits/${tag}`,"--jq",".sha"]).trim()!==commit) throw new Error("Release tag differs from its published target");
+      // 이 개인 설정에 마지막으로 적용한 정식판. 켤 때(setup) 기록하며, 정식판이 아닌 설치는 자동으로 바꾸지 않는다.
+      const last=readJson(appliedPath);
+      if (!last) return {status:"held_without_baseline",tag};
+      if (!last.tag) return {status:"held_untagged_install",tag,current};
+      if (compare(version(tag),version(last.tag))<0 || (tag===last.tag && commit!==last.commit))
+        throw new Error("Stable release regressed or its published target changed");
+      // 같은 설치 폴더를 쓰는 다른 프로젝트가 먼저 바꿨으면 이 설정에도 같은 판본의 --upgrade를 실행한다.
+      if (commit===current && last.tag===tag)
+        return {status:"current",tag,commit,briefing:await briefAgain({settings,root,selected,tag,run,botsRoot}),
+          items:await checkItemsAgain({settings,root,selected,tag,run,botsRoot})};
+      // dev 채널에서 정식판으로 돌아온 경우는 되돌린 것이 아니므로 같은 정식판을 다시 설치한다.
+      if (last.tag===tag && readJson(devAppliedPath)?.commit!==current) return {status:"held_after_local_rollback",tag,current};
+      if (readJson(attemptPath)?.tag===tag) return {status:"held_after_activation_attempt",tag,current};
 
-    const short=commit.slice(0,7), archiveName=`Agent-One-macos-${arch}-${short}.tar.gz`, sums=`SHA256SUMS-${short}.txt`, signature=sums+".sig";
-    const files=[archiveName,sums,signature];
-    if (!files.every(name=>metadata.assets.filter(asset=>asset.name===name).length===1)) return {status:"no_mac_package",tag};
-    const cache=join(stateDir,"releases",`${tag}-${short}`);
-    if (!existsSync(cache)) {
-      const stage=join(stateDir,"releases",`.download-${now}`);
-      mkdirSync(stage,{recursive:true,mode:0o700});
-      try { run(settings.gh,["release","download",tag,"--repo",REPO,"--dir",stage,...files.flatMap(name=>["--pattern",name])]); }
-      catch (error) { rmSync(stage,{recursive:true,force:true}); throw error; }
-      renameSync(stage,cache);
+      const short=commit.slice(0,7), archiveName=`Agent-One-macos-${arch}-${short}.tar.gz`, sums=`SHA256SUMS-${short}.txt`, signature=sums+".sig";
+      const files=[archiveName,sums,signature];
+      if (!files.every(name=>metadata.assets.filter(asset=>asset.name===name).length===1)) return {status:"no_mac_package",tag};
+      const cache=join(stateDir,"releases",`${tag}-${short}`);
+      if (!existsSync(cache)) {
+        const stage=join(stateDir,"releases",`.download-${now}`);
+        mkdirSync(stage,{recursive:true,mode:0o700});
+        try { run(settings.gh,["release","download",tag,"--repo",REPO,"--dir",stage,...files.flatMap(name=>["--pattern",name])]); }
+        catch (error) { rmSync(stage,{recursive:true,force:true}); throw error; }
+        renameSync(stage,cache);
+      }
+      const allowed=join(cache,"allowed-signers");
+      writeFileSync(allowed,`${SIGNER} namespaces="${SIGNER}" ${trustedKey}\n`);
+      try {
+        run(settings.sshKeygen,["-Y","verify","-f",allowed,"-I",SIGNER,"-n",SIGNER,"-s",join(cache,signature)],{input:readFileSync(join(cache,sums))});
+      } catch { throw new Error("Release checksum signature rejected"); }
+      archive=join(cache,archiveName);
+      const listed=[...readFileSync(join(cache,sums),"utf8").matchAll(/^([a-f0-9]{64})[ \t]+\*?(\S+)\r?$/gmu)].filter(row=>row[2]===archiveName);
+      if (listed.length!==1 || createHash("sha256").update(readFileSync(archive)).digest("hex")!==listed[0][1]) throw new Error("Mac asset checksum rejected");
     }
-    const allowed=join(cache,"allowed-signers");
-    writeFileSync(allowed,`${SIGNER} namespaces="${SIGNER}" ${trustedKey}\n`);
-    try {
-      run(settings.sshKeygen,["-Y","verify","-f",allowed,"-I",SIGNER,"-n",SIGNER,"-s",join(cache,signature)],{input:readFileSync(join(cache,sums))});
-    } catch { throw new Error("Release checksum signature rejected"); }
-    const archive=join(cache,archiveName);
-    const listed=[...readFileSync(join(cache,sums),"utf8").matchAll(/^([a-f0-9]{64})[ \t]+\*?(\S+)\r?$/gmu)].filter(row=>row[2]===archiveName);
-    if (listed.length!==1 || createHash("sha256").update(readFileSync(archive)).digest("hex")!==listed[0][1]) throw new Error("Mac asset checksum rejected");
     // 새 판본은 결함 수정이므로 진행 중인 일보다 먼저 설치한다. 일하는 Agent-One 대화에 체크포인트 뒤 멈춤을 요청하고 잠시 기다린다.
+    // dev 빌드는 자주 바뀌므로 조용할 때 설치하고, DEV_DRAIN_AFTER 넘게 설치하지 못했을 때만 멈춤을 요청한다.
     if (!quiet(run,settings.orca,root)) {
+      if (dev && !dev.overdue) return {status:"dev_waiting_for_quiet_window",tag,commit,current,pendingSince:dev.pendingSince};
       const result=await drainWork({dir:privateDir,tag,commit,orca:settings.orca,run,botsRoot,dbPath:join(privateDir,"runtime.sqlite"),...drainOptions});
       if (result.state!=="ready") return {status:["draining","held_for_nas"].includes(result.state) ? "verified_draining_running_work" : "verified_waiting_for_quiet_window",
         tag,current,drain:result};
@@ -143,7 +152,7 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     }
     cleared=true;
 
-    expanded=join(cache,`.install-${now}`);
+    expanded=join(dirname(archive),`.install-${now}`);
     mkdirSync(expanded,{mode:0o700});
     run(settings.tar,["-xzf",archive,"-C",expanded]);
     const distribution=join(expanded,"Agent-One");
@@ -160,7 +169,8 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
       root,settings.config,settings.launchers,"--upgrade"]);
     const prepared=JSON.parse(output.trim().split("\n").at(-1));
     if (prepared.selected!==digest) throw new Error("The upgrade did not select the signed release");
-    writeJson(appliedPath,{tag,commit});
+    if (dev) { writeJson(devAppliedPath,{tag,commit}); rmSync(join(stateDir,"dev-pending.json"),{force:true}); }
+    else { writeJson(appliedPath,{tag,commit}); rmSync(devAppliedPath,{force:true}); }
     rmSync(attemptPath,{force:true});
     // 앞선 확인에서 멈추게 한 대화도 여기서 이어서 하라고 알린다. 멈춘 대화가 없으면 아무것도 보내지 않는다.
     const resumed=finishDrain({dir:privateDir,orca:settings.orca,run,outcome:"installed"});
@@ -176,6 +186,40 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
     if (expanded) rmSync(expanded,{recursive:true,force:true});
     rmSync(lock,{recursive:true,force:true});
   }
+}
+
+// dev 채널: Mac 빌드가 통과한 가장 최근 dev 푸시의 CI 산출물을 고르고, 빌드 기록의 커밋과 해시를 대조한다. 서명은 없다.
+// 설치할 것이 없으면 status를 돌려준다. 새 빌드가 처음 보인 때(dev-pending.json)부터 DEV_DRAIN_AFTER가 지났으면 overdue다.
+export const DEV_DRAIN_AFTER=2*3600_000;
+export function resolveDev({settings,stateDir,run,current,now,arch,attemptPath}) {
+  const runs=JSON.parse(run(settings.gh,["run","list","--repo",REPO,"--workflow","release-assets.yml","--branch","dev","--event","push","--json","databaseId,headSha,status","--limit","20"]));
+  const build=runs.filter(r=>r.status==="completed" && /^[a-f0-9]{40}$/u.test(r.headSha)).find(r=>{
+    try { return run(settings.gh,["api",`repos/${REPO}/actions/runs/${r.databaseId}/jobs?per_page=100`,"--jq",'.jobs[] | select(.name == "macos") | .conclusion']).trim()==="success"; }
+    catch { return false; }
+  });
+  if (!build) return {status:"dev_build_unavailable",current};
+  const commit=build.headSha, short=commit.slice(0,7), tag=`dev-${short}`;
+  // dev 브랜치 이력에 있는 커밋만 받는다.
+  if (!["identical","ahead"].includes(run(settings.gh,["api",`repos/${REPO}/compare/${commit}...dev`,"--jq",".status"]).trim()))
+    throw new Error("Dev build is not on the dev branch");
+  const pendingPath=join(stateDir,"dev-pending.json");
+  if (commit===current) { rmSync(pendingPath,{force:true}); return {status:"dev_current",tag,commit}; }
+  if (readJson(attemptPath)?.tag===tag) return {status:"held_after_activation_attempt",tag,current};
+  const cache=join(stateDir,"releases",tag);
+  if (!existsSync(cache)) {
+    const stage=join(stateDir,"releases",`.download-${now}`);
+    mkdirSync(stage,{recursive:true,mode:0o700});
+    try { run(settings.gh,["run","download",String(build.databaseId),"--repo",REPO,"--name",`agent-one-macos-${commit}`,"--dir",stage]); }
+    catch (error) { rmSync(stage,{recursive:true,force:true}); throw error; }
+    renameSync(stage,cache);
+  }
+  const archive=join(cache,`Agent-One-macos-${arch}-${short}.tar.gz`);
+  const core=readJson(join(cache,"macos-core.json"));
+  if (core?.commit!==commit || !existsSync(archive) || core.sha256!==createHash("sha256").update(readFileSync(archive)).digest("hex"))
+    throw new Error("Dev package differs from its build record");
+  const pending=readJson(pendingPath) ?? {since:now};
+  if (!existsSync(pendingPath)) writeJson(pendingPath,pending);
+  return {tag,commit,archive,pendingSince:pending.since,overdue:now-pending.since>=DEV_DRAIN_AFTER};
 }
 
 // 업그레이드 때 브리핑이 실패했거나 비서가 소식 대화를 아직 열지 않았으면 다음 확인 때 다시 맡긴다.
