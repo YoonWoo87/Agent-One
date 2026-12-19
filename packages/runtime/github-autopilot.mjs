@@ -30,7 +30,7 @@ export const CHECK_EVERY=20*60_000;
 // 취소된 검사를 다시 돌리는 횟수와 간격.
 export const RERUN_LIMIT=3, RERUN_GAP=30*60*1000;
 export const JOBS_FAIL_LIMIT=3;
-export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip"});
+export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip",dev:"release:dev"});
 const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
 // 표식이 둘 이상인 댓글은 안내문을 옮긴 것이므로 판정으로 세지 않는다.
@@ -303,7 +303,8 @@ export function decideRelease(snapshot,state,{side,now}) {
   // 이 PC가 dev가 main보다 앞선 것을 처음 본 시각(devPendingSince)과 보이는 dev 병합 중 이른 쪽부터 센다.
   // 출시 PR을 검수하는 사이 dev에 병합이 생기면 출시 뒤에도 ahead가 0이 되지 않으므로, 이 PC가 마지막으로 dev 묶음 출시 PR을 만든 시각(devCutAt)보다
   // 이른 시작 시각은 쓰지 않는다. 급한 수정 출시는 dev를 내지 않으므로 이 시계를 되돌리지 않는다.
-  const cut=state.devCutAt||0;
+  // 다른 PC가 만든 묶음 출시도 보이도록 GitHub의 release:dev 라벨이 붙은 출시 PR 병합 시각도 함께 본다.
+  const cut=Math.max(state.devCutAt||0,...snapshot.merged.filter(pr=>pr.labels.includes(LABELS.dev) && RELEASE_TITLE.test(pr.title)).map(pr=>pr.mergedAt));
   const oldest=Math.min(Math.max(state.devPendingSince ?? now,cut),...devChanges.filter(pr=>pr.mergedAt>cut).map(pr=>pr.mergedAt));
   const due=!hotfixes.length && at-last.publishedAt>=RELEASE_GAP && now-(state.lastReleaseCheck||0)>=RELEASE_GAP && at-oldest>=DEV_RELEASE_WAIT;
   if (!retryUrgent && !due) return [];
@@ -428,7 +429,7 @@ export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
   const url=run(gh,["pr","create","--repo",REPO,"--base","main","--head",branch,"--title",`v${action.version} 변경 기록 확정`,"--body",body]).trim();
   const pr=Number(url.match(/\/pull\/(\d+)/u)?.[1]);
   if (!pr) throw new Error("Release PR number is unknown");
-  run(gh,["pr","edit",String(pr),"--repo",REPO,"--add-label",LABELS.release]);
+  run(gh,["pr","edit",String(pr),"--repo",REPO,"--add-label",from===DEV ? `${LABELS.release},${LABELS.dev}` : LABELS.release]);
   return {state:"pr",pr,branch,notes};
 }
 
@@ -441,6 +442,7 @@ export function ensureLabels({gh,run}) {
   label(gh,run,LABELS.release,"5319e7","Agent-One 자동 출시가 만든 변경 기록 PR");
   label(gh,run,LABELS.now,"0e8a16","다음 확인 때 바로 출시합니다");
   label(gh,run,LABELS.skip,"cccccc","Agent-One 자동 처리에서 제외합니다");
+  label(gh,run,LABELS.dev,"1d76db","dev를 묶어 낸 출시 PR입니다");
 }
 
 // 출시를 GitHub 게시판(Discussions)에 알릴 분류를 고른다. "업데이트 소식"이 있으면 그것, 없으면 기본 Announcements다.

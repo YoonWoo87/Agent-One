@@ -28,8 +28,9 @@
 
 ## 묶음 출시
 
-- `dev`에 출시되지 않은 변경이 있고 가장 오래된 변경이 7일을 기다렸으면(자동 처리가 dev가 main보다 앞선 것을 처음 본 시각 `devPendingSince`와 보이는 dev 병합 중 이른 쪽부터 센다. 직전 dev 묶음 출시 PR을 만든 시각 `devCutAt`보다 이른 시각은 쓰지 않고, 급한 수정 출시는 이 시계를 되돌리지 않는다) 자동 처리가 `dev`에서 `vX.Y.Z 변경 기록 확정` PR을 만든다(`github-autopilot.mjs`의 `DEV_RELEASE_WAIT`). 직전 출시와는 1시간을 띄운다.
+- `dev`에 출시되지 않은 변경이 있고 가장 오래된 변경이 7일을 기다렸으면(자동 처리가 dev가 main보다 앞선 것을 처음 본 시각 `devPendingSince`와 보이는 dev 병합 중 이른 쪽부터 센다. 직전 dev 묶음 출시(이 PC가 PR을 만든 시각 `devCutAt`, 또는 `release:dev` 라벨이 붙은 출시 PR의 병합 시각 중 늦은 쪽)보다 이른 시각은 쓰지 않고, 급한 수정 출시는 이 시계를 되돌리지 않는다) 자동 처리가 `dev`에서 `vX.Y.Z 변경 기록 확정` PR을 만든다(`github-autopilot.mjs`의 `DEV_RELEASE_WAIT`). 직전 출시와는 1시간을 띄운다.
 - 더 빨리 내려면 열린 이슈나 `dev`에 병합된 PR에 `release:now` 라벨을 붙인다(비서에게 "출시해"라고 하면 된다). 다음 확인 때 바로 만든다.
+- dev 묶음 출시 PR에는 `auto:release`와 함께 `release:dev` 라벨이 붙는다. 두 PC가 이 라벨로 직전 묶음 출시를 알아본다.
 - 그 출시 PR은 지금처럼 독립 검수, 양 OS 검사를 거쳐 main에 병합되고, Windows와 Mac이 각자 서명해 게시한다. 검수는 묶인 변경 전체를 본다.
 - 출시되지 않은 변경은 `main...dev` 비교의 `ahead_by`로 센다.
 

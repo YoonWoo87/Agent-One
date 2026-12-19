@@ -248,7 +248,7 @@ test("tick reads one snapshot, saves state and labels once",()=>{
   assert.deepEqual(result.actions.map(a=>a.type),["comment","merge"]);
   assert.ok(calls.includes("pr merge"));
   assert.ok(calls.includes("api user"));
-  assert.equal(calls.filter(c=>c==="label create").length,4);
+  assert.equal(calls.filter(c=>c==="label create").length,5);
   const saved=JSON.parse(readFileSync(join(dir,"autopilot.json"),"utf8"));
   assert.equal(saved.labels,true);
   assert.equal(saved.claims["7"],NOW);
@@ -697,6 +697,8 @@ test("a dev release is cut from dev and a hotfix release from main",()=>{
     assert.ok(calls.some(c=>c[0]==="git" && c.includes("fetch") && c.at(-1)===from));
     assert.ok(calls.some(c=>c[0]==="git" && c.includes("checkout") && c.at(-1)===`origin/${from}`));
     const create=calls.find(c=>c[0]==="gh" && c[2]==="create");
+    const labels=calls.find(c=>c[0]==="gh" && c[2]==="edit");
+    assert.equal(labels.at(-1),from==="dev" ? "auto:release,release:dev" : "auto:release");
     assert.equal(create[create.indexOf("--base")+1],"main");
   }
 });
@@ -720,6 +722,10 @@ test("a main PR with nothing to release does not hold dev back, and the week cou
   const recent=[{tag:"agent-one-windows-x64-v1.1.22",draft:false,publishedAt:NOW-2*3600_000,commitAt:NOW-2*3600_000}];
   const late=[{number:40,mergedAt:NOW-3600_000,base:"dev",author:"snetdori",labels:[],commit:"d".repeat(40)}];
   assert.deepEqual(decideRelease(snap({merged:late,dev:{ahead:3,behind:0},releases:recent}),{...state,devPendingSince:NOW-9*24*3600_000,devCutAt:NOW-3*3600_000},{side:"windows",now:NOW}),[]);
+  // 다른 PC가 만든 묶음 출시도 release:dev 라벨로 알아보고 같은 하한을 쓴다.
+  const bundle={number:39,title:"v1.1.22 변경 기록 확정",mergedAt:NOW-2*3600_000,base:"main",author:"snetdori",labels:[LABELS.release,LABELS.dev],commit:"e".repeat(40)};
+  for (const side of ["windows","mac"])
+    assert.deepEqual(decideRelease(snap({merged:[bundle,...late],dev:{ahead:3,behind:0},releases:[...recent,{...recent[0],tag:"agent-one-macos-arm64-v1.1.22"}]}),{...state,devPendingSince:NOW-9*24*3600_000},{side,now:NOW+TAKEOVER_AFTER}),[]);
   // 급한 수정 출시는 dev 시계를 되돌리지 않는다: 하루 전 급한 수정이 나갔어도 dev가 7일 넘게 기다렸으면 낸다.
   assert.equal(decideRelease(snap({dev:{ahead:3,behind:0},releases:[{...recent[0],publishedAt:NOW-24*3600_000,commitAt:NOW-24*3600_000}]}),
     {...state,devPendingSince:NOW-7*24*3600_000-60_000,devCutAt:NOW-20*24*3600_000},{side:"windows",now:NOW})[0].from,"dev");
