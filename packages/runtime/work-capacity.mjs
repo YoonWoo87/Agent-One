@@ -38,8 +38,15 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     const counted = {...use, reserved:{admitted:0, woken:0}};
     const add = (tier, kind) => { counted.total += 1; counted.reserved[kind] += 1; if (heavy(tier)) counted.deep += 1; };
     // skip는 지금 보내려는 배정의 key다. 이전 시도가 남긴 이 배정 자신의 hold는 세지 않는다.
-    if (holds) for (const row of db.prepare("SELECT tier,scope,goal,revision,assignment FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor))
-      if (!skip || row.scope !== skip[0] || row.goal !== skip[1] || row.revision !== skip[2] || row.assignment !== skip[3]) add(row.tier, "admitted");
+    // 배정 대화가 이미 running()에 세어졌으면 hold로 또 세지 않는다. 표나 행이 없으면 hold를 센다.
+    const working = new Set(use.chats ?? []);
+    const chatOf = working.size && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_assignment'").get()
+      ? db.prepare("SELECT chat FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?") : undefined;
+    if (holds) for (const row of db.prepare("SELECT tier,scope,goal,revision,assignment FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor)) {
+      if (skip && row.scope === skip[0] && row.goal === skip[1] && row.revision === skip[2] && row.assignment === skip[3]) continue;
+      if (chatOf && working.has(chatOf.get(row.scope, row.goal, row.revision, row.assignment)?.chat)) continue;
+      add(row.tier, "admitted");
+    }
     if (woken) for (const row of db.prepare("SELECT tier FROM runtime_capacity_wait WHERE woken_at>=?").all(at - rewakeAfter)) add(row.tier, "woken");
     return counted;
   }
