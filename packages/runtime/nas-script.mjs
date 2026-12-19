@@ -98,7 +98,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
         asked?.kind!=="commented" || asked.actor?.kind!=="bot" || asked.actor.botId!==item.owner.botId ||
         !String(asked.data?.text ?? "").toLowerCase().includes(scriptSha256))
       return {state:"approval_not_found",
-        next:"advance_item의 approvalQuestion(approvalKind operation)으로 묻고, prerequisite에 스크립트마다 sha256 64자 전체와 효과·되돌리는 방법을 적으세요. 소유자가 승인으로 답한 그 이벤트 ID를 approvalEventId로 넘기세요."};
+        next:"advance_item의 approvalQuestion(approvalKind operation)으로 묻고, prerequisite에 스크립트마다 sha256 64자 전체와 효과·되돌리는 방법을 적으세요. 소유자가 승인으로 답한 그 이벤트 ID를 approvalEventId로 넘기세요. advance_item 호출에는 attempts(1개 이상), missing, prerequisite도 필요합니다. 소유자가 Item에 단 일반 댓글은 이 경로의 승인으로 인정되지 않으며, 질문 카드에 대한 답이어야 합니다."};
 
     let bytes;
     try { bytes=readFileSync(scriptPath); } catch { return {state:"script_unreadable"}; }
