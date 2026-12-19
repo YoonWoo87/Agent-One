@@ -1,4 +1,5 @@
 // 두 담당자의 PR·이슈를 GitHub에서 20분마다(일이 이어지는 동안은 5분마다) 읽어 병합과 출시는 코드로 처리하고, 판단이 필요할 때만 비서를 깨운다.
+// 평소 수정은 dev에 Windows 검사만으로 쌓고, 주 1회 또는 release:now 때 dev를 main으로 묶어 검수·양 OS 검사·서명·출시를 한 번에 한다.
 import {execFileSync} from "node:child_process";
 import {existsSync,mkdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
@@ -15,10 +16,11 @@ export const RELEASERS=Object.freeze({windows:"snetdori",mac:"YoonWoo87"});
 export const TAKEOVER_AFTER=60*60_000;
 // 맡은 PC가 꺼져 있거나 멈춰 PR이 이 시간 동안 아무 변화(커밋·댓글)도 없으면 다른 PC가 PR을 넘겨받는다.
 export const STALE_CLAIM=6*3600_000;
-// 개발 초기에는 변경이 잦다. 출시 사이 최소 간격, 바로 낼 변경 개수, 변경이 이만큼 기다렸으면 개수와 상관없이 낸다.
+// 출시 사이 최소 간격.
 export const RELEASE_GAP=60*60_000;
-export const RELEASE_BATCH=3;
-export const RELEASE_WAIT=6*3600_000;
+// 개발 브랜치. 평소 수정은 여기에 쌓고, 가장 오래된 미출시 변경이 이만큼 기다렸으면 main으로 묶어 낸다.
+export const DEV="dev";
+export const DEV_RELEASE_WAIT=7*24*3600_000;
 // release:now로 출시를 시도한 뒤 다시 시도하기까지 기다리는 시간.
 export const URGENT_RETRY=30*60_000;
 // 병합이 실패한 같은 커밋을 다시 시도하기까지 기다리는 시간.
@@ -40,7 +42,9 @@ const TAG=/^agent-one-(windows-x64-|macos-arm64-)?v(\d+)\.(\d+)\.(\d+)$/u;
 export const KIND=Object.freeze({windows:"windows-x64",mac:"macos-arm64"});
 export const tagFor=(side,version)=>`agent-one-${KIND[side]}-v${version}`;
 // 둘 다 있어야 하는 필수 검사. 나머지 검사도 실패하면 병합하지 않는다.
+// dev 대상 PR은 CI가 Mac 검사를 건너뛰므로 Windows 검사만 필수다. Mac은 dev 푸시 빌드와 묶음 출시 PR에서 확인한다.
 const REQUIRED_CHECKS=["macos","windows"];
+export const requiredChecks=base=>base===DEV ? ["windows"] : REQUIRED_CHECKS;
 
 export const claimMarker=side=>`<!-- agent-one-autopilot claim side=${side} -->`;
 export const reviewMarker=(verdict,head)=>`<!-- agent-one-review verdict=${verdict} head=${head} -->`;
@@ -57,7 +61,7 @@ export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owne
     commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:40){nodes{__typename
       ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state}}}}}}}}}
   merged:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
-    number title mergedAt author{login} labels(first:20){nodes{name}} mergeCommit{oid}}}
+    number title mergedAt baseRefName author{login} labels(first:20){nodes{name}} mergeCommit{oid}}}
   issues(states:OPEN,first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
     number title body url createdAt author{login} labels(first:20){nodes{name}}
     comments(last:30){nodes{author{login} body createdAt}}}}
@@ -69,7 +73,7 @@ const runIdOf=node=>(String(node.detailsUrl||"").match(/\/actions\/runs\/(\d+)\/
 // 검사 결과를 통과, 대기, 실패 중 하나로 줄인다. 필수 검사가 아직 없으면 대기다.
 // 취소된 검사는 jobs[실행 번호]로 가른다. "idle"(러너 없음·단계 0개)만 대기+재실행이고, "progressed"(단계가 진행된 뒤 취소)와
 // 실행 번호를 못 뽑은 취소는 코드 실패와 같이 실패다. "unreadable"(jobs 조회가 연속 JOBS_FAIL_LIMIT틱 실패)도 실패다. 그 밖의 값(조회 실패 1~2틱)은 이번에는 대기만 하고 재실행하지 않는다.
-export function checkState(contexts,jobs={}) {
+export function checkState(contexts,jobs={},required=REQUIRED_CHECKS) {
   const rows=(contexts||[]).map(node=>{
     if (node.__typename==="StatusContext") return {name:node.context,done:node.state!=="PENDING" && node.state!=="EXPECTED",ok:node.state==="SUCCESS"};
     const row={name:node.name,done:node.status==="COMPLETED" && node.conclusion!=="CANCELLED",ok:["SUCCESS","NEUTRAL","SKIPPED"].includes(node.conclusion)};
@@ -82,7 +86,7 @@ export function checkState(contexts,jobs={}) {
   if (rows.some(row=>row.done && !row.ok)) return {state:"failed",failed:rows.filter(row=>row.done && !row.ok).map(row=>row.name)};
   // 취소된 검사는 실패로 세지 않고 Agent-One이 다시 돌린다. 대개 GitHub가 Mac 실행기를 못 잡아 시간이 초과된 것이고, 사람이 취소한 실행도 같이 다시 돌린다.
   const rerun=[...new Set(rows.map(row=>row.run).filter(Boolean))];
-  if (!REQUIRED_CHECKS.every(name=>rows.some(row=>row.name===name)) || rows.some(row=>!row.done)) {
+  if (!required.every(name=>rows.some(row=>row.name===name)) || rows.some(row=>!row.done)) {
     // GitHub의 Mac 실행기는 자주 줄이 길다. Windows 검사가 다 통과했으면 검수는 Mac 검사와 동시에 시작한다. 병합은 모두 통과한 뒤다.
     const windows=rows.filter(row=>/windows/iu.test(row.name));
     return {state:"pending",reviewable:windows.some(row=>row.name==="windows") && windows.every(row=>row.done && row.ok),...(rerun.length && {rerun})};
@@ -90,17 +94,19 @@ export function checkState(contexts,jobs={}) {
   return {state:"passed",reviewable:true};
 }
 
-export function normalize(raw,jobs={}) {
+export function normalize(raw,jobs={},dev=null) {
   const repo=raw?.data?.repository;
   if (!repo) throw new Error("GitHub returned no repository");
   const comments=node=>(node.comments?.nodes||[]).map(c=>({author:c.author?.login||"",body:c.body||"",at:Date.parse(c.createdAt)}));
   return {
     main:repo.defaultBranchRef?.target?.oid,
+    // main...dev 비교. ahead는 dev에만 있는(출시되지 않은) 커밋 수, behind는 dev에 아직 없는 main 커밋 수다. dev 브랜치가 없거나 읽지 못하면 null이다.
+    dev,
     pulls:repo.open.nodes.map(node=>({number:node.number,title:node.title,url:node.url,draft:node.isDraft,fork:node.isCrossRepository,
       base:node.baseRefName,branch:node.headRefName,head:node.headRefOid,mergeable:node.mergeable,createdAt:Date.parse(node.createdAt),updatedAt:Date.parse(node.updatedAt),
       author:node.author?.login||"",labels:labelNames(node),comments:comments(node),
-      checks:checkState(node.commits?.nodes?.[0]?.commit?.oid===node.headRefOid ? node.commits.nodes[0].commit.statusCheckRollup?.contexts?.nodes : [],jobs)})),
-    merged:repo.merged.nodes.map(node=>({number:node.number,title:node.title,mergedAt:Date.parse(node.mergedAt),author:node.author?.login||"",
+      checks:checkState(node.commits?.nodes?.[0]?.commit?.oid===node.headRefOid ? node.commits.nodes[0].commit.statusCheckRollup?.contexts?.nodes : [],jobs,requiredChecks(node.baseRefName))})),
+    merged:repo.merged.nodes.map(node=>({number:node.number,title:node.title,mergedAt:Date.parse(node.mergedAt),base:node.baseRefName||"main",author:node.author?.login||"",
       labels:labelNames(node),commit:node.mergeCommit?.oid})),
     issues:repo.issues.nodes.map(node=>({number:node.number,title:node.title,body:node.body||"",url:node.url,createdAt:Date.parse(node.createdAt),
       author:node.author?.login||"",labels:labelNames(node),comments:comments(node)})),
@@ -170,10 +176,13 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
   const repoLine=repoPath ? `작업 저장소: ${repoPath}` : `작업 저장소: https://github.com/${REPO}`;
 
   for (const pr of snapshot.pulls) {
-    if (pr.draft || pr.fork || pr.base!=="main") continue;
+    if (pr.draft || pr.fork || ![DEV,"main"].includes(pr.base)) continue;
     const turn=handler(pr,side,now,state.claims,me);
     if (!turn) continue;
-    if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). 독립 검수와 양 OS 검사가 같은 커밋에서 통과하면 병합합니다.\n\n${claimMarker(side)}`});
+    // dev 대상 PR은 개발 중 수정이라 검수 없이 Windows 검사만 통과하면 병합한다. 검수와 Mac 검사는 dev를 main으로 묶는 출시 PR에서 한 번에 한다.
+    const toDev=pr.base===DEV;
+    if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). ${toDev ?
+      "Windows 검사가 통과하고 충돌이 없으면 dev에 병합합니다. 검수와 Mac 검사는 묶음 출시 때 합니다." : "독립 검수와 양 OS 검사가 같은 커밋에서 통과하면 병합합니다."}\n\n${claimMarker(side)}`});
     const head=pr.head, ref=`PR #${pr.number} (${pr.url}) head ${head}`;
     const reviews=pr.comments.filter(c=>allowed(c.author) && (c.body.match(REVIEW_ALL)||[]).length===1).map(c=>c.body.match(REVIEW)).filter(m=>m && m[2]===head);
     const verdict=reviews.at(-1)?.[1] ?? (pr.carriedApproval ? "APPROVE" : undefined);
@@ -183,8 +192,8 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
       continue;
     }
     if (pr.mergeable==="CONFLICTING") {
-      once(`pr:${pr.number}:${head}:conflict`,"conflict",[`${ref}가 main과 충돌합니다.`,
-        `같은 브랜치 ${pr.branch}에서 최신 main을 병합해 충돌을 푸세요. 강제 푸시는 하지 않습니다.`,repoLine].join("\n"),pr.number);
+      once(`pr:${pr.number}:${head}:conflict`,"conflict",[`${ref}가 ${pr.base}와 충돌합니다.`,
+        `같은 브랜치 ${pr.branch}에서 최신 ${pr.base}를 병합해 충돌을 푸세요. 강제 푸시는 하지 않습니다.`,repoLine].join("\n"),pr.number);
       continue;
     }
     if (verdict==="REQUEST_CHANGES") {
@@ -200,6 +209,10 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
         once(`pr:${pr.number}:${head}:rerun-exhausted`,"rerun_exhausted",[`${ref}의 검사가 GitHub 실행기를 잡지 못해 취소됐고, 같은 실행을 ${RERUN_LIMIT}번 다시 돌려도 계속 취소됩니다.`,
           "코드를 고칠 일이 아니므로 브랜치에 커밋하지 마세요. GitHub가 실행기를 잡지 못한 것일 수 있으니 소유자에게 실행 목록을 확인해 수동으로 다시 돌리거나 GitHub 상태를 살펴 달라고 알리세요.",repoLine].join("\n"),pr.number);
       if (live.length) actions.push({type:"rerun",target:pr.number,head,runs:live});
+    }
+    if (toDev) {
+      if (pr.checks.state==="passed" && pr.mergeable==="MERGEABLE") actions.push({type:"merge",target:pr.number,head,branch:pr.branch,release:false});
+      continue;
     }
     if (!pr.checks.reviewable) continue;
     if (verdict!=="APPROVE") {
@@ -222,17 +235,21 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
     once(`issue:${issue.number}`,"issue",[`새 GitHub 이슈 #${issue.number} (${issue.url}), 작성자 ${issue.author}: ${issue.title}`,"",
       issue.body.length>3000 ? issue.body.slice(0,3000)+" …" : issue.body,"",
       "1. 결함, 개선 요청, 질문 중 무엇인지 분류하세요.",
-      "2. 수정이 필요하면 작업 브랜치를 만들어 구현하고(일이 크면 팀원에게 맡기고), 본문에 `Closes #"+issue.number+"`를 넣은 PR을 올리게 하세요. PR이 올라오면 검수와 병합, 출시는 Agent-One이 이어서 합니다.",
+      "2. 수정이 필요하면 dev에서 작업 브랜치를 만들어 구현하고(일이 크면 팀원에게 맡기고), 본문에 `Closes #"+issue.number+"`를 넣은 PR을 dev 대상으로 올리게 하세요. Windows 검사가 통과하면 Agent-One이 dev에 병합하고 주 1회 묶어 출시합니다. 봇이 멈추는 급한 결함만 main 대상으로 올리고 `release:now` 라벨을 붙입니다(검수·양 OS 검사 뒤 바로 출시).",
       "3. 진행 상황과 결과를 이 이슈에 답글로 남기세요. 수정이 필요 없으면 이유를 답글로 남기고 이슈를 닫으세요.",
       "4. 다른 담당자의 구현 PR을 기다리기만 하면 그 사실을 이슈에 답글로 남기고 이 일의 Item을 닫으세요. 진행 중이나 대기로 두지 않습니다. 그 PR이 올라오면 Agent-One이 맡아 검수를 다시 맡깁니다.",repoLine].join("\n"),issue.number);
   }
 
-  // 출시는 그 OS의 서명 담당 계정 PC만 한다.
-  if (me===undefined || me===RELEASERS[side]) actions.push(...decideRelease(snapshot,state,{side,now}));
+  // 출시와 main→dev 동기화는 그 OS의 서명 담당 계정 PC만 한다.
+  if (me===undefined || me===RELEASERS[side]) {
+    // main에 들어간 출시·급한 수정을 dev에도 넣는다. dev에 새 변경이 없으면 빨리 감기로 맞춰 미출시 변경 수(ahead)를 0으로 둔다.
+    if (snapshot.dev?.behind>0 && !woken[`sync:${snapshot.main}`]) actions.push({type:"sync_dev",main:snapshot.main,fastForward:snapshot.dev.ahead===0});
+    actions.push(...decideRelease(snapshot,state,{side,now}));
+  }
   return {paused:null,actions};
 }
 
-// 변경 3개 이상이거나 가장 오래된 변경이 6시간 기다렸으면 묶음 출시(직전 출시와 1시간 간격), release:now는 즉시 출시. 출시 PR도 일반 PR과 같은 검수와 검사를 거친다.
+// dev의 가장 오래된 미출시 변경이 일주일 기다렸으면 dev를 묶어 출시(직전 출시와 1시간 간격), release:now와 main에 바로 들어간 급한 수정은 즉시 출시. 출시 PR도 일반 PR과 같은 검수와 검사를 거친다.
 // 출시 PR은 보통 Windows가 만들고, 병합되면 두 OS가 각자 그 커밋으로 자기 판을 서명해 게시한다.
 export function decideRelease(snapshot,state,{side,now}) {
   const current=state.release;
@@ -265,20 +282,27 @@ export function decideRelease(snapshot,state,{side,now}) {
   if (!last) return [];
   // 태그 커밋보다 뒤에 병합된 PR만 새 변경이다. 게시 시각으로 세면 늦게 게시한 판이 그 사이 병합을 가린다.
   const since=last.commitAt ?? last.publishedAt;
-  const changes=snapshot.merged.filter(pr=>pr.mergedAt>since && !pr.labels.includes(LABELS.release) && !RELEASE_TITLE.test(pr.title));
-  if (!changes.length) return [];
+  const fresh=snapshot.merged.filter(pr=>pr.mergedAt>since && !pr.labels.includes(LABELS.release) && !RELEASE_TITLE.test(pr.title));
+  // main에 바로 병합된 PR은 급한 수정이므로 바로 낸다. 그 출시는 main에서 만들어 dev에 쌓인 미검수 변경이 섞이지 않는다.
+  const hotfixes=fresh.filter(pr=>pr.base!==DEV);
+  // dev의 미출시 변경은 main...dev 비교로 센다. main을 아직 dev에 넣지 못했으면(behind) 동기화가 끝난 뒤 낸다.
+  const devReady=snapshot.dev?.ahead>0 && snapshot.dev.behind===0;
+  const devChanges=fresh.filter(pr=>pr.base===DEV);
+  const changes=hotfixes.length ? hotfixes : devReady ? devChanges : [];
+  if (!changes.length && !devReady) return [];
   // Mac은 Windows가 출시 PR을 만들 시간을 준다. 가장 늦은 변경이 병합되고 한 시간이 지나도 출시 PR이 없을 때만 직접 만든다.
-  if (side!=="windows" && now-Math.max(...changes.map(pr=>pr.mergedAt))<TAKEOVER_AFTER) return [];
-  // 열린 PR의 release:now는 그 PR이 병합된 뒤에 센다. 먼저 내면 그 수정이 빠진 판이 나간다.
-  const urgent=[...changes,...snapshot.issues].filter(x=>allowed(x.author) && x.labels.includes(LABELS.now)).map(x=>x.number);
-  const oldest=Math.min(...changes.map(pr=>pr.mergedAt));
+  const latest=changes.length ? Math.max(...changes.map(pr=>pr.mergedAt)) : since;
+  if (side!=="windows" && now-latest<TAKEOVER_AFTER) return [];
   // Mac은 Windows보다 한 시간 늦게 같은 조건을 본다.
   const at=side==="windows" ? now : now-TAKEOVER_AFTER;
-  const due=at-last.publishedAt>=RELEASE_GAP && now-(state.lastReleaseCheck||0)>=RELEASE_GAP &&
-    (changes.length>=RELEASE_BATCH || at-oldest>=RELEASE_WAIT);
-  const retryUrgent=urgent.length && now-(state.lastReleaseCheck||0)>=URGENT_RETRY;
+  // 열린 PR의 release:now는 그 PR이 병합된 뒤에 센다. 먼저 내면 그 수정이 빠진 판이 나간다.
+  const urgent=[...changes,...snapshot.issues].filter(x=>allowed(x.author) && x.labels.includes(LABELS.now)).map(x=>x.number);
+  const retryUrgent=(hotfixes.length || urgent.length) && now-(state.lastReleaseCheck||0)>=URGENT_RETRY;
+  // dev 묶음은 가장 오래된 미출시 변경이 일주일 기다렸으면 낸다. 그 PR을 찾지 못하면(출시 PR을 만든 뒤 병합된 변경 등) 마지막 정식판 커밋 시각부터 센다.
+  const oldest=devChanges.length ? Math.min(...devChanges.map(pr=>pr.mergedAt)) : since;
+  const due=!hotfixes.length && at-last.publishedAt>=RELEASE_GAP && now-(state.lastReleaseCheck||0)>=RELEASE_GAP && at-oldest>=DEV_RELEASE_WAIT;
   if (!retryUrgent && !due) return [];
-  return [{type:"release_prepare",version:nextVersion(snapshot.releases),changes:changes.map(pr=>pr.number),urgent}];
+  return [{type:"release_prepare",version:nextVersion(snapshot.releases),from:hotfixes.length ? "main" : DEV,changes:changes.map(pr=>pr.number),urgent}];
 }
 
 export const initialState=now=>({since:now,wakes:{},claims:{},release:null,queue:[]});
@@ -361,7 +385,13 @@ export function readSnapshot({gh,run,failures={}}) {
     }
   }
   for (const id of Object.keys(failures)) if (!ids.has(id)) delete failures[id];
-  return normalize(raw,jobs);
+  // dev 브랜치가 없거나(전환 전) 비교를 읽지 못하면 dev 동기화와 묶음 출시를 이번에는 건너뛴다.
+  let dev=null;
+  try {
+    const compared=ghJson(run,gh,["api",`repos/${REPO}/compare/main...${DEV}`,"--jq","{ahead:.ahead_by,behind:.behind_by}"]);
+    if (Number.isInteger(compared?.ahead) && Number.isInteger(compared?.behind)) dev=compared;
+  } catch { /* no dev branch yet */ }
+  return normalize(raw,jobs,dev);
 }
 
 // 출시 PR을 만든다. 변경 기록이 비어 있으면 사용자에게 보일 변경이 없으므로 출시하지 않는다.
@@ -369,9 +399,11 @@ export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
   const repo=join(dir,"repo");
   if (!existsSync(join(repo,".git"))) run(git,["clone","--quiet",`https://github.com/${REPO}.git`,repo]);
   const inRepo=args=>run(git,["-C",repo,...args]);
-  inRepo(["fetch","--quiet","origin","main"]);
+  // 묶음 출시는 dev에서, 급한 수정 출시는 main에서 만든다.
+  const from=action.from===DEV ? DEV : "main";
+  inRepo(["fetch","--quiet","origin",from]);
   const branch=`auto/release-v${action.version}-${Date.now()}`;
-  inRepo(["checkout","--quiet","-B",branch,"origin/main"]);
+  inRepo(["checkout","--quiet","-B",branch,`origin/${from}`]);
   const notes=join(dir,`release-notes-${action.version}.md`);
   try { run(node,[join(repo,"release","changelog.mjs"),"release",action.version,"--notes",notes],{cwd:repo}); }
   catch (error) {
@@ -385,7 +417,8 @@ export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
   inRepo(["push","--quiet","-u","origin",branch]);
   const body=[`Agent-One 자동 출시가 만든 v${action.version} 변경 기록입니다.`,"",
     `포함한 PR: ${action.changes.map(n=>"#"+n).join(", ")}`,
-    action.urgent.length ? `release:now 요청: ${action.urgent.map(n=>"#"+n).join(", ")}` : "하루 한 번 묶음 출시입니다.","",
+    from===DEV ? "dev에 쌓인 변경을 main으로 묶어 내는 출시입니다. 독립 검수는 이 PR의 전체 변경을 봅니다." : "main에 바로 들어간 급한 수정을 내는 출시입니다.",
+    action.urgent.length ? `release:now 요청: ${action.urgent.map(n=>"#"+n).join(", ")}` : from===DEV ? "주 1회 묶음 출시입니다." : "","",
     "검수와 양 OS 검사가 통과하면 Agent-One이 병합합니다. 병합 커밋으로 Windows와 Mac이 각자 자기 판을 확인하고 서명해 게시합니다. 서로 게시를 요청하지 않습니다."].join("\n");
   const url=run(gh,["pr","create","--repo",REPO,"--base","main","--head",branch,"--title",`v${action.version} 변경 기록 확정`,"--body",body]).trim();
   const pr=Number(url.match(/\/pull\/(\d+)/u)?.[1]);
@@ -460,8 +493,22 @@ export function apply(plan,state,ctx) {
           throw error;
         }
         // 병합된 브랜치는 코드가 main에 있으므로 지운다. 지우지 못해도 병합은 끝났으니 다음 일로 넘어간다(PR 화면에서 되살릴 수 있다).
-        if (action.branch && action.branch!=="main") {
+        if (action.branch && !["main",DEV].includes(action.branch)) {
           try { run(gh,["api","-X","DELETE",`repos/${REPO}/git/refs/heads/${action.branch}`]); } catch { /* already gone or protected */ }
+        }
+      } else if (action.type==="sync_dev") {
+        // dev가 main의 조상이면 빨리 감기(강제 아님), 아니면 병합 커밋으로 main을 dev에 넣는다. 충돌은 개발 PM에게 main 한 커밋마다 한 번 알린다.
+        try {
+          if (action.fastForward) run(gh,["api","-X","PATCH",`repos/${REPO}/git/refs/heads/${DEV}`,"-f",`sha=${action.main}`,"-F","force=false"]);
+          else run(gh,["api","-X","POST",`repos/${REPO}/merges`,"-f",`base=${DEV}`,"-f","head=main","-f",`commit_message=main을 dev에 병합 (Agent-One 자동 동기화)`]);
+        } catch (error) {
+          const key=`sync:${action.main}`;
+          if (/409|conflict/iu.test(String(error.stderr||error.message)) && !next.wakes[key]) {
+            next.wakes[key]=now;
+            next.queue.push({kind:"dev_conflict",target:0,text:[`main(${action.main})을 dev에 자동으로 병합하다 충돌했습니다.`,
+              "dev에서 작업 브랜치를 만들어 origin/main을 병합하고 충돌을 푼 뒤 dev 대상 PR로 올리세요. 강제 푸시는 하지 않습니다. 충돌이 풀릴 때까지 dev 묶음 출시는 미뤄집니다."].join("\n")});
+          }
+          throw error;
         }
       } else if (action.type==="release_prepare") {
         next.lastReleaseCheck=now;

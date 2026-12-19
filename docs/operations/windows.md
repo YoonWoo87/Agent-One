@@ -73,6 +73,8 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 
 ### 자동 업데이트 스크립트
 
+업데이트 폴더의 `settings.json`에 `"channel": "dev"`를 넣으면 정식판 대신 `dev` 브랜치의 최신 CI 빌드를 서명 없이 설치한다. [개발 브랜치와 묶음 출시](dev-branch.md#pc에서-바로-쓰기dev-채널)
+
 자동 업데이트 스크립트는 [`platform/windows/updater`](../../platform/windows/updater)에 있고 서명판에 들어간다. 예약 작업은 설치 PC의 업데이트 폴더에서 `Update-AgentOne-Auto.ps1`을 실행한다. 이 스크립트는 서명을 검증해 새 판을 설치한 뒤, 활성판 안의 `After-Update.ps1`을 실행한다. `After-Update.ps1`이 하는 일은 다음과 같다.
 
 - 명령 검사 훅과 비서의 차례 종료 훅을 맞춘다.

@@ -301,3 +301,53 @@ for (const [name,options,tweak,expected] of [
   assert.match(sends[1][4],/설치가 되지 않아/u);
   assert.ok(!existsSync(join(busy.state,"update.lock")));
 });
+
+// dev 채널: Mac 빌드가 통과한 가장 최근 dev 푸시의 CI 산출물을 서명 없이, 빌드 기록과 대조해 설치한다.
+function devWorld(root,{working=false,record,placement="ahead"}={}) {
+  const w=world(root,{working});
+  const archive=Buffer.from("dev mac package"), short=NEW.slice(0,7);
+  const artifact=join(root,"artifact");
+  mkdirSync(artifact);
+  writeFileSync(join(artifact,`Agent-One-macos-arm64-${short}.tar.gz`),archive);
+  writeFileSync(join(artifact,"macos-core.json"),JSON.stringify(record ?? {commit:NEW,sha256:sha(archive)}));
+  const run=(file,args,options)=>{
+    if (file==="gh" && args[0]==="run" && args[1]==="list")
+      return JSON.stringify([{databaseId:9,headSha:"c".repeat(40),status:"completed"},{databaseId:8,headSha:NEW,status:"completed"}]);
+    if (file==="gh" && args[0]==="api" && /\/runs\/9\/jobs/u.test(args[1])) return "failure\n";
+    if (file==="gh" && args[0]==="api" && /\/runs\/8\/jobs/u.test(args[1])) return "success\n";
+    if (file==="gh" && args[0]==="api" && /\/compare\//u.test(args[1])) return placement+"\n";
+    if (file==="gh" && args[0]==="run" && args[1]==="download") { const dir=args[args.indexOf("--dir")+1]; for (const name of readdirSync(artifact)) copyFileSync(join(artifact,name),join(dir,name)); return ""; }
+    if (file==="gh") throw new Error("the dev channel must not read releases");
+    return w.run(file,args,options);
+  };
+  w.calls.length=0;
+  const calls=w.calls;
+  return {...w,base:{...w.base,settings:{...w.settings,channel:"dev"},run:(f,a,o)=>{ calls.push([f,...a]); return run(f,a,o); }}};
+}
+
+test("the dev channel installs the newest dev build whose Mac build passed, without a signature, once it is quiet",{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
+  const folder=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
+  t.after(()=>folder.remove());
+  const dev=devWorld(folder.path);
+  const installed=await checkOnce(dev.base);
+  assert.deepEqual([installed.status,installed.tag,installed.commit],["installed",`dev-${NEW.slice(0,7)}`,NEW]);
+  assert.ok(dev.calls.some(call=>call[0]==="gh" && call[1]==="run" && call[2]==="download" && call[3]==="8"));
+  assert.ok(!dev.calls.some(call=>call[0]==="ssh"));
+  // 정식판 기록은 그대로 두고 dev 기록만 남긴다.
+  assert.deepEqual(JSON.parse(readFileSync(join(dev.state,"last-applied.json"),"utf8")),{tag:"agent-one-v1.1.16",commit:OLD});
+  assert.deepEqual(JSON.parse(readFileSync(join(dev.state,"dev-applied.json"),"utf8")),{tag:`dev-${NEW.slice(0,7)}`,commit:NEW});
+});
+
+test("a busy dev install waits for a quiet window and only drains after two hours, and a build off dev or unlike its record is refused",{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
+  const folder=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
+  t.after(()=>folder.remove());
+  const busy=devWorld(join(folder.path,"busy"),{working:true});
+  const now=Date.parse("2026-12-19T00:00:00Z");
+  assert.equal((await checkOnce({...busy.base,now})).status,"dev_waiting_for_quiet_window");
+  assert.ok(!busy.calls.some(call=>call[0]==="orca" && call[2]==="send"));
+  assert.equal((await checkOnce({...busy.base,now:now+2*3600_000})).status,"verified_draining_running_work");
+  const outside=devWorld(join(folder.path,"outside"),{placement:"diverged"});
+  await assert.rejects(checkOnce(outside.base),/not on the dev branch/u);
+  const altered=devWorld(join(folder.path,"altered"),{record:{commit:NEW,sha256:"0".repeat(64)}});
+  await assert.rejects(checkOnce(altered.base),/differs from its build record/u);
+});
