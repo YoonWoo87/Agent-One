@@ -103,7 +103,8 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     let bytes;
     try { bytes=readFileSync(scriptPath); } catch { return {state:"script_unreadable"}; }
     if (bytes.length>maxScript) return {state:"script_too_large"};
-    if (digest(bytes)!==scriptSha256) return {state:"script_hash_mismatch"};
+    if (digest(bytes)!==scriptSha256) return {state:"script_hash_mismatch",actualSha256:digest(bytes),
+      next:"스크립트가 승인받은 뒤 바뀌었습니다. 같은 승인으로는 실행하지 않습니다. 바뀐 이유를 확인하고, 새 sha256과 바뀐 점을 prerequisite에 적어 advance_item의 approvalQuestion(approvalKind operation)으로 한 번 더 물으세요."};
     let runnerBytes;
     try { runnerBytes=readFileSync(runner.runner); } catch { return {state:"script_runner_not_registered"}; }
     if (digest(runnerBytes)!==runner.runnerSha256) return {state:"script_runner_changed"};

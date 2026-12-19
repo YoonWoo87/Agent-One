@@ -74,7 +74,10 @@ test("only the owner's approving answer to this bot's question naming the exact 
 test("a changed script, changed runner, missing runner or another chat runs nothing",async t=>{
   const f=fixture(t);
   writeFileSync(f.scriptFile,"print('other')\n");
-  assert.equal((await f.open().execute(f.input)).state,"script_hash_mismatch");
+  const changed=await f.open().execute(f.input);
+  assert.equal(changed.state,"script_hash_mismatch");
+  assert.equal(changed.actualSha256,sha(Buffer.from("print('other')\n")));
+  assert.match(changed.next,/새 sha256/u);
   writeFileSync(f.scriptFile,script);
   writeFileSync(join(f.dir,"pc-nas-admin.py"),"changed");
   assert.equal((await f.open().execute(f.input)).state,"script_runner_changed");
