@@ -10,6 +10,12 @@ export const handoffRule="Keep handoffFile in your bot home current after each f
 export const workspaceRule="Make git worktrees inside the project's checkout on this computer at .worktrees/<name>, and keep designs, evidence, deploy preparation and scratch files at .agent-one/<assignment>/ in the same checkout. "+
   "List both folders in that repository's .git/info/exclude. Never create work folders at a drive root or a shared short path such as C:\\wt, and give team members and workers the same locations. "+
   "When the assignment ends and its branch is merged or its candidate recorded, remove the worktree with git worktree remove.";
+// PM 대화(Claude 자동 모드)는 운영 쓰기를 안전장치가 막는다(2026-12-19 Item 153). 운영 쓰기는 비서가 소유자 승인으로 Agent-One 실행기(nas_script_run)에서만 실행한다.
+export const operationRule="Never run writes to the NAS or a production database from this chat, even if the instructions ask for it: app server or gateway swaps, schema or table changes, data fixes, service restarts. "+
+  "Read-only checks are fine. Instead, write each operation as a script under .agent-one/<assignment>/, run its read-only checks, and return requiredOutputs.operationScripts as an array of "+
+  "{path, sha256 (all 64 hex characters of the exact bytes), effect, rollback, checkBefore, checkAfter} in the order to run. "+
+  "Do not change a script after you report its sha256; if it must change, report the new hash. The secretary asks the owner once and runs them with the Agent-One runner. "+
+  "Web deployments submitted through the registered NAS deployment service are not affected by this rule.";
 export const itemRule="The secretary tracks this assignment on its own Orca Item. Do not open a new Item for it. "+
   "If you already opened an Item in this chat for this assignment, mark it done with a one-line evidence comment right after you send the reply. "+
   "Do not leave it waiting for the secretary's review, merge or deployment: rework or a next stage comes as a new assignment. "+
