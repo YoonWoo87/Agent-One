@@ -1172,11 +1172,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Inspect chat after an uncertain send. */ }
       row=get(a);
     }
-    let chat=row.chat;
+    let chat=row.chat, mailUnread=false;
     try {
       chat=await findChat(row);
       if (chat) {
-        const mail=await mailboxReply(row,chat).catch(()=>undefined);
+        const mail=await mailboxReply(row,chat).catch(()=>{ mailUnread=true; });
         if (mail?.conflict) return {state:"conflict",reason:"Different outcomes for the same handoff. Review the original replies before proceeding."};
         if (mail) {
           if (!fresh()) return {state:"stale"};
@@ -1198,6 +1198,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           await rememberChat(a,chat,null);
       }
     } catch { /* Incomplete history is never proof of completion. */ }
+    // 메일함을 읽지 못했으면 회신이 없다고 알릴 수 없다. 이미 온 회신을 놓친 것일 수 있다.
+    if (mailUnread) return {state:"unknown",message:row.message,
+      reason:"메일함 읽기에 실패해 회신이 왔는지 확인하지 못했습니다. 회신이 없다는 뜻이 아닙니다. 잠시 뒤 collect_role을 다시 부르세요."};
     return row.message ? {state:"sent",message:row.message} : {...unsentUnknown(get(a) ?? row),message:row.message};
   }
   function list(goalId,revision) {

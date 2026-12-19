@@ -506,12 +506,24 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return undefined;
   }
 
+  // Orca가 시간 안에 답하지 않으면 아직 아무것도 쓰기 전이므로 같은 expectedVersion으로 다시 부르게 한다.
+  async function readOrUnreadable(itemNumber, read) {
+    try { return await read(itemNumber); }
+    catch (error) {
+      if (!/^Orca (request timed out|Item lookup unavailable)/u.test(error?.message)) throw error;
+      return {state:"rejected",reason:"item_unreadable",itemNumber,
+        detail:"Orca did not return the Item in time and nothing was written. Call this tool again shortly with the same expectedVersion."};
+    }
+  }
+
   // 소유자가 닫기로 답했거나, 비서가 완료 기준을 확인한 근거(basis)를 남기면 닫는다. 닫힌 Item은 소유자가 언제든 다시 열 수 있다.
   async function completeExisting({itemNumber,expectedVersion,basis,evidence}) {
     if (basis!==undefined && !text(basis)) throw Error("basis must be one to 500 characters of the checked completion evidence");
     if (evidence!==undefined && (basis===undefined || !Array.isArray(evidence) || evidence.length>10 || !evidence.every(ref=>typeof ref==="string" && safeId.test(ref))))
       throw Error("evidence lists up to 10 finished work or deployment request IDs and goes with basis");
-    const {item}=await show(itemNumber);
+    const view=await readOrUnreadable(itemNumber,show);
+    if (view.state) return view;
+    const {item}=view;
     if (item.version!==expectedVersion) return rejected(item,"item_changed");
     if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
     if (item.status==="done") return recoverExistingCompletion(item);
@@ -578,7 +590,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   // 소유자가 닫기로 답했거나, 비서가 완료 근거(basis)를 확인했거나, Agent-One이 그 대화의 연속 실패를 기록했을 때만 옮긴다.
   async function transferChat({itemNumber,expectedVersion,basis}) {
     if (basis!==undefined && !text(basis)) throw Error("basis must be one to 500 characters of the checked completion evidence");
-    const {item}=await lookup(itemNumber);
+    const view=await readOrUnreadable(itemNumber,lookup);
+    if (view.state) return view;
+    const {item}=view;
     const botId=secretary().botId, from=item.chat?.id;
     if (item.owner?.botId!==botId || item.assignee?.botId!==botId || typeof from!=="string" || !safeId.test(from))
       return rejected(item,"item_bot_mismatch");
