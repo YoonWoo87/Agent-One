@@ -693,7 +693,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       const script=row.candidate.startsWith("script:") ? row.candidate.slice(7) : undefined;
       const text=script ? ["Agent-One: NAS가 비었습니다. 이 Item의 관리 스크립트 차례입니다.",
         `프로젝트 ${row.project}, Item ${row.item}, 스크립트 sha256 ${script}.`,
-        "nas_busy로 멈췄던 nas_script_run을 같은 승인 이벤트로 한 번만 다시 부르세요. 이 알림은 새 승인이 아닙니다."].join("\n") :
+        "nas_busy로 멈췄던 nas_script_run(같은 승인 이벤트) 또는 nas_operation_run(같은 값)을 한 번만 다시 부르세요. 이 알림은 새 승인이 아닙니다."].join("\n") :
         ["Agent-One: NAS가 비었습니다. 이 Item의 배포 차례입니다.",
         `프로젝트 ${row.project}, Item ${row.item}, 후보 ${row.candidate}.`,
         "nas_deploy_preflight로 기준을 다시 읽고 nas_deploy_submit을 한 번만 보내세요. 이 알림은 새 승인이 아닙니다."].join("\n");

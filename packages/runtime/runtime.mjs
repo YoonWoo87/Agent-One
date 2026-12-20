@@ -593,6 +593,9 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
       if (action==="nas_deploy_status") return nasDeployment.status(input);
       if (action==="nas_script_run") return nasScript.execute(input);
+      if (action==="register_nas_operation") return nasScript.registerOperation(input);
+      if (action==="nas_operation_run") return nasScript.runOperation(input);
+      if (action==="nas_operation_list") return nasScript.listOperations(input.project);
       if (action==="resume_item_wait") return items.resume(input);
       if (action==="bind_formal_item") return items.bindFormal(input);
       if (action==="complete_formal_item") return items.completeFormal(input);

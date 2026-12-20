@@ -14,7 +14,9 @@ export const workspaceRule="Make git worktrees inside the project's checkout on 
 export const operationRule="Never run writes to the NAS or a production database from this chat, even if the instructions ask for it: app server or gateway swaps, schema or table changes, data fixes, service restarts. "+
   "Read-only checks are fine. Instead, write each operation as a script under .agent-one/<assignment>/, run its read-only checks, and return requiredOutputs.operationScripts as an array of "+
   "{path, sha256 (all 64 hex characters of the exact bytes), effect, rollback, checkBefore, checkAfter} in the order to run. "+
-  "Do not change a script after you report its sha256; if it must change, report the new hash. The secretary asks the owner once and runs them with the Agent-One runner. "+
+  "Do not change a script after you report its sha256; if it must change, report the new hash. "+
+  "For an operation repeated on every deployment, such as an app server swap, return requiredOutputs.operationTemplates instead: {operation, path, sha256, writes, effect, rollback} for one fixed template in the project repository "+
+  "that holds {{AGENT_ONE_CANDIDATE}} where the deployed 40-character commit goes and restores the previous version itself on failure. The owner approves a template once; later deployments reuse it. The secretary asks the owner once and runs them with the Agent-One runner. "+
   "Web deployments submitted through the registered NAS deployment service are not affected by this rule.";
 export const itemRule="The secretary tracks this assignment on its own Orca Item. Do not open a new Item for it. "+
   "If you already opened an Item in this chat for this assignment, mark it done with a one-line evidence comment right after you send the reply. "+
