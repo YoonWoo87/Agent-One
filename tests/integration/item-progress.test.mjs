@@ -2794,3 +2794,56 @@ test("A plain 승인 comment answering the secretary's written request that carr
   assert.equal((await apply(id)).state,"registered");
   assert.equal((await f.call("goal_status",next)).goal.revision,2);
 });
+
+// 남은 일이 다른 Item으로 옮겨진 Item은 막힘 댓글과 1시간 확인을 반복하지 않고, 그 Item이 끝나면 한 번 깨운다(2026-12-20 Item 153·212).
+test("An Item whose remaining work moved to another Item waits for it and wakes once when it ends",async t => {
+  const f=fixture(t);
+  const other={uid:"synthetic-other-item",number:212,version:3,lastEventId:"e3",status:"in_progress",
+    owner:{botId:"synthetic-other-owner"},assignee:{kind:"bot",botId:"synthetic-other-owner"},chat:{id:"synthetic-other-chat"},links:[],wait:null};
+  f.items.push(other);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  const request={...noWake,waitForItem:212};
+  assert.equal((await f.call("advance_item",{...request,waitForItem:itemNumber})).reason,"invalid_item_wait");
+  assert.equal((await f.call("advance_item",{...request,nextActions:["Deploy"]})).reason,"invalid_item_wait");
+  const waited=await f.call("advance_item",request);
+  assert.equal(waited.state,"waiting");
+  assert.equal(f.item.status,"waiting");
+  assert.match(f.item.wait.text,/^Agent-One \[item:212:synthetic-other-item\] Item 212이 끝나면 재개 · /u);
+  // 같은 요청을 다시 보내도 쓰지 않는다.
+  const writes=f.writes.length;
+  assert.equal((await f.call("advance_item",{...request,expectedVersion:f.item.version})).state,"waiting");
+  assert.equal(f.writes.length,writes);
+
+  // 턴이 끝나도 막힘으로 내리지 않고, 기다리는 동안 비서를 깨우지 않는다.
+  f.turn="done";
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"waiting");
+  for (const item of f.items) item.updatedAt=Date.now()-2*60*60_000;
+  await f.reconcile();
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.item.status,"waiting");
+  assert.ok(!f.writes.some(write=>/blocked_no_wake/u.test(write.body ?? "")));
+  assert.equal(f.deliveries.length,0);
+
+  // 기다리던 Item이 끝나면 진행 중으로 되돌리고 한 번만 깨운다.
+  other.status="done";
+  f.restart();
+  await f.reconcile();
+  assert.equal(f.item.status,"in_progress");
+  f.recoveryDue();
+  await f.reconcile();
+  const woke=f.deliveries.filter(delivery=>delivery.text.includes("waited_item_done"));
+  assert.equal(woke.length,1);
+  assert.match(woke[0].text,/기다리던 Item 212이 끝난/u);
+  assert.match(woke[0].text,/complete_existing_item으로 닫으세요/u);
+  f.restart();
+  await f.reconcile();
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.filter(delivery=>delivery.text.includes("waited_item_done")).length,1);
+
+  // 이미 끝난 Item은 기다릴 수 없다.
+  const closed=fixture(t);
+  closed.items.push({...structuredClone(other),status:"done"});
+  assert.equal((await closed.call("advance_item",{...noWake,waitForItem:212})).reason,"item_wait_target_closed");
+});
