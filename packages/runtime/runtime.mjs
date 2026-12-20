@@ -78,7 +78,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
   const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession,
     trialStatus:dependencies.readProtectedTrial,send:dependencies.sendWake});
-  const nasScript = openNasScript({dir:directory,db,scope,orca:callOrca,nativeSession,
+  const nasScript = openNasScript({dir:directory,db,scope,orca:callOrca,nativeSession,queue:nasDeployment,
     ...(dependencies.runNasScript ? {runScript:dependencies.runNasScript} : {})});
   const terminalHandle = dependencies.callOrca ? dependencies.terminalHandle : process.env.ORCA_TERMINAL_HANDLE?.trim();
   const briefDirectory = config.projectBriefDirectory ?? directory;
@@ -109,6 +109,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     // 목표가 새 판본으로 바뀐 뒤에는 예전 판본이 기다리던 자리가 이 Item을 붙잡지 않게 최신 판본만 본다.
     capacityWaits:(goals,chat)=>capacity.waitingFor({scope,goals:goals.filter(({goal,revision})=>latestGoal(goal)?.revision===revision),chat}),
     observeProtectedWait:nasDeployment.observeWait,
+    nasQueued:nasDeployment.queuedFor,
     canContinueRepair:assignments.canContinue,linkUndelivered:assignments.linkUndelivered,linkedBlockedOt:assignments.linkedBlockedOt,
     recoverSettledHandoff:assignments.recoverSettledHandoff,
     resumeStoppedTask:assignments.resumeStoppedTask,
