@@ -31,6 +31,7 @@ test("each state is checked after its own time",()=>{
     item(10,{updatedAt:NOW-3*H,links:[{kind:"automation",active:true}]}),          // 예약만 있으면 대기로 바꿔야 한다
     item(3,{status:"waiting",updatedAt:NOW-7*H}),                                   // 예약 없는 대기 7시간
     item(4,{status:"waiting",updatedAt:NOW-5*H}),                                   // 아직 6시간 전
+    item(11,{status:"waiting",updatedAt:NOW-30*H,wait:{text:"Agent-One [item:212:uid-212] Item 212이 끝나면 재개 · 종결 확인"}}), // 다른 Item 대기는 런타임이 깨운다
     item(5,{status:"in_progress",createdAt:NOW-30*H,updatedAt:NOW-H}),              // 하루 넘게 진행 중
     item(6,{status:"planned",updatedAt:NOW-30*H}),                                  // 비서 예정 Item은 런타임이 첫날 본다
     item(7,{status:"planned",updatedAt:NOW-30*H,owner:{botId:OT}}),                 // 다른 봇 예정 Item은 여기서 본다

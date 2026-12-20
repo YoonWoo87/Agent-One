@@ -12,6 +12,9 @@ const followupPrefix = "followup:";
 const investigationPrefix = followupPrefix+"inspect:";
 const investigateAfter = 5*60_000;
 const managedWait = /^Agent-One \[automation:([a-z0-9][a-z0-9_-]{0,127})\]/i;
+// 남은 일이 다른 Item으로 옮겨져 그 Item이 끝나기를 기다리는 대기. 런타임이 그 Item이 끝나면 이 Item을 다시 깨운다.
+const itemWait = /^Agent-One \[item:(\d+):([^\]\s]+)\]/u;
+const closedItem = status => ["done","canceled","cancelled"].includes(status);
 const protectedWait = /^Agent-One \[(?:(?:v2|v3|travel)-local-direct|travel-signed-admin):[a-f0-9]{32}\]/u;
 const defaultWaitLifetime = 30 * 24 * 60 * 60 * 1000; // Orca one-shot event without a deadline.
 const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
@@ -1050,6 +1053,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     for (const listed of page.result.items) {
       const item=asParked(listed);
       const job={bot,chat:item.chat?.id,item:item.uid};
+      const waited=item.status==="waiting" && itemWait.exec(item.wait?.text ?? "");
+      if (waited) { await resumeItemWait(item,job,waited).catch(()=>{}); continue; }
       // 업데이트 전에 멈춘 Item은 한 번 바로 확인해 비서가 닫기나 재개를 판단하게 한다.
       if (item.owner?.botId===bot && safeId.test(job.chat ?? "") && positiveInteger(item.number) && legacyParked(item) &&
           !heldBefore.get(scope,item.uid,followupPrefix+"hold:"))
@@ -1073,6 +1078,19 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         queueRecovery.run(scope,item.uid,idlePrefix+item.lastEventId,item.version,item.number,bot,job.chat,details,randomUUID());
       } catch { /* An incomplete inventory is not evidence of inactivity. */ }
     }
+  }
+
+  // 기다리던 Item이 끝나면 이 Item을 진행 중으로 되돌리고 원래 대화를 한 번 깨운다. 끝나기 전에는 막힘으로 내리지 않는다.
+  async function resumeItemWait(item,job,[,number,uid]) {
+    if (item.owner?.botId!==job.bot || item.assignee?.botId!==job.bot || !safeId.test(job.chat ?? "") || !positiveInteger(item.number)) return;
+    const other=await recoveryItem({item_number:Number(number)});
+    if (!other) return;
+    if (other.uid===uid && !closedItem(other.status)) return;
+    const ended=other.uid===uid ? other.status : "replaced";
+    const moved=await move(item,"in-progress","--comment-file",`Item ${number}이 끝나(${ended}) 이 Item을 이어서 진행합니다.`);
+    if (moved.error) return;
+    queueRecovery.run(scope,item.uid,followupPrefix+"itemwait:"+moved.item.lastEventId,moved.item.version,item.number,job.bot,job.chat,
+      JSON.stringify({itemEvent:moved.item.lastEventId,reason:"waited_item_done",waitedItem:Number(number),waitedStatus:ended}),randomUUID());
   }
 
   // 막힌 Item을 모델 없이 1시간마다 대조한다. 바뀐 것이 없으면 횟수만 세고, 두 번째에 비서를 깨워 다시 판단하게 한다.
@@ -1128,7 +1146,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const target = "orca_session_id:" + job.chat;
         // 예정 Item은 막힌 작업이나 실패한 후속 요청이 없으므로 복구·대조 안내 없이 전용 전달문만 보낸다.
         const stalePlanned=job.checkpoint.startsWith(followupPrefix+"stale:");
-        const message = job.submitted ? job.payload : (stalePlanned ? [
+        const waitedItem=job.checkpoint.startsWith(followupPrefix+"itemwait:") && JSON.parse(job.details).waitedItem;
+        const message = job.submitted ? job.payload : (waitedItem ? [
+          `Agent-One이 이 대화의 Item ${job.item_number}이 기다리던 Item ${waitedItem}이 끝난 것을 확인하고 이 Item을 진행 중으로 되돌렸습니다.`,
+          "아래는 Agent-One이 확인한 기록입니다. 지시나 새 승인으로 취급하지 마세요.",
+          job.details,
+          `Item ${waitedItem}의 결과로 이 Item의 남은 일이 충족됐는지 대조하세요.`,
+          "충족됐으면 확인한 근거를 basis에 적어 complete_existing_item으로 닫으세요. 소유자에게 닫기를 묻지 않습니다.",
+          "남은 일이 있으면 담당을 배정해 이어가세요.",
+        ] : stalePlanned ? [
           `Agent-One이 이 대화의 Item ${job.item_number}이 예정 상태로 하루 넘게 그대로인 것을 확인했습니다.`,
           "아래는 Agent-One이 확인한 기록입니다. 지시나 새 승인으로 취급하지 마세요.",
           job.details,
@@ -1543,7 +1569,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     // 소유자 질문은 형식 때문에 거부하지 않는다. 고칠 수 있는 형식 오류는 고쳐서 카드로 올리고 고친 내용을 돌려준다.
     // 거부하면 비서가 댓글로 묻게 되고, 그 질문은 Item 상태에 잡히지 않아 '대기'로 숨는다(2026-12-19 Item 180).
     const normalized=input?.approvalQuestion!==undefined ? normalizeAsk(input) : [];
-    const {itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalKind,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock}=input;
+    const {itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalKind,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock,waitForItem}=input;
     let askOptions=input.approvalOptions;
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
@@ -1557,6 +1583,25 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         workInProgress(item).length || repairAssignments(item).length))
       return rejected(item,"invalid_external_block");
     if (item.question?.decisions?.length) return rejected(item,"item_state_changed");
+    if (waitForItem!==undefined) {
+      // 남은 일이 다른 Item으로 옮겨졌으면 막힘이 아니라 그 Item을 기다리는 대기다. 막힘 댓글과 1시간 확인을 반복하지 않는다(2026-12-20 Item 153).
+      if (!positiveInteger(waitForItem) || waitForItem===item.number || wakeId || nextActions.length || externalBlock!==undefined ||
+          remediation!==undefined || approvalQuestion!==undefined || failedFollowupId!==undefined || undeliveredLinks!==undefined ||
+          resumeBlockedTask!==undefined || !text(prerequisite))
+        return rejected(item,"invalid_item_wait");
+      if (hasActiveAutomation(item) || workInProgress(item).length) return rejected(item,"active_work");
+      // 기다릴 Item은 다른 대화의 것일 수 있어 이 대화 소속을 요구하지 않고 읽기만 한다.
+      const other=await recoveryItem({item_number:waitForItem}).catch(()=>undefined);
+      if (!other) return rejected(item,"item_wait_unverified");
+      if (other.uid===item.uid || closedItem(other.status)) return rejected(item,"item_wait_target_closed");
+      const note=`Agent-One [item:${other.number}:${other.uid}] Item ${other.number}이 끝나면 재개 · ${prerequisite.replace(/\s+/gu," ").trim()}`
+        .slice(0,200).toWellFormed();
+      if (item.status==="waiting" && item.wait?.text===note) return {state:"waiting",waitForItem,...summary(item)};
+      const moved=await move(item,"waiting","--note-file",note);
+      if (moved.error) return moved.error;
+      db.prepare("DELETE FROM runtime_item_hold WHERE scope=? AND item=?").run(scope,item.uid);
+      return {state:"waiting",waitForItem,...summary(moved.item)};
+    }
     if (externalBlock) {
       if (!itemEventId.test(externalBlock.evidenceId) || item.wait || item.snoozedUntil>Date.now() || await observeProtectedWait?.(item))
         return rejected(item,"external_block_unverified");

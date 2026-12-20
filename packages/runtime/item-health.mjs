@@ -71,7 +71,8 @@ export function findIssues({items,secretary,tag,lastTag,prs=new Map(),asks=new M
   const next=successors(items), issues=[], owner=[];
   for (const item of items) {
     const quiet=now-(item.updatedAt||now), automations=(item.links||[]).filter(checkLink);
-    const waiting=active(item,"automation").length>0 || active(item,"dispatch").length>0;
+    // 다른 Item을 기다리는 대기는 런타임이 그 Item이 끝날 때 깨우므로 확인 예약 없는 대기로 보지 않는다.
+    const waiting=active(item,"automation").length>0 || active(item,"dispatch").length>0 || /^Agent-One \[item:\d+:/u.test(item.wait?.text ?? "");
     const done=prNumbers(item,item.chat?.title).map(n=>[n,prs.get(n)]).find(([,pr])=>pr && pr.state==="closed");
     let issue;
     if (item.status==="needs_you") { if (quiet>=LIMITS.needsOwner) owner.push(item); continue; }
