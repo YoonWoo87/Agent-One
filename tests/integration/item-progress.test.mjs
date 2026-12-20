@@ -2794,3 +2794,69 @@ test("A plain 승인 comment answering the secretary's written request that carr
   assert.equal((await apply(id)).state,"registered");
   assert.equal((await f.call("goal_status",next)).goal.revision,2);
 });
+
+// 남은 일이 같은 대화의 다른 Item에서 진행되면 그 Item을 기다리고, 차단 댓글이나 1시간 확인을 남기지 않는다(2026-12-19 Item 153·212).
+function dependentItems(t) {
+  const f=fixture(t);
+  f.turn="done";
+  const other={...structuredClone(f.item),uid:"synthetic-other-item",number:itemNumber+1};
+  f.items.push(other);
+  f.page=()=>({botId,items:structuredClone(f.items.filter(entry=>["in_progress","waiting"].includes(entry.status)))});
+  return {f,other};
+}
+
+test("An Item whose remaining work runs in another Item waits for it instead of being parked",async t => {
+  const {f,other}=dependentItems(t);
+  const result=await f.call("advance_item",{...noWake,attempts:[],waitsForItem:other.number});
+  assert.equal(result.state,"waiting");
+  assert.equal(result.waitsForItem,other.number);
+  assert.equal(f.item.status,"waiting");
+  assert.match(f.item.wait.text,new RegExp(`^Agent-One \\[item:${other.number}\\] `));
+  // 같은 요청은 다시 쓰지 않는다.
+  const writes=f.writes.length;
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitsForItem:other.number})).state,"waiting");
+  assert.equal(f.writes.length,writes);
+  const ended=await f.finishTurn();
+  assert.deepEqual(ended.find(entry=>entry.itemNumber===itemNumber),
+    {state:"waiting",waitsForItem:other.number,itemNumber,version:f.item.version});
+  assert.equal(f.item.status,"waiting");
+  assert.match(f.item.wait.text,/^Agent-One \[item:/u);
+  assert.equal((await f.call("item_progress",{itemNumber})).waitsForItem,other.number);
+});
+
+test("A dependency wait is refused for the Item itself, a closed Item, an unknown Item and a cycle",async t => {
+  const {f,other}=dependentItems(t);
+  const ask=waitsForItem=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitsForItem});
+  assert.equal((await ask(itemNumber)).reason,"invalid_item_wait");
+  assert.equal((await f.call("advance_item",{...noWake,nextActions:["Deploy"],waitsForItem:other.number})).reason,"invalid_item_wait");
+  assert.equal((await ask(itemNumber+50)).reason,"awaited_item_unverified");
+  other.status="done";
+  assert.equal((await ask(other.number)).reason,"awaited_item_closed");
+  other.status="waiting";
+  other.wait={text:`Agent-One [item:${itemNumber}] Item ${itemNumber} 기다림 · 배포`,at:Date.now()};
+  assert.equal((await ask(other.number)).reason,"awaited_item_cycle");
+  assert.equal(f.item.status,"in_progress");
+  assert.equal(f.writes.length,0);
+});
+
+test("When the awaited Item closes the waiting Item resumes and the chat is woken once to continue it",async t => {
+  const {f,other}=dependentItems(t);
+  await f.call("advance_item",{...noWake,waitsForItem:other.number});
+  other.status="done";
+  const ended=await f.finishTurn();
+  assert.equal(ended.find(entry=>entry.itemNumber===itemNumber).state,"dependency_finished");
+  assert.equal(f.item.status,"in_progress");
+  assert.match(f.writes.at(-1).body,new RegExp(`Item ${other.number}이 끝났습니다\\(done\\)`));
+  // 안내가 처리되기 전의 턴 종료는 이 Item을 막힘으로 내리지 않는다.
+  const again=await f.finishTurn();
+  assert.equal(again.find(entry=>entry.itemNumber===itemNumber).dependencyFollowup,true);
+  assert.equal(f.item.status,"in_progress");
+  f.recoveryDue();
+  await f.reconcile();
+  const woken=f.deliveries.filter(delivery=>delivery.text.includes(`기다리던 Item ${other.number}이 끝난 것을 확인했습니다`));
+  assert.equal(woken.length,1);
+  assert.match(woken[0].text,/complete_existing_item/);
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.filter(delivery=>delivery.text.includes("기다리던 Item")).length,1);
+});
