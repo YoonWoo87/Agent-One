@@ -252,6 +252,9 @@ test("A finished idle Item parks after restart even when its working link is sta
   assertParked(f.item);
   assert.equal(f.item.links[0].latest,"last-dispatch");
   assert.match(f.writes[0].body,/blocked_no_wake/);
+  // 소유자 답이 막힌 것으로 읽히지 않게 소유자가 할 일이 없다고 먼저 적는다.
+  assert.match(f.writes[0].body,/소유자가 할 일은 없습니다/u);
+  assert.doesNotMatch(f.writes[0].body,/검증된 회신 경로/u);
   assert.equal(f.deliveries.length,0);
 });
 
@@ -504,6 +507,30 @@ test("A goal that began in another chat is not linked, and the failed call leave
   }
   await assert.rejects(f.call("register_chat_goal",{...goal,itemNumber}),/Origin changed/);
   assert.deepEqual(goalLinks(f),[]);
+});
+
+// 2026-12-20 Item 224: 승인한 앱 서버 교체가 NAS 차례를 기다리는 동안 "차단됨"이 붙어 소유자 답이 막힌 것처럼 보였다.
+test("An ending turn keeps an Item that waits in the NAS line in progress and does not wake it early",async t => {
+  const f=fixture(t);
+  f.turn="done";
+  const db=f.openDatabase();
+  db.prepare("INSERT INTO runtime_nas_queue(scope,project,item,item_uid,chat,candidate,nas,queued_at) VALUES(?,?,?,?,?,?,?,?)")
+    .run("synthetic","travel",itemNumber,f.item.uid,chatId,"script:"+"9".repeat(64),"nas",Date.now());
+  db.close();
+  const [result]=await f.finishTurn();
+  assert.equal(result.state,"in_progress");
+  assert.equal(result.nasQueued,"travel");
+  assert.equal(f.writes.length,0);
+  f.item.updatedAt=Date.now()-10*60_000;
+  await f.reconcile();
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+  // 줄에서 빠지면 전처럼 막힘으로 내린다.
+  const again=f.openDatabase();
+  again.exec("DELETE FROM runtime_nas_queue");
+  again.close();
+  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
 });
 
 test("A registration that fails on bad input leaves no link behind",async t => {

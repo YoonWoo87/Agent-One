@@ -35,7 +35,7 @@ export async function runRegisteredScript(runner,{script,purpose,timeout}) {
   return {...summary,...(output!==undefined ? {output} : {})};
 }
 
-export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegisteredScript,now=Date.now}) {
+export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegisteredScript,now=Date.now,queue}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_script_run (
     scope TEXT NOT NULL, project TEXT NOT NULL, item_uid TEXT NOT NULL, approval TEXT NOT NULL, script_sha256 TEXT NOT NULL,
     item INTEGER NOT NULL, purpose TEXT NOT NULL, state TEXT NOT NULL, result TEXT, started_at INTEGER NOT NULL, finished_at INTEGER,
@@ -112,7 +112,14 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
           next:"같은 승인으로 같은 스크립트는 한 번만 실행합니다. 다시 실행해야 하면 소유자에게 새로 승인받으세요."};
       }
       const busy=nasBusy(config,project);
-      if (busy) { db.exec("COMMIT"); return {state:"nas_busy",blockingProject:busy.project,blockingItem:busy.item}; }
+      if (busy) {
+        // NAS 차례 줄에 서서, 비면 Agent-One이 이 대화를 깨운다. 승인은 쓰지 않았으므로 같은 승인으로 다시 부를 수 있다.
+        const position=queue?.queueScript(config,project,item,scriptSha256);
+        db.exec("COMMIT");
+        return {state:"nas_busy",blockingProject:busy.project,blockingItem:busy.item,
+          ...(position ? {position,next:"다시 예약하지 마세요. NAS가 비면 Agent-One이 이 대화를 깨웁니다. 그때 같은 승인 이벤트로 한 번만 다시 부르세요."} : {})};
+      }
+      queue?.leaveScriptQueue(project,item.uid,scriptSha256);
       db.prepare("INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,started_at) VALUES(?,?,?,?,?,?,?,?,?)")
         .run(...key,item.number,purpose,"running",now());
       db.exec("COMMIT");

@@ -111,6 +111,30 @@ test("an open web deployment on the same NAS holds the script",async t=>{
   assert.equal(result.blockingItem,180);
 });
 
+test("a script held by a busy NAS joins the NAS line, and the same approval runs it once the NAS is free",async t=>{
+  const f=fixture(t);
+  const shared=new DatabaseSync(":memory:");
+  t.after(()=>shared.close());
+  shared.exec("CREATE TABLE runtime_nas_request (project TEXT, item INTEGER, last_state TEXT, updated_at INTEGER)");
+  shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',180,'running',?)").run(Date.now());
+  const line=[];
+  const queue={queueScript:(config,project,item,sha)=>{ line.push(["join",project,item.uid,sha]); return 1; },
+    leaveScriptQueue:(project,uid,sha)=>line.push(["leave",project,uid,sha])};
+  const runs=[];
+  const open=()=>openNasScript({dir:f.dir,db:shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,queue,
+    runScript:async(registered,parameters)=>{ runs.push(parameters); return {state:"completed",exit_code:0}; }});
+  const held=await open().execute(f.input);
+  assert.equal(held.state,"nas_busy");
+  assert.equal(held.position,1);
+  assert.match(held.next,/같은 승인/u);
+  assert.deepEqual(line,[["join","travel","item-153",f.input.scriptSha256]]);
+  shared.prepare("UPDATE runtime_nas_request SET last_state='succeeded'").run();
+  const done=await open().execute(f.input);
+  assert.equal(done.state,"completed");
+  assert.equal(runs.length,1);
+  assert.deepEqual(line.at(-1),["leave","travel","item-153",f.input.scriptSha256]);
+});
+
 // Item 180(2026-12-19)의 실제 기록 모양: 비서가 댓글로 sha256을 적어 승인을 청했고, 소유자는 Item 댓글로 "승인"이라고만 답했다.
 test("an owner's plain 승인 comment to the secretary's written request admits the script (Item 180 replay)",async t=>{
   const f=fixture(t);

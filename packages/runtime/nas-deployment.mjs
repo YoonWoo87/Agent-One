@@ -324,6 +324,17 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     return db.prepare("SELECT count(*) AS n FROM runtime_nas_queue WHERE nas=? AND (queued_at<? OR queued_at=? AND rowid<?)")
       .get(nas,own.queued_at,own.queued_at,own.rowid).n+1;
   }
+  // 해시 고정 관리 스크립트(nas_script_run)도 NAS가 바쁘면 같은 줄에 선다. 후보 자리에는 "script:<sha256>"을 둔다.
+  const scriptSlot=scriptSha256=>"script:"+scriptSha256;
+  function queueScript(config,project,item,scriptSha256) { return enqueue(config,{project},item,scriptSlot(scriptSha256)); }
+  function leaveScriptQueue(project,itemUid,scriptSha256) {
+    db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").run(project,itemUid,scriptSlot(scriptSha256));
+  }
+  // NAS 차례를 기다리는 Item은 막힘이 아니다. 차례를 두 번 넘기지 않은 줄만 센다.
+  function queuedFor(item) {
+    return db.prepare("SELECT project,candidate,queued_at FROM runtime_nas_queue WHERE item_uid=? AND queued_at>=? AND wakes<2 ORDER BY queued_at LIMIT 1")
+      .get(item.uid,now()-queueForgetWindow);
+  }
   const busyState=(row,position)=>({state:"nas_busy",blockingProject:row.project,blockingItem:row.item,
     blockingRequestId:row.nas_request_id ?? row.request_id,position,
     next:"같은 NAS에서 다른 배포가 진행 중입니다. 다시 예약하지 마세요. 끝나면 Agent-One이 이 대화를 깨웁니다."});
@@ -679,7 +690,11 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       }
       handled.add(row.nas);
       if (await busyElsewhere(config,{project:row.project},{uid:row.item_uid})) continue;
-      const text=["Agent-One: NAS가 비었습니다. 이 Item의 배포 차례입니다.",
+      const script=row.candidate.startsWith("script:") ? row.candidate.slice(7) : undefined;
+      const text=script ? ["Agent-One: NAS가 비었습니다. 이 Item의 관리 스크립트 차례입니다.",
+        `프로젝트 ${row.project}, Item ${row.item}, 스크립트 sha256 ${script}.`,
+        "nas_busy로 멈췄던 nas_script_run을 같은 승인 이벤트로 한 번만 다시 부르세요. 이 알림은 새 승인이 아닙니다."].join("\n") :
+        ["Agent-One: NAS가 비었습니다. 이 Item의 배포 차례입니다.",
         `프로젝트 ${row.project}, Item ${row.item}, 후보 ${row.candidate}.`,
         "nas_deploy_preflight로 기준을 다시 읽고 nas_deploy_submit을 한 번만 보내세요. 이 알림은 새 승인이 아닙니다."].join("\n");
       const claim=()=>db.prepare("UPDATE runtime_nas_queue SET woken_at=?, wakes=wakes+1 WHERE project=? AND item_uid=? AND candidate=? AND woken_at IS ?")
@@ -688,7 +703,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       catch { /* The waiter is woken again after its turn window. */ }
     }
   }
-  return {preflight,submit,status,replyRoutes,observeWait,trialRoutes,trialStatus,reconcileQueue};
+  return {preflight,submit,status,replyRoutes,observeWait,trialRoutes,trialStatus,reconcileQueue,queueScript,leaveScriptQueue,queuedFor};
 }
 
 function initTrialOriginals(db) {

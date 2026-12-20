@@ -116,7 +116,7 @@ function normalizeAsk(input) {
 }
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
-  repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,capacityWaits=()=>[],unfinishedAssignments=()=>[],canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
+  repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,capacityWaits=()=>[],nasQueued=()=>undefined,unfinishedAssignments=()=>[],canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
   recordDecision=()=>{},sendRecovery = input => sendLocal(input,call)}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
@@ -1033,6 +1033,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (block?.version===item.version && JSON.parse(block.details).externalBlock || await observeProtectedWait?.(item)) return false;
     // 동시 실행 자리가 나면 깨우므로 먼저 깨우지 않는다.
     if (!registeredRequest && capacityWaits(itemGoals(item.uid),job.chat).length) return false;
+    // NAS 차례를 기다리는 Item은 차례가 오면 NAS 줄이 깨우므로 먼저 깨우지 않는다.
+    if (!registeredRequest && nasQueued(item)) return false;
     if (!registeredRequest && (!knownChat.get(scope,job.bot,job.chat) || !positiveInteger(item.updatedAt) ||
         now-item.updatedAt<90_000 || item.status==="planned" && !getBlock.get(scope,item.uid) &&
         !item.links.some(link=>link.kind==="dispatch"))) return false;
@@ -1347,6 +1349,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // 동시 실행 자리를 기다리는 배정은 자리가 나면 이 대화를 깨우므로 막힘이 아니다.
       const waitingAssignments=capacityWaits(itemGoals(item.uid),item.chat.id);
       if (waitingAssignments.length) return {state:item.status,waitingAssignments,...summary(item)};
+      // NAS가 바빠 줄을 선 배포·관리 스크립트는 차례가 오면 이 대화를 깨우므로 막힘이 아니다.
+      const queued=nasQueued(item);
+      if (queued) return {state:item.status,nasQueued:queued.project,...summary(item)};
       // A wake that will still return to this chat keeps the Item in progress.
       let wakeUnknown=false;
       for (const {kind,ref,active} of item.links) {
@@ -1360,12 +1365,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const recovery=getRecovery.get(scope,item.uid,checkpoint(item));
     const saved=getBlock.get(scope,item.uid);
     const followup=latestFollowup.get(scope,item.uid,item.version,followupPrefix);
-    const details={state:"blocked_no_wake",attempts:[],missing:"현재 실행 또는 검증된 회신 경로 없음",
-      prerequisite:"실행할 다음 조치 또는 동일 Item의 검증된 회신",userAction:"none",
+    const details={state:"blocked_no_wake",attempts:[],missing:"이 Item을 다시 깨울 예약이나 진행 중인 작업이 없음",
+      prerequisite:"비서가 다음 조치를 정하거나 PM 회신이 도착함",userAction:"none",
       ...(saved?.version<=item.version ? JSON.parse(saved.details) :
         recovery?.version===item.version ? JSON.parse(recovery.details) : {}),
       ...(followup?.turn_status==="followup_unconfirmed" ? followupState(followup) : {})};
-    const comment=["차단됨 (blocked_no_wake)",...details.attempts.map(value=>"- "+value),
+    // 소유자가 할 일이 없는 막힘은 소유자 답이 막힌 것처럼 읽히지 않게 그 사실을 먼저 적는다(2026-12-20 점검).
+    const comment=["차단됨 (blocked_no_wake)",
+      ...(details.userAction==="none" ? ["소유자가 할 일은 없습니다. Agent-One이 1시간 뒤 다시 확인해 비서가 이어 가게 합니다."] : []),
+      ...details.attempts.map(value=>"- "+value),
       "확인되지 않은 근거 — "+details.missing,"필요한 선행 조건 — "+details.prerequisite].join("\n");
     const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,holdNote(details.prerequisite));
     if (moved.error) return moved.error;
