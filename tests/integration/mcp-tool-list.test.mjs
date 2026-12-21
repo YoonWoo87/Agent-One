@@ -16,6 +16,17 @@ function listTools(role, checkpointCapture = false) {
   return listing.result.tools;
 }
 
+test("producer and evaluator evidence tools list an optional same-record follow-up link", () => {
+  const requiredEvidenceFields = ["goalId", "revision", "candidateSha256", "id", "testId", "expected", "observed", "sourceRef", "verdict"];
+  for (const role of ["producer", "evaluator"]) {
+    const tool = listTools(role).find(({name}) => name === "evidence");
+    assert.ok(tool, role + " evidence tool is missing");
+    assert.equal(tool.inputSchema.properties.supersedesEvidenceId.type, "string");
+    assert.deepEqual(tool.inputSchema.required, requiredEvidenceFields);
+    assert.ok(!tool.inputSchema.required.includes("supersedesEvidenceId"));
+  }
+});
+
 test("producer tools/list carries the Item close and chat transfer tools with their input schemas", () => {
   const tools = new Map(listTools("producer").map((tool) => [tool.name, tool]));
   for (const name of ["item_progress", "complete_existing_item", "transfer_item_chat"]) {

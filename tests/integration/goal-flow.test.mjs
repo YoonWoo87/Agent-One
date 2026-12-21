@@ -97,7 +97,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal(JSON.parse(handoffs.at(-1).body).otEvaluation,undefined);
     const a=await producer("submit",{...goal,files:files("lost")});
     assert.deepEqual(await testResults(),[{testId:"save",status:"missing",evidence:[]}]);
-    await evidence(producer,a.candidate,"save","PASS");
+    await producer("evidence",{...a.candidate,id:"save-fail-old",testId:"save",verdict:"FAIL",
+      sourceRef:"result.txt",expected:"saved",observed:"lost"});
     replies.set("test-first",null);
     await producer("assign_role",otJob("test-first"));
     const firstOt=JSON.parse(handoffs.at(-1).body);
@@ -110,7 +111,9 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.equal((await producer("finish",{...a.candidate,unresolved:0})).state,"blocked");
     assert.equal(reports.length,0);
     assert.equal((await producer("collect_role",job)).outputReview.state,"missing");
-    await producer("assign_rework",{...job,assignmentId:"repair",supersedes:"develop",candidateSha256:a.candidate.candidateSha256,evidenceId:"ot:reopen",instructions:"Retest the reopen failure against this build."});
+    await producer("assign_rework",{...job,assignmentId:"repair",supersedes:"develop",candidateSha256:a.candidate.candidateSha256,evidenceId:"save-fail-old",instructions:"Retest the failed saved-value criterion against this build."});
+    assert.deepEqual(JSON.parse(handoffs.at(-1).body).defect,
+      {candidate:a.candidate.candidateSha256,evidenceId:"save-fail-old",testId:"save",sourceRef:"result.txt"});
     assert.equal(handoffs.at(-1).id,handoffs[0].id);
     const input={...goal,previousCandidateSha256:a.candidate.candidateSha256,files:files("saved")};
     const b=await producer("replace_candidate",input);
@@ -131,18 +134,42 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.match(replacementOt.returnFormat,/Do not retry a rejected evidence or verdict write/);
     assert.match(replacementOt.returnFormat,/evidence\.testId.*evidence\.id.*ot\.evidenceIds/);
     otAssignment="test-replacement";
-    await evidence(producer,b.candidate,"save","PASS");
-    assert.deepEqual(await testResults(),[{testId:"save",status:"PASS",evidence:[{id:"save",verdict:"PASS"}]}]);
+    await producer("evidence",{...b.candidate,id:"save-unproven",testId:"save",verdict:"UNPROVEN",
+      sourceRef:"result.txt",expected:"saved",observed:"The saved value has not been demonstrated"});
+    await producer("evidence",{...b.candidate,id:"save-pass",testId:"save",verdict:"PASS",
+      sourceRef:"result.txt",expected:"saved",observed:"saved"});
+    assert.deepEqual(await testResults(),[{testId:"save",status:"UNPROVEN",evidence:[
+      {id:"save-pass",verdict:"PASS"},{id:"save-unproven",verdict:"UNPROVEN"}]}]);
     await evidence(evaluator,b.candidate,"ot:other","PASS");
     await assert.rejects(evaluator("ot",{...b.candidate,verdict:"PASS",evidenceIds:["ot:other"]}),/retest/);
-    assert.equal((await producer("finish",{...b.candidate,unresolved:0})).state,"blocked");
     await evidence(evaluator,b.candidate,"ot:reopen","PASS");
+    await producer("evidence",{...b.candidate,id:"save-follow-up",testId:"save",verdict:"PASS",
+      sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-unproven"});
+    assert.deepEqual(await testResults(),[{testId:"save",status:"PASS",evidence:[
+      {id:"save-follow-up",verdict:"PASS"},{id:"save-pass",verdict:"PASS"},{id:"save-unproven",verdict:"UNPROVEN"}]}]);
+    const followUpHistory=(await producer("goal_status",goal)).history
+      .filter(({candidate})=>candidate===b.candidate.candidateSha256);
+    assert.equal(followUpHistory.find(({evidence})=>evidence.id==="save-follow-up")?.evidence.supersedesEvidenceId,
+      "save-unproven");
+    const rawHistory=(await producer("goal_status",goal)).history;
+    assert.ok(rawHistory.some(({candidate,evidence})=>candidate===a.candidate.candidateSha256
+      && evidence.id==="save-fail-old" && evidence.verdict==="FAIL"));
+    assert.ok(rawHistory.some(({candidate,evidence})=>candidate===b.candidate.candidateSha256
+      && evidence.id==="save-unproven" && evidence.verdict==="UNPROVEN"));
+    await assert.rejects(producer("evidence",{...b.candidate,id:"save-different-expected",testId:"save",verdict:"PASS",
+      sourceRef:"result.txt",expected:"saved with a different representation",observed:"saved with a different representation",
+      supersedesEvidenceId:"save-unproven"}));
+    await assert.rejects(producer("evidence",{...b.candidate,id:"save-cross-candidate",testId:"save",verdict:"PASS",
+      sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-fail-old"}));
     await completeOt("test-replacement",b.candidate,"PASS");
     const result=await producer("finish",{...b.candidate,unresolved:0});
+    assert.equal(result.decision?.state,"accepted",JSON.stringify(result));
     assert.equal(result.report.delivery,"unknown");
     assert.match(result.report.chatReply,/^<!-- Agent-One report .+ -->\nAgent-One 공식 수락\n/);
     // 처음 후보에서 실패하고 고친 후보에서 통과한 독립 시험은 담당 PM의 검증된 경험이 된다.
-    assert.deepEqual(result.lessons.map(({role,testId})=>({role,testId})),[{role:"software_pm",testId:"ot:reopen"}]);
+    assert.deepEqual(result.lessons.map(({role,testId})=>({role,testId})),[
+      {role:"software_pm",testId:"ot:reopen"},{role:"software_pm",testId:"save"}]);
+    const autoLessonIds=result.lessons.map(({id})=>id);
     const autoLesson=result.lessons[0].id;
     assert.deepEqual({...result.libraryPromotion,instructions:undefined},{goalId:goal.goalId,revision:goal.revision,
       assignmentId:"wiki-promote-r"+goal.revision,role:"wiki",skill:"library-wiki",taskTitle:"도서관 위키 정리",instructions:undefined});
@@ -192,15 +219,15 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     const next={...goal,goalId:"next"};
     await producer("register_goal",next);
     await producer("assign_role",{...job,goalId:next.goalId});
-    assert.deepEqual(JSON.parse(chats.at(-1).body).profile.experiences.map(e=>e.id).sort(),[autoLesson,"reopen"].sort());
+    assert.deepEqual(JSON.parse(chats.at(-1).body).profile.experiences.map(e=>e.id).sort(),[...autoLessonIds,"reopen"].sort());
     assert.match(JSON.parse(chats.at(-1).body).profile.experiences.find(e=>e.id===autoLesson).statement,/^시험 ot:reopen에서 실패했던 점: .* 고친 뒤 통과: /);
     await producer("withdraw_experience",{...lesson,reason:"Superseded by a new contract"});
     await producer("assign_role",{...job,goalId:next.goalId,assignmentId:"again"});
     assert.equal(handoffs.at(-1).id,chats.at(-1).id);
-    assert.deepEqual(JSON.parse(handoffs.at(-1).body).profile.experiences.map(e=>e.id),[autoLesson]);
+    assert.deepEqual(JSON.parse(handoffs.at(-1).body).profile.experiences.map(e=>e.id).sort(),[...autoLessonIds].sort());
     // 소유자가 기억을 볼 때는 철회한 경험도 상태와 함께 보인다.
     assert.deepEqual((await producer("list_experiences",{role:"software_pm"})).experiences.map(({id,state})=>({id,state})).sort((x,y)=>x.id<y.id?-1:1),
-      [{id:autoLesson,state:"verified"},{id:"reopen",state:"withdrawn"}].sort((x,y)=>x.id<y.id?-1:1));
+      [...autoLessonIds.map(id=>({id,state:"verified"})),{id:"reopen",state:"withdrawn"}].sort((x,y)=>x.id<y.id?-1:1));
     const view=rt.viewer(async()=>({ownerId:"owner",projectId:"project",principalId:"secretary"}));
     assert.equal(await (await view(new Request(a.links[0]))).text(),"lost");
     assert.equal(await (await view(new Request(b.links[0]))).text(),"saved");
@@ -238,6 +265,15 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
           {testId:"reopen",status:"missing",evidence:[]},
         ]);
       }
+      await assert.rejects(producer("evidence",{...candidate,id:"save-fail-follow-up",testId:"save",verdict:"PASS",
+        sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-FAIL"}));
+      await assert.rejects(producer("evidence",{...candidate,id:"reopen-follow-up",testId:"reopen",verdict:"PASS",
+        sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-UNPROVEN"}));
+      await producer("evidence",{...candidate,id:"save-unproven-follow-up",testId:"save",verdict:"PASS",
+        sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-UNPROVEN"});
+      const afterFollowUp=await producer("goal_status",baseline);
+      assert.equal(afterFollowUp.requiredTests.find(({testId})=>testId==="save").status,"FAIL");
+      assert.equal(afterFollowUp.requiredTests.find(({testId})=>testId==="reopen").status,"missing");
     });
     await t.test("collects a parallel baseline assignment after the first candidate", async () => {
       const baseline={...goal,goalId:"parallel"};

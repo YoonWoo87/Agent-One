@@ -12,6 +12,16 @@ export function isDocumentedPass(entry: Evidence): boolean {
   return entry.verdict === "PASS" && Boolean(entry.expected.trim() && entry.observed.trim());
 }
 
+export function currentEvidenceProjection(current: readonly Evidence[]): Evidence[] {
+  const supersededUnproven = new Set(current.flatMap(entry => {
+    if (entry.verdict !== "PASS" || !isDocumentedPass(entry) || !entry.supersedesEvidenceId) return [];
+    const target = current.find(candidate => candidate.id === entry.supersedesEvidenceId);
+    return target?.verdict === "UNPROVEN" && sameCandidate(target, entry)
+      && target.testId === entry.testId && target.expected === entry.expected ? [target.id] : [];
+  }));
+  return current.filter(entry => entry.verdict !== "UNPROVEN" || !supersededUnproven.has(entry.id));
+}
+
 export function isOtEvidence(entry: Evidence, ot: OtVerdict): boolean {
   return sameCandidate(entry, ot) && entry.testId.startsWith("ot:") && entry.submittedBy === ot.evaluatorId;
 }
@@ -25,7 +35,7 @@ export function requiredTestResults(testIds: readonly string[], current: readonl
   return testIds.map(testId => {
     const recorded = current.filter(entry => entry.testId === testId);
     const incomplete = historical ? [] : recorded.filter(entry => entry.verdict === "PASS" && !isDocumentedPass(entry));
-    const observations = recorded.filter(entry => !incomplete.includes(entry));
+    const observations = currentEvidenceProjection(recorded).filter(entry => !incomplete.includes(entry));
     let status: Evidence["verdict"] | "missing" = "missing";
     if (observations.length) {
       if (observations.every(entry => entry.verdict === "PASS")) status = "PASS";

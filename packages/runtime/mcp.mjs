@@ -8,6 +8,7 @@ import { installedViewerRelease } from "./viewer-proof.mjs";
 const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","FAIL","UNPROVEN","NOT_RUN"]};
 const strings={type:"array",items:string};
 const candidate={goalId:string,revision:integer,candidateSha256:string};
+const evidenceInput={...candidate,id:string,testId:string,expected:string,observed:string,sourceRef:string,verdict};
 const checkpoint={goalId:string,revision:integer,kind:{enum:["decision","interim","test_finished"]},checkpointId:string};
 const object=(properties)=>({type:"object",properties,required:Object.keys(properties),additionalProperties:false});
 const baseline={goalId:string,revision:integer,objective:string,requiredTestIds:strings};
@@ -111,8 +112,9 @@ const tools={
   replay_checkpoint:["producer","Resume an approved checkpoint after the NAS becomes available.",object(checkpoint)],
   inspect:["evaluator","Read one exact archived original for independent testing.",
     object({goalId:string,revision:integer,file:string})],
-  evidence:["both","Record observed evidence. In the current candidate's assigned OT chat, every testId must start with ot:; record a goal criterion such as V3-169-01 as ot:V3-169-01.",
-    object({...candidate,id:string,testId:string,expected:string,observed:string,sourceRef:string,verdict})],
+  evidence:["both","Record observed evidence. In the current candidate's assigned OT chat, every testId must start with ot:; record a goal criterion such as V3-169-01 as ot:V3-169-01. A documented PASS may optionally link a prior UNPROVEN record for the same candidate, testId and expected outcome.",
+    {...object(evidenceInput),properties:{...evidenceInput,supersedesEvidenceId:{type:"string",
+      description:"Optional ID of a prior UNPROVEN evidence record for this same candidate, testId and expected outcome. Only a documented PASS can use this link."}}}],
   ot:["evaluator","Register a verdict in the assigned OT chat citing its own evidence IDs. Reply to the original handoff with the same candidate, verdict and evidence IDs.",
     object({...candidate,verdict,evidenceIds:strings})],
   finish:["producer","Check the formal PM reply, current independent OT reply and evidence, and NAS receipt. For one goal report reply with report.chatReply once. For several goals in one Orca chat, paste each report.chatReplyBlock once in the same assistant response, including its two marker lines, and recheck receipts before closing the Item. If the result has libraryPromotion, dispatch it once with assign_role using its fields after the report.",
