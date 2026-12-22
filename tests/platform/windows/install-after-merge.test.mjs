@@ -1,4 +1,4 @@
-// dev에 병합한 직후 업데이트 작업을 시작하는지, 설치 스크립트가 Orca 조회 실패만 다시 시도하는지 실제 스크립트의 해당 구간을 꺼내 시험한다.
+// dev에 병합한 직후 업데이트 작업을 시작하는지, 설치 스크립트가 Orca 조회 실패만 다시 시도하는지, 예약 작업의 낮은 기본 우선순위만 올리는지 실제 스크립트의 해당 구간을 꺼내 시험한다.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
@@ -20,6 +20,9 @@ if ($Case -in 'dev', 'stable') {
   function Start-ScheduledTask { $script:count++ }
   $settings = [pscustomobject]@{ channel = $Case }; $output = $Text
   $part = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Extent.Text -match 'Start-ScheduledTask' }, $true)
+} elseif ($Case -eq 'priority') {
+  function Set-ScheduledTask { $script:count++ }
+  $part = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-NormalPriority' }, $true)
 } else {
   # 처음 두 번은 실패하고 세 번째에 답하는 Orca.
   function Fake-Orca { $script:count++; if ($script:count -lt 3) { $global:LASTEXITCODE = 1; '{"ok":false,"error":{"message":"timed out"}}' } else { $global:LASTEXITCODE = 0; '{"ok":true,"result":{"own":[]}}' } }
@@ -29,6 +32,7 @@ if ($Case -in 'dev', 'stable') {
 if (!$part) { throw 'script structure changed' }
 . ([scriptblock]::Create($part.Extent.Text))
 $message = ''
+if ($Case -eq 'priority') { $task = [pscustomobject]@{ TaskName = 'x'; TaskPath = '\\'; Settings = [pscustomobject]@{ Priority = [int]$Text } }; Set-NormalPriority $task; $message = "$($task.Settings.Priority)" }
 if ($Case -eq 'read') { $null = Invoke-Orca @('bot', 'tools', '--bot', 'x') }
 if ($Case -eq 'write') { try { $null = Invoke-Orca @('bot', 'tools', 'add', 'x') } catch { $message = $_.Exception.Message } }
 [pscustomobject]@{ count = $script:count; message = $message } | ConvertTo-Json -Compress
@@ -53,4 +57,11 @@ test("setup retries a failed Orca read but never a change, and says why it faile
   using dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "install-after-merge-"));
   assert.equal(run(dir.path, "setup.ps1", "read").count, 3);
   assert.deepEqual(run(dir.path, "setup.ps1", "write"), { count: 1, message: "Orca rejected a local setup operation (bot tools): timed out" });
+});
+
+test("only a scheduled task left at the low default priority is raised to normal", { skip: !pwsh }, () => {
+  using dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "install-after-merge-"));
+  const script = join("updater", "After-Update.ps1");
+  assert.deepEqual(run(dir.path, script, "priority", "7"), { count: 1, message: "4" });
+  assert.deepEqual(run(dir.path, script, "priority", "8"), { count: 0, message: "8" });
 });
