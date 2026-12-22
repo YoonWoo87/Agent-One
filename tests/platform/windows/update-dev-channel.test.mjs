@@ -16,6 +16,9 @@ const NEW = "a".repeat(40), BROKEN = "b".repeat(40), CURRENT = "c".repeat(40);
 // gh 대신 쓰는 PowerShell 스크립트. 실행 목록, 실행별 Windows 작업 결과, dev 이력 확인, 산출물 내려받기를 흉내 낸다.
 const fakeGh = String.raw`
 $joined = $args -join ' '
+# drops.txt에 적힌 횟수만큼 연결 실패를 흉내 낸다.
+$drops = Join-Path (Split-Path -Parent $env:FAKE_GH_FIXTURE) 'drops.txt'
+if (Test-Path -LiteralPath $drops) { $left = [int](Get-Content -LiteralPath $drops -Raw); if ($left -gt 0) { Set-Content -LiteralPath $drops -Value ($left - 1); exit 1 } }
 $fixture = Get-Content -LiteralPath $env:FAKE_GH_FIXTURE -Raw | ConvertFrom-Json
 Add-Content -LiteralPath $env:FAKE_GH_LOG -Value $joined
 if ($args[0] -eq 'run' -and $args[1] -eq 'list') { $fixture.runs | ConvertTo-Json -Compress -AsArray; exit 0 }
@@ -45,6 +48,8 @@ $devPendingPath = Join-Path $Root 'dev-pending.json'
 function Write-Json([string]$path, $data) { $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $path -Encoding utf8 }
 function Write-Result([string]$status, [hashtable]$details) { $script:result = $status }
 function Get-AgentOneProcesses { @() }
+function Start-Sleep {}
+. ([scriptblock]::Create($ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-GhRead' }, $true).Extent.Text))
 $script:result = $null
 # 꺼낸 구간에서는 $PSScriptRoot가 비므로 업데이트 폴더 자리를 시험 폴더로 바꾼다.
 $body = $branch.Clauses[0].Item2.Extent.Text.Trim().Replace('$PSScriptRoot', '$Root')
@@ -87,6 +92,11 @@ test("the dev channel installs the newest dev push whose Windows build passed, c
   assert.match(log, /run list --repo YoonWoo87\/Agent-One --workflow release-assets\.yml --branch dev --event push/u);
   assert.match(log, /run download 8 .*--name agent-one-windows-a{40}/u);
   assert.doesNotMatch(log, /runs\/10\/jobs/u);
+  // 연결이 두 번 끊겨도 같은 확인 안에서 다시 시도한다. 세 번 모두 실패하면 이번 확인은 실패로 끝난다.
+  writeFileSync(join(dir.path, "drops.txt"), "2");
+  assert.equal(run(dir.path).commit, NEW);
+  writeFileSync(join(dir.path, "drops.txt"), "3");
+  assert.throws(() => run(dir.path), /Dev build listing failed/u);
   // 이미 그 커밋이 설치돼 있으면 아무것도 받지 않는다.
   assert.equal(run(dir.path, NEW).result, "dev_current");
 });

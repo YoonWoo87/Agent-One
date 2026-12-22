@@ -51,6 +51,15 @@ function Write-Result([string]$status, [hashtable]$details) {
     $result | ConvertTo-Json -Depth 8
 }
 
+# PC가 바쁘면 GitHub 연결이 끊긴다(TLS handshake timeout). 다음 10분 확인까지 미루지 않고 조회를 두 번 더 시도한다. 결과는 $LASTEXITCODE로 본다.
+function Invoke-GhRead {
+    for ($try = 1; $try -le 3; $try++) {
+        $reply = & $settings.gh @args
+        if ($LASTEXITCODE -eq 0) { return $reply }
+        if ($try -lt 3) { Start-Sleep -Seconds 5 }
+    }
+}
+
 function Read-Install {
     $state = Get-Content -LiteralPath $pointer -Raw | ConvertFrom-Json
     if ($state.active -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid active Agent-One manifest' }
@@ -135,11 +144,11 @@ try {
     $devState = if (Test-Path -LiteralPath $devStatePath) { Get-Content -LiteralPath $devStatePath -Raw | ConvertFrom-Json }
     if ($devChannel) {
         # 개발 단계(dev 채널): 서명·출시 없이 dev 브랜치의 최신 CI 빌드를 받는다. Windows 빌드가 통과한 가장 최근 dev 푸시를 고른다.
-        $runs = & $settings.gh run list --repo $repo --workflow release-assets.yml --branch dev --event push --json 'databaseId,headSha,status' --limit 20
+        $runs = Invoke-GhRead run list --repo $repo --workflow release-assets.yml --branch dev --event push --json 'databaseId,headSha,status' --limit 20
         if ($LASTEXITCODE -ne 0) { throw 'Dev build listing failed' }
         $build = $null
         foreach ($candidate in @($runs | ConvertFrom-Json | Where-Object { $_.status -ceq 'completed' -and $_.headSha -cmatch '^[a-f0-9]{40}$' })) {
-            $conclusion = & $settings.gh api "repos/$repo/actions/runs/$($candidate.databaseId)/jobs?per_page=100" --jq '.jobs[] | select(.name == "windows") | .conclusion'
+            $conclusion = Invoke-GhRead api "repos/$repo/actions/runs/$($candidate.databaseId)/jobs?per_page=100" --jq '.jobs[] | select(.name == "windows") | .conclusion'
             if ($LASTEXITCODE -eq 0 -and "$conclusion".Trim() -ceq 'success') { $build = $candidate; break }
         }
         if (!$build) {
@@ -149,7 +158,7 @@ try {
         $commit = $build.headSha
         $tag = 'dev-' + $commit.Substring(0, 7)
         # dev 브랜치 이력에 있는 커밋만 받는다(다른 브랜치의 같은 이름 실행을 막는다).
-        $placement = & $settings.gh api "repos/$repo/compare/$commit...dev" --jq '.status'
+        $placement = Invoke-GhRead api "repos/$repo/compare/$commit...dev" --jq '.status'
         if ($LASTEXITCODE -ne 0 -or "$placement".Trim() -notin @('identical', 'ahead')) { throw 'Dev build is not on the dev branch' }
         if ($commit -ceq $current.commit) {
             if (Test-Path -LiteralPath $devPendingPath) { Remove-Item -LiteralPath $devPendingPath -Force }

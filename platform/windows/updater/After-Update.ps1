@@ -239,14 +239,20 @@ try {
         if(!(Test-Path -LiteralPath $setup) -or !(Test-Path -LiteralPath (Join-Path $managerDir 'stage-skills.mjs')) -or !$shell){
             Write-Receipt 'setup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state='setup_unavailable'})
         } else {
+            $errorLog=Join-Path $UpdaterRoot 'setup-error.log'
+            # Windows PowerShell 5.1은 Stop일 때 자식의 오류 출력 한 줄에도 멈추므로 이 실행 동안만 푼다.
+            $ErrorActionPreference='Continue'
             $raw=& $shell -NoProfile -NonInteractive -File $setup -Root $settings.installRoot -ConfigPath $settings.privateConfig `
-                -NodePath $settings.node -OrcaPath $settings.orca -Manager (Join-Path $managerDir 'manage.ps1') -Reconcile
+                -NodePath $settings.node -OrcaPath $settings.orca -Manager (Join-Path $managerDir 'manage.ps1') -Reconcile 2>$errorLog
             $code=$LASTEXITCODE
+            $ErrorActionPreference='Stop'
+            # 실패하면 이유를 결과에 남긴다.
+            $reason=if($code -ne 0 -and (Test-Path -LiteralPath $errorLog)){"$(Get-Content -LiteralPath $errorLog -Raw)" -replace '\x1b\[[0-9;]*m','' -replace '\s+',' '}
             $result=try {($raw | Select-Object -Last 1) | ConvertFrom-Json} catch {$null}
             # 스킬을 받지 못한 채 끝난 맞춤(skills_pending)은 끝난 것이 아니다. 기록하지 않아야 다음 실행이 같은 판본을 다시 받는다.
             $pending=@($result.roles | ForEach-Object {$_.unavailableSkills} | Where-Object {$_ -is [string] -and $_} | Sort-Object -Unique)
             $state=if($code -ne 0 -or !$result){'failed'}elseif($result.status -ceq 'skills_pending' -or $pending.Count){'skills_pending'}else{'reconciled'}
-            Write-Receipt 'setup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state=$state;status=$result.status;pendingSkills=$pending;kept=$result.kept})
+            Write-Receipt 'setup-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;state=$state;status=$result.status;pendingSkills=$pending;kept=$result.kept;reason=$reason})
             if($state -ceq 'skills_pending'){throw ('Setup reconcile left skills pending: '+($pending -join ', '))}
             if($state -cne 'reconciled'){throw 'Setup reconcile failed'}
         }
