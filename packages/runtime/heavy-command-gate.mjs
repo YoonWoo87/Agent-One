@@ -40,6 +40,9 @@ const gradle = tool("gradlew?");
 export function isHeavyCommand(command) {
   if (typeof command !== "string") return false;
   if (/#\s*agent-one:heavy\b/iu.test(command)) return true;
+  // 봇이 스스로 10분 이상 걸릴 것으로 잡은 스크립트는 표시가 없어도 큰 계산으로 본다.
+  const allowed = command.match(/\btimeout(?:\s+-\S+(?:\s+\d\S*)?)*\s+(\d+)([smh]?)\s[^;&|\r\n]*(?:python|node)/iu);
+  if (allowed && Number(allowed[1]) * ({m:60, h:3600}[allowed[2].toLowerCase()] ?? 1) >= 600) return true;
   return command.replace(/["']/gu, "").split(/[;&|\r\n]+/u).some(part => {
     if (/\s(?:--help|--version|-v)(?=\s|$)/u.test(part)) return false;
     if (gradle.test(part)) return !/\s(?:--stop|--status|tasks|projects|properties)(?=\s|$)/u.test(part);

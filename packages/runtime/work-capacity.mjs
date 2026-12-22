@@ -10,7 +10,7 @@ export const capacityLimits = Object.freeze({total:5, deep:2});
 // PC가 이보다 바쁘면 자리가 있어도 새 배정을 미룬다. 일하는 배정이 하나도 없으면 보낸다.
 export const pcLimits = Object.freeze({cpu:0.85, freeMemory:1.5 * 1024 ** 3});
 // CPU는 1~4분 전 기록과 비교한 평균으로 본다. 잠깐 튀는 값으로 배정을 막지 않는다.
-const loadWindow = {newest:60_000, oldest:240_000, every:15_000};
+const loadWindow = {newest:60_000, oldest:240_000};
 // 책임연구원(deep)과 수석연구원(critical) 배정은 어려운 일 자리 하나를 함께 쓴다.
 const heavy = tier => tier === "deep" || tier === "critical";
 // A woken chat that does not come back in this time is woken again.
@@ -85,11 +85,10 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     return {total:tiers.size, deep:[...tiers.values()].filter(tier=>heavy(tier)).length, chats:[...tiers.keys()]};
   }
 
-  // 뷰어 호스트가 확인할 때마다 CPU 누적 시간을 남긴다. 비서 대화의 도구는 이 기록과 지금 값을 비교한다.
+  // 뷰어 호스트가 15초마다 CPU 누적 시간을 남긴다. 비서 대화의 도구는 이 기록과 지금 값을 비교한다.
   function recordLoad() {
     if (!pc) return;
     const at = now();
-    if (db.prepare("SELECT 1 FROM runtime_pc_load WHERE at>?").get(at - loadWindow.every)) return;
     const {idle, total} = pc();
     db.prepare("DELETE FROM runtime_pc_load WHERE at<?").run(at - loadWindow.oldest);
     db.prepare("INSERT OR REPLACE INTO runtime_pc_load VALUES(?,?,?)").run(at, idle, total);
@@ -177,7 +176,6 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
 
   let nextList = 0;
   async function reconcile() {
-    recordLoad();
     // 설치를 기다리는 동안은 자리가 나도 깨우지 않는다. 설치가 끝나면 다음 확인에서 차례대로 깨운다.
     if (paused()) return;
     const at = now();
@@ -216,5 +214,5 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     return goals.flatMap(({goal, revision}) => find.all(scope, goal, revision, chat, now() - forgetAfter).map(row=>row.assignment));
   }
 
-  return {admit, resendLater, reconcile, running, waitingFor};
+  return {admit, resendLater, recordLoad, reconcile, running, waitingFor};
 }
