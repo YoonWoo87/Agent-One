@@ -611,6 +611,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
   }
 
+  // 정식 Item은 검증한 수정을 배포 묶음에 실을 때만 여기서 닫는다. 독립 검수와 운영 확인은 배포 Item이 맡는다. 공식 완료를 확인하는 중이면 끼어들지 않는다.
+  const formalStays=(item,release)=>{ const bound=formalItem.get(item.uid); return bound && (!release || bound.closing_version!==null); };
   const blockingAssignments=(goal,revision)=>unfinishedAssignments(goal,revision).filter(({role})=>role!=="wiki");
   // 소유자가 닫기로 답했거나, 비서가 완료 기준을 확인한 근거(basis)를 남기면 닫는다. 닫힌 Item은 소유자가 언제든 다시 열 수 있다.
   async function completeExisting({itemNumber,expectedVersion,basis,evidence,release}) {
@@ -625,7 +627,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (view.state) return view;
     const {item}=view;
     if (item.version!==expectedVersion) return rejected(item,"item_changed");
-    if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
+    if (formalStays(item,release)) return rejected(item,"formal_binding_exists");
     if (item.status==="done") return recoverExistingCompletion(item);
     if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
     const unreleased=releases.closeBlocked(item.uid);
@@ -655,7 +657,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     try { await call.prepare?.(setItem(item,"done","--comment-file")); }
     catch { return rejected(item,"legacy_completion_unavailable"); }
     const resolution=transaction(()=>{
-      if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
+      if (formalStays(item,release)) return rejected(item,"formal_binding_exists");
       const prior=existingItem.get(item.uid);
       if (prior && (!sameFormalRoute(item,prior) || prior.version>item.version)) return rejected(item,"legacy_completion_unverified");
       if (prior?.version===item.version) {
