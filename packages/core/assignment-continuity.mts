@@ -13,11 +13,17 @@ export const workspaceRule="Make git worktrees inside the project's checkout on 
 // PM 대화(Claude 자동 모드)는 운영 쓰기를 안전장치가 막는다(2026-12-19 Item 153). 운영 쓰기는 비서가 소유자 승인으로 Agent-One 실행기(nas_script_run)에서만 실행한다.
 export const operationRule="Never run writes to the NAS or a production database from this chat, even if the instructions ask for it: app server or gateway swaps, schema or table changes, data fixes, service restarts. "+
   "Read-only checks are fine. Instead, write each operation as a script under .agent-one/<assignment>/, run its read-only checks, and return requiredOutputs.operationScripts as an array of "+
-  "{path, sha256 (all 64 hex characters of the exact bytes), effect, rollback, checkBefore, checkAfter} in the order to run. "+
+  "{path, sha256 (all 64 hex characters of the exact bytes), writes, effect, rollback, rollbackScript:{path,sha256}, checkScript:{path,sha256}, checkBefore, checkAfter} in the order to run. "+
+  "For a script that writes and can be undone, give both scripts: checkScript only reads and exits 0 when the change works, and rollbackScript restores the previous state, exits 0 on success and is safe to run when the change was applied fully, partly or not at all. With them the secretary runs it without asking the owner, and Agent-One checks it and rolls back on failure. Leave them out when it cannot be undone. "+
   "Do not change a script after you report its sha256; if it must change, report the new hash. "+
   "For an operation repeated on every deployment, such as an app server swap, return requiredOutputs.operationTemplates instead: {operation, path, sha256, writes, effect, rollback} for one fixed template in the project repository "+
-  "that holds {{AGENT_ONE_CANDIDATE}} where the deployed 40-character commit goes and restores the previous version itself on failure. The owner approves a template once; later deployments reuse it. The secretary asks the owner once and runs them with the Agent-One runner. "+
+  "that holds {{AGENT_ONE_CANDIDATE}} where the deployed 40-character commit goes and restores the previous version itself on failure. A template is registered once; later deployments reuse it. The secretary runs them with the Agent-One runner and asks the owner only for data deletion, sending outside, cost, account permissions or work that cannot be undone. "+
   "Web deployments submitted through the registered NAS deployment service are not affected by this rule.";
+// 수정 Item은 검증이 끝나면 배포 묶음에 넘기고 닫는다(2026-12-22 소유자 결정). 비서는 이 회신의 커밋과 시험 결과로 넘긴다.
+export const releaseRule="When the instructions name a bundle branch, finish the fix in this one assignment: find the cause, change it, test it, merge it into that branch, and run the tests again on the merged branch. "+
+  "Merging into and pushing that bundle branch is part of the assignment; never merge into the main branch or deploy it yourself. "+
+  "Return requiredOutputs.release as {branch, commit (the full 40-character commit on the bundle branch after your merge), testsPassed (true only when the tests on that commit passed), tests (what ran and the result), change (what the user will see), postDeployCheck, extraWork (database, app server or app version work, if any)}. "+
+  "Do not wait for review or deployment: one independent review covers the whole bundle.";
 export const itemRule="The secretary tracks this assignment on its own Orca Item. Do not open a new Item for it. "+
   "If you already opened an Item in this chat for this assignment, mark it done with a one-line evidence comment right after you send the reply. "+
   "Do not leave it waiting for the secretary's review, merge or deployment: rework or a next stage comes as a new assignment. "+

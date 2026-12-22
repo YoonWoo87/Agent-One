@@ -1,4 +1,4 @@
-// 소유자가 Item에서 승인한 해시 고정 NAS 관리 스크립트를 등록된 실행기로 한 번 실행한다.
+// 소유자가 승인했거나 되돌릴 수 있어 비서가 정한 해시 고정 NAS 관리 스크립트를 등록된 실행기로 한 번 실행한다.
 import {execFile} from "node:child_process";
 import {createHash} from "node:crypto";
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
@@ -20,6 +20,16 @@ const operationName=/^[a-z0-9][a-z0-9-]{0,39}$/u, commit=/^[a-f0-9]{40}$/u;
 const submittingWindow=15*60_000, runningWindow=2*60*60_000;
 const absoluteExecutable=path=>typeof path==="string" && isAbsolute(path) && (process.platform!=="win32" || parse(path).root.length>1);
 
+// 비서가 정할 수 없는 일. 맞으면 되돌리기 스크립트가 있어도 소유자에게 묻는다(2026-12-22 사용자 결정).
+const ownerOnly=[
+  ["데이터 삭제",/\bdrop\s+(?:table|database|schema|column)\b|\btruncate\b|\bdelete\s+from\b|\brm\s+-\w*r|\brmtree\b|\bvolume\s+(?:rm|prune)\b|\bdropdb\b/iu],
+  ["계정 권한 변경",/\b(?:create|alter|drop)\s+(?:role|user)\b|\bsuperuser\b|\bbypassrls\b|\b(?:useradd|usermod|userdel|passwd)\b|\bauthorized_keys\b/iu],
+  ["외부 발송",/\bsmtp(?:lib)?\b|\bsendmail\b|\bsendgrid\b|\bmailgun\b|api\.telegram\.org|hooks\.slack\.com/iu],
+];
+// 읽기만 한다고 회신했는데 이 표시가 있으면 쓰는 스크립트로 보고 되돌리기를 요구한다.
+const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;
+const succeeded=result=>result?.state==="completed" && result.exit_code===0;
+
 // 등록된 실행기(pc-nas-admin.py run)를 부른다. 시험에서는 가짜를 넣는다.
 export async function runRegisteredScript(runner,{script,purpose,timeout}) {
   const options={timeout:(timeout+60)*1000,maxBuffer:1024*1024,windowsHide:true};
@@ -38,7 +48,7 @@ export async function runRegisteredScript(runner,{script,purpose,timeout}) {
   return {...summary,...(output!==undefined ? {output} : {})};
 }
 
-export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegisteredScript,now=Date.now,queue}) {
+export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegisteredScript,now=Date.now,queue,recordDecision=()=>{}}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_script_run (
     scope TEXT NOT NULL, project TEXT NOT NULL, item_uid TEXT NOT NULL, approval TEXT NOT NULL, script_sha256 TEXT NOT NULL,
     item INTEGER NOT NULL, purpose TEXT NOT NULL, state TEXT NOT NULL, result TEXT, started_at INTEGER NOT NULL, finished_at INTEGER,
@@ -107,18 +117,60 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     } finally { rmSync(temporary,{recursive:true,force:true}); }
   }
 
+  // PM 회신에서 이 sha256으로 적힌 운영 항목을 찾는다. 비서가 혼자 만든 스크립트는 여기서 걸러진다.
+  function reportedOperation(hash) {
+    let replies=[];
+    try { replies=db.prepare("SELECT reply FROM runtime_assignment WHERE scope=? AND instr(lower(reply),?)>0 ORDER BY rowid DESC LIMIT 5").all(scope,hash); }
+    catch { return undefined; }
+    const find=value=>{
+      if (!value || typeof value!=="object") return;
+      if (!Array.isArray(value) && String(value.sha256).toLowerCase()===hash) return value;
+      for (const child of Object.values(value)) { const found=find(child); if (found) return found; }
+    };
+    for (const {reply} of replies) {
+      try { const found=find(JSON.parse(reply)); if (found) return found; } catch { /* 구조가 없는 회신은 근거로 쓰지 않는다. */ }
+    }
+  }
+  function ownerNeeded(bytes) {
+    const reasons=ownerOnly.filter(([,pattern])=>pattern.test(bytes.toString("utf8"))).map(([name])=>name);
+    return reasons.length ? {state:"owner_approval_required",reasons,
+      next:"비서가 정할 수 없는 작업입니다. advance_item의 approvalQuestion(approvalKind operation)으로 소유자에게 물으세요."} : undefined;
+  }
+  const readHashed=(path,hash)=>{
+    if (typeof path!=="string" || !isAbsolute(path) || !sha256.test(hash ?? "")) return;
+    try { const bytes=readFileSync(path); return bytes.length<=maxScript && digest(bytes)===hash ? {name:basename(path),bytes} : undefined; } catch { return undefined; }
+  };
+  // 비서가 스스로 정해 실행할 조건. PM이 회신한 스크립트이고, 쓰는 일이면 되돌리기와 적용 뒤 확인 스크립트가 있어야 한다.
+  function ownPlan(scriptSha256,bytes) {
+    const refused=ownerNeeded(bytes);
+    if (refused) return {stop:refused};
+    const reported=reportedOperation(scriptSha256);
+    if (!reported) return {stop:{state:"operation_not_reported",
+      next:"PM 회신의 operationScripts에 이 sha256이 없습니다. PM에게 스크립트와 되돌리기·확인 스크립트를 맡기거나 소유자에게 물으세요."}};
+    if (reported.writes===false && !writing.test(bytes.toString("utf8"))) return {};
+    const rollback=readHashed(reported.rollbackScript?.path,reported.rollbackScript?.sha256);
+    const check=readHashed(reported.checkScript?.path,reported.checkScript?.sha256);
+    if (!rollback || !check || reported.rollbackScript.sha256===scriptSha256 || reported.checkScript.sha256===scriptSha256)
+      return {stop:{state:"rollback_not_ready",
+        next:"비서가 정해 실행하려면 PM 회신에 rollbackScript와 checkScript의 경로·sha256이 있고 파일이 그대로여야 합니다. PM에게 보완을 맡기거나 소유자에게 물으세요."}};
+    return {rollback,check};
+  }
+
   async function execute(input) {
-    const {itemNumber,expectedVersion,project,scriptPath,scriptSha256,approvalEventId,purpose,timeout}=input;
-    if (!sha256.test(scriptSha256 ?? "") || !isAbsolute(scriptPath ?? "") || !eventId.test(approvalEventId ?? "") ||
+    const {itemNumber,expectedVersion,project,scriptPath,scriptSha256,ownDecision,purpose,timeout}=input;
+    const own=ownDecision===true;
+    if (own===(input.approvalEventId!==undefined)) throw Error("Pass either approvalEventId or ownDecision true");
+    const approvalEventId=own ? "secretary" : input.approvalEventId;
+    if (!sha256.test(scriptSha256 ?? "") || !isAbsolute(scriptPath ?? "") || !own && !eventId.test(approvalEventId ?? "") ||
         typeof purpose!=="string" || !purpose.trim() || purpose.length>300 ||
         !Number.isSafeInteger(timeout) || timeout<1 || timeout>600) throw Error("Invalid NAS script request");
     const {stop,item,config,runner}=await context(itemNumber,expectedVersion,project);
     if (stop) return stop;
 
     // 승인은 사람의 답이다. 소유자가 이 비서의 요청 글(카드든 댓글이든)에 승인으로 답했고, 그 글에 이 스크립트의 sha256 전체가 적혀 있어야 한다.
-    const around=await readAround(show,itemNumber,approvalEventId).catch(()=>undefined);
+    const around=own ? undefined : await readAround(show,itemNumber,approvalEventId).catch(()=>undefined);
     const approval=around && findOwnerApproval({events:around.events,approvalEventId,botId:item.owner.botId,mustInclude:[scriptSha256]});
-    if (!approval?.approved)
+    if (!own && !approval?.approved)
       return {state:"approval_not_found",reason:approval?.reason ?? "approval_event_unreadable",
         next:"advance_item의 approvalQuestion(approvalKind operation)으로 묻고, prerequisite에 스크립트마다 sha256 64자 전체와 효과·되돌리는 방법을 적으세요. 소유자가 그 질문 카드에 답하거나 Item 댓글로 \"승인\"이라고 답한 이벤트 ID를 approvalEventId로 넘기세요."};
 
@@ -126,10 +178,12 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     try { bytes=readFileSync(scriptPath); } catch { return {state:"script_unreadable"}; }
     if (bytes.length>maxScript) return {state:"script_too_large"};
     if (digest(bytes)!==scriptSha256) return {state:"script_hash_mismatch",actualSha256:digest(bytes),
-      next:"스크립트가 승인받은 뒤 바뀌었습니다. 같은 승인으로는 실행하지 않습니다. 바뀐 이유를 확인하고, 새 sha256과 바뀐 점을 prerequisite에 적어 advance_item의 approvalQuestion(approvalKind operation)으로 한 번 더 물으세요."};
+      next:own ? "스크립트가 PM 회신 뒤 바뀌었습니다. PM에게 바뀐 이유와 새 sha256을 받으세요." : "스크립트가 승인받은 뒤 바뀌었습니다. 같은 승인으로는 실행하지 않습니다. 바뀐 이유를 확인하고, 새 sha256과 바뀐 점을 prerequisite에 적어 advance_item의 approvalQuestion(approvalKind operation)으로 한 번 더 물으세요."};
     let runnerBytes;
     try { runnerBytes=readFileSync(runner.runner); } catch { return {state:"script_runner_not_registered"}; }
     if (digest(runnerBytes)!==runner.runnerSha256) return {state:"script_runner_changed"};
+    const plan=own ? ownPlan(scriptSha256,bytes) : undefined;
+    if (plan?.stop) return plan.stop;
 
     const key=[scope,project,item.uid,approvalEventId,scriptSha256];
     const stored=()=>db.prepare("SELECT * FROM runtime_nas_script_run WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").get(...key);
@@ -139,7 +193,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       if (done) {
         db.exec("COMMIT");
         return {state:"already_run",runState:done.state,...(done.result ? {result:JSON.parse(done.result)} : {}),
-          next:"같은 승인으로 같은 스크립트는 한 번만 실행합니다. 다시 실행해야 하면 소유자에게 새로 승인받으세요."};
+          next:own ? "비서가 정한 같은 스크립트는 이 Item에서 한 번만 실행합니다. 고쳐야 하면 PM에게 새 스크립트를 받으세요." : "같은 승인으로 같은 스크립트는 한 번만 실행합니다. 다시 실행해야 하면 소유자에게 새로 승인받으세요."};
       }
       const busy=nasBusy(config,project);
       if (busy) {
@@ -147,7 +201,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
         const position=queue?.queueScript(config,project,item,scriptSha256);
         db.exec("COMMIT");
         return {state:"nas_busy",blockingProject:busy.project,blockingItem:busy.item,
-          ...(position ? {position,next:"다시 예약하지 마세요. NAS가 비면 Agent-One이 이 대화를 깨웁니다. 그때 같은 승인 이벤트로 한 번만 다시 부르세요."} : {})};
+          ...(position ? {position,next:"다시 예약하지 마세요. NAS가 비면 Agent-One이 이 대화를 깨웁니다. 그때 "+(own ? "같은 값으로" : "같은 승인 이벤트로")+" 한 번만 다시 부르세요."} : {})};
       }
       queue?.leaveScriptQueue(project,item.uid,scriptSha256);
       db.prepare("INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,started_at) VALUES(?,?,?,?,?,?,?,?,?)")
@@ -155,16 +209,36 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
 
-    const result=await runCopy(runner,basename(scriptPath),bytes,`Agent-One Item ${item.number} ${purpose.trim()}`,timeout);
+    const label=`Agent-One Item ${item.number} ${purpose.trim()}`;
+    let result=await runCopy(runner,basename(scriptPath),bytes,label,timeout);
+    if (plan) result=await settleOwn(plan,result,(script,step)=>runCopy(runner,script.name,script.bytes,`${label} (${step})`,timeout));
     db.prepare("UPDATE runtime_nas_script_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?")
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
-    return {...result,scriptSha256,approvalEventId};
+    // 실행은 이미 끝났으므로 요약 기록이 실패해도 결과는 그대로 돌려준다.
+    if (own) try { recordDecision({item:item.number,kind:"decision",text:`운영 작업 실행 — ${purpose.trim()} (결과: ${ownOutcome[result.state] ?? "확인 필요"})`}); } catch { /* 요약에서만 빠진다. */ }
+    return {...result,scriptSha256,...(own ? {decidedBy:"secretary"} : {approvalEventId})};
+  }
+  const ownOutcome={completed:"성공",rolled_back:"실패해 되돌림",rollback_failed:"되돌리기 실패"};
+  // 적용이 실패했거나 적용 뒤 확인이 실패하면 되돌린다. 실행 여부를 모르면 되돌리지 않고 실제 상태부터 보게 한다.
+  async function settleOwn({rollback,check},applied,run) {
+    if (applied?.state!=="completed") return {...applied,state:"apply_unconfirmed",
+      next:"적용됐는지 확인되지 않았습니다. 다시 실행하지 말고 PM에게 실제 상태를 읽어 확인하게 하세요."};
+    if (!rollback) return succeeded(applied) ? applied : {...applied,state:"read_failed"};
+    const checked=succeeded(applied) ? await run(check,"적용 뒤 확인") : undefined;
+    if (succeeded(checked)) return {...applied,check:checked};
+    const restored=await run(rollback,"되돌리기");
+    return {state:succeeded(restored) ? "rolled_back" : "rollback_failed",applied,...(checked ? {check:checked} : {}),rollback:restored,
+      next:succeeded(restored) ? "이전 상태로 되돌렸습니다. PM에게 실패 원인을 고친 새 스크립트를 맡기세요."
+        : "되돌리기도 실패했습니다. 바로 PM에게 복구를 맡기고 소유자에게 알리세요."};
   }
   // 반복 운영(앱 서버 교체 등)의 템플릿을 소유자 승인 한 번으로 등록한다. 템플릿 바이트는 원장에 보관해 원본 파일이 바뀌어도 영향이 없다.
   async function registerOperation(input) {
-    const {itemNumber,project,operation,templatePath,templateSha256,approvalEventId,writes}=input;
+    const {itemNumber,project,operation,templatePath,templateSha256,ownDecision,writes}=input;
+    const own=ownDecision===true;
+    if (own===(input.approvalEventId!==undefined)) throw Error("Pass either approvalEventId or ownDecision true");
+    const approvalEventId=own ? "secretary" : input.approvalEventId;
     if (!operationName.test(operation ?? "") || !sha256.test(templateSha256 ?? "") || !isAbsolute(templatePath ?? "") ||
-        !eventId.test(approvalEventId ?? "") || typeof writes!=="boolean") throw Error("Invalid NAS operation registration");
+        !own && !eventId.test(approvalEventId ?? "") || typeof writes!=="boolean") throw Error("Invalid NAS operation registration");
     const {stop,item}=await context(itemNumber,undefined,project);
     if (stop) return stop;
     const current=db.prepare("SELECT template_sha256 FROM runtime_nas_operation WHERE scope=? AND project=? AND operation=?").get(scope,project,operation);
@@ -175,10 +249,18 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (digest(bytes)!==templateSha256) return {state:"script_hash_mismatch",actualSha256:digest(bytes)};
     if (!bytes.toString("utf8").includes(candidatePlaceholder))
       return {state:"template_without_candidate",next:`템플릿에 ${candidatePlaceholder} 자리표시가 있어야 합니다. 배포한 판을 고정해 적은 스크립트는 등록하지 않습니다.`};
+    // 비서가 정해 등록하려면 PM이 자동 복귀 방법과 함께 회신한 템플릿이어야 한다.
+    if (own) {
+      const refused=ownerNeeded(bytes);
+      if (refused) return refused;
+      const reported=reportedOperation(templateSha256);
+      if (reported?.operation!==operation || !["effect","rollback"].every(name=>typeof reported[name]==="string" && reported[name].trim()))
+        return {state:"operation_not_reported",next:"PM 회신의 operationTemplates에 이 작업 이름과 sha256, 효과, 실패 시 자동 복귀가 있어야 합니다. PM에게 보완을 맡기거나 소유자에게 물으세요."};
+    }
     // 등록 승인은 사람의 답이다. 비서의 요청 글에 작업 이름과 템플릿 sha256 전체가 있어야 한다.
-    const around=await readAround(show,itemNumber,approvalEventId).catch(()=>undefined);
+    const around=own ? undefined : await readAround(show,itemNumber,approvalEventId).catch(()=>undefined);
     const approval=around && findOwnerApproval({events:around.events,approvalEventId,botId:item.owner.botId,mustInclude:[templateSha256,operation]});
-    if (!approval?.approved)
+    if (!own && !approval?.approved)
       return {state:"approval_not_found",reason:approval?.reason ?? "approval_event_unreadable",
         next:"advance_item의 approvalQuestion(approvalKind operation)으로 한 번 묻고, prerequisite에 작업 이름, 템플릿 sha256 64자 전체, 효과, 실패 시 자동 복귀와 되돌리는 방법을 적으세요. 등록한 뒤에는 배포마다 묻지 않습니다."};
     db.prepare(`INSERT INTO runtime_nas_operation(scope,project,operation,template_sha256,template,file_name,writes,item,item_uid,approval,registered_at)
@@ -186,6 +268,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       template=excluded.template,file_name=excluded.file_name,writes=excluded.writes,item=excluded.item,item_uid=excluded.item_uid,
       approval=excluded.approval,registered_at=excluded.registered_at`)
       .run(scope,project,operation,templateSha256,bytes,basename(templatePath),writes ? 1 : 0,item.number,item.uid,approvalEventId,now());
+    if (own) try { recordDecision({item:item.number,kind:"decision",text:`되풀이 운영 작업 등록 — ${operation}`}); } catch { /* 요약에서만 빠진다. */ }
     return {state:"registered",operation,templateSha256,previousSha256:current?.template_sha256 ?? null};
   }
 
@@ -198,7 +281,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (stop) return stop;
     const registered=db.prepare("SELECT * FROM runtime_nas_operation WHERE scope=? AND project=? AND operation=?").get(scope,project,operation);
     if (!registered) return {state:"operation_not_registered",
-      next:"PM이 만든 템플릿을 register_nas_operation으로 한 번 등록하세요(소유자 승인 한 번). 그 전에는 nas_script_run을 씁니다."};
+      next:"PM이 만든 템플릿을 register_nas_operation으로 한 번 등록하세요. 그 전에는 nas_script_run을 씁니다."};
     // 같은 프로젝트에서 NAS 배포가 성공한 후보만 넣는다. 아무 판으로나 바꾸지 못하게 한다.
     const success=deploymentAdapters[project]?.success;
     let deployed;

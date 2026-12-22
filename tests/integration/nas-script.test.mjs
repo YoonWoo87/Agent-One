@@ -6,7 +6,7 @@ import {mkdtempDisposableSync,readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
-import {openNasScript} from "../../packages/runtime/nas-script.mjs";
+import {candidatePlaceholder,openNasScript} from "../../packages/runtime/nas-script.mjs";
 
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const script=Buffer.from("print('swap app server')\n"), scriptSha=sha(script);
@@ -272,4 +272,81 @@ test("a new template version needs a new approval, and the same version is not r
   // 앞 승인(e21)은 앞 판의 sha256만 담았으므로 새 판을 등록하지 못한다.
   assert.equal((await f.openShared().registerOperation({...f.registration,templateSha256:sha(next)})).state,"approval_not_found");
   assert.equal((await f.openShared().listOperations("travel")).operations[0].templateSha256,templateSha);
+});
+
+// 되돌릴 수 있는 운영 작업은 비서가 정해 실행한다(2026-12-22 소유자 결정).
+function ownFixture(t,{source="GRANT SELECT ON a TO app;",entry={},outcomes={}}={}) {
+  const f=fixture(t), db=new DatabaseSync(":memory:"), files={}, decisions=[], runs=[];
+  t.after(()=>db.close());
+  for (const [name,body] of Object.entries({apply:source,rollback:"REVOKE SELECT ON a FROM app;",check:"SELECT 1;"})) {
+    const path=join(f.dir,name+".py");
+    writeFileSync(path,body); files[name]={path,sha256:sha(Buffer.from(body))};
+  }
+  const reported={...files.apply,writes:true,rollbackScript:files.rollback,checkScript:files.check,...entry};
+  db.exec("CREATE TABLE runtime_assignment (scope TEXT, reply TEXT)");
+  db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({disposition:"ready",requiredOutputs:{operationScripts:[reported]}}));
+  const nas=openNasScript({dir:f.dir,db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,recordDecision:row=>decisions.push(row),
+    runScript:async(registered,{script:path})=>{
+      const name=path.split(/[\\/]/u).at(-1).replace(".py","");
+      runs.push(name);
+      return {state:"completed",exit_code:0,...outcomes[name]};
+    }});
+  const input={itemNumber:153,expectedVersion:9,project:"travel",scriptPath:files.apply.path,scriptSha256:files.apply.sha256,
+    ownDecision:true,purpose:"표 권한 추가",timeout:60};
+  return {...f,db,nas,runs,decisions,files,input};
+}
+
+test("the secretary runs a reported reversible script without the owner, checks it and records the decision",async t=>{
+  const f=ownFixture(t);
+  const result=await f.nas.execute(f.input);
+  assert.equal(result.state,"completed");
+  assert.equal(result.decidedBy,"secretary");
+  assert.deepEqual(f.runs,["apply","check"]);
+  assert.match(f.decisions[0].text,/표 권한 추가 \(결과: 성공\)/u);
+  assert.equal((await f.nas.execute(f.input)).state,"already_run");
+  assert.deepEqual(f.runs,["apply","check"]);
+  await assert.rejects(f.nas.execute({...f.input,approvalEventId:"e11"}),/either/u);
+});
+
+for (const [name,outcomes,state,runs] of [
+  ["the apply step fails",{apply:{exit_code:1}},"rolled_back",["apply","rollback"]],
+  ["the check fails",{check:{exit_code:1}},"rolled_back",["apply","check","rollback"]],
+  ["the rollback fails too",{check:{exit_code:1},rollback:{exit_code:1}},"rollback_failed",["apply","check","rollback"]],
+  ["the apply result is unknown",{apply:{state:"unknown",exit_code:null}},"apply_unconfirmed",["apply"]],
+]) test("a secretary-decided script ends safely when "+name,async t=>{
+  const f=ownFixture(t,{outcomes});
+  assert.equal((await f.nas.execute(f.input)).state,state);
+  assert.deepEqual(f.runs,runs);
+});
+
+test("the secretary cannot decide unreported, irreversible or owner-only scripts",async t=>{
+  for (const [options,state] of [
+    [{entry:{sha256:"0".repeat(64)}},"operation_not_reported"],
+    [{entry:{rollbackScript:undefined}},"rollback_not_ready"],
+    [{entry:{checkScript:{path:"/missing.py",sha256:"1".repeat(64)}}},"rollback_not_ready"],
+    [{entry:{writes:false,rollbackScript:undefined}},"rollback_not_ready"],
+    [{source:"DELETE FROM trips;"},"owner_approval_required"],
+    [{source:"ALTER ROLE app SUPERUSER;"},"owner_approval_required"],
+    [{source:"import smtplib"},"owner_approval_required"],
+  ]) {
+    const f=ownFixture(t,options);
+    assert.equal((await f.nas.execute(f.input)).state,state,JSON.stringify(options));
+    assert.deepEqual(f.runs,[]);
+  }
+  const read=ownFixture(t,{source:"SELECT count(*) FROM trips;",entry:{writes:false,rollbackScript:undefined,checkScript:undefined}});
+  assert.equal((await read.nas.execute(read.input)).state,"completed");
+  assert.deepEqual(read.runs,["apply"]);
+});
+
+test("the secretary registers a reported template that restores itself, and no other",async t=>{
+  const f=ownFixture(t), path=join(f.dir,"swap.py"), body=`swap ${candidatePlaceholder}`, hash=sha(Buffer.from(body));
+  writeFileSync(path,body);
+  const input={itemNumber:153,project:"travel",operation:"worker-swap",templatePath:path,templateSha256:hash,ownDecision:true,writes:true};
+  assert.equal((await f.nas.registerOperation(input)).state,"operation_not_reported");
+  const report=entry=>f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationTemplates:[entry]}}));
+  report({operation:"worker-swap",path,sha256:hash,writes:true,effect:"작업기 교체",rollback:""});
+  assert.equal((await f.nas.registerOperation(input)).state,"operation_not_reported");
+  report({operation:"worker-swap",path,sha256:hash,writes:true,effect:"작업기 교체",rollback:"실패하면 이전 컨테이너로 복귀"});
+  assert.equal((await f.nas.registerOperation(input)).state,"registered");
+  assert.equal(f.nas.listOperations("travel").operations[0].approval,"secretary");
 });

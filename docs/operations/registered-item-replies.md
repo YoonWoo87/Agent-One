@@ -38,7 +38,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 별도로 해결할 수 있는 원인은 `advance_item`의 `remediation`에 현재 목표 판본과 승인된 역할·스킬, 수행 범위·검증 기준을 지정합니다. Agent-One이 원인과 배정 ID를 Item에 기록하고 기존 역할 경로로 한 번 배정합니다. 같은 원래 배정의 회신이 확인되면 뷰어가 기존 Item 대화를 다시 열고, 비서는 `collect_role`로 결과를 확인한 뒤 다음 실제 작업을 진행합니다. 회신 없는 종료, 충돌 또는 구판 배정도 확인된 상태로 알려 후속 판단을 이어갑니다.
 
-실행할 다음 조치와 활성 담당 작업이 없고 소유자만 정할 수 있는 결정이 필요하면 `advance_item`의 `approvalQuestion`에 구체적인 질문을 넣고 `approvalKind`에 종류를 적습니다. 종류는 `ui`(사용자에게 보이는 UI·제품 결정), `scope`(목표·범위 변경), `cost`(새 비용), `irreversible`(원본 삭제, 되돌릴 수 없는 DB 변경), `external`(외부 발송·돈), `permission`(권한 확대), `owner_action`(로그인·자료 제공처럼 소유자만 할 수 있는 조치)입니다. 종류가 없으면 `decide_yourself`로 거부되고, 비서는 추천안대로 정한 뒤 `record_decision`으로 결정과 이유를 남깁니다. `ui`와 `scope`는 `approvalOptions`에 2~4개 선택지를 적을 수 있습니다. 비서의 셸에서 `orca bot item set --ask`나 `--status needs-you`로 직접 묻는 호출은 훅이 거부합니다. `record_decision`과 근거로 닫은 Item은 하루 한 번 "Agent-One 업데이트 소식" 대화에 요약됩니다. 그 대화가 아직 없으면 요약은 생길 때까지 모아 둡니다. 질문을 올릴 때는 `prerequisite`에 승인 범위를 적습니다. `attempts`, `missing`, `prerequisite`(6000자 이하)를 채웁니다. 형식 오류는 거부하지 않고 고쳐서 카드로 올립니다. 물음표가 없거나 줄바꿈이 있는 질문, 140자 이상인 질문(카드에는 줄여 싣고 본문에 전문), 빈 `attempts`·`missing`·`prerequisite`, 맞지 않는 선택지(기본 승인·보류로)를 고치고, 고친 항목을 응답의 `normalized`에 돌려줍니다. 질문 종류가 없거나 앞선 답으로 충분한 질문은 정책이라 지금처럼 돌려보냅니다. 비서는 소유자에게 댓글로 묻지 않고 항상 이 카드로 묻습니다. 원래 Item에 Needs you 질문과 승인·보류 선택지가 표시됩니다. 명령 응답이 유실되면 같은 Item 활동에서 승인 범위, 질문, 선택지, 상태 전환을 대조합니다. 사용자의 답변은 같은 대화로 돌아오며 Item을 진행 중으로 옮깁니다. 소유자 승인은 카드 버튼, 카드 여러 답의 "질문 → 답" 줄, Item에 단 "승인"·"진행" 댓글 어느 모양이든 같은 규칙으로 인정합니다(`packages/runtime/owner-approval.mjs`). 댓글 승인은 비서의 가장 최근 요청 글에 대한 답으로 보고, 그 글에 필요한 값(스크립트 sha256, 범위 변경 확인 값)이 있어야 합니다. 요청과 승인 사이에 소유자의 다른 댓글이나 새 질문 카드가 있으면, 또는 승인 뒤 소유자가 보류·취소하면 인정하지 않습니다. `nas_script_run`과 범위 변경 등록(`register_chat_goal`의 `approvalEventId`)이 이 규칙을 씁니다. 비서는 답변을 확인하고 승인된 범위에서 다음 작업을 실행합니다. 사용자 답변으로 해결할 수 없는 외부 조건은 Item에 증거와 함께 기록합니다.
+실행할 다음 조치와 활성 담당 작업이 없고 소유자만 정할 수 있는 결정이 필요하면 `advance_item`의 `approvalQuestion`에 구체적인 질문을 넣고 `approvalKind`에 종류를 적습니다. 종류는 `ui`(사용자에게 보이는 UI·제품 결정), `scope`(목표·범위 변경), `cost`(새 비용), `irreversible`(원본 삭제, 되돌릴 수 없는 DB 변경), `external`(외부 발송·돈), `permission`(권한 확대), `owner_action`(로그인·자료 제공처럼 소유자만 할 수 있는 조치)입니다. 종류가 없으면 `decide_yourself`로 거부되고, 비서는 추천안대로 정한 뒤 `record_decision`으로 결정과 이유를 남깁니다. `ui`, `scope`, `owner_action`은 `approvalOptions`에 2~4개 선택지를 적을 수 있습니다. 실기기 확인처럼 결과를 묻는 질문에는 "됨", "안 됨"처럼 답이 되는 선택지를 적습니다. 비서의 셸에서 `orca bot item set --ask`나 `--status needs-you`로 직접 묻는 호출은 훅이 거부합니다. `record_decision`과 근거로 닫은 Item은 하루 한 번 "Agent-One 업데이트 소식" 대화에 요약됩니다. 그 대화가 아직 없으면 요약은 생길 때까지 모아 둡니다. 질문을 올릴 때는 `prerequisite`에 승인 범위를 적습니다. `attempts`, `missing`, `prerequisite`(6000자 이하)를 채웁니다. 형식 오류는 거부하지 않고 고쳐서 카드로 올립니다. 물음표가 없거나 줄바꿈이 있는 질문, 140자 이상인 질문(카드에는 줄여 싣고 본문에 전문), 빈 `attempts`·`missing`·`prerequisite`, 맞지 않는 선택지(기본 승인·보류로)를 고치고, 고친 항목을 응답의 `normalized`에 돌려줍니다. 질문 종류가 없거나 앞선 답으로 충분한 질문은 정책이라 지금처럼 돌려보냅니다. 비서는 소유자에게 댓글로 묻지 않고 항상 이 카드로 묻습니다. 원래 Item에 Needs you 질문과 승인·보류 선택지가 표시됩니다. 명령 응답이 유실되면 같은 Item 활동에서 승인 범위, 질문, 선택지, 상태 전환을 대조합니다. 사용자의 답변은 같은 대화로 돌아오며 Item을 진행 중으로 옮깁니다. 소유자 승인은 카드 버튼, 카드 여러 답의 "질문 → 답" 줄, Item에 단 "승인"·"진행" 댓글 어느 모양이든 같은 규칙으로 인정합니다(`packages/runtime/owner-approval.mjs`). 댓글 승인은 비서의 가장 최근 요청 글에 대한 답으로 보고, 그 글에 필요한 값(스크립트 sha256, 범위 변경 확인 값)이 있어야 합니다. 요청과 승인 사이에 소유자의 다른 댓글이나 새 질문 카드가 있으면, 또는 승인 뒤 소유자가 보류·취소하면 인정하지 않습니다. `nas_script_run`과 범위 변경 등록(`register_chat_goal`의 `approvalEventId`)이 이 규칙을 씁니다. 비서는 답변을 확인하고 승인된 범위에서 다음 작업을 실행합니다. 사용자 답변으로 해결할 수 없는 외부 조건은 Item에 증거와 함께 기록합니다.
 
 전문 역할의 배정에는 이 일이 충족하려는 완료 기준을 `criteria`에 목표의 `requiredTestIds`로 적습니다. 어느 기준에도 해당하지 않는 일은 배정이 거부되므로 별도 Item에서 다룹니다. 새 요구는 소유자가 승인한 목표 판본에 추가합니다. 같은 기준을 두 번 고치고도 통과하지 못했으면 다음 수정에는 `reassessment`가 필요합니다. 막힌 단계를 요구하는 규칙이나 사용자 지시, 앞선 수정이 실패한 이유, 이번에 달라진 점을 적습니다. 근거가 없는 단계는 빼고 원래 목표를 진행합니다. 독립 검수(`ot`)와 도서관(`wiki`) 배정에는 이 입력이 필요하지 않습니다.
 
@@ -74,9 +74,19 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 새 접수에는 후보가 수정할 수 없는 위치의 Python 실행 파일을 등록하고 `nas_deploy_preflight`의 `submissionEnabled`가 true인지 확인합니다. Windows 로컬 경로에는 드라이브 문자도 포함합니다. 원래 Item에 열린 사용자 결정이 있으면 기존 요청은 조회할 수 있고 새 요청은 결정이 끝날 때까지 접수하지 않습니다.
 
-### 승인된 NAS 관리 스크립트 실행
+### NAS 관리 스크립트 실행
 
-앱 서버·접속문 교체처럼 웹 배포 서비스 밖의 운영 쓰기는 `nas_script_run`으로 실행합니다. Orca의 Claude 봇 대화는 자동 모드 안전장치가 비서 지시만으로 하는 운영 쓰기를 거부하므로, 승인은 소유자가 Item에서 하고 실행은 Agent-One 코드가 합니다.
+앱 서버·접속문 교체처럼 웹 배포 서비스 밖의 운영 쓰기는 `nas_script_run`으로 실행합니다. Orca의 Claude 봇 대화는 자동 모드 안전장치가 비서 지시만으로 하는 운영 쓰기를 거부하므로, 실행은 Agent-One 코드가 합니다.
+
+되돌릴 수 있는 작업은 비서가 묻지 않고 `ownDecision: true`로 부릅니다. Agent-One은 다음을 모두 확인합니다.
+
+- 스크립트 sha256이 PM 회신의 `operationScripts`에 있습니다.
+- 같은 항목에 `rollbackScript`와 `checkScript`가 있고 파일 해시가 맞습니다. `writes`가 `false`인 읽기 스크립트에는 둘이 필요하지 않습니다.
+- 데이터 삭제, 계정 권한 변경, 외부 발송으로 보이는 명령이 없습니다. 있으면 `owner_approval_required`를 돌려줍니다. 이 확인은 글자 대조라 모든 경우를 잡지 못하므로, 비서 지침도 같은 일을 소유자에게 묻게 합니다.
+
+적용이나 적용 뒤 확인이 실패하면 `rollbackScript`를 실행하고 `rolled_back`을 돌려줍니다. 적용됐는지 알 수 없으면(`apply_unconfirmed`) 되돌리지 않습니다. 결과는 하루 요약에 실립니다.
+
+그 밖의 작업은 소유자 승인을 받습니다.
 
 1. 비서는 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 묻고, `prerequisite`에 스크립트마다 sha256 64자 전체, 효과, 되돌리는 방법을 적습니다.
 2. 소유자가 승인으로 답하면 비서는 그 답 이벤트 ID를 `approvalEventId`로 넘겨 `nas_script_run`을 부릅니다.
@@ -89,9 +99,9 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 앱 서버 교체처럼 배포마다 되풀이하는 운영은 스크립트를 매번 새로 쓰면 해시가 바뀌어 소유자 승인을 매번 다시 받게 됩니다(2026-12-20 점검: 같은 교체 승인 8번). 그래서 고정 템플릿을 한 번 등록해 씁니다.
 
 1. PM은 프로젝트 저장소의 고정 위치에 템플릿을 둡니다. 배포한 40자 커밋이 들어갈 자리에 `{{AGENT_ONE_CANDIDATE}}`를 쓰고, 실패하면 스스로 이전 판으로 복귀하게 만듭니다. 회신의 `operationTemplates`로 작업 이름·경로·sha256·쓰기 여부·효과·되돌리기를 넘깁니다.
-2. 비서는 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 한 번 묻고, 소유자가 승인하면 그 답 이벤트로 `register_nas_operation`을 부릅니다. Agent-One은 요청 글에 작업 이름과 템플릿 sha256 전체가 있는지, 파일 해시와 자리표시가 맞는지 확인하고 템플릿 바이트를 원장(`runtime_nas_operation`)에 보관합니다.
+2. 회신에 작업 이름, sha256, 효과, 자동 복귀가 모두 있으면 비서는 묻지 않고 `ownDecision: true`로 `register_nas_operation`을 부릅니다. `owner_approval_required`가 오면 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 한 번 묻고, 소유자가 승인하면 그 답 이벤트로 `register_nas_operation`을 부릅니다. Agent-One은 요청 글에 작업 이름과 템플릿 sha256 전체가 있는지, 파일 해시와 자리표시가 맞는지 확인하고 템플릿 바이트를 원장(`runtime_nas_operation`)에 보관합니다.
 3. 이후 배포마다 비서는 묻지 않고 `nas_operation_run`을 부릅니다. Agent-One은 그 커밋이 같은 프로젝트에서 NAS 배포에 성공한 후보인지 확인하고, 보관한 템플릿에 커밋을 넣은 사본을 등록 실행기로 실행합니다. 같은 Item·작업·템플릿·커밋은 한 번만 실행합니다. NAS가 바쁘면 차례 줄에 서고 비면 대화를 깨웁니다.
-4. 템플릿을 고치면 새 판을 다시 등록해야 하고, 이때만 소유자에게 다시 묻습니다. `nas_operation_list`로 등록된 작업을 볼 수 있습니다.
+4. 템플릿을 고치면 새 판을 같은 조건으로 다시 등록합니다. `nas_operation_list`로 등록된 작업을 볼 수 있습니다.
 
 루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.
 ## Travel의 시험 전용 보호 회신
@@ -122,6 +132,20 @@ Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합�
 응답이 유실된 인계는 `failedFollowupId`로 원래 시도를 추적한다. 비서는 `undeliveredLinks`로 같은 후보에 속한 미전송 PM·OT 배정과 수집된 실제 회신을 대조할 수 있다. 독립 검수의 재개는 `resumeBlockedTask`에 원래 Task·Run·배정을 연결하고, 소유자 승인이 필요하면 해당 Item의 승인 이벤트를 검증한다. 원래 전송 결과가 불명확하면 새 Task나 외부 요청을 보내지 않는다.
 
 같은 후보·실패 관찰·수정 지시의 재작업을 다시 요청하면 `assign_rework`가 기존 배정 ID와 기록된 상태를 돌려줍니다. 비서는 그 ID로 배정을 이어서 조회합니다. 새 관찰이나 다른 보완 접근으로 요청하면 새 배정이 가능합니다. 기존 대화가 닫혀 전달 전 차단된 배정은 원래 대화 상태가 확인된 경우에 새 대화를 지정하여 이어갑니다.
+
+## 고친 것을 모아 한 번에 배포할 때
+
+수정 Item은 검증이 끝나면 배포 묶음에 넘기고 닫습니다. 배포는 프로젝트마다 하나뿐인 배포 Item이 맡습니다. 목록은 Agent-One 원장에 있고 배포 Item의 `item_progress` 결과 `release`에 나옵니다.
+
+1. 비서가 배포 Item을 만들고 `release_bundle`의 `open`으로 묶음을 엽니다. 한 프로젝트에 열린 묶음은 하나입니다.
+2. PM이 수정을 묶음 브랜치에 합치고 시험한 뒤 회신의 `requiredOutputs.release`에 커밋과 `testsPassed`를 적습니다.
+3. 비서가 `complete_existing_item`에 `release`를 넣어 수정 Item을 닫습니다. Agent-One은 PM 회신에 그 커밋과 시험 통과가 있는지 대조합니다. 닫는 글에는 "검증 끝, 다음 배포에 포함"과 배포 Item 번호가 남습니다. 이때 이 Item을 기다리던 Item도 깨어납니다.
+4. 첫 수정이 실린 지 24시간이 지나거나 비서가 `ready`를 부르면 배포 Item의 대화를 깨웁니다. 잠그지 않으면 하루에 한 번 다시 알립니다.
+5. 비서가 `lock`으로 배포할 커밋을 고정합니다. 그 뒤에 끝난 수정은 새 배포 Item에 싣습니다.
+6. 검수와 배포를 한 번씩 하고 수정마다 `record`로 결과를 적습니다. `applied`는 운영에서 확인함, `excluded`는 이번 배포에서 뺌, `rolled_back`은 이전 판으로 되돌려 운영에 없음을 뜻합니다. 뺀 수정에는 이어서 고칠 새 Item 번호(`followUpItem`)가 필요합니다.
+7. 모든 수정이 `applied`나 `excluded`일 때만 배포 Item을 닫을 수 있습니다.
+
+닫힌 수정 Item은 다시 열지 않습니다. 소유자가 Orca에서 배포 Item을 직접 닫으면 아직 나가지 않은 수정은 같은 프로젝트의 다음 묶음을 열 때 옮겨집니다. 정식 업무로 묶인 Item(`bind_formal_item`)은 기존 완료 절차를 그대로 씁니다. 묶음 원장은 설치 PC마다 따로 있습니다.
 
 ## 소유자가 목표의 완료 기준을 변경할 때
 

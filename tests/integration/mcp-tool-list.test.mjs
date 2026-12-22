@@ -30,7 +30,7 @@ test("producer tools/list carries the Item close and chat transfer tools with th
   assert.match(stuck.description, /Read-only/);
   // 비서가 확인한 완료 근거로 닫을 수 있도록 basis는 선택 입력이다.
   const close = tools.get("complete_existing_item");
-  assert.deepEqual(Object.keys(close.inputSchema.properties), ["itemNumber", "expectedVersion", "basis", "evidence"]);
+  assert.deepEqual(Object.keys(close.inputSchema.properties), ["itemNumber", "expectedVersion", "basis", "evidence", "release"]);
   assert.deepEqual(close.inputSchema.required, ["itemNumber", "expectedVersion"]);
 });
 
@@ -45,7 +45,7 @@ test("evaluator tools/list never carries the secretary's Item chat transfer", ()
 // 아래 고정 목록이 그 구멍을 막는다. 도구를 일부러 더하거나 빼면 이 목록도 같은 PR에서 함께 고친다(PR 183 검수 권고).
 const producerTools = ["advance_item", "assign_rework", "assign_role", "bind_formal_item", "collect_role", "complete_existing_item", "complete_formal_item",
   "evidence", "finish", "goal_status", "item_progress", "link_followup", "list_experiences", "list_stuck_item_chats", "nas_deploy_preflight", "nas_deploy_status", "nas_deploy_submit", "nas_operation_list", "nas_operation_run", "nas_script_run",
-  "propose_experience", "read_project_progress", "reassign_role", "record_decision", "record_project_progress", "register_chat_goal", "register_goal", "register_nas_operation", "replace_candidate",
+  "propose_experience", "read_project_progress", "reassign_role", "record_decision", "record_project_progress", "register_chat_goal", "register_goal", "register_nas_operation", "release_bundle", "replace_candidate",
   "replay_archive", "resume_item_wait", "search", "submit", "transfer_item_chat", "wait_role", "withdraw_experience"];
 const evaluatorTools = ["evidence", "inspect", "ot", "read_project_progress", "verify_experience"];
 const names = (role, checkpointCapture) => listTools(role, checkpointCapture).map((tool) => tool.name).sort();
