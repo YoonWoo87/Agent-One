@@ -21,6 +21,8 @@ test("every team member has its tier's model, a turn limit and no way to start m
     assert.match(text,new RegExp(`\nmodel: ${{light:"haiku",standard:"sonnet",deep:"opus",critical:"fable"}[member.tier]}\n`));
     assert.match(text,/\nmaxTurns: \d+\ntools: (?:Read|Grep|Glob|Bash|Edit|Write|, )+\n---\n/);
     assert.equal(/Edit|Write/.test(member.tools),Boolean(member.writes));
+    // 명령을 실행하는 팀원만 저장된 문맥이 사라지기 전에 나눠 기다리게 한다.
+    assert.equal(text.includes("명령 하나를 4분 넘게 기다리지 않는다"),member.tools.includes("Bash"));
   }
   assert.deepEqual(renderTeam("ot",readTiers()),[]);
 });
