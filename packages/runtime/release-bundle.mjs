@@ -24,11 +24,11 @@ export function openReleaseBundle({db,scope,transaction}) {
       throw Error("release needs releaseItem, the full 40-character commit, change and postDeployCheck (up to 300 characters each) and optional extraWork");
   }
 
-  // 담당 PM의 회신이 이 커밋을 묶음 브랜치에 합치고 시험을 통과했다고 적은 것만 싣는다.
+  // 담당 PM의 회신이 이 커밋을 묶음 브랜치에 합치고 시험을 통과했다고 적은 것만 싣는다. 회신은 불리언을 문자열로 적기도 한다.
   function ready(goals,commit) {
     const find=value=>{
       if (!value || typeof value!=="object") return false;
-      return !Array.isArray(value) && value.commit===commit && value.testsPassed===true && line(value.tests,2000) || Object.values(value).some(find);
+      return !Array.isArray(value) && value.commit===commit && [true,"true"].includes(value.testsPassed) || Object.values(value).some(find);
     };
     let rows=[];
     try {

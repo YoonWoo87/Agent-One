@@ -695,8 +695,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const target=await recoveryItem({item_number:release.releaseItem}).catch(()=>undefined);
     if (!target) return {...rejected(item,"release_unreadable"),releaseItem:release.releaseItem};
     if (target.owner?.botId!==item.owner.botId || closedItem(target.status) || releases.get(target.uid)?.state!=="open") return releaseClosed(item,release.releaseItem);
-    if (!releases.ready(itemGoals(item.uid),release.commit)) return {...rejected(item,"release_commit_unverified"),
-      next:"이 Item의 목표를 맡은 PM 회신의 requiredOutputs.release에 이 40자 커밋과 testsPassed true, 시험 결과가 있어야 합니다. PM에게 묶음 브랜치에 합치고 그 상태에서 시험한 결과를 회신하게 한 뒤 collect_role로 모으세요."};
+    // 한 PM이 묶음 브랜치에서 여러 수정을 함께 시험하면 그 결과는 배포 Item의 목표에 회신된다(2026-12-22 Item 225·227·180).
+    if (!releases.ready([...itemGoals(item.uid),...itemGoals(target.uid)],release.commit)) return {...rejected(item,"release_commit_unverified"),
+      next:"이 Item이나 배포 Item의 목표를 맡은 PM 회신의 requiredOutputs.release에 이 40자 커밋(commit)과 testsPassed true가 있어야 합니다. PM에게 묶음 브랜치에 합치고 그 상태에서 시험한 결과를 회신하게 한 뒤 collect_role로 모으세요."};
     return {uid:target.uid};
   }
 

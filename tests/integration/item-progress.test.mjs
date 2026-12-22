@@ -3144,3 +3144,15 @@ test("A lost close response settles the bundle entry on retry, and fixes of a re
   assert.equal((await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"})).state,"open");
   assert.deepEqual(state(),[{state:"loaded",bundle:"synthetic-item-301"}]);
 });
+
+// 묶음 브랜치에서 여러 수정을 함께 시험한 PM은 배포 Item의 목표에 한 번만 회신한다(2026-12-22 Item 225·227·180).
+test("One PM reply on the release Item's goal lets another Item's fix close into the bundle",async t => {
+  const f=await bundleFixture(t), scope=JSON.stringify(["owner","project","library"]);
+  await f.manage("open",{project:"여행"});
+  await f.call("register_chat_goal",{goalId:"release-goal",revision:1,objective:"Release",requiredTestIds:["proof"],chatId,itemNumber:300});
+  f.report({commit:f.commit,testsPassed:"true",testSummary:"묶음 브랜치에서 모두 통과"});
+  f.sql("UPDATE runtime_assignment SET goal='other-goal' WHERE scope=? RETURNING goal",scope);
+  assert.equal((await f.close()).reason,"release_commit_unverified");
+  f.sql("UPDATE runtime_assignment SET goal='release-goal' WHERE scope=? RETURNING goal",scope);
+  assert.equal((await f.close()).state,"completed");
+});
