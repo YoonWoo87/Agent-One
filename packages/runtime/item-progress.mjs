@@ -130,6 +130,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   // 비서 대화의 연속 실패는 stopFailingChat만 이 표에 적는다. advance가 받은 externalBlock이나 다른 막힘 기록이 증거로 위조되지 않게 따로 둔다.
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_chat_failed (
     scope TEXT NOT NULL, item TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(scope,item)) STRICT`);
+  // item_number가 있는 행은 아직 Item에 막힘으로 보이지 않은 기록이다.
+  const failedColumns=db.prepare("PRAGMA table_info(runtime_item_chat_failed)").all().map(column=>column.name);
+  if (!failedColumns.includes("item_number")) db.exec("ALTER TABLE runtime_item_chat_failed ADD COLUMN item_number INTEGER");
+  if (!failedColumns.includes("reason")) db.exec("ALTER TABLE runtime_item_chat_failed ADD COLUMN reason TEXT");
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
@@ -719,7 +723,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const found=[];
     let cursor, more=false;
     for (let pages=0; pages<4; pages++) {
-      const page=await call(["bot","item","list","--bot",bot,"--status","planned,waiting","--limit","16",...(cursor ? ["--cursor",cursor] : []),...local]);
+      const page=await call(["bot","item","list","--bot",bot,"--status","in_progress,planned,waiting","--limit","16",...(cursor ? ["--cursor",cursor] : []),...local]);
       if (!page?.ok || page.result?.botId!==bot || !Array.isArray(page.result.items)) throw Error("Orca Item list unavailable");
       for (const item of page.result.items) {
         const from=item.chat?.id;
@@ -931,6 +935,26 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   // 실패가 이만큼 이어지면 그 대화는 지금 실행할 수 없다고 보고 자동 복구를 멈춘다.
   const failedTurnLimit=4, failedResults=new Set(["failure","interruption","refused"]);
+  // 되풀이 확인은 봇 대화 밖에서 돌아 Item을 바꿀 수 없으므로 원장에만 적는다. 이 기록만으로 list_stuck_item_chats와 transfer_item_chat이 동작한다.
+  // Item에 보이는 막힘은 같은 봇의 다른 대화가 차례를 끝낼 때 markFailedChats가 남긴다.
+  const recordFailedChat=(item,reason)=>db.prepare("INSERT OR REPLACE INTO runtime_item_chat_failed(scope,item,version,item_number,reason) VALUES(?,?,?,?,?)")
+    .run(scope,item.uid,item.version,item.number,reason);
+  const clearFailedChat=(item,version)=>db.prepare("DELETE FROM runtime_item_chat_failed WHERE scope=? AND item=? AND version=?").run(scope,item,version);
+  async function markFailedChats() {
+    const bot=secretary().botId;
+    for (const row of db.prepare("SELECT * FROM runtime_item_chat_failed WHERE scope=? AND item_number IS NOT NULL LIMIT 4").all(scope)) {
+      const item=await recoveryItem(row);
+      if (!item) continue;
+      // 그사이 Item이 바뀌었으면 누군가 이어 가고 있으므로 막힘으로 두지 않는다.
+      if (item.uid!==row.item || item.version!==row.version || item.question || !(isWorking(item.status) || item.status==="planned")) {
+        clearFailedChat(row.item,row.version);
+        continue;
+      }
+      if (item.owner?.botId!==bot || item.assignee?.botId!==bot || item.chat?.id===nativeSession ||
+          workInProgress(item).length || await observeTurn(item.chat?.id)==="working") continue;
+      await stopFailingChat(item,row.reason);
+    }
+  }
   async function stopFailingChat(item,reason) {
     const details={state:"blocked_no_wake",attempts:["이 Item 대화의 복구 실행이 연속 "+failedTurnLimit+"번 실패했습니다 ("+reason+")"],
       missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"같은 봇의 쓸 수 있는 대화에서 list_stuck_item_chats로 이 Item을 찾아 transfer_item_chat으로 옮겨 이어간다. 옮긴 뒤 닫기는 소유자가 닫기로 답해야 한다. 소유자에게 모델·공급자 변경을 묻지 않는다",
@@ -1004,7 +1028,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           const delay=Math.min(30_000 * 2**Math.min(attempt-1,7),60*60_000);
           db.prepare("UPDATE runtime_item_recovery SET not_before=? WHERE transport=?").run(now+delay,transport);
         });
-        if (stopped) await stopFailingChat(stopped.item,stopped.reason);
+        if (stopped) recordFailedChat(stopped.item,stopped.reason);
       } catch {
         // Leave lookup failures on the original ID.
       }
@@ -1320,6 +1344,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   // 다른 Item을 기다리던 대기와 막힘 표시를 실제 상태에 맞춘다. Orca는 봇 대화 안의 변경만 받으므로 비서가 Item을 읽거나 차례를 끝낼 때 바꾼다.
   async function refreshWait(item) {
     if (item.question) return;
+    // 이 확인은 Item의 대화 안에서만 돈다. 여기까지 왔으면 연속 실패로 멈췄던 대화가 다시 실행된 것이므로 그 기록을 지운다.
+    if (chatFailed(item)) {
+      const moved=item.blockedWait && await move(item,"in-progress","--comment-file","멈췄던 대화가 다시 실행돼 막힘 표시를 지우고 진행 중으로 되돌립니다.");
+      if (!moved?.error) clearFailedChat(item.uid,item.version);
+      if (moved) return moved;
+    }
     const waited=item.status==="waiting" && itemWait.exec(item.wait?.text ?? "");
     let reason;
     if (waited) {
@@ -1440,6 +1470,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       else db.prepare("DELETE FROM runtime_item_turn_page WHERE scope=? AND chat=?").run(scope,nativeSession);
       if (!more || Date.now()>=until) break;
     }
+    if (Date.now()<until) await markFailedChats().catch(()=>{});
     return results;
   }
 
