@@ -11,6 +11,8 @@ import { handoffFile, handoffRule, workspaceRule, operationRule, releaseRule, it
 import { wakeChat } from "./work-capacity.mjs";
 import { teamRule } from "../profile-binding/team-agents.mts";
 // 회신이 온 뒤 이만큼 지나도 수집되지 않으면 비서를 깨운다. 수집은 보통 1분 안에 끝난다. 오래된 회신은 이미 다른 방법으로 끝난 일일 수 있어 깨우지 않는다.
+// 보낸 알림의 접수를 확인하는 간격이다. 처음 10번은 바로 보고, 그 뒤로는 30초부터 두 배씩 늘려 약 8시간 뒤에 그만둔다.
+const wakeChecks=20, wakeCheckDelay=checks=>checks<10 ? 0 : 30_000*2**(checks-10);
 const uncollectedAfter=10*60_000, uncollectedUntil=3*24*60*60_000;
 // 한 PM 대화가 이어서 맡는 배정 수. 넘으면 새 대화가 인계 카드로 이어받는다.
 export const assignmentsPerChat=5;
@@ -44,6 +46,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_assignment_wake (
     scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,receipt TEXT,
+    PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_assignment_wake_check (
+    scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,checks INTEGER NOT NULL,next_at INTEGER NOT NULL,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_uncollected_reply (
     scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,tries INTEGER NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,
@@ -1343,17 +1348,18 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   // The existing host process replays pending wakes. Never consume a bot's inbox.
   async function reconcileWakes() {
-    const rows=db.prepare(`SELECT a.*,o.bot AS secretary,o.chat AS origin,w.rowid AS claimed FROM runtime_assignment a
+    const rows=db.prepare(`SELECT a.*,o.bot AS secretary,o.chat AS origin,w.rowid AS claimed,coalesce(c.checks,0) AS checks FROM runtime_assignment a
       JOIN runtime_origin o USING(scope,goal,revision)
       LEFT JOIN runtime_assignment_wake w USING(scope,goal,revision,assignment)
-      WHERE a.scope=? AND a.sending=1 AND substr(a.sender,1,5)='term_'
+      LEFT JOIN runtime_assignment_wake_check c USING(scope,goal,revision,assignment)
+      WHERE a.scope=? AND a.sending=1 AND (c.checks IS NULL OR c.checks<? AND c.next_at<=?) AND substr(a.sender,1,5)='term_'
       AND json_extract(a.body,'$.replyTo') IS NOT NULL
       AND w.receipt IS NULL AND (a.reply IS NULL OR w.rowid IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM runtime_assignment newer WHERE newer.scope=a.scope AND newer.goal=a.goal
         AND newer.revision=a.revision AND newer.supersedes=a.assignment)
       AND NOT EXISTS (SELECT 1 FROM runtime_editions edition WHERE edition.scope=a.scope AND edition.goal=a.goal AND edition.revision=a.revision AND edition.revoked=1)
       AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=? AND newer.project=?
-        AND newer.goal=a.goal AND newer.revision>a.revision)`).all(scope,producer.ownerId,producer.projectId);
+        AND newer.goal=a.goal AND newer.revision>a.revision)`).all(scope,wakeChecks,Date.now(),producer.ownerId,producer.projectId);
     const coordinatorMail=new Map();
     for (const row of rows) {
       try {
@@ -1374,6 +1380,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           await call(["orchestration","send","--environment","local","--from",row.sender,"--to","bot:"+origin.bot,
             "--chat",origin.chat,"--run",row.run,"--type","handoff","--subject",subject,"--body-file","-","--json"],Buffer.from(body));
         }
+        // 접수를 끝내 찾지 못한 옛 알림을 5초마다 다시 읽으면 확인 한 바퀴가 몇 분씩 걸려 다른 알림까지 늦어진다.
+        db.prepare(`INSERT INTO runtime_assignment_wake_check VALUES(?,?,?,?,?,?)
+          ON CONFLICT DO UPDATE SET checks=excluded.checks,next_at=excluded.next_at`).run(...params,row.checks+1,Date.now()+wakeCheckDelay(row.checks+1));
         const hits=await matchingMail(row.run,target,m=>m.type==="handoff" && m.subject===subject && m.body===body &&
           m.from_handle===row.sender && m.run_id===row.run && m.to_handle===target && /^msg_[a-z0-9]+$/i.test(m.id));
         let receipt=hits.length===1 ? hits[0].id : undefined;

@@ -35,6 +35,8 @@ const testTools = [tool("vitest"), tool("jest"), tool("playwright", String.raw`\
   /^[\s({]*(?:\S+\s+)*?(?:\S*[\\/])?node(?:\.exe)?\s+(?:-\S+\s+)*--test(?=\s|$)/iu];
 const buildTools = [tool("(?:npm|pnpm|yarn|bun)", String.raw`(?:\s+-\S+)*\s+(?:run\s+)?(?:build|verify)\b`), tool("vite", String.raw`\s+build\b`),
   tool("next", String.raw`\s+build\b`), tool("cargo", String.raw`\s+(?:build|test)\b`), tool("mvnw?", String.raw`\s+\S`)];
+// 큰 TypeScript 프로젝트의 타입 검사는 메모리를 2GB 넘게 쓴다.
+const typeCheck = [tool("tsc"), tool("(?:npm|pnpm|yarn|bun)", String.raw`(?:\s+-\S+)*\s+(?:run\s+)?type-?check\b`)];
 const gradle = tool("gradlew?");
 
 // 봇이 실행하려는 셸 명령이 차례를 기다려야 하는 무거운 명령인지 판단한다.
@@ -47,7 +49,7 @@ export function isHeavyCommand(command) {
   return command.replace(/["']/gu, "").split(/[;&|\r\n]+/u).some(part => {
     if (/\s(?:--help|--version|-v)(?=\s|$)/u.test(part)) return false;
     if (gradle.test(part)) return !/\s(?:--stop|--status|tasks|projects|properties)(?=\s|$)/u.test(part);
-    return buildTools.some(pattern => pattern.test(part)) || testTools.some(pattern => pattern.test(part)) && !targeted(part);
+    return [...buildTools, ...typeCheck].some(pattern => pattern.test(part)) || testTools.some(pattern => pattern.test(part)) && !targeted(part);
   });
 }
 
@@ -60,6 +62,7 @@ export function heavyProcesses(processes) {
     if (/GradleDaemon|KotlinCompileDaemon|kotlin-compiler-embeddable/u.test(text)) return false;
     if (memory >= heavyMemory) return true;
     if (/gradle-wrapper\.jar|GradleWrapperMain|gradle-launcher/u.test(text)) return true;
+    if (/[\\/]typescript[\\/](?:bin[\\/]tsc|lib[\\/]_?tsc\.js)(?:\s|$)/u.test(text)) return true;
     if (/[\\/]vite(?:\.js)?\s+build\b|[\\/]next(?:\.js)?\s+build\b/u.test(text)) return true;
     return /[\\/]vitest\.mjs(?:\s|$)|[\\/]jest(?:\.js)?(?:\s|$)|playwright\S*\s+test\b|\s--test(?:\s|$)|\bpytest\b/u.test(text) && !targeted(text);
   };
