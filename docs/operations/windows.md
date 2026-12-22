@@ -78,7 +78,7 @@ $Runtime = @{ Root=$Install; NodePath=$Node; OrcaPath=$Orca }
 자동 업데이트 스크립트는 [`platform/windows/updater`](../../platform/windows/updater)에 있고 서명판에 들어간다. 예약 작업은 설치 PC의 업데이트 폴더에서 `Update-AgentOne-Auto.ps1`을 실행한다. 이 스크립트는 서명을 검증해 새 판을 설치한 뒤, 활성판 안의 `After-Update.ps1`을 실행한다. `After-Update.ps1`이 하는 일은 다음과 같다.
 
 - 명령 검사 훅과 비서의 차례 종료 훅을 맞춘다.
-- [`team-sync.mts`](../../packages/profile-binding/team-sync.mts)로 역할 봇의 팀원 파일과 SOUL 팀 구간을 맞춘다. 직전에 맞춘 판을 기준으로 바뀐 문단을 넣는다.
+- [`team-sync.mts`](../../packages/profile-binding/team-sync.mts)로 역할 봇의 팀원 파일과 SOUL 팀 구간을 맞춘다. 직전에 맞춘 판을 기준으로 바뀐 문단을 넣는다. SOUL에 그대로 남아 있던 직전 판의 같은 문단은 지워 기준이 두 번 실리지 않게 하고, 소유자가 고친 문단은 둔다.
 - 업데이트 폴더의 스크립트를 활성판의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 `drift-result.json`의 `localOnly`에 적는다.
 - 이전 판으로 실행 중인 뷰어를 새 판으로 다시 켠다.
 - `Agent-One signed Windows update` 예약 작업을 10분마다 실행하게 바꾼다. PC가 바빠 설치가 도중에 끊기지 않게 실행 제한도 12분에서 60분으로 늘린다. 새 판은 진행 중인 일보다 먼저 설치한다. [업데이트 우선 설치](update-priority.md)

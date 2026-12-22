@@ -26,14 +26,22 @@ export function syncSoul(soulPath:string,role:string,template:string,baseline?:s
   if (found.length>1 || (!found.length && text.includes(prefix))) return {state:"preserved_custom"};
   const [current]=found;
   if (current && hash(current[2])!==current[1]) return {state:"preserved_custom"};
-  const outside=(current ? text.slice(0,current.index)+text.slice(current.index!+current[0].length) : text).replace(/\r\n/gu,"\n");
   const source=readFileSync(template,"utf8").replace(/\r\n/gu,"\n");
+  const sectionsOf=(value:string)=>value.split(/\n(?=## )/u).filter(part=>sections.includes(part.split("\n",1)[0].slice(3).trim())).map(part=>part.trim());
+  // 앞 판 템플릿 문단이 그대로 남아 있고 새 템플릿에서 바뀌었거나 빠졌으면 지운다. 새 문단은 아래 구간에 들어가므로 두면 같은 기준이
+  // 두 번 실린다. 소유자가 한 글자라도 고친 문단과 소유자가 가진 절 안의 문단은 그대로 둔다.
+  const previous=baseline && existsSync(baseline) ? readFileSync(baseline,"utf8").replace(/\r\n/gu,"\n") : source;
+  const now=new Set(paras(source));
+  const stale=paras(previous).filter(p=>!p.startsWith("#") && !now.has(p) && !sectionsOf(previous).some(part=>part.includes(p)));
+  const tidy=(value:string)=>stale.reduce((rest,p)=>rest.replace(new RegExp("(?<=^|\\n\\r?\\n)"+escape(p).replace(/\n/gu,"\\r?\\n")+"[ \\t]*(?:(?:\\r?\\n)+|$)","u"),""),value);
+  const before=tidy(current ? text.slice(0,current.index) : text), after=current ? tidy(text.slice(current.index!+current[0].length)) : "";
+  const outside=(before+after).replace(/\r\n/gu,"\n");
   // A section already in the SOUL, as a fresh setup writes it, is not repeated.
   const owned=new Set(outside.split("\n").map(line=>line.trim()));
-  const sectionParts=source.split(/\n(?=## )/u).filter(part=>sections.includes(part.split("\n",1)[0].slice(3).trim())).map(part=>part.trim());
+  const sectionParts=sectionsOf(source);
   const chosen=sectionParts.filter(part=>!owned.has(part.split("\n",1)[0].trim()));
   // Paragraphs carried in the block stay while the template keeps them, so a moving baseline loses nothing.
-  const base=new Set(baseline && existsSync(baseline) ? paras(readFileSync(baseline,"utf8")) : paras(source));
+  const base=new Set(paras(previous));
   const kept=new Set(current ? paras(current[2]) : []);
   // Section text goes only in its section, so a section the owner wrote is never overridden.
   const changed=paras(source).filter(p=>!p.startsWith("#") && (!base.has(p) || kept.has(p))
@@ -43,11 +51,11 @@ export function syncSoul(soulPath:string,role:string,template:string,baseline?:s
   parts.push(...chosen);
   let updated:string;
   const end=(value:string)=>value.replace(/(?:\r?\n)+$/u,"");
-  if (!parts.length) updated=current ? end(text.slice(0,current.index))+nl+text.slice(current.index!+current[0].length).replace(/^\r?\n/u,"") : text;
+  if (!parts.length) updated=current ? end(before)+nl+after.replace(/^\r?\n/u,"") : before;
   else {
     const body=parts.join("\n\n").replace(/\n/gu,nl);
     const block=prefix+hash(body)+" -->"+nl+body+nl+suffix;
-    updated=current ? text.slice(0,current.index)+block+text.slice(current.index!+current[0].length) : end(text)+nl+nl+block+nl;
+    updated=current ? before+block+after : end(before)+nl+nl+block+nl;
   }
   if (updated===text) return {state:parts.length ? "verified" : "no_section"};
   if (backup && !existsSync(backup)) copyFileSync(soulPath,backup);
