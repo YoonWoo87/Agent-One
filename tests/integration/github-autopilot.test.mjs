@@ -5,7 +5,7 @@ import {mkdtempSync,readFileSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,prepareRelease,readSnapshot,reviewMarker,tagFor,tick}
+import {CHECK_EVERY,LABELS,OWNERS,RELEASERS,STALE_CLAIM,SUBJECT,TAKEOVER_AFTER,announceCategory,apply,carriedApprovals,checkState,claimMarker,decide,decideRelease,deliverWakes,handler,initialState,lastRelease,nextVersion,normalize,prepareRelease,readSnapshot,reviewMarker,tagFor,tick,retryConnect}
   from "../../packages/runtime/github-autopilot.mjs";
 
 const NOW=Date.parse("2026-12-12T06:00:00Z");
@@ -773,4 +773,19 @@ test("a PC that made the labels before release:dev existed makes them once more"
   created.length=0;
   tick({statePath,side:"windows",now:NOW+CHECK_EVERY,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})});
   assert.deepEqual(created,[]);
+});
+
+test("a connection that failed before the request was sent is tried again, and nothing else is",()=>{
+  let calls=0;
+  const failing=(times,message)=>{ calls=0; return ()=>{ calls++; if (calls<=times) throw Object.assign(new Error("failed"),{stderr:message}); return "ok"; }; };
+  const attempt=(run,file="gh")=>retryConnect(run,"gh",()=>{})(file,[]);
+  assert.equal(attempt(failing(2,"net/http: TLS handshake timeout")),"ok");
+  assert.equal(calls,3);
+  assert.throws(()=>attempt(failing(3,"net/http: TLS handshake timeout")));
+  assert.equal(calls,3);
+  // 요청이 이미 닿았을 수 있는 실패와 gh가 아닌 명령은 다시 하지 않는다.
+  assert.throws(()=>attempt(failing(1,"HTTP 502")));
+  assert.equal(calls,1);
+  assert.throws(()=>attempt(failing(1,"TLS handshake timeout"),"orca"));
+  assert.equal(calls,1);
 });
