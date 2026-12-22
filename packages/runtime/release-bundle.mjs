@@ -1,0 +1,150 @@
+// 고쳐서 검증한 Item을 다음 배포까지 모아 두는 배포 묶음 원장. 배포 Item 하나가 프로젝트의 묶음 하나를 맡는다.
+const day=24*60*60_000;
+const commitPattern=/^[a-f0-9]{40}$/u;
+const line=(value,max)=>typeof value==="string" && value.trim()!=="" && value.isWellFormed() && value.length<=max;
+const outcomes=new Set(["applied","excluded","rolled_back"]);
+
+export function openReleaseBundle({db,scope,transaction}) {
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_release_bundle(
+    scope TEXT NOT NULL,item TEXT NOT NULL,item_number INTEGER NOT NULL,project TEXT NOT NULL,state TEXT NOT NULL,
+    candidate TEXT,requested_at INTEGER,PRIMARY KEY(scope,item)) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS runtime_release_open ON runtime_release_bundle(scope,project) WHERE state='open';
+    CREATE TABLE IF NOT EXISTS runtime_release_entry(
+    scope TEXT NOT NULL,bundle TEXT NOT NULL,item TEXT NOT NULL,item_number INTEGER NOT NULL,commit_id TEXT NOT NULL,
+    change TEXT NOT NULL,post_check TEXT NOT NULL,extra TEXT,state TEXT NOT NULL,loaded_at INTEGER NOT NULL,
+    note TEXT,follow_up INTEGER,PRIMARY KEY(scope,bundle,item)) STRICT`);
+  const get=uid=>db.prepare("SELECT * FROM runtime_release_bundle WHERE scope=? AND item=?").get(scope,uid);
+  const openFor=project=>db.prepare("SELECT * FROM runtime_release_bundle WHERE scope=? AND project=? AND state='open'").get(scope,project);
+  const entries=uid=>db.prepare("SELECT * FROM runtime_release_entry WHERE scope=? AND bundle=? ORDER BY loaded_at,rowid").all(scope,uid);
+  const setState=db.prepare("UPDATE runtime_release_bundle SET state=? WHERE scope=? AND item=?");
+
+  function validate(release) {
+    if (!release || !Number.isSafeInteger(release.releaseItem) || release.releaseItem<1 || !commitPattern.test(release.commit ?? "") ||
+        !line(release.change,300) || !line(release.postDeployCheck,300) || release.extraWork!==undefined && !line(release.extraWork,500))
+      throw Error("release needs releaseItem, the full 40-character commit, change and postDeployCheck (up to 300 characters each) and optional extraWork");
+  }
+
+  // 담당 PM의 회신이 이 커밋을 묶음 브랜치에 합치고 시험을 통과했다고 적은 것만 싣는다.
+  function ready(goals,commit) {
+    const find=value=>{
+      if (!value || typeof value!=="object") return false;
+      return !Array.isArray(value) && value.commit===commit && value.testsPassed===true && line(value.tests,2000) || Object.values(value).some(find);
+    };
+    let rows=[];
+    try {
+      const select=db.prepare("SELECT reply FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND instr(reply,?)>0");
+      rows=goals.flatMap(({goal,revision})=>select.all(scope,goal,revision,commit));
+    } catch { return false; }
+    return rows.some(({reply})=>{ try { return find(JSON.parse(reply)); } catch { return false; } });
+  }
+
+  // 닫기 예약과 같은 거래에서 부른다. 닫기가 확인되면 settle이 실린 것으로 바꾼다.
+  function reserve(bundle,item,release) {
+    if (get(bundle)?.state!=="open") return false;
+    db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,state,loaded_at)
+      VALUES(?,?,?,?,?,?,?,?,'pending',?) ON CONFLICT(scope,bundle,item) DO UPDATE SET commit_id=excluded.commit_id,change=excluded.change,
+      post_check=excluded.post_check,extra=excluded.extra,state='pending',loaded_at=excluded.loaded_at,note=NULL,follow_up=NULL`)
+      .run(scope,bundle,item.uid,item.number,release.commit,release.change.trim(),release.postDeployCheck.trim(),release.extraWork?.trim() ?? null,Date.now());
+    return true;
+  }
+  const cancelPending=uid=>db.prepare("DELETE FROM runtime_release_entry WHERE scope=? AND item=? AND state='pending'").run(scope,uid);
+  function settle(uid) {
+    db.prepare("UPDATE runtime_release_entry SET state='loaded' WHERE scope=? AND item=? AND state='pending'").run(scope,uid);
+    if (get(uid)) setState.run("done",scope,uid);
+  }
+
+  function open(item,project,previousClosed) {
+    if (!line(project,80)) throw Error("project must be one to 80 characters");
+    project=project.trim();
+    const own=get(item.uid);
+    if (own) return own.project===project && own.state==="open" ? {state:"open"} : {state:"rejected",reason:"already_bundle",project:own.project,bundleState:own.state};
+    if (db.prepare("SELECT 1 FROM runtime_release_entry WHERE scope=? AND item=? AND state='pending'").get(scope,item.uid))
+      return {state:"rejected",reason:"load_unconfirmed"};
+    const previous=openFor(project);
+    if (previous && !previousClosed) return {state:"rejected",reason:"bundle_exists",releaseItem:previous.item_number};
+    transaction(()=>{
+      if (previous) setState.run("done",scope,previous.item);
+      db.prepare("INSERT INTO runtime_release_bundle(scope,item,item_number,project,state) VALUES(?,?,?,?,'open')").run(scope,item.uid,item.number,project);
+      // 소유자가 Orca에서 배포 Item을 직접 닫았으면 아직 나가지 않은 수정을 새 묶음으로 옮긴다.
+      if (previous) db.prepare("UPDATE runtime_release_entry SET bundle=? WHERE scope=? AND bundle=? AND state IN ('pending','loaded')").run(item.uid,scope,previous.item);
+    });
+    return {state:"open"};
+  }
+
+  function lock(uid,candidate) {
+    if (!commitPattern.test(candidate ?? "")) throw Error("candidate must be the full 40-character commit to deploy");
+    return transaction(()=>{
+      const bundle=get(uid), rows=entries(uid);
+      if (!bundle || bundle.state==="done") return {state:"rejected",reason:"not_open_bundle"};
+      const pending=rows.filter(row=>row.state==="pending").map(row=>row.item_number);
+      if (pending.length) return {state:"rejected",reason:"load_unconfirmed",items:pending,
+        next:"이 Item들은 닫혔는지 확인되지 않았습니다. 각 Item의 대화에서 complete_existing_item을 같은 내용으로 다시 부르거나 record에서 excluded로 빼세요."};
+      if (!rows.some(row=>row.state!=="excluded")) return {state:"rejected",reason:"bundle_empty"};
+      db.prepare("UPDATE runtime_release_bundle SET state='locked',candidate=?,requested_at=NULL WHERE scope=? AND item=?").run(candidate,scope,uid);
+      return {state:"locked"};
+    });
+  }
+
+  function record(uid,results) {
+    if (!Array.isArray(results) || !results.length || results.length>50 || results.some(result=>!Number.isSafeInteger(result?.itemNumber) ||
+        !outcomes.has(result.outcome) || !line(result.note,300) || result.followUpItem!==undefined && !(Number.isSafeInteger(result.followUpItem) && result.followUpItem>0)))
+      throw Error("results lists up to 50 of itemNumber, outcome (applied, excluded or rolled_back), note and optional followUpItem");
+    return transaction(()=>{
+      const bundle=get(uid);
+      if (!bundle) return {state:"rejected",reason:"not_open_bundle"};
+      const rows=new Map(entries(uid).map(row=>[row.item_number,row]));
+      for (const {itemNumber,outcome,followUpItem} of results) {
+        const row=rows.get(itemNumber);
+        const reason=!row ? "not_in_bundle" : outcome!=="excluded" && bundle.state==="open" ? "bundle_not_locked" :
+          outcome!=="excluded" && row.state==="pending" ? "load_unconfirmed" :
+          outcome==="excluded" && row.state!=="pending" && (followUpItem===undefined || followUpItem===itemNumber) ? "follow_up_required" : undefined;
+        if (reason) return {state:"rejected",reason,item:itemNumber,
+          ...(reason==="follow_up_required" ? {next:"뺀 수정은 원래 번호를 적은 새 Item으로 이어서 고치고 그 번호를 followUpItem에 넣으세요."} : {})};
+      }
+      for (const {itemNumber,outcome,note,followUpItem} of results)
+        db.prepare("UPDATE runtime_release_entry SET state=?,note=?,follow_up=? WHERE scope=? AND bundle=? AND item_number=?")
+          .run(outcome,note.trim(),followUpItem ?? null,scope,uid,itemNumber);
+      return {state:"recorded"};
+    });
+  }
+
+  // 배포 Item은 묶음을 잠그고 실린 수정마다 운영 결과를 적은 뒤에만 닫는다. 빈 묶음은 그대로 닫을 수 있다.
+  function closeBlocked(uid) {
+    const bundle=get(uid);
+    if (!bundle || bundle.state==="done") return;
+    const waiting=entries(uid).filter(row=>!["applied","excluded"].includes(row.state)).map(row=>row.item_number);
+    if (waiting.length) return {items:waiting,next:"실린 수정마다 운영에서 확인하고 release_bundle의 record로 결과를 적은 뒤 닫으세요."};
+  }
+
+  // 첫 수정이 실린 지 하루가 지났거나 지금 배포하기로 했으면 배포 Item의 대화를 깨운다. 잠그지 않으면 하루에 한 번 다시 알린다.
+  function due(uid,now) {
+    const bundle=get(uid);
+    if (bundle?.state!=="open") return;
+    const loaded=entries(uid).filter(row=>row.state==="loaded");
+    if (!loaded.length) return;
+    if (bundle.requested_at) return {key:`now:${bundle.requested_at}:${Math.floor((now-bundle.requested_at)/day)}`,reason:"release_requested",items:loaded.map(row=>row.item_number)};
+    const days=Math.floor((now-loaded[0].loaded_at)/day);
+    if (days>=1) return {key:`${loaded[0].loaded_at}:${days}`,reason:"release_due",items:loaded.map(row=>row.item_number)};
+  }
+  function request(uid) {
+    if (get(uid)?.state!=="open") return {state:"rejected",reason:"not_open_bundle"};
+    if (!entries(uid).some(row=>row.state==="loaded")) return {state:"rejected",reason:"bundle_empty"};
+    db.prepare("UPDATE runtime_release_bundle SET requested_at=coalesce(requested_at,?) WHERE scope=? AND item=?").run(Date.now(),scope,uid);
+    return {state:"release_requested"};
+  }
+
+  function view(uid) {
+    const bundle=get(uid);
+    if (!bundle) return;
+    const rows=entries(uid), first=rows.find(row=>row.state==="loaded");
+    return {project:bundle.project,state:bundle.state,...(bundle.candidate ? {candidate:bundle.candidate} : {}),
+      ...(bundle.state==="open" && first ? {deployBy:new Date(first.loaded_at+day).toISOString()} : {}),
+      items:rows.map(row=>({itemNumber:row.item_number,state:row.state,commit:row.commit_id,change:row.change,postDeployCheck:row.post_check,
+        ...(row.extra ? {extraWork:row.extra} : {}),...(row.note ? {note:row.note} : {}),...(row.follow_up ? {followUpItem:row.follow_up} : {})}))};
+  }
+  // 닫힌 수정이 아직 배포를 기다리면 그 배포 Item 번호를 돌려준다.
+  const waitingIn=uid=>db.prepare(`SELECT b.item_number AS number FROM runtime_release_entry e JOIN runtime_release_bundle b
+    ON b.scope=e.scope AND b.item=e.bundle WHERE e.scope=? AND e.item=? AND e.state IN ('loaded','rolled_back') ORDER BY e.loaded_at DESC LIMIT 1`).get(scope,uid)?.number;
+
+  return {get,openFor,validate,ready,reserve,cancelPending,settle,open,lock,record,closeBlocked,due,request,view,waitingIn};
+}

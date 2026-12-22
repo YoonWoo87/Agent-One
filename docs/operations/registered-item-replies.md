@@ -133,6 +133,20 @@ Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합�
 
 같은 후보·실패 관찰·수정 지시의 재작업을 다시 요청하면 `assign_rework`가 기존 배정 ID와 기록된 상태를 돌려줍니다. 비서는 그 ID로 배정을 이어서 조회합니다. 새 관찰이나 다른 보완 접근으로 요청하면 새 배정이 가능합니다. 기존 대화가 닫혀 전달 전 차단된 배정은 원래 대화 상태가 확인된 경우에 새 대화를 지정하여 이어갑니다.
 
+## 고친 것을 모아 한 번에 배포할 때
+
+수정 Item은 검증이 끝나면 배포 묶음에 넘기고 닫습니다. 배포는 프로젝트마다 하나뿐인 배포 Item이 맡습니다. 목록은 Agent-One 원장에 있고 배포 Item의 `item_progress` 결과 `release`에 나옵니다.
+
+1. 비서가 배포 Item을 만들고 `release_bundle`의 `open`으로 묶음을 엽니다. 한 프로젝트에 열린 묶음은 하나입니다.
+2. PM이 수정을 묶음 브랜치에 합치고 시험한 뒤 회신의 `requiredOutputs.release`에 커밋과 `testsPassed`를 적습니다.
+3. 비서가 `complete_existing_item`에 `release`를 넣어 수정 Item을 닫습니다. Agent-One은 PM 회신에 그 커밋과 시험 통과가 있는지 대조합니다. 닫는 글에는 "검증 끝, 다음 배포에 포함"과 배포 Item 번호가 남습니다. 이때 이 Item을 기다리던 Item도 깨어납니다.
+4. 첫 수정이 실린 지 24시간이 지나거나 비서가 `ready`를 부르면 배포 Item의 대화를 깨웁니다. 잠그지 않으면 하루에 한 번 다시 알립니다.
+5. 비서가 `lock`으로 배포할 커밋을 고정합니다. 그 뒤에 끝난 수정은 새 배포 Item에 싣습니다.
+6. 검수와 배포를 한 번씩 하고 수정마다 `record`로 결과를 적습니다. `applied`는 운영에서 확인함, `excluded`는 이번 배포에서 뺌, `rolled_back`은 이전 판으로 되돌려 운영에 없음을 뜻합니다. 뺀 수정에는 이어서 고칠 새 Item 번호(`followUpItem`)가 필요합니다.
+7. 모든 수정이 `applied`나 `excluded`일 때만 배포 Item을 닫을 수 있습니다.
+
+닫힌 수정 Item은 다시 열지 않습니다. 소유자가 Orca에서 배포 Item을 직접 닫으면 아직 나가지 않은 수정은 같은 프로젝트의 다음 묶음을 열 때 옮겨집니다. 정식 업무로 묶인 Item(`bind_formal_item`)은 기존 완료 절차를 그대로 씁니다. 묶음 원장은 설치 PC마다 따로 있습니다.
+
 ## 소유자가 목표의 완료 기준을 변경할 때
 
 같은 목표에서 목적이나 필수 시험을 바꿀 때 비서는 원래 Item 대화에서 `goal_status`에 `goalId`와 `proposedRevision`을 전달합니다. 제안에는 바로 다음 `revision`, 새 `objective`, 전체 `requiredTestIds`를 적습니다. 반환된 `revisionProposal.previous`와 `proposed`를 소유자에게 보여 주고, 어떤 시험을 추가하거나 제외하는지 설명합니다. 제안 조회만으로 기준선이 바뀌지는 않습니다.

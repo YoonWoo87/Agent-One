@@ -606,6 +606,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="bind_formal_item") return items.bindFormal(input);
       if (action==="complete_formal_item") return items.completeFormal(input);
       if (action==="complete_existing_item") return items.completeExisting(input);
+      if (action==="release_bundle") return items.releaseBundle(input);
       if (action==="transfer_item_chat") return items.transferChat(input);
       if (action==="list_stuck_item_chats") return items.listStuckChats();
     }

@@ -3028,3 +3028,119 @@ for (const entry of ["turn end","item_progress"]) test("A blocked Item returns t
   assert.equal(f.item.status,"in_progress");
   assert.equal(f.item.wait,null);
 });
+
+// 고친 Item은 검증이 끝나면 배포 묶음에 넘기고 닫고, 배포 Item 하나가 모아서 배포한다(2026-12-22 소유자 결정).
+async function bundleFixture(t) {
+  const f=fixture(t), goalId="bundle-goal", commit="c".repeat(40), releaseItem=300;
+  const route={owner:{botId},assignee:{kind:"bot",botId},chat:{id:chatId},links:[],wait:null};
+  const add=(number,status="planned")=>{ const item={...structuredClone(route),uid:"synthetic-item-"+number,number,version:3,lastEventId:"e3",status}; f.items.push(item); return item; };
+  const bundle=add(releaseItem);
+  f.page=()=>({botId,items:structuredClone(f.items.filter(entry=>entry.status!=="done"))});
+  await f.call("register_chat_goal",{goalId,revision:1,objective:"Fix",requiredTestIds:["proof"],chatId,itemNumber});
+  const sql=(text,...values)=>{ using db=f.openDatabase(); return db.prepare(text).all(...values); };
+  const snapshot=JSON.stringify({lock:{requiredOutputs:[],candidate:{ownerId:"owner",projectId:"project",goalId,revision:1,candidateSha256:"d".repeat(64)}}});
+  const report=release=>sql("INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,body,snapshot,reply) VALUES(?,?,1,?,'software_pm','{}',?,?) RETURNING assignment",
+    JSON.stringify(["owner","project","library"]),goalId,"fix-"+Math.random(),snapshot,JSON.stringify({disposition:"ready",requiredOutputs:{release}}));
+  const release={releaseItem,commit,change:"뒤로가기가 이전 화면으로 갑니다",postDeployCheck:"휴대폰에서 뒤로가기 확인"};
+  const close=()=>f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version,basis:"묶음 브랜치 시험 통과",release});
+  const manage=(action,input={})=>f.call("release_bundle",{action,itemNumber:releaseItem,...input});
+  return Object.assign(f,{add,bundle,sql,report,release,close,manage,commit,releaseItem});
+}
+
+test("A verified fix closes into the open release bundle only with the PM's commit and test result",async t => {
+  const f=await bundleFixture(t);
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  assert.equal((await f.close()).reason,"release_not_open");
+  assert.equal((await f.manage("open",{project:"여행"})).state,"open");
+  assert.equal((await f.manage("open",{project:"여행"})).state,"open");
+  f.add(301);
+  const second=await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"});
+  assert.deepEqual([second.reason,second.releaseItem],["bundle_exists",300]);
+
+  f.sql("DELETE FROM runtime_assignment RETURNING assignment");
+  assert.equal((await f.close()).reason,"release_commit_unverified");
+  f.report({commit:f.commit,testsPassed:false,tests:"1 failed"});
+  assert.equal((await f.close()).reason,"release_commit_unverified");
+  assert.deepEqual(f.writes,[]);
+  await assert.rejects(f.call("complete_existing_item",{itemNumber,expectedVersion:8,release:f.release}),/goes with basis/u);
+
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  const closed=await f.close();
+  assert.equal(closed.state,"completed",JSON.stringify(closed));
+  assert.match(f.writes.at(-1).body,/검증 끝, 다음 배포\(Item 300\)에 포함 · 아직 운영에는 반영되지 않음/u);
+  assert.deepEqual(closed.release.items.map(entry=>[entry.itemNumber,entry.state]),[[itemNumber,"loaded"]]);
+  assert.match(f.sql("SELECT text FROM runtime_self_decision")[0].text,/^다음 배포\(Item 300\)에 포함/u);
+});
+
+test("A release Item closes only after it is locked and every fix has a production result",async t => {
+  const f=await bundleFixture(t);
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  await f.manage("open",{project:"여행"});
+  assert.equal((await f.manage("lock",{candidate:f.commit})).reason,"bundle_empty");
+  await f.close();
+  const finish=()=>f.call("complete_existing_item",{itemNumber:300,expectedVersion:f.bundle.version,basis:"운영 확인 끝"});
+  assert.deepEqual((await finish()).items,[itemNumber]);
+  const applied={itemNumber,outcome:"applied",note:"운영에서 확인"};
+  assert.equal((await f.manage("record",{results:[applied]})).reason,"bundle_not_locked");
+
+  const locked=await f.manage("lock",{candidate:f.commit});
+  assert.equal(locked.state,"locked");
+  assert.equal(f.bundle.status,"in_progress");
+  assert.equal(locked.version,f.bundle.version);
+  // 잠근 뒤에는 다음 묶음을 열 수 있고, 잠근 묶음에는 더 싣지 못한다.
+  f.add(301);
+  assert.equal((await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"})).state,"open");
+  f.item.status="in_progress";
+  assert.equal((await f.close()).reason,"release_not_open");
+  f.item.status="done";
+
+  assert.equal((await f.manage("record",{results:[{...applied,outcome:"rolled_back"}]})).state,"recorded");
+  assert.equal((await finish()).reason,"release_unfinished");
+  assert.equal((await f.manage("record",{results:[{...applied,outcome:"excluded"}]})).reason,"follow_up_required");
+  assert.equal((await f.manage("record",{results:[applied]})).state,"recorded");
+  assert.equal((await f.call("item_progress",{itemNumber:300})).release.items[0].state,"applied");
+  assert.equal((await finish()).state,"completed");
+});
+
+test("The release Item's chat wakes a day after the first fix or right away when asked, and a waiting Item learns the fix is not live",async t => {
+  const f=await bundleFixture(t);
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  await f.manage("open",{project:"여행"});
+  const waiting=f.add(302,"waiting");
+  waiting.wait={text:`Agent-One [item:${itemNumber}:${f.item.uid}] 끝나면 재개`,at:Date.now()};
+  assert.equal((await f.manage("ready")).reason,"bundle_empty");
+  await f.close();
+  f.bundle.updatedAt=Date.now()-3*86_400_000;
+  const woke=pattern=>f.deliveries.filter(delivery=>pattern.test(delivery.text));
+  const pass=async()=>{ f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  await pass();
+  assert.equal(woke(/배포할 때가 된 것/u).length,0);
+  assert.equal(woke(/planned_stale/u).length,0);
+  assert.match(woke(/waited_item_done/u)[0].text,/아직 운영에는 없습니다\(배포 Item 300\)/u);
+
+  f.sql("UPDATE runtime_release_entry SET loaded_at=loaded_at-90000000 RETURNING item");
+  await pass(); await pass();
+  assert.equal(woke(/release_due/u).length,1);
+  assert.match(woke(/release_due/u)[0].text,/배포 Item 300[\s\S]*lock으로 잠그세요/u);
+  assert.equal((await f.manage("ready")).state,"release_requested");
+  await pass(); await pass();
+  assert.equal(woke(/release_requested/u).length,1);
+});
+
+test("A lost close response settles the bundle entry on retry, and fixes of a release Item the owner closed move to the next bundle",async t => {
+  const f=await bundleFixture(t);
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  await f.manage("open",{project:"여행"});
+  f.loseWrite=true;
+  await f.close();
+  f.loseWrite=false;
+  assert.equal(f.item.status,"done");
+  const state=()=>f.sql("SELECT state,bundle FROM runtime_release_entry").map(row=>({...row}));
+  if (state()[0].state==="pending") assert.equal((await f.manage("lock",{candidate:f.commit})).reason,"load_unconfirmed");
+  assert.equal((await f.close()).state,"completed");
+  assert.deepEqual(state(),[{state:"loaded",bundle:"synthetic-item-300"}]);
+  f.bundle.status="done";
+  f.add(301);
+  assert.equal((await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"})).state,"open");
+  assert.deepEqual(state(),[{state:"loaded",bundle:"synthetic-item-301"}]);
+});
