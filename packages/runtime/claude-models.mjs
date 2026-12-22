@@ -1,10 +1,12 @@
 // 새 Claude 모델이 나오면 Agent-One 봇이 따라가도록, 조용할 때 Claude Code를 업데이트하고 버전이 박힌 봇 모델을 별칭으로 바꾼다.
 import {execFileSync} from "node:child_process";
+import {createHash,randomUUID} from "node:crypto";
 import {existsSync,readFileSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {homedir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {fileURLToPath} from "node:url";
+import {sendLocal} from "./receive-github-review.mjs";
 import {agentOneBots} from "./update-drain.mjs";
 
 // Orca의 모델 목록은 설치된 Claude Code가 정한다. 옛 Claude Code에는 새 모델이 나타나지 않는다.
@@ -41,47 +43,75 @@ function query(path,use) {
   try { return use(db); } finally { db.close(); }
 }
 
+const canonical=value=>value && typeof value==="object" && !Array.isArray(value)
+  ? `{${Object.keys(value).sort().map(key=>JSON.stringify(key)+":"+canonical(value[key])).join(",")}}` : JSON.stringify(value);
+
+// 대화 하나의 모델을 바꾸는 CLI가 없어, Orca 앱의 모델 선택기와 같은 로컬 요청(agentSession.setOption)을 보낸다.
+export async function setChatOption({chat,fence,key,value,orca,run}) {
+  const method="agentSession.setOption", fields={key,value};
+  const reply=await sendLocal({method,begin:()=>true,params:{...fields,envelope:{sessionId:chat,
+    clientOperationId:`${Date.now()}-${randomUUID().replaceAll("-","")}`,expectedRuntimeFence:fence,
+    payloadFingerprint:createHash("sha256").update(canonical({method,sessionId:chat,fields})).digest("hex")}}},
+  args=>JSON.parse(run(orca,args)));
+  if (reply?.ok!==true || reply.result?.ok!==true) throw new Error(reply?.error?.message ?? reply?.result?.refusal?.message ?? "Orca did not change the chat model");
+}
+
 // 별칭(sonnet, opus 등)으로 두면 Orca가 대화를 시작하거나 이어받을 때마다 그 계열의 최신 모델이 된다.
-// `orca bot set`은 그 봇의 모든 대화를 바꾸므로, 열린 대화에 다른 계열이 섞여 있으면 소유자의 선택으로 보고 건드리지 않는다.
-// 추론 강도만 다른 대화는 봇의 기본 강도로 맞춰진다. 그 대화 하나 때문에 봇 전체가 옛 모델에 남는 것보다 낫다.
-export function followLatest({run,orca,botsRoot,dataDir}) {
+// 계열과 추론 강도는 대화마다 지금 값을 유지한다. `orca bot set`은 그 봇의 모든 대화를 기본값으로 바꾸므로, 뒤에 대화별 값을 되돌린다.
+// 대화를 먼저 바꿔 보는 것은 되돌리는 길이 막힌 Orca에서 `orca bot set`을 실행하지 않기 위해서다.
+export async function followLatest({run,orca,botsRoot,dataDir,setOption=setChatOption}) {
   const profile=read(join(dataDir,"orca-profile-index.json"))?.activeProfileId;
   if (typeof profile!=="string" || !/^[\w-]+$/u.test(profile)) return {state:"unavailable",reason:"active Orca profile is unknown"};
   const row=query(join(dataDir,"profiles",profile,"profile-state.db"),db=>
     db.prepare("SELECT payload FROM profile_state_documents WHERE domain='bots'").get());
   const mine=new Set(agentOneBots(botsRoot));
-  const pinned=JSON.parse(row?.payload ?? "[]").filter(bot=>mine.has(bot.id) && bot.agent==="claude" && PINNED.test(bot.launch?.model ?? ""));
-  if (!pinned.length) return {state:"following",changed:[],kept:[]};
-  const models=JSON.parse(run(orca,["agent","models","--agent","claude","--json"])).result?.models ?? [];
+  const records=ids=>query(join(dataDir,"agent-session-domain.db"),db=>{
+    const record=db.prepare("SELECT record_json FROM agent_session_records WHERE session_id=?");
+    return ids.flatMap(id=>{ const found=record.get(id); return found ? [{id,...JSON.parse(found.record_json)}] : []; });
+  });
+  const align=async wanted=>{
+    let count=0;
+    for (const chat of records([...wanted.keys()])) for (const [key,value] of Object.entries(wanted.get(chat.id))) {
+      if (value===undefined || chat.options?.[key]===value) continue;
+      try { await setOption({chat:chat.id,fence:chat.lease?.runtimeFence,key,value,orca,run}); count++; }
+      catch (error) { throw new Error(`chat ${chat.id} ${key}=${value}: ${error.message}`); }
+    }
+    return count;
+  };
   const changed=[], kept=[];
-  for (const bot of pinned) {
-    const alias=family(bot.launch.model), effort=bot.launch.options?.effort, entry={bot:bot.name,from:bot.launch.model};
-    if (!models.some(model=>model.id===alias)) { kept.push({...entry,reason:"alias_not_listed"}); continue; }
+  let models;
+  for (const bot of JSON.parse(row?.payload ?? "[]").filter(bot=>mine.has(bot.id) && bot.agent==="claude")) {
+    const entry={bot:bot.name,...(bot.launch?.model ? {from:bot.launch.model} : {})};
     try {
-      const chats=JSON.parse(run(orca,["bot","chats","--bot",bot.id,"--json"])).result.chats.filter(chat=>!chat.closed);
-      const options=query(join(dataDir,"agent-session-domain.db"),db=>{
-        const record=db.prepare("SELECT record_json FROM agent_session_records WHERE session_id=?");
-        return chats.map(chat=>record.get(chat.id)).filter(Boolean).map(found=>JSON.parse(found.record_json))
-          .filter(found=>found.provider==="claude").map(found=>found.options ?? {});
-      });
-      if (options.some(option=>option.model && family(option.model)!==alias)) {
-        kept.push({...entry,reason:"mixed_chats"}); continue;
+      const chats=JSON.parse(run(orca,["bot","chats","--bot",bot.id,"--json"])).result.chats;
+      const claude=records(chats.map(chat=>chat.id)).filter(chat=>chat.provider==="claude" && family(chat.options?.model));
+      const pinned=PINNED.test(bot.launch?.model ?? "");
+      if (!pinned && !claude.some(chat=>PINNED.test(chat.options.model))) continue;
+      models??=JSON.parse(run(orca,["agent","models","--agent","claude","--json"])).result?.models ?? [];
+      const alias=pinned ? family(bot.launch.model) : undefined;
+      if ([alias,...claude.map(chat=>family(chat.options.model))].some(name=>name && !models.some(model=>model.id===name))) {
+        kept.push({...entry,reason:"alias_not_listed"}); continue;
       }
-      const reply=JSON.parse(run(orca,["bot","set","--bot",bot.id,"--model",alias,...(effort ? ["--effort",effort] : []),"--json"]));
-      if (reply.ok!==true) throw new Error(reply.error?.message ?? "orca bot set was refused");
-      changed.push({...entry,to:alias});
+      const wanted=new Map(claude.map(chat=>[chat.id,{model:family(chat.options.model),effort:chat.options.effort}]));
+      const count=await align(wanted), effort=bot.launch?.options?.effort;
+      if (alias) {
+        const reply=JSON.parse(run(orca,["bot","set","--bot",bot.id,"--model",alias,...(effort ? ["--effort",effort] : []),"--json"]));
+        if (reply.ok!==true) throw new Error(reply.error?.message ?? "orca bot set was refused");
+        await align(wanted);
+      }
+      changed.push({...entry,...(alias ? {to:alias} : {}),chats:count});
     } catch (error) { kept.push({...entry,reason:error.message}); }
   }
-  return {state:changed.length ? "changed" : "kept",changed,kept};
+  return {state:changed.length ? "changed" : kept.length ? "kept" : "following",changed,kept};
 }
 
 // CHECK_EVERY마다 한 번, 일하는 대화가 없을 때만 실행한다. 바쁘면 시각을 적지 않아 다음 실행에서 다시 본다.
-export function keepLatest({statePath,claude,orca,run,botsRoot,dataDir=orcaData(),now=Date.now()}) {
+export async function keepLatest({statePath,claude,orca,run,botsRoot,dataDir=orcaData(),now=Date.now(),setOption}) {
   if (now-(read(statePath)?.checkedAt ?? 0)<CHECK_EVERY) return {state:"skipped"};
   if (working(run,orca)) return {state:"waiting_for_quiet_window"};
   const update=updateClaude({run,claude});
   let bots;
-  try { bots=followLatest({run,orca,botsRoot,dataDir}); } catch (error) { bots={state:"unavailable",reason:error.message}; }
+  try { bots=await followLatest({run,orca,botsRoot,dataDir,setOption}); } catch (error) { bots={state:"unavailable",reason:error.message}; }
   const result={state:"checked",update,bots};
   writeFileSync(statePath+".tmp",JSON.stringify({checkedAt:now,...result},null,2)+"\n",{mode:0o600});
   renameSync(statePath+".tmp",statePath);
@@ -111,6 +141,6 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
   try {
     const [statePath,orca,botsRoot]=process.argv.slice(2);
     if ([statePath,orca,botsRoot].some(value=>!value)) throw new Error("Usage: claude-models.mjs <state> <orca> <bots root>");
-    process.stdout.write(JSON.stringify(keepLatest({statePath,orca,botsRoot,claude:findClaude({run:execute}),run:execute})));
+    process.stdout.write(JSON.stringify(await keepLatest({statePath,orca,botsRoot,claude:findClaude({run:execute}),run:execute})));
   } catch (error) { process.stderr.write(error.message); process.exitCode=1; }
 }

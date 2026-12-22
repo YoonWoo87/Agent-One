@@ -361,7 +361,7 @@ if (process.argv[1] && realpathSync(process.argv[1])===realpathSync(fileURLToPat
     catch (error) { result.autopilot=`failed: ${error.message}`; }
     // 이 Mac에서만 끄려면 settings.json에 "claudeUpdate": "off"를 넣는다.
     if (settings.claudeUpdate!=="off") {
-      try { result.claude=keepLatest({statePath:join(stateDir,"claude-models.json"),orca:settings.orca,claude:findClaude({run:execute}),run:execute,botsRoot:join(homedir(),".orca","bots")}); }
+      try { result.claude=await keepLatest({statePath:join(stateDir,"claude-models.json"),orca:settings.orca,claude:findClaude({run:execute}),run:execute,botsRoot:join(homedir(),".orca","bots")}); }
       catch (error) { result.claude={state:"failed",reason:error.message}; }
     }
     writeJson(join(stateDir,"result.json"),{at:new Date().toISOString(),...result});

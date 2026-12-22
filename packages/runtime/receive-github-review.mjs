@@ -108,7 +108,7 @@ export async function receiveReview({issue,item,itemUid,chat,commentId,ledger}, 
 }
 
 // First admission uses the same authenticated local RPC as the CLI, with an ID reserved before any write.
-export async function sendLocal({target,text,requestId,prepare,begin},orca){
+export async function sendLocal({target,text,requestId,prepare,begin,method="agent.send",params={id:target,text}},orca){
   const current=await orca(["status","--environment","local","--json"]);
   const folder=process.env.ORCA_USER_DATA_PATH??(process.platform==="win32"
     ? join(process.env.APPDATA,"orca"):join(homedir(),"Library","Application Support","orca"));
@@ -135,8 +135,8 @@ export async function sendLocal({target,text,requestId,prepare,begin},orca){
     conn.once("connect",async ()=>{
       try{
         if((prepare&&!await prepare())||conn.destroyed||!begin()){conn.destroy();return;}
-        conn.write(JSON.stringify({id:wireId,method:"agent.send",authToken:metadata.authToken,
-          orchestrationRequestId:requestId,params:{id:target,text}})+"\n");
+        conn.write(JSON.stringify({id:wireId,method,authToken:metadata.authToken,
+          orchestrationRequestId:requestId,params})+"\n");
       }catch(error){conn.destroy(error);}
     });
     conn.on("data",chunk=>{
