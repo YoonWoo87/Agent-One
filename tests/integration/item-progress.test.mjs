@@ -58,7 +58,7 @@ function fixture(t,legacyItemCompletions,workerRole="software_pm") {
         const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
         if (after && state.historyUnavailable) throw Error("Orca Item history temporarily unavailable");
         const events=after ? state.events.filter(event=>Number(event.id?.slice(1))>after) : state.events;
-        return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3])),events}));
+        return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3]) || entry.uid===args[3]),events}));
       }
       case "bot item list": if (state.page) return ok(state.page(args));
         return ok({botId,items:structuredClone(state.items.filter(entry=>entry.status==="in_progress"))});
@@ -440,6 +440,26 @@ for (const pm of ["working","waiting-on-own-wake","idle"]) test("An ending turn 
   assert.deepEqual(result.activeWorkers,["build-1"]);
   assert.equal(f.item.status,"in_progress");
   assert.equal(f.writes.length,0);
+});
+
+test("Sending an assignment shows its planned Item as in progress, and a write Orca missed is retried when the turn ends",async t => {
+  for (const slow of [false,true]) {
+    const f=fixture(t), goalId="planned-start", revision=1;
+    f.item.status="planned";
+    await f.call("register_chat_goal",{goalId,revision,objective:"Fix small defects",requiredTestIds:["proof"],chatId,itemNumber});
+    assert.equal(f.item.status,"planned");
+    if (slow) f.beforeWrite=()=>{ throw Error("Orca request timed out"); };
+    const sent=await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Fix"});
+    assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+    assert.equal(f.item.status,slow ? "planned" : "in_progress");
+    f.beforeWrite=undefined;
+    const handoff=f.handoff();
+    f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body}];
+    f.chatStates={[workerChat]:"working"};
+    f.turn="done";
+    await f.finishTurn();
+    assert.equal(f.item.status,"in_progress");
+  }
 });
 
 // PM이 "팀원에게 맡겼다"는 중간 안내로 차례를 끝내도 회신이나 작업 종료로 처리하면 안 된다(이슈 246).

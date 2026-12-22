@@ -149,6 +149,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     checks INTEGER NOT NULL DEFAULT 0,next_check INTEGER NOT NULL,PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_turn_page (
     scope TEXT NOT NULL,chat TEXT NOT NULL,cursor TEXT NOT NULL, PRIMARY KEY(scope,chat)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_start (
+    scope TEXT NOT NULL,item TEXT NOT NULL,chat TEXT NOT NULL, PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_recovery (
     scope TEXT NOT NULL, item TEXT NOT NULL, checkpoint TEXT NOT NULL, version INTEGER NOT NULL,
     item_number INTEGER NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL, details TEXT NOT NULL,
@@ -1378,11 +1380,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function lookup(itemNumber, after) {
     if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
-    if (!Number.isSafeInteger(itemNumber) || itemNumber < 1) throw Error("Invalid Orca Item number");
+    // 번호 대신 Item의 uid도 받는다.
+    const byUid=typeof itemNumber==="string" && safeId.test(itemNumber);
+    if (!byUid && (!Number.isSafeInteger(itemNumber) || itemNumber < 1)) throw Error("Invalid Orca Item number");
     const result = await call(["bot","item","show",String(itemNumber),...(after ? ["--after",after] : []),...local]);
     const view = result?.ok === true && result.result && {...result.result,item:asParked(result.result.item)};
     const item = view?.item;
-    if (!item || item.number !== itemNumber || !safeId.test(item.uid ?? "") ||
+    if (!item || (byUid ? item.uid : item.number) !== itemNumber || !positiveInteger(item.number) || !safeId.test(item.uid ?? "") ||
         !Number.isSafeInteger(item.version) || !Array.isArray(item.links) || !Array.isArray(view.events))
       throw Error("Orca Item lookup unavailable");
     return view;
@@ -1425,6 +1429,28 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     let latest;
     try { latest = (await show(item.number)).item; } catch { latest = item; }
     return {error:rejected(latest,response?.error?.code ?? "write_unconfirmed")};
+  }
+
+  // 담당에게 맡긴 Item이 예정이나 막힘으로 남으면 일하는 중인데도 멈춘 것처럼 보인다(2026-12-22 Item 230·232).
+  // 배정을 보낸 직후 진행 중으로 바꾸고, Orca가 느려 바꾸지 못하면 적어 두었다가 차례 끝에 다시 한다.
+  async function showStarted(uid) {
+    try {
+      const {item}=await show(uid);
+      if (item.status==="planned" && !item.question) {
+        const moved=await move(item,"in-progress");
+        if (moved.error && !isWorking(moved.error.itemStatus)) return;
+        db.prepare("DELETE FROM runtime_item_hold WHERE scope=? AND item=?").run(scope,item.uid);
+      }
+      db.prepare("DELETE FROM runtime_item_start WHERE scope=? AND item=?").run(scope,uid);
+    } catch { /* 차례 끝에 다시 한다. */ }
+  }
+  async function noteAssignmentSent(goalId,result) {
+    if (!nativeSession || !["sent","waiting"].includes(result?.state)) return;
+    const row=db.prepare(`SELECT item FROM runtime_formal_item_goal WHERE scope=? AND goal=?
+      UNION SELECT item FROM runtime_item_goal_link WHERE scope=? AND goal=?`).get(scope,goalId,scope,goalId);
+    if (!row) return;
+    db.prepare("INSERT OR REPLACE INTO runtime_item_start VALUES(?,?,?)").run(scope,row.item,nativeSession);
+    await showStarted(row.item);
   }
 
   async function observeTurn(chat) {
@@ -1575,6 +1601,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     // The Stop hook ends this process after 55 seconds. Save the Orca cursor after each small page so the next turn continues there.
     const until=Date.now()+budget;
     const results=[];
+    for (const {item} of db.prepare("SELECT item FROM runtime_item_start WHERE scope=? AND chat=? LIMIT 3").all(scope,nativeSession)) await showStarted(item);
     for (let pages=0; pages<4; pages++) {
       const page=db.prepare("SELECT cursor FROM runtime_item_turn_page WHERE scope=? AND chat=?").get(scope,nativeSession);
       const reply=await call(["bot","item","list","--here","--status","in-progress,waiting","--limit","2",
@@ -2249,6 +2276,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       next:`이 Item의 목표에 끝나지 않은 배정이 남아 있습니다(${ids}). 각 항목의 next대로 collect_role로 회신을 모으거나, 보내지 못한 배정(never_sent)은 reassign_role(supersedes)로 다시 보낸 뒤 이 호출을 다시 하세요.`+
         (result.reason==="legacy_completion_not_approved" ? " 이 거부에는 소유자의 닫기 승인이 아직 확인되지 않은 것도 함께 들어 있으니, 배정을 마무리해도 승인이 없으면 이 Item에서 소유자에게 닫기를 물어 답을 받아야 합니다." : "")};
   }
-  return {advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {noteAssignmentSent,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting:completeExistingExplained,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

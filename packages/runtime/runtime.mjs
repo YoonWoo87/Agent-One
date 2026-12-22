@@ -100,10 +100,14 @@ export function openRuntime(config, directory, dependencies = {}) {
     tier:input.tier,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
   const admitAssignment = input => capacity.admit(admission(input));
   // 배정을 기록한 뒤의 실패는 같은 배정 ID의 회수가 이어받는다. 기록하기 전에 Orca 응답이 끊긴 배정만 다시 보내게 한다.
-  const sendAssignment = (input,evidence) => assignments.assign(input,evidence).catch(error => {
-    if (error?.message!=="Orca request timed out" || assignments.recorded(input)) throw error;
-    return capacity.resendLater(admission(input));
-  });
+  const sendAssignment = async (input,evidence) => {
+    const result=await assignments.assign(input,evidence).catch(error => {
+      if (error?.message!=="Orca request timed out" || assignments.recorded(input)) throw error;
+      return capacity.resendLater(admission(input));
+    });
+    await items.noteAssignmentSent(input.goalId,result);
+    return result;
+  };
   // 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약한다.
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
