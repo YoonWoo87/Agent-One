@@ -3076,12 +3076,13 @@ for (const entry of ["turn end","item_progress"]) test("A blocked Item returns t
 });
 
 // 고친 Item은 검증이 끝나면 배포 묶음에 넘기고 닫고, 배포 Item 하나가 모아서 배포한다(2026-12-22 소유자 결정).
-async function bundleFixture(t) {
+async function bundleFixture(t,{formal=false}={}) {
   const f=fixture(t), goalId="bundle-goal", commit="c".repeat(40), releaseItem=300;
   const route={owner:{botId},assignee:{kind:"bot",botId},chat:{id:chatId},links:[],wait:null};
   const add=(number,status="planned")=>{ const item={...structuredClone(route),uid:"synthetic-item-"+number,number,version:3,lastEventId:"e3",status}; f.items.push(item); return item; };
   const bundle=add(releaseItem);
   f.page=()=>({botId,items:structuredClone(f.items.filter(entry=>entry.status!=="done"))});
+  if (formal) assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]})).state,"bound");
   await f.call("register_chat_goal",{goalId,revision:1,objective:"Fix",requiredTestIds:["proof"],chatId,itemNumber});
   const sql=(text,...values)=>{ using db=f.openDatabase(); return db.prepare(text).all(...values); };
   const snapshot=JSON.stringify({lock:{requiredOutputs:[],candidate:{ownerId:"owner",projectId:"project",goalId,revision:1,candidateSha256:"d".repeat(64)}}});
@@ -3116,6 +3117,23 @@ test("A verified fix closes into the open release bundle only with the PM's comm
   assert.match(f.writes.at(-1).body,/검증 끝, 다음 배포\(Item 300\)에 포함 · 아직 운영에는 반영되지 않음/u);
   assert.deepEqual(closed.release.items.map(entry=>[entry.itemNumber,entry.state]),[[itemNumber,"loaded"]]);
   assert.match(f.sql("SELECT text FROM runtime_self_decision")[0].text,/^다음 배포\(Item 300\)에 포함/u);
+});
+
+// Item 180은 정식으로 묶여 있어 묶음에 싣지 못하고 배포가 끝날 때까지 열려 있었다(2026-12-22).
+test("A formally bound fix also closes into the release bundle, but never without one or during its formal completion",async t => {
+  const f=await bundleFixture(t,{formal:true});
+  await f.manage("open",{project:"여행"});
+  assert.equal((await f.close()).reason,"release_commit_unverified");
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:8,basis:"시험 통과"})).reason,"formal_binding_exists");
+  f.sql("UPDATE runtime_formal_item SET closing_version=8 RETURNING item");
+  assert.equal((await f.close()).reason,"formal_binding_exists");
+  assert.deepEqual(f.writes,[]);
+  f.sql("UPDATE runtime_formal_item SET closing_version=NULL RETURNING item");
+  const closed=await f.close();
+  assert.equal(closed.state,"completed",JSON.stringify(closed));
+  assert.deepEqual(closed.release.items.map(entry=>[entry.itemNumber,entry.state]),[[itemNumber,"loaded"]]);
+  assert.equal(f.item.status,"done");
 });
 
 test("A release Item closes only after it is locked and every fix has a production result",async t => {
