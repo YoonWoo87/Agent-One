@@ -83,6 +83,28 @@ test("the owner's encoding, trailing spaces and own sections are respected",()=>
   assert.match(text,/바뀐 규칙이다/u);
 });
 
+test("an untouched paragraph from the earlier template is replaced, and an edited one stays",()=>{
+  using dir=scratch();
+  const make=(name:string,rule:string,section:string)=>{
+    const path=join(dir.path,name+".md");
+    writeFileSync(path,`# PM\n\n${rule}\n\n그대로인 규칙이다.\n\n## 인계 카드\n\n${section}\n`);
+    return path;
+  };
+  const old=make("old","1. 옛 규칙이다.\n2. 둘째 줄이다.","옛 카드다."), next=make("next","1. 새 규칙이다.\n2. 둘째 줄이다.","새 카드다.");
+  const path=join(dir.path,"SOUL.md"), backup=path+".backup";
+  const rule="1. 옛 규칙이다.\r\n2. 둘째 줄이다.", mine="1. 옛 규칙이다.\r\n2. 둘째 줄이다. 내가 덧붙였다.";
+  const original=`# 내 봇\r\n\r\n${rule}\r\n\r\n그대로인 규칙이다.\r\n\r\n${mine}\r\n\r\n## 인계 카드\r\n\r\n옛 카드다.\r\n`;
+  writeFileSync(path,original);
+  assert.equal(syncSoul(path,"software_pm",next,old,backup).state,"added");
+  const text=readFileSync(path,"utf8");
+  assert.ok(text.startsWith(`# 내 봇\r\n\r\n그대로인 규칙이다.\r\n\r\n${mine}\r\n\r\n## 인계 카드\r\n\r\n옛 카드다.\r\n`));
+  assert.equal(text.match(/새 규칙이다/gu)!.length,1);
+  assert.equal(readFileSync(backup,"utf8"),original);
+  assert.equal(syncSoul(path,"software_pm",next,old).state,"verified");
+  assert.equal(syncSoul(path,"software_pm",next,next).state,"verified");
+  assert.equal(readFileSync(path,"utf8"),text);
+});
+
 // PM과 독립 검수는 책임연구원과 같은 모델로 일을 나누고 대조한다. 비서와 다른 봇의 모델은 건드리지 않는다.
 test("PMs run on the standard model, review on the deep model, and the secretary keeps its model",()=>{
   using dir=scratch();
