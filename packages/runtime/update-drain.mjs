@@ -144,6 +144,7 @@ export function remove(dir) { rmSync(join(dir,DRAIN_FILE),{force:true}); }
 // Windows 업데이트 도구가 부른다. 결과는 한 줄 JSON이다.
 //   drain <개인설정폴더> <tag> <commit> <orca> <봇폴더>
 //   finish <개인설정폴더> <orca> <installed|failed>
+//   nas-busy <개인설정폴더>
 if (import.meta.main) {
   const run=(file,args)=>execFileSync(file,args,{encoding:"utf8",timeout:120_000,windowsHide:true,stdio:["ignore","pipe","pipe"]});
   const [action,...rest]=process.argv.slice(2);
@@ -155,8 +156,10 @@ if (import.meta.main) {
     } else if (action==="finish" && rest.length===3 && ["installed","failed"].includes(rest[2])) {
       const [dir,orca,outcome]=rest;
       result=finish({dir,orca,run,outcome});
+    } else if (action==="nas-busy" && rest.length===1) {
+      result={busy:nasBusy(join(rest[0],"runtime.sqlite"))};
     } else {
-      console.error("Usage: update-drain.mjs drain <dir> <tag> <commit> <orca> <bots-root> | finish <dir> <orca> installed|failed");
+      console.error("Usage: update-drain.mjs drain <dir> <tag> <commit> <orca> <bots-root> | finish <dir> <orca> installed|failed | nas-busy <dir>");
       process.exit(2);
     }
     console.log(JSON.stringify(result));

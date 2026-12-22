@@ -79,14 +79,16 @@ try {
     }
 } catch {$failures.Add('team: '+$_.Exception.Message)}
 
-# 3. 업데이트 스크립트는 서명된 판본의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 기록한다.
+# 3. 업데이트 스크립트는 설치된 판본의 것으로 바꾼다. 판본에 없는 스크립트는 지우지 않고 기록한다.
 $shipped=Join-Path $release 'platform\windows\updater'
 $drift=[ordered]@{at=(Get-Date).ToString('o');active=$active;replaced=@();localOnly=@();failed=@();skipped=$null}
 # 되돌린 판본은 더 오래된 신뢰 키를 가질 수 있으므로, 업데이트로 설치한 판본일 때만 스크립트를 바꾼다.
 $applied=Read-Receipt 'last-applied.json'
 $commit=(Get-Content -LiteralPath (Join-Path $release 'windows-release.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).handoff.coreCommit
 $files=@(Get-ChildItem -LiteralPath $shipped -File)
-if(!$applied -or !$commit -or $applied.commit -cne $commit){$drift.skipped='active release was not installed by the updater';$files=@()}
+# dev 채널이 설치한 판본도 마찬가지다. Mac은 원래 고른 판본의 업데이트 도구를 쓴다.
+$devApplied=if($settings.channel -ceq 'dev'){Read-Receipt 'dev-applied.json'}
+if(!$commit -or $commit -cnotin @($applied.commit,$devApplied.commit)){$drift.skipped='active release was not installed by the updater';$files=@()}
 foreach($file in $files){
     $target=Join-Path $UpdaterRoot $file.Name
     if($file.Name -ceq 'After-Update.ps1'){continue}

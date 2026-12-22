@@ -5,7 +5,7 @@ import {existsSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,rm
 import {homedir} from "node:os";
 import {dirname,isAbsolute,join} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
-import {drain as drainWork,finish as finishDrain} from "../../packages/runtime/update-drain.mjs";
+import {drain as drainWork,finish as finishDrain,nasBusy} from "../../packages/runtime/update-drain.mjs";
 import {execute,findClaude,keepLatest} from "../../packages/runtime/claude-models.mjs";
 import {resumeStalled} from "../../packages/runtime/limit-resume.mjs";
 
@@ -144,10 +144,11 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
       if (listed.length!==1 || createHash("sha256").update(readFileSync(archive)).digest("hex")!==listed[0][1]) throw new Error("Mac asset checksum rejected");
     }
     // 새 판본은 결함 수정이므로 진행 중인 일보다 먼저 설치한다. 일하는 Agent-One 대화에 체크포인트 뒤 멈춤을 요청하고 잠시 기다린다.
-    // dev 빌드는 자주 바뀌므로 조용할 때 설치하고, DEV_DRAIN_AFTER 넘게 설치하지 못했을 때만 멈춤을 요청한다.
+    // 설치는 새 판본 폴더를 더하고 포인터만 바꾸므로, dev 빌드는 일하는 대화를 멈추지 않고 바로 설치한다. NAS 배포 중일 때만 미룬다.
     if (!quiet(run,settings.orca,root)) {
-      if (dev && !dev.overdue) return {status:"dev_waiting_for_quiet_window",tag,commit,current,pendingSince:dev.pendingSince};
-      const result=await drainWork({dir:privateDir,tag,commit,orca:settings.orca,run,botsRoot,dbPath:join(privateDir,"runtime.sqlite"),...drainOptions});
+      const dbPath=join(privateDir,"runtime.sqlite");
+      if (dev && nasBusy(dbPath,now)) return {status:"dev_held_for_nas",tag,commit,current,pendingSince:dev.pendingSince};
+      const result=dev ? {state:"ready"} : await drainWork({dir:privateDir,tag,commit,orca:settings.orca,run,botsRoot,dbPath,...drainOptions});
       if (result.state!=="ready") return {status:["draining","held_for_nas"].includes(result.state) ? "verified_draining_running_work" : "verified_waiting_for_quiet_window",
         tag,current,drain:result};
       drained=true;
@@ -191,8 +192,7 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
 }
 
 // dev 채널: Mac 빌드가 통과한 가장 최근 dev 푸시의 CI 산출물을 고르고, 빌드 기록의 커밋과 해시를 대조한다. 서명은 없다.
-// 설치할 것이 없으면 status를 돌려준다. 새 빌드가 처음 보인 때(dev-pending.json)부터 DEV_DRAIN_AFTER가 지났으면 overdue다.
-export const DEV_DRAIN_AFTER=2*3600_000;
+// 설치할 것이 없으면 status를 돌려준다. 새 빌드가 처음 보인 때는 dev-pending.json에 남긴다.
 export function resolveDev({settings,stateDir,run,current,now,arch,attemptPath}) {
   const runs=JSON.parse(run(settings.gh,["run","list","--repo",REPO,"--workflow","release-assets.yml","--branch","dev","--event","push","--json","databaseId,headSha,status","--limit","20"]));
   const build=runs.filter(r=>r.status==="completed" && /^[a-f0-9]{40}$/u.test(r.headSha)).find(r=>{
@@ -221,7 +221,7 @@ export function resolveDev({settings,stateDir,run,current,now,arch,attemptPath})
     throw new Error("Dev package differs from its build record");
   const pending=readJson(pendingPath) ?? {since:now};
   if (!existsSync(pendingPath)) writeJson(pendingPath,pending);
-  return {tag,commit,archive,pendingSince:pending.since,overdue:now-pending.since>=DEV_DRAIN_AFTER};
+  return {tag,commit,archive,pendingSince:pending.since};
 }
 
 // 업그레이드 때 브리핑이 실패했거나 비서가 소식 대화를 아직 열지 않았으면 다음 확인 때 다시 맡긴다.

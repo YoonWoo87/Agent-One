@@ -36,8 +36,6 @@ $statePath = Join-Path $PSScriptRoot 'last-applied.json'
 $attemptPath = Join-Path $PSScriptRoot 'last-attempt.json'
 $devStatePath = Join-Path $PSScriptRoot 'dev-applied.json'
 $devPendingPath = Join-Path $PSScriptRoot 'dev-pending.json'
-# dev 빌드는 자주 바뀌므로 일하는 봇이 없을 때 설치한다. 새 dev 빌드가 이 시간 넘게 설치되지 못했을 때만 일하는 대화를 체크포인트에서 멈추게 한다.
-$devDrainAfter = [TimeSpan]::FromHours(2)
 $pointer = Join-Path $install 'installation.json'
 
 function Write-Json([string]$path, $data) {
@@ -78,7 +76,7 @@ function Get-AgentOneProcesses {
 
 # 설치는 새 판본 폴더를 추가하고 포인터만 바꾼다. 뷰어는 설치 뒤 다시 켜므로 제외하고, Orca가 켜져 있으면 일하는 봇이 없을 때만 조용한 때로 본다.
 function Test-InUse {
-    # 일하던 Agent-One 대화를 멈추게 했으면(비우기 완료 또는 유예 시간 초과) 더 기다리지 않는다. 새 배정은 런타임이 보류한다.
+    # 일하던 Agent-One 대화를 멈추게 했거나(비우기 완료 또는 유예 시간 초과) 바로 설치하는 dev 빌드이면 더 기다리지 않는다.
     if ($script:drainReady) { return $false }
     if (@(Get-Process -Name Orca -ErrorAction SilentlyContinue).Count -eq 0) {
         return @(Get-AgentOneProcesses | Where-Object { $_.CommandLine -notmatch '(?i)\sviewer(?:\s|$)' }).Count -gt 0
@@ -114,6 +112,13 @@ function Invoke-UpdateDrain([string]$tag, [string]$commit, $current) {
     Write-Result $status @{ tag = $tag; commit = $commit; current = $current.commit; drain = $drain } | Out-Host
     return $false
 }
+# NAS 배포가 진행 중이거나 확인할 수 없으면(그 기능이 없는 예전 활성판) 참이다.
+function Test-NasBusy {
+    if (!$script:drainModule) { return $true }
+    $raw = & $settings.node $script:drainModule nas-busy (Split-Path -Parent $settings.privateConfig)
+    $reply = try { ($raw | Select-Object -Last 1) | ConvertFrom-Json } catch { $null }
+    $reply.busy -isnot [bool] -or $reply.busy
+}
 # 앞선 실행에서 멈추게 한 대화가 있으면 이어서 하라고 알린다. 멈춘 대화가 없으면 아무것도 보내지 않는다.
 function Complete-UpdateDrain([string]$outcome) {
     if (!$script:drainModule) { return }
@@ -125,7 +130,7 @@ try {
     $current = Read-Install
     $module = Join-Path $install "releases\$($current.digest)\packages\runtime\update-drain.mjs"
     if (!$StageOnly -and $settings.orca -and (Test-Path -LiteralPath $module -PathType Leaf)) { $script:drainModule = $module }
-    # settings.json의 "channel": "dev"이면 정식판 대신 dev 브랜치의 CI 빌드를 설치한다. 업데이트 스크립트 자체는 서명된 정식판에서만 바뀐다.
+    # settings.json의 "channel": "dev"이면 정식판 대신 dev 브랜치의 CI 빌드를 설치한다.
     $devChannel = !$StageOnly -and $settings.channel -ceq 'dev'
     $devState = if (Test-Path -LiteralPath $devStatePath) { Get-Content -LiteralPath $devStatePath -Raw | ConvertFrom-Json }
     if ($devChannel) {
@@ -156,7 +161,6 @@ try {
             $pending = [pscustomobject]@{ since = [DateTimeOffset]::Now.ToString('o') }
             Write-Json $devPendingPath $pending
         }
-        $devOverdue = [DateTimeOffset]::Now - [DateTimeOffset]::Parse($pending.since) -ge $devDrainAfter
         if (Test-Path -LiteralPath $attemptPath) {
             $attempt = Get-Content -LiteralPath $attemptPath -Raw | ConvertFrom-Json
             if ($attempt.tag -ceq $tag) {
@@ -287,11 +291,14 @@ if (r.status !== 0) process.exit(1);
         }
     }
     if (!$StageOnly -and (Test-InUse)) {
-        if ($devChannel -and !$devOverdue) {
-            Write-Result 'dev_waiting_for_quiet_window' @{ tag = $tag; commit = $commit; current = $current.commit; pendingSince = $pending.since }
-            return
-        }
-        if (!(Invoke-UpdateDrain $tag $commit $current)) { return }
+        if ($devChannel) {
+            # 설치는 새 판본 폴더를 더하고 포인터만 바꾸므로, dev 빌드는 일하는 대화를 멈추지 않고 바로 설치한다. NAS 배포 중일 때만 미룬다.
+            if (Test-NasBusy) {
+                Write-Result 'dev_held_for_nas' @{ tag = $tag; commit = $commit; current = $current.commit; pendingSince = $pending.since }
+                return
+            }
+            $script:drainReady = $true
+        } elseif (!(Invoke-UpdateDrain $tag $commit $current)) { return }
     }
     $script:installCleared = $true
 
