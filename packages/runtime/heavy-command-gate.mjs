@@ -153,6 +153,8 @@ async function gate(input) {
     if (os.getPriority(process.ppid) < os.constants.priority.PRIORITY_BELOW_NORMAL)
       os.setPriority(process.ppid, os.constants.priority.PRIORITY_BELOW_NORMAL);
   } catch { /* 우선순위를 못 바꿔도 명령은 막지 않는다. */ }
+  // 훅 자신은 바쁜 PC에서 밀리지 않게 보통 우선순위로 돌린다. 권한이 없는 운영체제에서는 그대로 둔다.
+  try { os.setPriority(os.constants.priority.PRIORITY_NORMAL); } catch { /* 그대로 진행한다. */ }
   const command = input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
   if (!isHeavyCommand(command)) return undefined;
   const owner = JSON.stringify([input.session_id ?? input.conversationId ?? process.ppid, input.agent_id ?? ""]);
