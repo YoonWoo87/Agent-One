@@ -169,6 +169,15 @@ try {
         Write-Receipt 'claude-models-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');result=($raw | ConvertFrom-Json)})
     }
 } catch {Write-Receipt 'claude-models-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');state='failed';reason=$_.Exception.Message})}
+# 사용 한도가 예정보다 일찍 풀리면, Orca가 원래 초기화 시각까지 붙잡아 둔 봇 대화를 한 번 깨운다.
+try {
+    $resume=Join-Path $release 'packages\runtime\limit-resume.mjs'
+    if($botId -and $settings.orca -and (Test-Path -LiteralPath $resume -PathType Leaf)){
+        $raw=& $settings.node $resume (Join-Path $UpdaterRoot 'limit-resume.json') $settings.orca $bots
+        if($LASTEXITCODE -ne 0){throw 'Usage limit resume check failed'}
+        Write-Receipt 'limit-resume-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');result=($raw | ConvertFrom-Json)})
+    }
+} catch {Write-Receipt 'limit-resume-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');state='failed';reason=$_.Exception.Message})}
 # 6. GitHub 자동 처리 예약 작업. 5분마다 깨어나고, 할 일이 없으면 20분마다만 두 담당자의 PR·이슈를 확인한다. 1분 주기는 실행의 95% 이상이 할 일 없이 끝났다.
 # 이미 있으면 그대로 두고, 예전 1분 주기만 5분으로 바꾼다. 실행 중인 처리는 끊기지 않는다.
 try {

@@ -7,6 +7,7 @@ import {dirname,isAbsolute,join} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {drain as drainWork,finish as finishDrain} from "../../packages/runtime/update-drain.mjs";
 import {execute,findClaude,keepLatest} from "../../packages/runtime/claude-models.mjs";
+import {resumeStalled} from "../../packages/runtime/limit-resume.mjs";
 
 const REPO="YoonWoo87/Agent-One";
 // Mac 정식판(Mac 전용판과 예전 공동판)의 체크섬 서명 키. release/allowed_signers의 agent-one-release와 같아야 한다.
@@ -364,6 +365,8 @@ if (process.argv[1] && realpathSync(process.argv[1])===realpathSync(fileURLToPat
       try { result.claude=keepLatest({statePath:join(stateDir,"claude-models.json"),orca:settings.orca,claude:findClaude({run:execute}),run:execute,botsRoot:join(homedir(),".orca","bots")}); }
       catch (error) { result.claude={state:"failed",reason:error.message}; }
     }
+    try { result.limitResume=resumeStalled({statePath:join(stateDir,"limit-resume.json"),orca:settings.orca,run:execute,botsRoot:join(homedir(),".orca","bots")}); }
+    catch (error) { result.limitResume={state:"failed",reason:error.message}; }
     writeJson(join(stateDir,"result.json"),{at:new Date().toISOString(),...result});
     console.log(JSON.stringify(result));
   } else if (action==="autopilot" && rest.length===1) {
