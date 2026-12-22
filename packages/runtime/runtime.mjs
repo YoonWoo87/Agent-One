@@ -97,7 +97,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending, pc:dependencies.readPc ?? readPc});
   // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
   const admission = input => ({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
-    tier:input.tier,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
+    tier:input.tier,role:input.role,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
   const admitAssignment = input => capacity.admit(admission(input));
   // 배정을 기록한 뒤의 실패는 같은 배정 ID의 회수가 이어받는다. 기록하기 전에 Orca 응답이 끊긴 배정만 다시 보내게 한다.
   const sendAssignment = async (input,evidence) => {

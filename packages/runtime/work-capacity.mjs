@@ -8,7 +8,8 @@ const local = ["--environment", "local", "--json"];
 // Every Claude bot shares one Claude Max account. The secretary is not counted.
 export const capacityLimits = Object.freeze({total:5, deep:2});
 // PC가 이보다 바쁘면 자리가 있어도 새 배정을 미룬다. 일하는 배정이 하나도 없으면 보낸다.
-export const pcLimits = Object.freeze({cpu:0.85, freeMemory:1.5 * 1024 ** 3});
+// 무거운 명령은 heavy-command-gate가 따로 줄을 세우므로, CPU만 바쁠 때는 일하는 배정이 cpuFrom개 이상일 때만 미루고 독립 검수(ot)는 미루지 않는다.
+export const pcLimits = Object.freeze({cpu:0.85, cpuFrom:3, freeMemory:1.5 * 1024 ** 3});
 // CPU는 1~4분 전 기록과 비교한 평균으로 본다. 잠깐 튀는 값으로 배정을 막지 않는다.
 const loadWindow = {newest:60_000, oldest:240_000};
 // 책임연구원(deep)과 수석연구원(critical) 배정은 어려운 일 자리 하나를 함께 쓴다.
@@ -49,6 +50,8 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
   try {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_capacity_wait') WHERE name='timed_out'").get())
       db.exec("ALTER TABLE runtime_capacity_wait ADD COLUMN timed_out INTEGER NOT NULL DEFAULT 0");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_capacity_wait') WHERE name='role'").get())
+      db.exec("ALTER TABLE runtime_capacity_wait ADD COLUMN role TEXT");
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
   // Adds assignments admitted moments ago and secretaries woken to resend, so two callers cannot take one slot.
@@ -101,14 +104,19 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     const past = db.prepare("SELECT idle,total FROM runtime_pc_load WHERE at BETWEEN ? AND ? ORDER BY at DESC LIMIT 1")
       .get(at - loadWindow.oldest, at - loadWindow.newest);
     const cpu = past && total > past.total && idle >= past.idle ? 1 - (idle - past.idle) / (total - past.total) : undefined;
-    if (!(cpu > pcLimits.cpu) && !(freeMemory < pcLimits.freeMemory)) return undefined;
-    return {...(cpu !== undefined && {cpuPercent:Math.round(cpu * 100)}), ...(freeMemory !== undefined && {freeMemoryMB:Math.round(freeMemory / 1024 ** 2)})};
+    const lowMemory = freeMemory < pcLimits.freeMemory;
+    if (!(cpu > pcLimits.cpu) && !lowMemory) return undefined;
+    return {lowMemory, ...(cpu !== undefined && {cpuPercent:Math.round(cpu * 100)}), ...(freeMemory !== undefined && {freeMemoryMB:Math.round(freeMemory / 1024 ** 2)})};
   }
+
+  // 깨워 두기만 한 대화는 아직 PC를 쓰지 않으므로 CPU 기준에서는 세지 않는다.
+  const heldByPc = (busy, use, role) => Boolean(busy) && use.total > 0 &&
+    (busy.lowMemory || role !== "ot" && use.total - use.reserved.woken >= pcLimits.cpuFrom);
 
   const fits = (use, tier) => use.total < limits.total && (!heavy(tier) || use.deep < limits.deep);
 
   // Returns undefined when the assignment may be sent now.
-  async function admit({scope, goalId, revision, assignmentId, tier="standard", chat}) {
+  async function admit({scope, goalId, revision, assignmentId, tier="standard", role, chat}) {
     // Invalid input is left to the assignment check that follows.
     if (![scope, goalId, assignmentId].every(value=>typeof value==="string") || !Number.isSafeInteger(revision)) return undefined;
     const key = [scope, goalId, revision, assignmentId];
@@ -118,9 +126,9 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     if (known) return undefined;
     const update = paused();
     if (update) {
-      if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,requested_at)
-        VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=0, chat=excluded.chat, tier=excluded.tier`)
-        .run(...key, chat, tier, now());
+      if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at)
+        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=0, chat=excluded.chat, tier=excluded.tier, role=excluded.role`)
+        .run(...key, chat, tier, role ?? null, now());
       return {state:"update_pending", assignmentId, tier, update:update.tag,
         next:chat ? "Agent-One 결함 수정판을 설치하는 동안 새 배정을 보내지 않습니다. 진행 상황을 체크포인트로 남기고 차례를 끝내세요. 설치가 끝나면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
           : "Agent-One 결함 수정판을 설치하는 동안 새 배정을 보내지 않습니다. 설치가 끝난 뒤 같은 배정 ID로 다시 보내세요."};
@@ -140,13 +148,16 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
         counted.total -= 1; counted.reserved.woken -= 1; if (heavy(own.tier)) counted.deep -= 1;
       }
       admitted = fits(counted, tier);
-      if (admitted && counted.total > 0) { busy = pcBusy(); admitted = !busy; }
+      if (admitted && counted.total > 0) {
+        const pcState = pcBusy();
+        if (heldByPc(pcState, counted, role)) { admitted = false; const {lowMemory, ...shown} = pcState; busy = shown; }
+      }
       if (admitted) {
         db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
         db.prepare("INSERT INTO runtime_capacity_hold VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET held_at=excluded.held_at").run(...key, tier, at);
-      } else if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,requested_at)
-      VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=0, chat=excluded.chat, tier=excluded.tier`)
-      .run(...key, chat, tier, at);
+      } else if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=0, chat=excluded.chat, tier=excluded.tier, role=excluded.role`)
+      .run(...key, chat, tier, role ?? null, at);
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     if (admitted) return undefined;
@@ -163,12 +174,12 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
   }
 
   // Orca 응답이 늦어 아무것도 기록하지 못한 배정을 적어 두고, 원래 대화를 깨워 같은 배정 ID로 다시 보내게 한다.
-  function resendLater({scope, goalId, revision, assignmentId, tier="standard", chat}) {
+  function resendLater({scope, goalId, revision, assignmentId, tier="standard", role, chat}) {
     const key = [scope, goalId, revision, assignmentId];
     db.prepare("DELETE FROM runtime_capacity_hold WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
-    if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,requested_at,timed_out)
-      VALUES(?,?,?,?,?,?,?,1) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=1, chat=excluded.chat, tier=excluded.tier`)
-      .run(...key, chat, tier, now());
+    if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at,timed_out)
+      VALUES(?,?,?,?,?,?,?,?,1) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=1, chat=excluded.chat, tier=excluded.tier, role=excluded.role`)
+      .run(...key, chat, tier, role ?? null, now());
     return {state:"not_sent", reason:"orca_timeout", assignmentId, tier,
       next:"Orca 응답이 늦어 배정을 보내지 못했습니다. 자리를 기다리는 것이 아닙니다. 지금 같은 배정 ID로 다시 보내세요." +
         (chat ? " 다시 보내지 못한 채 차례가 끝나면 Agent-One이 이 대화를 깨웁니다." : "")};
@@ -192,7 +203,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     const planned = withPending(use);
     const busy = pcBusy();
     for (const row of waiting) {
-      if (!fits(planned, row.tier) || busy && planned.total > 0) continue;
+      if (!fits(planned, row.tier) || heldByPc(busy, planned, row.role)) continue;
       const key = [row.scope, row.goal, row.revision, row.assignment];
       const text = [row.timed_out ? "Agent-One: Orca 응답이 늦어 보내지 못한 배정이 남아 있습니다." : "Agent-One: 동시 실행 자리가 생겼습니다.",
         `보류했던 배정 ${row.assignment}(목표 ${row.goal} r${row.revision})를 같은 배정 ID로 다시 보내세요.`,

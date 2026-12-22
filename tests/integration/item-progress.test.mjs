@@ -2196,6 +2196,18 @@ test("The secretary closes an existing Item on its own checked basis without ask
   assert.equal(f.writes.length,1);
 });
 
+test("Closing an existing Item removes the assignments it still had waiting for a slot",async t => {
+  const f=fixture(t);
+  assert.equal((await f.call("register_chat_goal",{goalId:"held-goal",revision:1,objective:"Review the model",requiredTestIds:["proof"],chatId,itemNumber})).state,"registered");
+  using db=f.openDatabase();
+  const wait=db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,requested_at)
+    SELECT scope,?,1,'held-1',?,'standard',1 FROM runtime_origin LIMIT 1`);
+  wait.run("held-goal",chatId);
+  wait.run("other-goal",chatId);
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:8,basis:"완료 기준을 확인함"})).state,"completed");
+  assert.deepEqual(db.prepare("SELECT goal FROM runtime_capacity_wait").all().map(row=>row.goal),["other-goal"]);
+});
+
 test("The secretary's own close stops at an owner's keep-open answer, an open question, unfinished work or an empty basis",async t => {
   const basis="완료 기준을 확인함";
   const ask={id:"e1",kind:"commented",actor:{kind:"bot",botId,chatId},

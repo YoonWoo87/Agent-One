@@ -302,6 +302,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         JOIN runtime_origin o ON o.scope=f.scope AND o.goal=f.goal WHERE f.scope=? AND f.item=?`).all(scope,uid);
     } catch { return []; }
   };
+  // 닫은 Item의 보류 배정은 다시 보낼 일이 없다. 남겨 두면 알림이 잘못 가고 30분 동안 자리를 예약한다.
+  const dropWaiting=uid=>{
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_capacity_wait'").get()) return;
+    for (const {goal,revision} of itemGoals(uid))
+      db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=?").run(scope,goal,revision);
+  };
   const repairAssignments=item=>activeRepairs.all(scope,item.uid,item.owner.botId,item.chat.id).map(row=>row.assignment);
   let repairCursor=0;
 
@@ -507,6 +513,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const saved = db.prepare(`UPDATE runtime_formal_item SET receipt=? WHERE item=? AND scope=?
       AND (receipt IS NULL OR json_extract(receipt,'$.version')<=?)`).run(JSON.stringify(receipt),item.uid,scope,item.version);
     if (!saved.changes) return rejected(item,"item_changed");
+    dropWaiting(item.uid);
     return {state:"completed",...receipt,...summary(item)};
   }
 
@@ -843,6 +850,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       .run(JSON.stringify(receipt),item.uid,scope,priorVersion);
     if (!result.changes) return rejected(item,"item_changed");
     releases.settle(item.uid);
+    dropWaiting(item.uid);
     return {state:"completed",...receipt};
   }
 
