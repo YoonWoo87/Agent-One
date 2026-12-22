@@ -7,7 +7,7 @@ import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {heavyProcesses, isHeavyCommand, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
+import {heavyProcesses, isHeavyCommand, listProcesses, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
 
 const source=fileURLToPath(new URL("../../packages/runtime/heavy-command-gate.mjs",import.meta.url));
 const GB=1024**3;
@@ -125,13 +125,10 @@ test("the gate installs beside the item policy for every provider and lowers the
   assert.deepEqual(call("ls"),{status:0,out:"",err:"",priority:os.constants.priority.PRIORITY_BELOW_NORMAL});
 });
 
-test("the installed gate reads the real process list and reports a full line as a refusal",()=>{
-  using dir=mkdtempDisposableSync(join(tmpdir(),"agent-one-gate-"));
-  const env={...process.env,TMPDIR:dir.path,TEMP:dir.path,TMP:dir.path};
-  // 이 시험 자체가 node --test로 돌 수 있어 결과가 허용인지 대기인지는 정하지 않고, 목록 읽기가 실패하지 않는지만 본다.
-  const db=join(dir.path,"agent-one-heavy-commands.sqlite");
-  const child=spawnSync(process.execPath,[source],{input:JSON.stringify({session_id:"s",tool_input:{command:"npm test"}}),encoding:"utf8",env,timeout:20_000});
-  assert.equal(child.stderr,"");
-  using ledger=new DatabaseSync(db,{readOnly:true});
-  assert.ok(Number.isSafeInteger(ledger.prepare("SELECT running FROM heavy_scan").get().running));
+test("the real process list of this OS is readable and includes this test",()=>{
+  const own=listProcesses().find(({pid})=>pid===process.pid);
+  assert.equal(own.parent,process.ppid);
+  assert.match(own.name,/^node/u);
+  assert.match(own.command,/heavy-command-gate\.test\.mjs/u);
+  assert.ok(own.memory>10*1024**2);
 });

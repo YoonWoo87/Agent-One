@@ -79,7 +79,7 @@ export function parseUnixProcesses(text) {
   });
 }
 
-function listProcesses() {
+export function listProcesses() {
   const options = {encoding:"utf8", windowsHide:true, timeout:45_000, maxBuffer:32 * 1024 ** 2, stdio:["ignore", "pipe", "ignore"]};
   if (!windows) return parseUnixProcesses(execFileSync("ps", ["-axo", "pid=,ppid=,rss=,command="], options));
   const script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ConvertTo-Json -Compress @(Get-CimInstance Win32_Process " +
