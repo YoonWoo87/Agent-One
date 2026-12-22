@@ -105,7 +105,8 @@ export function secretaryPolicy(input,home,now=Date.now()) {
     const directHelper=/^(?:orchestration\s+worker-start|agent\s+launch)(?:\s|$)/iu.test(native)
       || /^worktree\s+create\b/iu.test(native) && /(?:^|\s)--agent(?:=|\s)/iu.test(native)
       || /^orchestration\s+dispatch\b/iu.test(native) && /(?:^|\s)--inject(?:=|\s|$)/iu.test(native);
-    if(/(?:^|[\s/\\])named-worker(?:\.mjs)?(?:\s|$)/iu.test(segment)
+    // --workspaces는 읽기 전용 미리보기라 워커를 시작하지 않는다.
+    if(/(?:^|[\s/\\])named-worker(?:\.mjs)?(?!\s+--workspaces(?:\s|$))(?:\s|$)/iu.test(segment)
       || directHelper)
       return "정식 업무는 등록된 PM에게 assign_role로 맡기고 원래 배정의 회신을 확인하세요.";
     const item=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+bot\s+item\s+(done|set)\b(.*)/iu);
