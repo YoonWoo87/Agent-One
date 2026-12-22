@@ -63,6 +63,8 @@ test("chats that Orca resumes itself, that went on, or that are not open Agent-O
   assert.deepEqual(w.check(),{state:"none"});
   const outside=world(t,{closed:{closed:true},mine:{outside:true}});
   assert.deepEqual(outside.check(),{state:"checked",resumed:[]});
+  // 봇 대화 목록은 느리므로, 깨울 필요가 없는 대화 때문에 다음 실행에서 다시 읽지 않는다.
+  assert.deepEqual(outside.check(),{state:"waiting",chats:2});
   const unknown=world(t,{fable:{scope:"fableWeekly"},managed:{account:{route:"managed",accountId:"x"}}});
   assert.deepEqual(unknown.check(),{state:"waiting",chats:2});
   assert.deepEqual([w,outside,unknown].flatMap(({sends})=>sends),[]);

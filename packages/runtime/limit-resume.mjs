@@ -54,15 +54,20 @@ export function resumeStalled({statePath,orca,run,botsRoot,dataDir=orcaData(),no
   if (!ready.length) return {state:"waiting",chats:waiting.length};
   const open=new Set(agentOneBots(botsRoot).flatMap(bot=>JSON.parse(run(orca,["bot","chats","--bot",bot,"--json"])).result.chats)
     .filter(chat=>!chat.closed).map(chat=>chat.id));
+  const save=()=>{
+    writeFileSync(statePath+".tmp",JSON.stringify({sent},null,2)+"\n",{mode:0o600});
+    renameSync(statePath+".tmp",statePath);
+  };
+  // 닫힌 대화와 Orca의 기억 정리 대화는 깨우지 않는다. 봇 대화 목록은 한 번에 수십 초가 걸리므로 다시 묻지 않게 적어 둔다.
+  for (const {chat,resetsAt} of ready) if (!open.has(chat)) sent[chat]=resetsAt;
+  save();
   const resumed=[], failed=[];
   for (const {chat,resetsAt} of ready.filter(({chat})=>open.has(chat))) {
     try {
       // 봇끼리 보내는 메일은 Orca가 초기화 시각까지 붙잡으므로 `agent send`로 보낸다.
       if (JSON.parse(run(orca,["agent","send",`orca_session_id:${chat}`,RESUME_TEXT,"--json"])).ok!==true) throw new Error("Orca did not accept the message");
     } catch (error) { failed.push({chat,reason:error.message}); continue; }
-    sent[chat]=resetsAt; resumed.push(chat);
-    writeFileSync(statePath+".tmp",JSON.stringify({sent},null,2)+"\n",{mode:0o600});
-    renameSync(statePath+".tmp",statePath);
+    sent[chat]=resetsAt; resumed.push(chat); save();
   }
   return {state:"checked",resumed,...(failed.length ? {failed} : {})};
 }
