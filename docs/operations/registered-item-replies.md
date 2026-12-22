@@ -139,7 +139,7 @@ Agent-One은 등록된 판독기의 `status --request <requestId>`만 호출합�
 
 1. 비서가 배포 Item을 만들고 `release_bundle`의 `open`으로 묶음을 엽니다. 한 프로젝트에 열린 묶음은 하나입니다.
 2. PM이 수정을 묶음 브랜치에 합치고 시험한 뒤 회신의 `requiredOutputs.release`에 커밋과 `testsPassed`를 적습니다.
-3. 비서가 `complete_existing_item`에 `release`를 넣어 수정 Item을 닫습니다. Agent-One은 PM 회신에 그 커밋과 시험 통과가 있는지 대조합니다. 닫는 글에는 "검증 끝, 다음 배포에 포함"과 배포 Item 번호가 남습니다. 이때 이 Item을 기다리던 Item도 깨어납니다.
+3. 비서가 `complete_existing_item`에 `release`를 넣어 수정 Item을 닫습니다. Agent-One은 이 Item이나 배포 Item의 PM 회신에 그 커밋과 시험 통과가 있는지 대조합니다. 한 회신으로 여러 수정을 함께 실을 수 있습니다. 닫는 글에는 "검증 끝, 다음 배포에 포함"과 배포 Item 번호가 남습니다. 이때 이 Item을 기다리던 Item도 깨어납니다.
 4. 첫 수정이 실린 지 24시간이 지나거나 비서가 `ready`를 부르면 배포 Item의 대화를 깨웁니다. 잠그지 않으면 하루에 한 번 다시 알립니다.
 5. 비서가 `lock`으로 배포할 커밋을 고정합니다. 그 뒤에 끝난 수정은 새 배포 Item에 싣습니다.
 6. 검수와 배포를 한 번씩 하고 수정마다 `record`로 결과를 적습니다. `applied`는 운영에서 확인함, `excluded`는 이번 배포에서 뺌, `rolled_back`은 이전 판으로 되돌려 운영에 없음을 뜻합니다. 뺀 수정에는 이어서 고칠 새 Item 번호(`followUpItem`)가 필요합니다.
