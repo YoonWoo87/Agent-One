@@ -16,9 +16,10 @@ test("full suites, builds and marked commands wait, while targeted tests and loo
   for(const command of ["npx vitest run --maxWorkers=2","cd app && npm test > out.log 2>&1 &","timeout 600 npx vitest run","npm run build","npm run test:unit",
     "./gradlew --offline --no-daemon testDebugUnitTest","Q:\\mobile\\android\\gradlew.bat assembleRelease","& \"C:\\x y\\gradlew.bat\" build".replace("x y","xy"),
     "npx vite build --outDir ../dist","node --test \"tests/**/*.test.mjs\"","bash -c 'npm test'","CI=1 pnpm run build","python -m pytest -q","npx playwright test",
-    "# agent-one:heavy\npython scripts/recompute.py","cd x; timeout 1500 \"/c/a b/.venv/Scripts/python.exe\" -u scripts/verify.py > a.log","timeout -k 5 20m python a.py"])assert.equal(isHeavyCommand(command),true,command);
+    "# agent-one:heavy\npython scripts/recompute.py","cd x; timeout 1500 \"/c/a b/.venv/Scripts/python.exe\" -u scripts/verify.py > a.log","timeout -k 5 20m python a.py",
+    "cd app && npx tsc --noEmit","timeout 100 npx tsc --noEmit > a.log 2>&1","npm run typecheck"])assert.equal(isHeavyCommand(command),true,command);
   for(const command of ["npx vitest run src/a.test.ts","npm test -- src/a.spec.tsx","node --test tests/a.test.mjs","pytest tests/test_a.py","grep -rn vitest package.json",
-    "git commit -m 'run npm test in CI'","./gradlew --stop","npx vitest --version","python scripts/recompute.py","timeout 225 python scripts/check.py","ls build","cat node_modules/vite/build.js","f=\"$R/mobile/android/gradlew.bat\"; wc -l < \"$f\"","$p='C:\\a\\gradlew.bat'",undefined])
+    "git commit -m 'run npm test in CI'","./gradlew --stop","npx vitest --version","npx tsc --version","cat node_modules/typescript/bin/tsc","python scripts/recompute.py","timeout 225 python scripts/check.py","ls build","cat node_modules/vite/build.js","f=\"$R/mobile/android/gradlew.bat\"; wc -l < \"$f\"","$p='C:\\a\\gradlew.bat'",undefined])
     assert.equal(isHeavyCommand(command),false,String(command));
   const started=performance.now();
   isHeavyCommand("echo "+"a/b ".repeat(20_000)+"x".repeat(100_000));
@@ -37,8 +38,9 @@ test("running work is counted from processes without idle daemons or helper chil
     item(7,0,"python.exe","python download.py",0.3*GB),
     item(8,0,"claude.exe","claude",2*GB),
     item(9,0,"node.exe","node vitest/vitest.mjs run src/a.test.ts"),
+    item(10,0,"node.exe","\"node\" \"C:\\app\\node_modules\\.bin\\\\..\\typescript\\bin\\tsc\" --noEmit"),
   ]);
-  assert.deepEqual(found.map(({pid})=>pid),[1,5,6]);
+  assert.deepEqual(found.map(({pid})=>pid),[1,5,6,10]);
   assert.deepEqual(parseUnixProcesses("  12   3 2048 /usr/bin/node a.js --test\n\n"),
     [{pid:12,parent:3,memory:2048*1024,command:"/usr/bin/node a.js --test",name:"node"}]);
 });
