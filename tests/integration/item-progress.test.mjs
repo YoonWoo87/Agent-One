@@ -1235,6 +1235,32 @@ test("A planned Item untouched for a day is shown to the secretary once",async t
   assert.equal(fresh.deliveries.filter(delivery=>delivery.text.includes("planned_stale")).length,0);
 });
 
+test("New planned Items are shown to their chat together once they have been quiet for five minutes",async t => {
+  const f=fixture(t);
+  f.item.status="planned"; f.item.updatedAt=Date.now()-60_000;
+  const second={...structuredClone(f.item),uid:"item-second",number:itemNumber+1};
+  f.items.push(second);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  const batch=()=>f.deliveries.filter(delivery=>delivery.text.includes("planned_batch"));
+  const pass=async()=>{ f.restart(); await f.reconcile(); };
+  await pass();
+  assert.equal(batch().length,0);
+  f.item.updatedAt=second.updatedAt=Date.now()-6*60_000;
+  await pass(); await pass();
+  assert.equal(batch().length,1);
+  assert.match(batch()[0].text,new RegExp(`"plannedItems":\\[${itemNumber},${itemNumber+1}\\]`,"u"));
+  assert.match(batch()[0].text,/Item 하나로 합치세요/u);
+  assert.doesNotMatch(batch()[0].text,/막힌 작업의 복구를 시작|실패한 후속 요청/u);
+  // 이미 보여 준 Item만 남으면 다시 깨우지 않고, 새 예정 Item이 생기면 함께 보여 준다.
+  f.item.status="working";
+  await pass();
+  assert.equal(batch().length,1);
+  f.items.push({...structuredClone(second),uid:"item-third",number:itemNumber+2});
+  await pass();
+  assert.equal(batch().length,2);
+  assert.match(batch()[1].text,new RegExp(`"plannedItems":\\[${itemNumber+1},${itemNumber+2}\\]`,"u"));
+});
+
 test("A successful recovery with no Item progress remains tracked and uncertain admissions use only their original ID",async t => {
   for (const [outcome,expected,deliveries] of [
     [{status:"unproven",orcaSessionId:undefined},"followup_unconfirmed",1],
@@ -2882,7 +2908,7 @@ test("A large Item's progress carries split advice, and a small one does not",as
   add(25,40);
   const big=(await f.call("item_progress",{itemNumber})).split;
   assert.equal(big.assignments,40);
-  assert.match(big.next,/남은 묶음은 묶음마다 새 Item/u);
+  assert.match(big.next,/작은 수정은 새 Item 하나로 모으고 큰 기능은 따로 새 Item/u);
 });
 
 // 비서가 카드 대신 댓글로 확인 값을 적어 물었고 소유자가 Item 댓글로 "승인"이라고만 답한 경우(2026-12-19 Item 180 모양).

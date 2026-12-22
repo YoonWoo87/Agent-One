@@ -109,11 +109,11 @@ test("the secretary does not ask the owner to change a model or provider when it
   assert.doesNotMatch(text,/확인된 완료 근거|인계 카드와 함께 옮겨|gpt-|claude-/u);
 });
 
-test("the secretary keeps one verifiable change per Item, hands finished fixes to the release bundle and moves the rest to new Items",()=>{
+test("the secretary gathers small fixes into one Item, runs large features side by side, hands finished fixes to the release bundle and moves the rest to new Items",()=>{
   const text=readFileSync(join(import.meta.dirname,"..","..","profiles","roles","secretary","SOUL.template.md"),"utf8");
-  assert.match(text,/Item 하나는 따로 검증할 수 있는 수정이나 기능 하나다/u);
+  assert.match(text,/작은 수정이 여럿이면 요청이 따로 왔어도 Item 하나에 고칠 것을 번호 목록으로 모으고/u);
   assert.match(text,/"검증 끝, 다음 배포에 포함"이라고 보고하고 운영에 반영됐다고 말하지 않는다/u);
   assert.match(text,/개발 PM 배정 하나에 원인 확인, 수정, 시험, 묶음 브랜치 병합까지 모두 맡긴다/u);
-  assert.match(text,/진행 중에 새로 생긴 일은 기존 Item에 얹지 않고 새 Item으로 만든다/u);
+  assert.match(text,/다른 Item의 배포나 묶음 잠금은 시작 조건이 아니다/u);
   assert.match(text,/`item_progress` 결과에 `split`이 있으면/u);
 });

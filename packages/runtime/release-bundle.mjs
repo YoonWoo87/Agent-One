@@ -20,8 +20,8 @@ export function openReleaseBundle({db,scope,transaction}) {
 
   function validate(release) {
     if (!release || !Number.isSafeInteger(release.releaseItem) || release.releaseItem<1 || !commitPattern.test(release.commit ?? "") ||
-        !line(release.change,300) || !line(release.postDeployCheck,300) || release.extraWork!==undefined && !line(release.extraWork,500))
-      throw Error("release needs releaseItem, the full 40-character commit, change and postDeployCheck (up to 300 characters each) and optional extraWork");
+        !line(release.change,1000) || !line(release.postDeployCheck,1000) || release.extraWork!==undefined && !line(release.extraWork,500))
+      throw Error("release needs releaseItem, the full 40-character commit, change and postDeployCheck (up to 1000 characters each) and optional extraWork");
   }
 
   // 담당 PM의 회신이 이 커밋을 묶음 브랜치에 합치고 시험을 통과했다고 적은 것만 싣는다. 회신은 불리언을 문자열로 적기도 한다.
