@@ -116,7 +116,8 @@ export function bindWindowsOwnerNas(
       }
       const { stdout } = await inspectConnection(powershell, ["-NoProfile", "-NonInteractive", "-Command", smbQuery], {
         env: { ...process.env, AGENT_ONE_SMB_SERVER: server, AGENT_ONE_SMB_SHARE: share },
-        windowsHide: true, timeout: 5000, maxBuffer: 64 * 1024,
+        // CPU가 가득 찬 PC에서는 이 조회에 4초 넘게 걸리므로 넉넉히 기다린다.
+        windowsHide: true, timeout: 30_000, maxBuffer: 64 * 1024,
       });
       const credentials: unknown = JSON.parse(stdout);
       if (!Array.isArray(credentials) || credentials.length === 0) return unknown;
