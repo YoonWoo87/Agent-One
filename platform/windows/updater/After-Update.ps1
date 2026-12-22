@@ -211,6 +211,11 @@ try {
             $timed[0].Repetition.Interval='PT10M'
             $null=Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Trigger $task.Triggers
         }
+        # 봇 여럿이 빌드까지 돌려 PC가 느리면 12분 안에 설치를 마치지 못하고 끊긴다. 겹쳐 실행되지는 않으므로(IgnoreNew) 60분까지 준다.
+        if($task.Settings.ExecutionTimeLimit -eq 'PT12M'){
+            $task.Settings.ExecutionTimeLimit='PT60M'
+            $null=Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Settings $task.Settings
+        }
     }
 } catch {$failures.Add('update interval: '+$_.Exception.Message)}
 # 8. 새로 설치한 것과 같은 결과가 되도록 이 판본의 설치 스크립트를 맞춤 모드로 한 번 다시 실행한다.

@@ -10,7 +10,7 @@ export const DRAIN_FILE="update-drain.json";
 export const GRACE_MS=15*60_000;
 // 업데이트 도구가 중간에 멈춰도 일이 묶여 있지 않도록 이 시간이 지나면 저절로 풀린다.
 export const EXPIRE_MS=90*60_000;
-// 한 번 실행에서 대화가 끝나기를 기다리는 시간과 확인 간격. Windows 예약 작업의 실행 제한(12분) 안에 들어가야 한다.
+// 한 번 실행에서 대화가 끝나기를 기다리는 시간과 확인 간격. Windows 예약 작업의 실행 제한(예전 설치는 12분) 안에 들어가야 한다.
 export const SETTLE_MS=4*60_000;
 export const POLL_MS=30_000;
 // nas-deployment.mjs가 진행 중으로 보는 상태들과 같은 창.
