@@ -17,6 +17,9 @@ export const assignmentsPerChat=5;
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
+// 하위 팀원에게 일을 맡기거나 이어 시키는 도구 이름(Claude, Codex, Gemini).
+const helperTool=/^(?:Agent|Task|SendMessage)$|(?:^|[._/])(?:spawn_agent|invoke_subagent)$/u;
+
 export function validateAssignmentInput(a) {
   const instructions=a.instructions;
   if (!validArchiveReference(a.assignmentId) || typeof instructions!=="string" || !instructions.trim()
@@ -1127,6 +1130,12 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return rows.sort((a,b)=>b.rowid-a.rowid).slice(0,limit)
       .map(row=>({goalId:row.goal,revision:row.revision,assignmentId:row.assignment}));
   }
+  // PM이 하위 팀원에게 일을 맡기고 차례를 끝내면 Orca는 done으로만 알려 준다. 맡긴 기록이 있고 마지막 활동이 1시간 안이면 일하는 중으로 본다(2026-12-22 Item 228).
+  async function awaitsHelper(chat,places) {
+    if (!places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="done" && Date.now()-place.updatedAt<60*60_000)) return false;
+    const read=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]).catch(()=>undefined);
+    return Boolean(read?.ok && read.result?.entries?.some(entry=>entry.kind==="tool" && helperTool.test(entry.name ?? "")));
+  }
   // 담당 봇 대화가 실행 중이거나 회신이 도착했으면 그 배정은 아직 살아 있는 작업이다.
   async function observePending(a) {
     try {
@@ -1140,6 +1149,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       const view=await call(["agent","show","orca_session_id:"+chat,"--environment","local","--json"]);
       if (!view?.ok || view.result?.orcaSessionId!==chat || !Array.isArray(view.result.places)) return "unknown";
       if (view.result.places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working")) return "active";
+      if (await awaitsHelper(chat,view.result.places)) return "active";
       // 빌드·검사를 기다리며 자기 대화에 깨움 예약을 걸어 둔 담당 봇도 작업 중이다.
       const wakes=await call(["automations","list","--json"]);
       if (!wakes?.ok || !Array.isArray(wakes.result?.automations)) return "unknown";

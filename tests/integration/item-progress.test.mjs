@@ -27,7 +27,7 @@ function ownerConfirmation(item,owner,request=noWake) {
   return JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,owner,missing:request.missing,prerequisite:request.prerequisite});
 }
 
-function fixture(t,legacyItemCompletions) {
+function fixture(t,legacyItemCompletions,workerRole="software_pm") {
   const root = mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-item-"));
   const item = {uid:"synthetic-item",number:itemNumber,version:8,lastEventId:"e8",status:"in_progress",
     owner:{botId},assignee:{kind:"bot",botId},chat:{id:chatId},links:[],wait:null};
@@ -79,7 +79,7 @@ function fixture(t,legacyItemCompletions) {
         if (asked!==chatId) {
           // 다른 대화는 시험이 chatStates에 적은 것만 안다. 적지 않은 대화는 조회가 실패한다.
           if (!state.chatStates || !(asked in state.chatStates)) return {ok:false,error:{code:"chat_not_found"}};
-          return ok({orcaSessionId:asked,places:[{kind:"chat",orcaSessionId:asked,hostId:"local",state:state.chatStates[asked]}]});
+          return ok({orcaSessionId:asked,places:[{kind:"chat",orcaSessionId:asked,hostId:"local",state:state.chatStates[asked],...state.chatDetails?.[asked]}]});
         }
         return ok({orcaSessionId:chatId,places:[{kind:"chat",orcaSessionId:chatId,hostId:"local",state:state.secretaryState ?? state.turn}]});
       }
@@ -152,7 +152,7 @@ function fixture(t,legacyItemCompletions) {
   const config = {ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_fixture",senderHandle:"term_fixture"},legacyItemCompletions,
     roleProfiles:[{...profile,roleId:"secretary",botId,displayName:"Secretary"},
-      {...profile,roleId:"software_pm",botId:workerBot,displayName:"Repair",skills:{tdd:{path:skillPath,sha256:sha256(skill)}}}]};
+      {...profile,roleId:workerRole,botId:workerBot,displayName:"Repair",skills:{[workerRole==="wiki" ? "obsidian-markdown" : "tdd"]:{path:skillPath,sha256:sha256(skill)}}}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:root.path},"owner");
   const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca,sendItemRecovery,updatePending:()=>state.update};
   let runtime = openRuntime(config,root.path,deps);
@@ -490,6 +490,34 @@ for (const link of ["at-registration","later","none"]) test("An ending turn keep
   assert.equal(f.writes.length,0);
 });
 
+// 하위 팀원에게 맡기고 차례를 끝낸 PM은 Orca에 done으로 보이지만 일하는 중이다(Item 228).
+for (const [name,updatedAt,tool,working] of [["recently delegated",()=>Date.now()-60_000,"SendMessage",true],
+  ["delegated long ago",()=>Date.now()-2*60*60_000,"SendMessage",false],["did not delegate",()=>Date.now()-60_000,"Bash",false]])
+test("An ending turn checks whether a finished PM turn awaits its helper: "+name,async t => {
+  const f=fixture(t), goalId="helper-work", revision=1;
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build",requiredTestIds:["proof"],chatId,itemNumber});
+  const sent=await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build"});
+  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+  const handoff=f.handoff();
+  f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body},{kind:"tool",name:tool,state:"completed"},
+    {kind:"message",role:"assistant",text:"팀원의 결과를 기다립니다."}];
+  f.turn="done";
+  f.chatStates={[workerChat]:"done"};
+  f.chatDetails={[workerChat]:{updatedAt:updatedAt()}};
+  const [result]=await f.finishTurn();
+  assert.equal(result.state,working ? "in_progress" : "blocked_no_wake");
+  if (!working) return;
+  assert.deepEqual(result.activeWorkers,["build-1"]);
+  assert.equal(f.writes.length,0);
+  // 쉬는 Item을 찾는 확인도 비서를 깨우지 않는다.
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  for (const item of f.items) item.updatedAt=Date.now()-10*60_000;
+  await f.reconcile();
+  f.recoveryDue();
+  await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+});
+
 test("A goal links only to one open Item of this chat",async t => {
   const f=fixture(t), goal={goalId:"plain-link",revision:1,objective:"Review",requiredTestIds:["proof"],chatId};
   const other={...f.item,uid:"other-item",number:itemNumber+1,chat:{id:"ffffffff-0000-4000-8000-000000000000"}};
@@ -815,7 +843,7 @@ test("A decision the secretary made alone is noted on an in-progress Item and ke
     [{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"decision"}]);
 });
 
-test("A user-visible choice can offer its own options, and only for ui or scope",async t => {
+test("A user-visible choice can offer its own options, and only for ui, scope or owner_action",async t => {
   const f=fixture(t);
   f.item.status="planned";
   const approvalQuestion="첫 화면 로고는 어느 시안으로 할까요?";
@@ -832,6 +860,11 @@ test("A user-visible choice can offer its own options, and only for ui or scope"
   assert.equal(result.state,"needs_you");
   assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["시안 A","시안 B","시안 C"]);
   assert.match(f.writes[0].body,/질문 종류 — 사용자에게 보이는 UI·제품 결정/u);
+  const check=fixture(t);
+  check.item.status="planned";
+  const posted=await check.call("advance_item",{...noWake,approvalKind:"owner_action",approvalQuestion:"휴대폰에서 알림이 왔나요?",approvalOptions:["됨","안 됨"]});
+  assert.equal(posted.normalized,undefined);
+  assert.deepEqual(check.item.question.decisions[0].replies.map(reply=>reply.label),["됨","안 됨"]);
 });
 
 test("A scope question can offer the goal revision confirmation line as a choice despite its length",async t => {
@@ -2158,6 +2191,13 @@ test("The secretary's own close stops at an owner's keep-open answer, an open qu
   assert.match(refused.next,/review-1/u);
   assert.deepEqual(pending.writes,[]);
 
+  // 위키 정리만 남았으면 닫을 수 있다(Item 194).
+  const wiki=fixture(t,undefined,"wiki");
+  await wiki.call("register_chat_goal",{goalId,revision:1,objective:"Review",requiredTestIds:["proof"],chatId,itemNumber});
+  const curated=await wiki.call("assign_role",{goalId,revision:1,role:"wiki",assignmentId:"wiki-promote-r1",skill:"obsidian-markdown",instructions:"PROMOTE"});
+  assert.ok(["sent","waiting"].includes(curated.state),JSON.stringify(curated));
+  assert.equal((await wiki.call("complete_existing_item",{itemNumber,expectedVersion:8,basis})).state,"completed");
+
   const empty=fixture(t);
   await assert.rejects(empty.call("complete_existing_item",{itemNumber,expectedVersion:8,basis:"  "}),/basis/u);
   assert.deepEqual(empty.writes,[]);
@@ -2880,6 +2920,8 @@ test("A plain 승인 comment answering the secretary's written request that carr
 test("An Item whose remaining work moved to another Item waits for it and wakes once when it ends",async t => {
   const f=fixture(t);
   f.refuseHostWrites=true;
+  // 늘 켜 둔 알림 자동화가 연결돼 있어도 기다리고 깨어난다(Item 180).
+  f.item.links.push({kind:"automation",ref:"always-on-alert",active:true});
   const other={uid:"synthetic-other-item",number:212,version:3,lastEventId:"e3",status:"in_progress",
     owner:{botId:"synthetic-other-owner"},assignee:{kind:"bot",botId:"synthetic-other-owner"},chat:{id:"synthetic-other-chat"},links:[],wait:null};
   f.items.push(other);

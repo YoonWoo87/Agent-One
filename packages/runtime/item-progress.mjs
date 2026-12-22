@@ -600,6 +600,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
   }
 
+  const blockingAssignments=(goal,revision)=>unfinishedAssignments(goal,revision).filter(({role})=>role!=="wiki");
   // 소유자가 닫기로 답했거나, 비서가 완료 기준을 확인한 근거(basis)를 남기면 닫는다. 닫힌 Item은 소유자가 언제든 다시 열 수 있다.
   async function completeExisting({itemNumber,expectedVersion,basis,evidence}) {
     if (basis!==undefined && !text(basis)) throw Error("basis must be one to 500 characters of the checked completion evidence");
@@ -622,8 +623,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // 비서 판단으로 닫을 때는 소유자가 열어 두라고 했거나 아직 답하지 않은 질문이 있으면 멈춘다.
       if (answer==="keep") return rejected(item,"owner_kept_open");
       if (item.question) return rejected(item,"owner_question_open");
-      // 이 Item의 목표에 끝나지 않은 배정이 있으면 완료 기준을 확인한 것이 아니다.
-      if (itemGoals(item.uid).some(({goal,revision})=>latestGoal(goal)?.revision===revision && unfinishedAssignments(goal,revision).length))
+      // 이 Item의 목표에 끝나지 않은 배정이 있으면 완료 기준을 확인한 것이 아니다. 수락 뒤의 위키 정리는 닫기를 막지 않는다(2026-12-22 Item 194).
+      if (itemGoals(item.uid).some(({goal,revision})=>latestGoal(goal)?.revision===revision && blockingAssignments(goal,revision).length))
         return rejected(item,"active_worker");
       const unproven=checkEvidence(item,evidence ?? []);
       if (unproven) return unproven;
@@ -860,7 +861,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const repair=job.checkpoint.startsWith("repair:");
     const followup=job.checkpoint.startsWith(followupPrefix);
     const details=JSON.parse(job.details || "{}");
-    if (item.question || item.wait || item.snoozedUntil>Date.now() || hasActiveAutomation(item)) return false;
+    if (item.question || item.wait || item.snoozedUntil>Date.now() || hasActiveAutomation(item) && !details.waitedItem) return false;
     const block=getBlock.get(scope,item.uid);
     if (!details.formalCheckpoint && block?.version===item.version && JSON.parse(block.details).externalBlock) return false;
     const current=activeRecoveryRoute(job,item) && currentRepairResult(job,details.repairResult) &&
@@ -1068,6 +1069,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         now-item.updatedAt<90_000 || item.status==="planned" && !getBlock.get(scope,item.uid) &&
         !item.links.some(link=>link.kind==="dispatch"))) return false;
     if (!await quietlyFinished(job.chat)) return false;
+    // 하위 팀원의 결과를 기다리는 담당 대화는 차례가 끝나 보여도 일하는 중이다.
+    for (const assignment of pendingAssignments?.(itemGoals(item.uid)) ?? [])
+      if (await observePending(assignment)==="active") return false;
     for (const role of relatedChats.all(scope,job.bot,job.chat))
       if (!await quietlyFinished(role.chat)) return false;
     return true;
@@ -1657,7 +1661,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           remediation!==undefined || approvalQuestion!==undefined || failedFollowupId!==undefined || undeliveredLinks!==undefined ||
           resumeBlockedTask!==undefined || !text(prerequisite))
         return rejected(item,"invalid_item_wait");
-      if (hasActiveAutomation(item) || workInProgress(item).length) return rejected(item,"active_work");
+      // 늘 켜 둔 알림 같은 자동화가 연결돼 있어도 기다릴 수 있다(2026-12-22 Item 180).
+      if (workInProgress(item).length) return rejected(item,"active_work");
       // 기다릴 Item은 다른 대화의 것일 수 있어 이 대화 소속을 요구하지 않고 읽기만 한다.
       const other=await recoveryItem({item_number:waitForItem}).catch(()=>undefined);
       if (!other) return rejected(item,"item_wait_unverified");
@@ -1720,7 +1725,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (typeof approvalKind!=="string" || !Object.hasOwn(askKinds,approvalKind))
         return {...rejected(item,"decide_yourself"),askKinds:Object.keys(askKinds),
           next:"이 결정은 비서가 추천안대로 정하세요. 정한 내용과 이유를 Item에 한 줄 남기고 진행하세요. 소유자에게 물어야 하는 종류(사용자에게 보이는 UI·제품 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일, 외부 발송·돈, 권한 확대, 소유자만 할 수 있는 조치)일 때만 approvalKind를 적어 다시 부르세요."};
-      if (askOptions!==undefined && (!["ui","scope"].includes(approvalKind) || !Array.isArray(askOptions) || askOptions.length<2 ||
+      if (askOptions!==undefined && (!["ui","scope","owner_action"].includes(approvalKind) || !Array.isArray(askOptions) || askOptions.length<2 ||
           askOptions.length>4 || !askOptions.every(label=>text(label) && (label.length<=40 || approvalKind==="scope" && revisionConfirmation(label)) && label===label.trim() && !/[\u0000-\u001f]/u.test(label)) ||
           new Set(askOptions).size!==askOptions.length)) {
         // 범위 변경 확인 값을 잘못 옮긴 선택지는 기본 선택지로 바꾸면 승인해도 범위가 바뀌지 않으므로 돌려보낸다.
@@ -2117,7 +2122,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     try {
       const {item}=await show(input.itemNumber);
       remaining=itemGoals(item.uid).filter(({goal,revision})=>latestGoal(goal)?.revision===revision)
-        .flatMap(({goal,revision})=>unfinishedAssignments(goal,revision).map(detail=>({goalId:goal,revision,...detail})));
+        .flatMap(({goal,revision})=>blockingAssignments(goal,revision).map(detail=>({goalId:goal,revision,...detail})));
     } catch { /* The plain rejection still stands when the Item cannot be read again. */ }
     if (!remaining.length) return result;
     const ids=remaining.map(entry=>entry.assignmentId).join(", ");
