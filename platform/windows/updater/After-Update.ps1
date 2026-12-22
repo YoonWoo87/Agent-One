@@ -159,6 +159,16 @@ try {
         Write-Receipt 'item-health-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');result=($raw | ConvertFrom-Json)})
     }
 } catch {Write-Receipt 'item-health-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');state='failed';reason=$_.Exception.Message})}
+# 새 Claude 모델이 나오면 봇이 따라가게, 일하는 대화가 없을 때 Claude Code를 업데이트하고 버전이 박힌 봇 모델을 별칭으로 바꾼다. 스스로 6시간에 한 번만 돈다.
+# 이 PC에서만 끄려면 settings.json에 "claudeUpdate": "off"를 넣는다.
+try {
+    $models=Join-Path $release 'packages\runtime\claude-models.mjs'
+    if($botId -and $settings.orca -and $settings.claudeUpdate -cne 'off' -and (Test-Path -LiteralPath $models -PathType Leaf)){
+        $raw=& $settings.node $models (Join-Path $UpdaterRoot 'claude-models.json') $settings.orca $bots
+        if($LASTEXITCODE -ne 0){throw 'Claude model check failed'}
+        Write-Receipt 'claude-models-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');result=($raw | ConvertFrom-Json)})
+    }
+} catch {Write-Receipt 'claude-models-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');state='failed';reason=$_.Exception.Message})}
 # 6. GitHub 자동 처리 예약 작업. 5분마다 깨어나고, 할 일이 없으면 20분마다만 두 담당자의 PR·이슈를 확인한다. 1분 주기는 실행의 95% 이상이 할 일 없이 끝났다.
 # 이미 있으면 그대로 두고, 예전 1분 주기만 5분으로 바꾼다. 실행 중인 처리는 끊기지 않는다.
 try {
