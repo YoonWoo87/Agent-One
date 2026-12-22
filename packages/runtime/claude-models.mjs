@@ -42,7 +42,8 @@ function query(path,use) {
 }
 
 // 별칭(sonnet, opus 등)으로 두면 Orca가 대화를 시작하거나 이어받을 때마다 그 계열의 최신 모델이 된다.
-// `orca bot set`은 그 봇의 모든 대화를 바꾸므로, 열린 대화에 다른 계열이나 다른 추론 강도가 섞여 있으면 소유자의 선택으로 보고 건드리지 않는다.
+// `orca bot set`은 그 봇의 모든 대화를 바꾸므로, 열린 대화에 다른 계열이 섞여 있으면 소유자의 선택으로 보고 건드리지 않는다.
+// 추론 강도만 다른 대화는 봇의 기본 강도로 맞춰진다. 그 대화 하나 때문에 봇 전체가 옛 모델에 남는 것보다 낫다.
 export function followLatest({run,orca,botsRoot,dataDir}) {
   const profile=read(join(dataDir,"orca-profile-index.json"))?.activeProfileId;
   if (typeof profile!=="string" || !/^[\w-]+$/u.test(profile)) return {state:"unavailable",reason:"active Orca profile is unknown"};
@@ -63,7 +64,7 @@ export function followLatest({run,orca,botsRoot,dataDir}) {
         return chats.map(chat=>record.get(chat.id)).filter(Boolean).map(found=>JSON.parse(found.record_json))
           .filter(found=>found.provider==="claude").map(found=>found.options ?? {});
       });
-      if (options.some(option=>option.model && family(option.model)!==alias || effort && option.effort && option.effort!==effort)) {
+      if (options.some(option=>option.model && family(option.model)!==alias)) {
         kept.push({...entry,reason:"mixed_chats"}); continue;
       }
       const reply=JSON.parse(run(orca,["bot","set","--bot",bot.id,"--model",alias,...(effort ? ["--effort",effort] : []),"--json"]));

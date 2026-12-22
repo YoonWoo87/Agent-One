@@ -66,14 +66,14 @@ test("nothing is touched while a chat is working, and the next run looks again",
   assert.ok(w.calls.every(call=>call.startsWith("orca agent list")));
 });
 
-test("open chats on another model family or effort keep the bot as it is, but closed ones do not",t=>{
+test("an open chat on another model family keeps the bot as it is, but a closed one or another effort does not",t=>{
   const launch={model:"claude-sonnet-5-5",options:{effort:"high"}};
   const w=world(t,[{name:"mixed",launch,chats:[sonnet,{model:"claude-opus-5-5",effort:"high"}]},
     {name:"effort",launch,chats:[{model:"claude-sonnet-5-5",effort:"low"}]},
     {name:"closed",launch,chats:[sonnet,{model:"claude-opus-5-5",effort:"high",closed:true}]}]);
   const {bots}=w.check();
-  assert.deepEqual(bots.kept.map(({bot,reason})=>[bot,reason]),[["mixed","mixed_chats"],["effort","mixed_chats"]]);
-  assert.deepEqual(bots.changed.map(({bot})=>bot),["closed"]);
+  assert.deepEqual(bots.kept.map(({bot,reason})=>[bot,reason]),[["mixed","mixed_chats"]]);
+  assert.deepEqual(bots.changed.map(({bot})=>bot),["effort","closed"]);
 });
 
 test("bots on an alias, on the default, on another agent or outside Agent-One are left alone",t=>{
