@@ -8,7 +8,10 @@ import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mt
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
 import { handoffFile, handoffRule, workspaceRule, operationRule, itemRule, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
+import { wakeChat } from "./work-capacity.mjs";
 import { teamRule } from "../profile-binding/team-agents.mts";
+// 회신이 온 뒤 이만큼 지나도 수집되지 않으면 비서를 깨운다. 수집은 보통 1분 안에 끝난다. 오래된 회신은 이미 다른 방법으로 끝난 일일 수 있어 깨우지 않는다.
+const uncollectedAfter=10*60_000, uncollectedUntil=3*24*60*60_000;
 // 한 PM 대화가 이어서 맡는 배정 수. 넘으면 새 대화가 인계 카드로 이어받는다.
 export const assignmentsPerChat=5;
 
@@ -27,7 +30,7 @@ export function validateAssignmentInput(a) {
 }
 
 export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, terminalHandle,
-  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction}) {
+  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -38,6 +41,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_assignment_wake (
     scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,receipt TEXT,
+    PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_uncollected_reply (
+    scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,tries INTEGER NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_undelivered_assignment_link (
     scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,successor TEXT,role TEXT,candidate TEXT,
@@ -1066,8 +1072,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     // Orca gives acknowledgements and results the same reply metadata. Only role output is actionable.
     const replies=roleAnswers(source,answers,request);
     const distinct=new Set(replies.map(m=>m.body));
-    if (distinct.size>1) return {conflict:true};
-    if (distinct.size===1) return {body:replies[0].body};
+    const at=Math.max(...replies.map(m=>Date.parse(m.created_at)));
+    if (distinct.size>1) return {conflict:true,at};
+    if (distinct.size===1) return {body:replies[0].body,at};
   }
   async function rememberChat(a, chat, reply) {
     const updated=db.prepare(`UPDATE runtime_assignment AS a SET chat=?,reply=coalesce(reply,?)
@@ -1377,6 +1384,40 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,checkPurpose,collect,collectArrived,linkFollowup,wait,list,unfinished,unfinishedDetails,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
+  // 비서 대화에서 직접 보낸 배정의 회신은 그 대화로 바로 간다. 비서가 놓치면 아무도 다시 보지 않으므로, 도착했는데 수집되지 않은 회신을 찾아 알린다.
+  const uncollected=db.prepare(`SELECT a.*,o.bot AS secretary,o.chat AS origin FROM runtime_assignment a
+    JOIN runtime_origin o USING(scope,goal,revision)
+    WHERE a.scope=? AND a.sending=1 AND a.reply IS NULL AND substr(a.sender,1,16)='orca_session_id:'
+    AND NOT EXISTS (SELECT 1 FROM runtime_uncollected_reply w WHERE w.scope=a.scope AND w.goal=a.goal AND w.revision=a.revision
+      AND w.assignment=a.assignment AND (w.accepted=1 OR w.tries>=3))
+    AND NOT EXISTS (SELECT 1 FROM runtime_assignment newer WHERE newer.scope=a.scope AND newer.goal=a.goal
+      AND newer.revision=a.revision AND newer.supersedes=a.assignment)
+    AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=? AND newer.project=?
+      AND newer.goal=a.goal AND newer.revision>a.revision) ORDER BY a.rowid DESC LIMIT 8`);
+  let nextUncollected=0;
+  async function wakeUncollected(now=Date.now()) {
+    if (now<nextUncollected) return;
+    nextUncollected=now+uncollectedAfter;
+    for (const row of uncollected.all(scope,producer.ownerId,producer.projectId)) {
+      try {
+        if (row.secretary!==binding("secretary").botId) continue;
+        const chat=await findChat(row), reply=chat && await mailboxReply(row,chat);
+        if (!reply || !(reply.at<=now-uncollectedAfter && reply.at>=now-uncollectedUntil) ||
+            !currentAssignment(row,baseline({goalId:row.goal,revision:row.revision}))) continue;
+        const params=[scope,row.goal,row.revision,row.assignment];
+        // 여러 호스트가 동시에 보내지 않게 먼저 적는다. 그사이 비서가 수집했으면 보내지 않는다.
+        const begin=()=>db.prepare(`INSERT INTO runtime_uncollected_reply(scope,goal,revision,assignment,tries) SELECT ?,?,?,?,1 WHERE EXISTS(
+          SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=? AND reply IS NULL)
+          ON CONFLICT DO UPDATE SET tries=tries+1 WHERE accepted=0 AND tries<3`).run(...params,...params).changes===1;
+        const text=[`Agent-One: 배정 ${row.assignment}(목표 ${row.goal} r${row.revision})의 회신이 ${new Date(reply.at).toISOString()}에 도착했지만 아직 수집되지 않았습니다.`,
+          reply.conflict ? "서로 다른 회신이 둘 이상입니다. collect_role로 확인하고 원본 회신을 비교해 어느 결과로 이어갈지 정하세요."
+            : "collect_role로 회신을 수집하고 이 목표를 이어가세요.",
+          "이 알림은 승인이나 완료 근거가 아닙니다."].join("\n");
+        if (await wakeChat({orca:call,send:sendWake},{chat:row.origin,text,begin}))
+          db.prepare("UPDATE runtime_uncollected_reply SET accepted=1 WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...params);
+      } catch { /* 읽지 못한 메일함은 다음 확인에서 다시 본다. */ }
+    }
+  }
+  return {recorded:a=>Boolean(get(a)),wakeUncollected,assign,checkPurpose,collect,collectArrived,linkFollowup,wait,list,unfinished,unfinishedDetails,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
     pendingAssignments,observePending,isHistoricalStalePm:a=>historicalStalePm(get(a)),canContinue,verifyCoordinatorTerminal,linkUndelivered,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask};
 }

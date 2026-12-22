@@ -89,15 +89,21 @@ export function openRuntime(config, directory, dependencies = {}) {
   const writeProgress = progress => updateProjectProgress(briefDirectory,ownerId,projectId,
     {...progress,projectRef:items.formalProjectFor(progress.goalId)});
   const experiences = new ExperienceLedger(path,ledger);
-  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
+  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,sendWake:dependencies.sendWake,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
     nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
   const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending});
   // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
-  const admitAssignment = input => capacity.admit({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
+  const admission = input => ({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
     tier:input.tier,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
+  const admitAssignment = input => capacity.admit(admission(input));
+  // 배정을 기록한 뒤의 실패는 같은 배정 ID의 회수가 이어받는다. 기록하기 전에 Orca 응답이 끊긴 배정만 다시 보내게 한다.
+  const sendAssignment = (input,evidence) => assignments.assign(input,evidence).catch(error => {
+    if (error?.message!=="Orca request timed out" || assignments.recorded(input)) throw error;
+    return capacity.resendLater(admission(input));
+  });
   // 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약한다.
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
@@ -641,10 +647,10 @@ export function openRuntime(config, directory, dependencies = {}) {
       const held=await admitAssignment(input);
       if (held) return held;
     }
-    if (action==="assign_role" && role==="producer") return assignments.assign({...input,defect:undefined,supersedes:undefined});
+    if (action==="assign_role" && role==="producer") return sendAssignment({...input,defect:undefined,supersedes:undefined});
     if (action==="reassign_role" && role==="producer") {
       if (!validArchiveReference(input.supersedes)) throw Error("Specify the blocked assignment");
-      return assignments.assign({...input,defect:undefined});
+      return sendAssignment({...input,defect:undefined});
     }
     if (action==="assign_rework" && role==="producer") {
       const {goalId,revision,candidateSha256,evidenceId}=input;
@@ -653,7 +659,7 @@ export function openRuntime(config, directory, dependencies = {}) {
         .get(ownerId,projectId,goalId,revision,candidateSha256,evidenceId);
       const evidence=failed && JSON.parse(failed.value);
       if (evidence?.verdict!=="FAIL") throw Error("Rework requires a recorded failure");
-      return assignments.assign({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}},evidence);
+      return sendAssignment({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}},evidence);
     }
     if (action==="link_followup" && role==="producer") return assignments.linkFollowup(input);
     if (["wait_role","collect_role"].includes(action) && role==="producer") {
@@ -846,6 +852,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     // These checks wake chats. They wait until the pending update is installed, then run again on the next tick.
     if (updatePending()) return;
     await assignments.reconcileWakes();
+    await assignments.wakeUncollected().catch(() => console.error("Uncollected assignment replies could not be read"));
     // Observe already reserved chat reports on the existing viewer host, including after a restart.
     const waiting=db.prepare(`SELECT c.goal AS goalId,c.revision,c.hash AS candidateSha256,o.chat AS chatId
       FROM core_report_outbox r JOIN core_candidate c ON c.sequence=r.candidate
