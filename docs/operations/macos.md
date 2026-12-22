@@ -103,6 +103,8 @@ node "$INSTALL/releases/$(cat "$INSTALL/selected")/platform/macos/auto-update.mj
 
 최신 Claude 모델: 자동 업데이트가 돌 때 [`claude-models.mjs`](../../packages/runtime/claude-models.mjs)가 6시간에 한 번, 일하는 대화가 없을 때만 `claude update`를 실행한다. Orca의 모델 목록은 설치된 Claude Code가 정하므로 옛 Claude Code에는 새 모델이 나타나지 않는다. 그다음 Orca 봇 설정에 `claude-sonnet-5-5`처럼 버전이 박힌 Agent-One 봇을 공식 `orca bot set`으로 별칭(`sonnet` 등)으로 바꾼다. 봇의 기본 추론 강도는 유지한다. 별칭은 대화를 시작하거나 이어받을 때마다 그 계열의 최신 모델이 된다. `orca bot set`은 그 봇의 모든 대화를 바꾸므로, 열린 대화에 다른 계열(예: Opus와 Sonnet)이 섞여 있으면 바꾸지 않고 결과의 `kept`에 `mixed_chats`로 적는다. 추론 강도만 다른 대화는 봇의 기본 강도로 맞춰진다. 봇 모델은 Orca 저장소를 읽기 전용으로 열어 확인하며, 읽을 수 없으면 아무것도 바꾸지 않는다. 끄려면 업데이트 `settings.json`에 `"claudeUpdate": "off"`를 넣는다. 상태는 `updater/claude-models.json`, 결과는 자동 업데이트 결과의 `claude`에 남는다.
 
+한도 조기 초기화: 자동 업데이트가 돌 때마다 [`limit-resume.mjs`](../../packages/runtime/limit-resume.mjs)가 Claude 5시간·주간 한도로 멈춘 열린 Agent-One 봇 대화를 찾는다. Orca는 한도가 예정보다 일찍 풀려도 처음 받은 초기화 시각까지 대화와 봇끼리 보낸 메일을 붙잡아 둔다. 멈춘 뒤에 Orca가 새로 읽은 사용량이 100% 아래로 내려갔으면 `orca agent send`로 멈춘 지점부터 이어서 하라고 보낸다. 초기화 시각마다 대화당 한 번만 보내고, 그 시각이 지난 대화는 Orca에 맡긴다. 상태는 `limit-resume.json`, 결과는 `result.json`의 `limitResume`에 남는다.
+
 ### GitHub 자동 처리와 Mac 전용판 게시
 
 자동 업데이트가 한 번 돌면 `com.agent-one.autopilot.…` 로그인 항목도 만든다. 이 항목은 5분마다(할 일이 없으면 20분마다만 GitHub를 읽는다) 지금 고른 판본의 `github-autopilot.mjs`를 `mac`으로 실행해 PR 병합, 이슈 전달, Mac 전용판 게시를 한다. 상태는 `updater/autopilot.json`, 기록은 `updater/autopilot.log`에 남는다. 끄려면 `updater/settings.json`에 `"autopilot": "off"`를 넣는다. 작업 저장소 경로를 비서에게 알리려면 `agentOneRepo`를 넣는다.
