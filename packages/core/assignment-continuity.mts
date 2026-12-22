@@ -21,6 +21,7 @@ export const operationRule="Never run writes to the NAS or a production database
   "Web deployments submitted through the registered NAS deployment service are not affected by this rule.";
 // 수정 Item은 검증이 끝나면 배포 묶음에 넘기고 닫는다(2026-12-22 소유자 결정). 비서는 이 회신의 커밋과 시험 결과로 넘긴다.
 export const releaseRule="When the instructions name a bundle branch, finish the fix in this one assignment: find the cause, change it, test it, merge it into that branch, and run the tests again on the merged branch. "+
+  "When the instructions list several small fixes, do all of them in this one assignment, one commit per fix, and run the full tests once at the end. If one of them turns out to be large or fails twice, leave it out of the bundle branch, finish the rest, and name it with the reason in release.leftOut. "+
   "Merging into and pushing that bundle branch is part of the assignment; never merge into the main branch or deploy it yourself. "+
   "Return requiredOutputs.release as {branch, commit (the full 40-character commit on the bundle branch after your merge), testsPassed (true only when the tests on that commit passed), tests (what ran and the result), change (what the user will see), postDeployCheck, extraWork (database, app server or app version work, if any)}. "+
   "Do not wait for review or deployment: one independent review covers the whole bundle.";
