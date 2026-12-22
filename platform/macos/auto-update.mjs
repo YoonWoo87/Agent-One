@@ -365,7 +365,7 @@ if (process.argv[1] && realpathSync(process.argv[1])===realpathSync(fileURLToPat
       try { result.claude=await keepLatest({statePath:join(stateDir,"claude-models.json"),orca:settings.orca,claude:findClaude({run:execute}),run:execute,botsRoot:join(homedir(),".orca","bots")}); }
       catch (error) { result.claude={state:"failed",reason:error.message}; }
     }
-    try { result.limitResume=resumeStalled({statePath:join(stateDir,"limit-resume.json"),orca:settings.orca,run:execute,botsRoot:join(homedir(),".orca","bots")}); }
+    try { result.limitResume=resumeStalled({statePath:join(stateDir,"limit-resume.json"),orca:settings.orca,claude:findClaude({run:execute}),run:execute,botsRoot:join(homedir(),".orca","bots")}); }
     catch (error) { result.limitResume={state:"failed",reason:error.message}; }
     writeJson(join(stateDir,"result.json"),{at:new Date().toISOString(),...result});
     console.log(JSON.stringify(result));
