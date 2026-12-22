@@ -504,6 +504,14 @@ $results=foreach($role in $names.Keys){
         if($waitPolicy -ne 'installed'){throw ('Agent-One secretary waiting policy could not be installed. '+($unprepared -join '; '))}
     }
 
+    # 시험과 빌드를 돌리는 담당 봇은 무거운 명령을 PC 전체에서 차례로 시작한다. 실패해도 설치는 이어간다.
+    $gate=Join-Path $release 'packages/runtime/heavy-command-gate.mjs'
+    if($role -in @('software_pm','ui_ux_pm','audit_pm','quant_pm','ot') -and (Test-Path -LiteralPath $gate -PathType Leaf)){
+        foreach($entry in (& $NodePath $gate --install $botHome | ConvertFrom-Json).providers){
+            if($entry.state -cne 'installed'){$unprepared.Add($entry.provider+' heavy command gate: '+$entry.reason)}
+        }
+    }
+
     # 팀원 파일은 비서 봇의 등급표를 쓰고, 소유자가 고친 파일은 유지한다.
     $team=@()
     $teamBuilder=Join-Path $release 'packages/profile-binding/team-agents.mts'

@@ -1,10 +1,16 @@
 // 같은 구독 한도를 나눠 쓰는 PM·검수 배정의 동시 실행 수를 제한하고 자리가 나면 기다린 비서 대화를 깨운다.
 import { randomUUID } from "node:crypto";
+import os from "node:os";
+import { cpuTimes } from "./heavy-command-gate.mjs";
 import { sendLocal } from "./receive-github-review.mjs";
 
 const local = ["--environment", "local", "--json"];
 // Every Claude bot shares one Claude Max account. The secretary is not counted.
 export const capacityLimits = Object.freeze({total:5, deep:2});
+// PC가 이보다 바쁘면 자리가 있어도 새 배정을 미룬다. 일하는 배정이 하나도 없으면 보낸다.
+export const pcLimits = Object.freeze({cpu:0.85, freeMemory:1.5 * 1024 ** 3});
+// CPU는 1~4분 전 기록과 비교한 평균으로 본다. 잠깐 튀는 값으로 배정을 막지 않는다.
+const loadWindow = {newest:60_000, oldest:240_000, every:15_000};
 // 책임연구원(deep)과 수석연구원(critical) 배정은 어려운 일 자리 하나를 함께 쓴다.
 const heavy = tier => tier === "deep" || tier === "critical";
 // A woken chat that does not come back in this time is woken again.
@@ -23,15 +29,20 @@ export async function wakeChat({orca, send=sendLocal}, {chat, text, begin=()=>tr
   return receipt?.orcaSessionId === chat && receipt.requestId === requestId;
 }
 
+// CPU 누적 시간과 바로 쓸 수 있는 메모리를 읽는다. macOS의 빈 메모리 값은 되돌려 쓸 수 있는 부분을 빼고 세므로 보지 않는다.
+export const readPc = () => ({...cpuTimes(), freeMemory:process.platform === "win32" ? os.freemem() : undefined});
+
+// pc를 주면 새 배정 전에 CPU와 메모리도 확인한다.
 // paused()가 값을 돌려주는 동안(새 판본 설치 대기)은 새 배정을 보내지 않고 기다리게 한다.
-export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now, paused=()=>undefined}) {
+export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now, paused=()=>undefined, pc}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_capacity_wait(
     scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
     chat TEXT NOT NULL, tier TEXT NOT NULL, requested_at INTEGER NOT NULL, woken_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_capacity_hold(
     scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
-    tier TEXT NOT NULL, held_at INTEGER NOT NULL, PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);
+    tier TEXT NOT NULL, held_at INTEGER NOT NULL, PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_pc_load(at INTEGER PRIMARY KEY, idle REAL NOT NULL, total REAL NOT NULL) STRICT`);
   // 자리가 없어서가 아니라 Orca 응답이 늦어 보내지 못한 배정이면 1이다. 깨울 때 이유를 다르게 알린다.
   // 비서와 호스트가 동시에 열어도 한 번만 더하도록 쓰기 잠금을 잡고 확인한다.
   db.exec("BEGIN IMMEDIATE");
@@ -74,6 +85,27 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     return {total:tiers.size, deep:[...tiers.values()].filter(tier=>heavy(tier)).length, chats:[...tiers.keys()]};
   }
 
+  // 뷰어 호스트가 확인할 때마다 CPU 누적 시간을 남긴다. 비서 대화의 도구는 이 기록과 지금 값을 비교한다.
+  function recordLoad() {
+    if (!pc) return;
+    const at = now();
+    if (db.prepare("SELECT 1 FROM runtime_pc_load WHERE at>?").get(at - loadWindow.every)) return;
+    const {idle, total} = pc();
+    db.prepare("DELETE FROM runtime_pc_load WHERE at<?").run(at - loadWindow.oldest);
+    db.prepare("INSERT OR REPLACE INTO runtime_pc_load VALUES(?,?,?)").run(at, idle, total);
+  }
+
+  // PC가 바쁘면 그 값을, 아니면 undefined를 돌려준다. 기록이 없는 값은 막는 이유로 쓰지 않는다.
+  function pcBusy() {
+    if (!pc) return undefined;
+    const at = now(), {idle, total, freeMemory} = pc();
+    const past = db.prepare("SELECT idle,total FROM runtime_pc_load WHERE at BETWEEN ? AND ? ORDER BY at DESC LIMIT 1")
+      .get(at - loadWindow.oldest, at - loadWindow.newest);
+    const cpu = past && total > past.total && idle >= past.idle ? 1 - (idle - past.idle) / (total - past.total) : undefined;
+    if (!(cpu > pcLimits.cpu) && !(freeMemory < pcLimits.freeMemory)) return undefined;
+    return {...(cpu !== undefined && {cpuPercent:Math.round(cpu * 100)}), ...(freeMemory !== undefined && {freeMemoryMB:Math.round(freeMemory / 1024 ** 2)})};
+  }
+
   const fits = (use, tier) => use.total < limits.total && (!heavy(tier) || use.deep < limits.deep);
 
   // Returns undefined when the assignment may be sent now.
@@ -99,7 +131,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     if (!use) return undefined;
     const at = now();
     db.exec("BEGIN IMMEDIATE");
-    let admitted, counted;
+    let admitted, counted, busy;
     try {
       db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
       // This caller's own wake is its reserved slot.
@@ -109,6 +141,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
         counted.total -= 1; counted.reserved.woken -= 1; if (heavy(own.tier)) counted.deep -= 1;
       }
       admitted = fits(counted, tier);
+      if (admitted && counted.total > 0) { busy = pcBusy(); admitted = !busy; }
       if (admitted) {
         db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
         db.prepare("INSERT INTO runtime_capacity_hold VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET held_at=excluded.held_at").run(...key, tier, at);
@@ -118,6 +151,9 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     if (admitted) return undefined;
+    if (busy) return {state:"capacity_full", reason:"pc_busy", assignmentId, tier, running:use.total, pc:busy, limits:{...limits},
+      next:chat ? "PC의 CPU나 메모리에 여유가 없어 배정을 보내지 않았습니다. 다른 독립 단계를 이어가세요. 여유가 생기면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
+        : "PC의 CPU나 메모리에 여유가 없어 배정을 보내지 않았습니다. 이 대화는 등록된 원래 대화가 아니어서 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요."};
     // running은 지금 일하는 대화 수이고, 방금 보낸 배정(3분)과 깨워 둔 대화(30분)는 자리를 예약해 counted에 더해진다.
     const reservedNote = counted.reserved.admitted + counted.reserved.woken
       ? ` 일하는 대화 ${use.total}개 외에 방금 보낸 배정 ${counted.reserved.admitted}개와 깨워 둔 대화 ${counted.reserved.woken}개가 자리를 예약해 총 ${counted.total}/${limits.total}입니다.` : "";
@@ -141,6 +177,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
 
   let nextList = 0;
   async function reconcile() {
+    recordLoad();
     // 설치를 기다리는 동안은 자리가 나도 깨우지 않는다. 설치가 끝나면 다음 확인에서 차례대로 깨운다.
     if (paused()) return;
     const at = now();
@@ -155,8 +192,9 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     if (!use) return;
     db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
     const planned = withPending(use);
+    const busy = pcBusy();
     for (const row of waiting) {
-      if (!fits(planned, row.tier)) continue;
+      if (!fits(planned, row.tier) || busy && planned.total > 0) continue;
       const key = [row.scope, row.goal, row.revision, row.assignment];
       const text = [row.timed_out ? "Agent-One: Orca 응답이 늦어 보내지 못한 배정이 남아 있습니다." : "Agent-One: 동시 실행 자리가 생겼습니다.",
         `보류했던 배정 ${row.assignment}(목표 ${row.goal} r${row.revision})를 같은 배정 ID로 다시 보내세요.`,
