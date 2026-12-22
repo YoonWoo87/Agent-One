@@ -138,9 +138,13 @@ const providers={
     matcher:"run_command|invoke_subagent",launch:windows?cmdCommand:shellCommand},
 };
 
-function install(workspace,stopArgs,provider) {
+// gate를 주면 이 파일 대신 그 훅 파일을 별도 항목으로 등록한다.
+function install(workspace,stopArgs,provider,gate) {
   if(!Object.hasOwn(providers,provider))throw Error("Agent-One hooks support codex, claude and antigravity");
-  const {folder,file,policy,section,matcher,launch}=providers[provider];
+  const {folder,file,launch,...own}=providers[provider];
+  const policy=gate?.policy ?? own.policy;
+  const section=own.section && (gate?.section ?? own.section);
+  const matcher=gate ? gate.matchers[provider] : own.matcher;
   if(!isAbsolute(workspace??"")||!lstatSync(workspace).isDirectory())throw Error("Use the real Agent-One secretary workspace path");
   const dir=join(workspace,folder);
   mkdirSync(dir,{recursive:true});
@@ -160,8 +164,8 @@ function install(workspace,stopArgs,provider) {
   const hooks=config[section??"hooks"]??={};
   if(!isObject(hooks))throw Error("Invalid hook settings");
   const currentPolicy=readLocal(policyPath);
-  const source=readFileSync(fileURLToPath(import.meta.url),"utf8");
-  if(currentPolicy!==null&&!currentPolicy.startsWith("// Agent-One 비서가 셸에서 직접 Orca 대기 상태를 쓰는 호출을 차단한다."))
+  const source=gate?.source ?? readFileSync(fileURLToPath(import.meta.url),"utf8");
+  if(currentPolicy!==null&&!currentPolicy.startsWith(gate ? source.split("\n",1)[0] : "// Agent-One 비서가 셸에서 직접 Orca 대기 상태를 쓰는 호출을 차단한다."))
     throw Error("A different file is installed at the Agent-One policy path");
   const atomic=(path,bytes)=>{
     const temporary=path+"."+randomUUID();
@@ -187,7 +191,7 @@ function install(workspace,stopArgs,provider) {
     else throw Error(`An Agent-One ${event} hook was registered with a different command`);
     changed=true;
   }
-  register("PreToolUse",[],5);
+  register("PreToolUse",[],gate?.timeout ?? 5);
   if(stopArgs.length) {
     validateStopArgs(stopArgs);
     register("Stop",["--turn-end",...stopArgs],60);
@@ -206,9 +210,9 @@ function validateStopArgs(args) {
 
 // --provider=all prepares every provider, so changing a bot's agent in Orca needs no new setup.
 // Settings that conflict for one provider do not stop the others.
-function installAll(workspace,stopArgs) {
+export function installAll(workspace,stopArgs,gate) {
   const results=Object.keys(providers).map(provider=>{
-    try { return install(workspace,stopArgs,provider); }
+    try { return install(workspace,stopArgs,provider,gate); }
     catch (error) { return {state:"conflict",provider,reason:error.message}; }
   });
   return {state:results.every(({state})=>state==="installed") ? "installed" : "conflict",providers:results};
@@ -217,7 +221,7 @@ function installAll(workspace,stopArgs) {
 if (import.meta.main && process.argv[2]==="--install") {
   const args=process.argv.slice(3);
   const provider=args[0]?.startsWith("--provider=") ? args.shift().slice("--provider=".length) : "codex";
-  const result=(provider==="all" ? installAll : install)(args[0],args.slice(1),provider);
+  const result=provider==="all" ? installAll(args[0],args.slice(1)) : install(args[0],args.slice(1),provider);
   console.log(JSON.stringify(result));
   if(result.state!=="installed")process.exitCode=1;
 } else if (import.meta.main) {

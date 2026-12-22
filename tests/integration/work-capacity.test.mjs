@@ -268,3 +268,29 @@ test("an assignment lost to an Orca timeout frees its slot and wakes the chat to
   assert.equal(await f.capacity.admit(f.request("a1")),undefined);
   assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
 });
+
+test("a busy PC holds new assignments while others work, and room wakes the secretary again",async t=>{
+  const db=new DatabaseSync(":memory:");
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE runtime_assignment(scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, chat TEXT, sending INTEGER, body TEXT)");
+  db.prepare("INSERT INTO runtime_assignment VALUES('s','g',1,'a1','pm-1',1,'{}')").run();
+  const GB=1024**3, state={clock:1_000_000,working:["pm-1"],sent:[],idle:0,total:0,freeMemory:8*GB};
+  const capacity=openWorkCapacity({db,now:()=>state.clock,pc:()=>({idle:state.idle,total:state.total,freeMemory:state.freeMemory}),
+    orca:async()=>({ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId}))}}),
+    send:async({target,text,requestId,begin})=>{ if(!begin())return null; state.sent.push(text); return {ok:true,result:{receipt:{orcaSessionId:target.slice(16),requestId}}}; }});
+  const request=assignmentId=>({scope:"s",goalId:"g",revision:1,assignmentId,chat:"secretary"});
+  const pass=async(seconds,used)=>{ for(let i=0;i<seconds;i+=15){ state.clock+=15_000; state.total+=15_000; state.idle+=15_000*(1-used); await capacity.reconcile(); } };
+  await pass(90,0.98);
+  const held=await capacity.admit(request("a2"));
+  assert.deepEqual([held.state,held.reason,held.pc.cpuPercent],["capacity_full","pc_busy",98]);
+  await pass(60,0.98);
+  assert.equal(state.sent.length,0);
+  await pass(120,0.3);
+  assert.equal(state.sent.length,1);
+  assert.equal(await capacity.admit(request("a2")),undefined);
+  // 메모리만 모자라도 기다리고, 일하는 배정이 없으면 PC가 바빠도 하나는 보낸다.
+  state.freeMemory=GB;
+  assert.equal((await capacity.admit(request("a3"))).pc.freeMemoryMB,1024);
+  state.working=[]; state.clock+=4*60_000;
+  assert.equal(await capacity.admit(request("a3")),undefined);
+});

@@ -3,7 +3,7 @@ import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
 import { openNasDeployment } from "./nas-deployment.mjs";
 import { openNasScript } from "./nas-script.mjs";
-import { openWorkCapacity } from "./work-capacity.mjs";
+import { openWorkCapacity, readPc } from "./work-capacity.mjs";
 import { activeDrain } from "./update-drain.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
@@ -94,7 +94,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
-  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending});
+  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending, pc:dependencies.readPc ?? readPc});
   // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
   const admission = input => ({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
     tier:input.tier,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});

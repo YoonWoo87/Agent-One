@@ -53,6 +53,23 @@ try {
     }
 } catch {$failures.Add('hooks: '+$_.Exception.Message)}
 
+# 1-1. 시험과 빌드를 돌리는 담당 봇에 무거운 명령 줄 세우기 훅을 단다.
+try {
+    $gate=Join-Path $release 'packages/runtime/heavy-command-gate.mjs'
+    if((Read-Receipt 'heavy-gate-result.json').active -cne $active -and (Test-Path -LiteralPath $gate -PathType Leaf)){
+        $results=@()
+        foreach($botDir in Get-ChildItem -LiteralPath $bots -Directory){
+            $soul=Join-Path $botDir.FullName 'SOUL.md'
+            if(!(Test-Path -LiteralPath $soul -PathType Leaf) -or
+                [IO.File]::ReadAllText($soul) -cnotmatch '(?m)^Agent-One 역할 ID: (?:software_pm|ui_ux_pm|audit_pm|quant_pm|ot)\s*$'){continue}
+            $raw=& $settings.node $gate --install $botDir.FullName
+            $results+=[pscustomobject]@{bot=$botDir.Name;result=($raw | ConvertFrom-Json)}
+        }
+        if(@($results | Where-Object {($_.result.providers | Where-Object provider -EQ 'claude').state -ne 'installed'}).Count){throw 'Heavy command gate installation failed'}
+        Write-Receipt 'heavy-gate-result.json' ([pscustomobject]@{at=(Get-Date).ToString('o');active=$active;bots=$results})
+    }
+} catch {$failures.Add('heavy gate: '+$_.Exception.Message)}
+
 # 2. 팀원 파일과 SOUL 팀 구간. 직전에 맞춘 판본을 기준으로 바뀐 문단을 넣고, 소유자가 고친 부분은 유지한다.
 try {
     $team=Read-Receipt 'team-result.json'
