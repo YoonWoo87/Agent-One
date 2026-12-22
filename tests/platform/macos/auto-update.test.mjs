@@ -4,7 +4,8 @@ import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {copyFileSync,existsSync,mkdirSync,mkdtempDisposableSync,readdirSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname,join} from "node:path";
+import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {alertBots,autopilotArgs,checkOnce,ensureAutopilot,latestTag,secretaryBot,setup,TRUSTED_KEY} from "../../../platform/macos/auto-update.mjs";
 
@@ -338,14 +339,19 @@ test("the dev channel installs the newest dev build whose Mac build passed, with
   assert.deepEqual(JSON.parse(readFileSync(join(dev.state,"dev-applied.json"),"utf8")),{tag:`dev-${NEW.slice(0,7)}`,commit:NEW});
 });
 
-test("a busy dev install waits for a quiet window and only drains after two hours, and a build off dev or unlike its record is refused",{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
+test("a dev build installs while bots work without stopping them and waits only for a NAS deployment, and a build off dev or unlike its record is refused",{skip:!sshKeygen && "ssh-keygen is unavailable"},async t=>{
   const folder=mkdtempDisposableSync(join(tmpdir(),"auto-update-"));
   t.after(()=>folder.remove());
   const busy=devWorld(join(folder.path,"busy"),{working:true});
   const now=Date.parse("2026-12-19T00:00:00Z");
-  assert.equal((await checkOnce({...busy.base,now})).status,"dev_waiting_for_quiet_window");
+  const db=new DatabaseSync(join(dirname(busy.base.settings.config),"runtime.sqlite"));
+  db.exec("CREATE TABLE runtime_nas_request(last_state TEXT, updated_at INTEGER)");
+  db.prepare("INSERT INTO runtime_nas_request VALUES('deploying',?)").run(now);
+  assert.equal((await checkOnce({...busy.base,now})).status,"dev_held_for_nas");
+  db.exec("DELETE FROM runtime_nas_request");
+  db.close();
+  assert.equal((await checkOnce({...busy.base,now})).status,"installed");
   assert.ok(!busy.calls.some(call=>call[0]==="orca" && call[2]==="send"));
-  assert.equal((await checkOnce({...busy.base,now:now+2*3600_000})).status,"verified_draining_running_work");
   const outside=devWorld(join(folder.path,"outside"),{placement:"diverged"});
   await assert.rejects(checkOnce(outside.base),/not on the dev branch/u);
   const altered=devWorld(join(folder.path,"altered"),{record:{commit:NEW,sha256:"0".repeat(64)}});

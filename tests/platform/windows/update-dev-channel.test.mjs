@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 const repo = join(import.meta.dirname, "..", "..", "..");
@@ -41,7 +42,6 @@ $settings = [pscustomobject]@{ gh = $Gh }
 $current = [pscustomobject]@{ commit = $InstalledCommit }
 $attemptPath = Join-Path $Root 'last-attempt.json'
 $devPendingPath = Join-Path $Root 'dev-pending.json'
-$devDrainAfter = [TimeSpan]::FromHours(2)
 function Write-Json([string]$path, $data) { $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $path -Encoding utf8 }
 function Write-Result([string]$status, [hashtable]$details) { $script:result = $status }
 function Get-AgentOneProcesses { @() }
@@ -49,7 +49,7 @@ $script:result = $null
 # 꺼낸 구간에서는 $PSScriptRoot가 비므로 업데이트 폴더 자리를 시험 폴더로 바꾼다.
 $body = $branch.Clauses[0].Item2.Extent.Text.Trim().Replace('$PSScriptRoot', '$Root')
 . ([scriptblock]::Create($body.Substring(1, $body.Length - 2)))
-[pscustomobject]@{ result = $script:result; tag = $tag; commit = $commit; archive = $archive; overdue = $devOverdue } | ConvertTo-Json -Compress
+[pscustomobject]@{ result = $script:result; tag = $tag; commit = $commit; archive = $archive } | ConvertTo-Json -Compress
 `;
 
 function setup(dir, { placement = "ahead", record } = {}) {
@@ -83,7 +83,6 @@ test("the dev channel installs the newest dev push whose Windows build passed, c
   assert.equal(picked.commit, NEW);
   assert.equal(picked.tag, `dev-${NEW.slice(0, 7)}`);
   assert.match(picked.archive, /Agent-One-windows-x64-aaaaaaa\.zip$/u);
-  assert.equal(picked.overdue, false);
   const log = readFileSync(join(dir.path, "gh.log"), "utf8");
   assert.match(log, /run list --repo YoonWoo87\/Agent-One --workflow release-assets\.yml --branch dev --event push/u);
   assert.match(log, /run download 8 .*--name agent-one-windows-a{40}/u);
@@ -99,4 +98,46 @@ test("the dev channel refuses a build that is not on dev or does not match its b
   using altered = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "update-dev-"));
   setup(altered.path, { record: { commit: NEW, sha256: "0".repeat(64) } });
   assert.throws(() => run(altered.path), /differs from its build record/u);
+});
+
+// 일하는 봇이 있을 때의 판단 구간만 꺼내, 비우기를 부르지 않고 바로 설치로 넘어가는지 본다.
+const gateHarness = String.raw`
+param([string]$Updater, [string]$Node, [string]$Module, [string]$Private, [string]$Channel)
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Updater, [ref]$tokens, [ref]$errors)
+$busy = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-NasBusy' }, $true)
+$gate = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -ceq '!$StageOnly -and (Test-InUse)' }, $true)
+if (!$busy -or !$gate) { throw 'updater structure changed' }
+. ([scriptblock]::Create($busy.Extent.Text))
+function Test-InUse { $true }
+function Invoke-UpdateDrain { $script:drained = $true; $false }
+function Write-Result([string]$status, [hashtable]$details) { $script:result = $status }
+$settings = [pscustomobject]@{ node = $Node; privateConfig = (Join-Path $Private 'config.json') }
+$current = [pscustomobject]@{ commit = 'c' }; $pending = [pscustomobject]@{ since = 'now' }
+$tag = 'dev-a'; $commit = 'a'; $StageOnly = $false; $devChannel = $Channel -ceq 'dev'
+$script:drainModule = $Module; $script:drainReady = $false; $script:drained = $false; $script:result = $null
+& ([scriptblock]::Create($gate.Extent.Text))
+[pscustomobject]@{ result = $script:result; ready = $script:drainReady; drained = $script:drained } | ConvertTo-Json -Compress | Write-Host
+`;
+
+test("a dev build installs while bots work without stopping them, and waits only for a NAS deployment", { skip: !pwsh }, () => {
+  using dir = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "update-dev-"));
+  const script = join(dir.path, "gate.ps1");
+  writeFileSync(script, gateHarness);
+  const gate = (channel, module = join(repo, "packages", "runtime", "update-drain.mjs")) => JSON.parse(execFileSync(pwsh,
+    ["-NoProfile", "-NonInteractive", "-File", script, "-Updater", updater, "-Node", process.execPath, "-Module", module, "-Private", dir.path, "-Channel", channel],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim().split(/\r?\n/u).at(-1));
+  assert.deepEqual(gate("dev"), { result: null, ready: true, drained: false });
+  // 정식판은 지금처럼 일하는 대화를 먼저 멈추게 한다.
+  assert.deepEqual(gate("stable"), { result: null, ready: false, drained: true });
+  const db = new DatabaseSync(join(dir.path, "runtime.sqlite"));
+  db.exec("CREATE TABLE runtime_nas_request(last_state TEXT, updated_at INTEGER)");
+  db.prepare("INSERT INTO runtime_nas_request VALUES('deploying',?)").run(Date.now());
+  db.close();
+  assert.deepEqual(gate("dev"), { result: "dev_held_for_nas", ready: false, drained: false });
+  // NAS 확인 기능이 없는 예전 활성판에서는 조용할 때까지 기다린다.
+  const old = join(dir.path, "old.mjs");
+  writeFileSync(old, "process.exit(2);\n");
+  assert.equal(gate("dev", old).result, "dev_held_for_nas");
 });

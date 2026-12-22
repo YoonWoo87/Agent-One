@@ -67,6 +67,14 @@ test("After-Update installs the release's updater, reports local-only scripts an
   run();
   assert.equal(readFileSync(join(updater, "Update-AgentOne.ps1"), "utf8"), "# 현재 판\n");
   assert.ok(read("drift-result.json").skipped);
+  // dev 채널이 설치한 판본이면 그 판본의 스크립트로 바꾼다. 채널을 끄면 바꾸지 않는다.
+  writeFileSync(join(updater, "dev-applied.json"), JSON.stringify({ tag: "dev-ddddddd", commit: "d".repeat(40) }));
+  run();
+  assert.ok(read("drift-result.json").skipped);
+  const settings = JSON.parse(readFileSync(join(updater, "settings.json"), "utf8"));
+  writeFileSync(join(updater, "settings.json"), JSON.stringify({ ...settings, channel: "dev" }));
+  run();
+  assert.deepEqual([read("drift-result.json").replaced].flat(), ["Update-AgentOne.ps1"]);
 });
 
 test("After-Update does not record a reconcile with pending skills as done and retries it on the next run", { skip: !windows }, () => {
