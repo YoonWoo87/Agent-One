@@ -611,6 +611,20 @@ export function carriedApprovals(snapshot,{git,run,dir}) {
   return carried;
 }
 
+// PC가 바쁘면 GitHub 연결을 맺다가 끊긴다. 요청이 보내지기 전의 실패만 골라 두 번 더 시도하므로 댓글이나 병합이 겹치지 않는다.
+const NOT_SENT=/TLS handshake timeout|dial tcp|no such host/iu;
+export function retryConnect(run,gh,sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms)) {
+  return (file,args,options)=>{
+    for (let attempt=1;;attempt++) {
+      try { return run(file,args,options); }
+      catch (error) {
+        if (file!==gh || attempt===3 || !NOT_SENT.test(String(error.stderr||error.message))) throw error;
+        sleep(5000);
+      }
+    }
+  };
+}
+
 // 한 번 확인한다. 실행 파일과 명령 실행기는 밖에서 받는다.
 export function tick(ctx) {
   const {statePath,side,now=Date.now(),run,gh}=ctx;
@@ -663,7 +677,7 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
   const [botId,openerId]=String(bots||"").split(",").map(id=>/^[0-9a-f-]{36}$/u.test(id) ? id : null);
   try {
     if (!statePath || !["windows","mac"].includes(side) || !gh || !orca || !git) throw new Error("Usage: github-autopilot.mjs <state> <windows|mac> <gh> <orca> <bot id> <git> [repo]");
-    const run=(file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:10*60_000,maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"],...options});
+    const run=retryConnect((file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:10*60_000,maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"],...options}),gh);
     const here=dirname(fileURLToPath(import.meta.url));
     const publish=action=>{
       const settings=JSON.parse(readFileSync(join(dirname(statePath),"settings.json"),"utf8").replace(/^﻿/u,""));
