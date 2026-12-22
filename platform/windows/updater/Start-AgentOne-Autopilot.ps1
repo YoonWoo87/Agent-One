@@ -33,9 +33,10 @@ $ErrorActionPreference='Continue'
 $output=& $settings.node @arguments 2>&1
 $code=$LASTEXITCODE
 Add-Content -LiteralPath $log -Value ("{0} exit={1} {2}" -f (Get-Date).ToString('o'),$code,(($output | Out-String).Trim())) -Encoding utf8
-# dev에 병합했으면 10분 확인을 기다리지 않고 dev 빌드(보통 1분 안)가 끝날 즈음 업데이트 작업을 바로 시작한다. 이미 돌고 있으면 겹쳐 실행되지 않는다.
+# dev에 병합했으면 10분 확인을 기다리지 않고 dev 빌드(보통 1분 안)가 끝날 즈음 업데이트 작업을 바로 시작한다. 이미 돌고 있으면 그 실행이 dev-merged 파일을 보고 끝난 뒤 바로 한 번 더 확인한다.
 if($settings.channel -ceq 'dev' -and "$output" -cmatch '"type":"merge","target":\d+,"ok":true'){
     Start-Sleep -Seconds 75
+    Set-Content -LiteralPath (Join-Path $PSScriptRoot 'dev-merged') -Value (Get-Date).ToString('o')
     Start-ScheduledTask -TaskName 'Agent-One signed Windows update' -ErrorAction SilentlyContinue
 }
 exit $code
