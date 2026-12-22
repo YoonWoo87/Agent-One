@@ -1081,25 +1081,74 @@ test("Failed recovery turns retain their lineage across restarts and retry with 
   assert.equal(status.requestId,f.deliveries.at(-1).requestId);
 });
 
-test("Four consecutive failed recovery turns in one chat stop the retries and leave a visible blocker",async t => {
+// 되풀이 확인은 봇 대화 밖에서 돌아 Orca가 Item 변경을 거절한다. 그래도 실패 기록은 남아야 다른 대화가 찾아 옮길 수 있다(2026-12-22).
+async function failFourTimes(t) {
   t.mock.timers.enable({apis:["Date"],now:Date.now()});
   const f=fixture(t);
+  f.refuseHostWrites=true;
+  f.page=()=>({botId,items:structuredClone(f.items)});
   await f.call("advance_item",noWake);
   await f.reconcile();
   f.recoveryOutcome=()=>({status:"done",outcome:"failure"});
   for (let step=0; step<12; step++) { t.mock.timers.tick(60*60_000); await f.reconcile(); }
   assert.equal(f.deliveries.length,4);
+  assert.equal(f.item.status,"in_progress");
+  // 다시 켜도 같은 대화를 다시 깨우지 않는다.
+  f.restart();
+  for (let step=0; step<4; step++) { t.mock.timers.tick(60*60_000); await f.reconcile(); }
+  assert.equal(f.deliveries.length,4);
+  return f;
+}
+// 이 시험의 대화를 멈춘 대화와 다른 같은 봇의 대화로 바꾼다.
+function fromAnotherChat(f,state="done") { f.item.chat={id:originChat}; f.chatStates={[originChat]:state}; }
+
+test("Four consecutive failed recovery turns in one chat stop the retries and another secretary chat leaves a visible blocker",async t => {
+  const f=await failFourTimes(t);
+  fromAnotherChat(f,"working");
+  await f.finishTurn();
+  assert.equal(f.item.status,"in_progress");
+  fromAnotherChat(f);
+  await f.finishTurn();
   assert.equal(f.item.status,"waiting");
   assert.match(f.item.wait.text,/^Agent-One 막힘 · 대화 실행이 연속 실패해/u);
   assert.match(f.writes.at(-1).body,/chat_turn_failed/u);
   assert.match(f.writes.at(-1).body,/list_stuck_item_chats로 이 Item을 찾아 transfer_item_chat으로 옮겨 이어간다/u);
   assert.match(f.writes.at(-1).body,/소유자에게 모델·공급자 변경을 묻지 않는다/u);
   assert.doesNotMatch(f.writes.at(-1).body,/Item을 옮겨 처리하기|남은 작업은 인계 카드/u);
-  // 외부 막힘으로 남아 같은 대화를 다시 깨우지 않는다.
+  // 표시는 한 번만 남기고, 외부 막힘이라 같은 대화를 다시 깨우지 않는다.
+  const writes=f.writes.length;
+  await f.finishTurn();
   f.restart();
   for (let step=0; step<4; step++) { t.mock.timers.tick(60*60_000); await f.reconcile(); }
+  assert.equal(f.writes.length,writes);
   assert.equal(f.deliveries.length,4);
   { using db=f.openDatabase(); assert.equal(db.prepare("SELECT count(*) n FROM runtime_item_hold").get().n,0); }
+  assert.deepEqual((await f.call("list_stuck_item_chats",{})).items.map(item=>item.itemNumber),[itemNumber]);
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:f.item.version})).state,"transferred");
+});
+
+test("An Item whose chat failed four times can move to another chat before the blocker is visible",async t => {
+  const f=await failFourTimes(t);
+  fromAnotherChat(f);
+  const [stuck]=(await f.call("list_stuck_item_chats",{})).items;
+  assert.equal(stuck.fromChat,originChat);
+  assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:stuck.version})).state,"transferred");
+  // 옮긴 뒤에는 옛 기록으로 막힘을 남기지 않는다.
+  await f.finishTurn();
+  assert.ok(!f.writes.some(write=>/chat_turn_failed/u.test(write.body ?? "")));
+});
+
+for (const marked of [false,true]) test("A failed chat that runs again, for example after a usage limit clears, drops the failure record: "+(marked ? "visible blocker" : "ledger only"),async t => {
+  const f=await failFourTimes(t);
+  if (marked) { fromAnotherChat(f); await f.finishTurn(); assert.equal(f.item.status,"waiting"); }
+  f.item.chat={id:chatId};
+  f.turn="working";
+  await f.call("item_progress",{itemNumber});
+  assert.equal(f.item.status,"in_progress");
+  fromAnotherChat(f);
+  await f.finishTurn();
+  assert.equal(f.item.status,"in_progress");
+  assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
 });
 
 test("An Item parked as planned before the update is checked once at once so the secretary can close or resume it",async t => {
