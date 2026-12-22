@@ -105,6 +105,13 @@ Write-Output ('{"status":"'+$mode+'","roles":[{"role":"software_pm","unavailable
   // 아직 받지 못했으면 다음 실행에서 다시 한다.
   assert.throws(() => runAfterUpdate(setup, extra), /skills/iu);
   assert.deepEqual([result().state, calls()], ["skills_pending", 2]);
+  // 실패하면 이유를 남기고 다음 실행에서 다시 한다.
+  const script = readFileSync(join(managers, "setup.ps1"), "utf8");
+  writeFileSync(join(managers, "setup.ps1"), "[Console]::Error.WriteLine('Orca rejected a local setup operation'); exit 1\n");
+  assert.throws(() => runAfterUpdate(setup, extra), /Setup reconcile failed/u);
+  assert.equal(result().state, "failed");
+  assert.match(result().reason, /Orca rejected a local setup operation/u);
+  writeFileSync(join(managers, "setup.ps1"), script);
   // 받기가 되면 기록하고, 그 뒤 실행은 건너뛴다.
   writeFileSync(join(managers, "mode.txt"), "waiting_for_viewer_verification");
   runAfterUpdate(setup, extra);

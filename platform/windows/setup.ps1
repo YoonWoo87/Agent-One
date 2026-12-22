@@ -48,11 +48,16 @@ function Invoke-Manager([string[]]$Arguments){
     $result | ConvertFrom-Json
 }
 function Invoke-Orca([string[]]$Arguments){
-    $output=& $OrcaPath @Arguments --environment local --json
-    if($LASTEXITCODE -ne 0){throw 'Orca rejected a local setup operation'}
-    $reply=$output | ConvertFrom-Json
-    if(!$reply.ok){throw 'Orca rejected a local setup operation'}
-    $reply.result
+    # 봇이 많이 일하면 Orca 응답이 늦어 실패할 수 있다. 바꾸는 것이 없는 조회만 두 번 더 시도한다.
+    $tries=if($Arguments -ccontains 'add' -or $Arguments -ccontains 'rm'){1}else{3}
+    for($try=1;;$try++){
+        $output=& $OrcaPath @Arguments --environment local --json
+        $code=$LASTEXITCODE
+        $reply=try {$output | ConvertFrom-Json} catch {$null}
+        if($code -eq 0 -and $reply.ok){return $reply.result}
+        if($try -ge $tries){throw ('Orca rejected a local setup operation ('+($Arguments[0..1] -join ' ')+'): '+$reply.error.message)}
+        Start-Sleep -Seconds 5
+    }
 }
 function Read-JsonFile([string]$Path){
     if($Path -ieq $ConfigPath){$null=Resolve-PrivateConfig $Path $Root}
