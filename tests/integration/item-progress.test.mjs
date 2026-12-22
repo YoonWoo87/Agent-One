@@ -105,6 +105,8 @@ function fixture(t,legacyItemCompletions) {
       }
       case "bot item set": {
         const item = state.items.find(entry=>entry.uid===args[3]);
+        // Orca는 봇 대화 밖에서 온 Item 변경을 거절한다. 되풀이 확인은 봇 대화가 아닌 호스트에서 돈다.
+        if (state.refuseHostWrites && state.reconciling) return {ok:false,error:{code:"invalid_argument"}};
         await state.beforeWrite?.(item);
         if (Number(arg("--expected-version")) !== item.version) return {ok:false,error:{code:"item_changed"}};
         const status = arg("--status");
@@ -160,7 +162,10 @@ function fixture(t,legacyItemCompletions) {
     openDatabase:() => new DatabaseSync(join(root.path,"runtime.sqlite")),
     call:(action,input) => runtime.execute("producer",action,input),
     revoke:(goal,revision) => runtime.revoke(goal,revision),
-    reconcile:() => runtime.reconcileWakes(),
+    reconcile:async () => {
+      state.reconciling=true;
+      try { await runtime.reconcileWakes(); } finally { state.reconciling=false; }
+    },
     finishTurn:options => runtime.reconcileItemTurn(options),
     recoveryDue:() => {
       using db = new DatabaseSync(join(root.path,"runtime.sqlite"));
@@ -2825,6 +2830,7 @@ test("A plain 승인 comment answering the secretary's written request that carr
 // 남은 일이 다른 Item으로 옮겨진 Item은 막힘 댓글과 1시간 확인을 반복하지 않고, 그 Item이 끝나면 한 번 깨운다(2026-12-20 Item 153·212).
 test("An Item whose remaining work moved to another Item waits for it and wakes once when it ends",async t => {
   const f=fixture(t);
+  f.refuseHostWrites=true;
   const other={uid:"synthetic-other-item",number:212,version:3,lastEventId:"e3",status:"in_progress",
     owner:{botId:"synthetic-other-owner"},assignee:{kind:"bot",botId:"synthetic-other-owner"},chat:{id:"synthetic-other-chat"},links:[],wait:null};
   f.items.push(other);
@@ -2852,17 +2858,25 @@ test("An Item whose remaining work moved to another Item waits for it and wakes 
   assert.ok(!f.writes.some(write=>/blocked_no_wake/u.test(write.body ?? "")));
   assert.equal(f.deliveries.length,0);
 
-  // 기다리던 Item이 끝나면 진행 중으로 되돌리고 한 번만 깨운다.
+  // 기다리던 Item이 끝나면 한 번만 깨운다. 깨우기 전에 다른 일로 차례가 끝나도 대기를 먼저 풀지 않는다.
   other.status="done";
+  assert.equal((await f.finishTurn())[0].state,"waiting");
   f.restart();
   await f.reconcile();
-  assert.equal(f.item.status,"in_progress");
   f.recoveryDue();
   await f.reconcile();
   const woke=f.deliveries.filter(delivery=>delivery.text.includes("waited_item_done"));
   assert.equal(woke.length,1);
   assert.match(woke[0].text,/기다리던 Item 212이 끝난/u);
   assert.match(woke[0].text,/complete_existing_item으로 닫으세요/u);
+  // 호스트는 Item을 바꾸지 못하므로, 깨어난 비서가 Item을 읽을 때 진행 중으로 바뀐다. 그래야 닫거나 이어갈 수 있다.
+  assert.equal(f.item.status,"waiting");
+  f.turn="working";
+  const resumed=await f.call("item_progress",{itemNumber});
+  assert.equal(resumed.state,"in_progress");
+  assert.equal(resumed.version,f.item.version);
+  assert.equal(f.item.status,"in_progress");
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version,basis:"Item 212의 결과로 충족됨"})).state,"completed");
   f.restart();
   await f.reconcile();
   f.recoveryDue();
@@ -2873,4 +2887,53 @@ test("An Item whose remaining work moved to another Item waits for it and wakes 
   const closed=fixture(t);
   closed.items.push({...structuredClone(other),status:"done"});
   assert.equal((await closed.call("advance_item",{...noWake,waitForItem:212})).reason,"item_wait_target_closed");
+});
+
+// 깨운 차례가 한도 같은 이유로 실패하면 Item은 아직 대기로 남는다. 그 대기 때문에 다시 깨우기를 멈추면 안 된다.
+test("A failed wake for an ended waited Item is sent again, and an ending turn clears the wait",async t => {
+  const f=fixture(t);
+  f.refuseHostWrites=true;
+  const other={...structuredClone(f.item),uid:"synthetic-other-item",number:212};
+  f.items.push(other);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  await f.call("advance_item",{...noWake,waitForItem:212});
+  other.status="done";
+  f.turn="done";
+  await f.reconcile();
+  f.recoveryDue();
+  await f.reconcile();
+  const woken=()=>f.deliveries.filter(delivery=>delivery.text.includes("waited_item_done")).length;
+  assert.equal(woken(),1);
+  f.recoveryOutcome=index=>index===0 ? {outcome:"failure"} : {status:"timed_out",stage:"turn_running"};
+  const due=()=>{ using db=f.openDatabase(); db.exec("UPDATE runtime_item_recovery SET checked_at=0,not_before=0"); };
+  due(); await f.reconcile();
+  due(); await f.reconcile();
+  assert.equal(woken(),2);
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  assert.equal(f.item.wait,null);
+});
+
+// 막힘 표시는 담당이 다시 일하기 시작해도 저절로 지워지지 않아, 진행 중인 Item이 막힌 것처럼 보였다(2026-12-22 Item 225).
+for (const entry of ["turn end","item_progress"]) test("A blocked Item returns to in progress once its assignee works again: "+entry,async t => {
+  const f=fixture(t), goalId="blocked-then-working", revision=1;
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",
+    criteria:["proof"],instructions:"Build the signed bundle"});
+  const handoff=f.handoff();
+  f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body}];
+  f.turn="done";
+  f.chatStates={[workerChat]:"done"};
+  await f.finishTurn();
+  assertParked(f.item);
+  const writes=f.writes.length;
+  await f.finishTurn();
+  assert.equal(f.writes.length,writes);
+  assertParked(f.item);
+  f.chatStates[workerChat]="working";
+  const result=entry==="turn end" ? (await f.finishTurn())[0] : await f.call("item_progress",{itemNumber});
+  assert.equal(result.state,"in_progress");
+  assert.equal(f.item.status,"in_progress");
+  assert.equal(f.item.wait,null);
 });

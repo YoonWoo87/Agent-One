@@ -129,11 +129,11 @@ export function createFormalWorkflowFixture(directory,projectId) {
     }
   };
   function handoff(assignmentId) { return handoffs.find(h=>h.spec.assignment===assignmentId); }
-  function reply(assignmentId,fields={},from,disposition="ready") {
+  function reply(assignmentId,fields={},from,disposition="ready",at) {
     const sent=handoff(assignmentId);
     const requiredOutputs={...Object.fromEntries(sent.spec.profile.lock.requiredOutputs.map(key=>[key,"Observed in the synthetic project"])),...fields};
     mail.push({id:"msg_formal"+mail.length,type:"status",run_id:run,from_handle:"orca_session_id:"+(from??sent.id),to_handle:"run:"+run,
-      thread_id:sent.messageId,payload:{requestId:sent.messageId,botAnswer:{}},body:JSON.stringify({disposition,requiredOutputs})});
+      thread_id:sent.messageId,created_at:at && new Date(at).toISOString(),payload:{requestId:sent.messageId,botAnswer:{}},body:JSON.stringify({disposition,requiredOutputs})});
     return mail.at(-1).id;
   }
   function job(goal,role,assignmentId=role) {
@@ -149,6 +149,12 @@ export function createFormalWorkflowFixture(directory,projectId) {
     await continueSecretary?.(text);
     return {ok:true,result:{receipt:{orcaSessionId:origin,requestId}}};
   }
+  const wakes=[];
+  async function sendWake({target,text,requestId,begin}) {
+    if (!begin()) return null;
+    wakes.push({target,text});
+    return {ok:true,result:{receipt:{orcaSessionId:target.slice("orca_session_id:".length),requestId}}};
+  }
   function open(nativeSession) {
     const coordinator=nativeSession ? "orca_session_id:"+nativeSession : sender;
     const callAsCoordinator=(args,bytes)=>args[1]==="run-current"
@@ -160,7 +166,7 @@ export function createFormalWorkflowFixture(directory,projectId) {
       beforeNative=undefined;
       await callback();
     };
-    return openRuntime(config,directory,{archive,callOrca:callAsCoordinator,environment:"macos-native",nativeSession,
+    return openRuntime(config,directory,{archive,sendWake,callOrca:callAsCoordinator,environment:"macos-native",nativeSession,
       terminalHandle:nativeSession ? undefined : sender,sendItemRecovery});
   }
   function ownerDecision(question,prerequisite,answer="승인") {
@@ -178,7 +184,7 @@ export function createFormalWorkflowFixture(directory,projectId) {
     event("status",owner,{from:"needs_you",to:"in_progress",cause:"answer"});
     return receipt;
   }
-  return {open,job,reply,handoff,origin,item,itemWrites,readyWakes,retriedWakes,tasks,mail,handoffAttempts,
+  return {open,job,reply,handoff,origin,item,itemWrites,readyWakes,wakes,retriedWakes,tasks,mail,handoffAttempts,
     ownerComment(text){
       item.lastEventId="e"+ ++item.version;
       itemEvents.push({id:item.lastEventId,kind:"commented",actor:{kind:"owner"},data:{text},at:Date.now()});

@@ -187,6 +187,8 @@ Agent-One은 개인 NAS에 파일을, 실행 컴퓨터의 로컬 기록장(SQLit
 
 현재 실행과 검증된 회신 경로, 열린 사용자 질문이 모두 없으면 비서는 차단 사유와 재개 조건을 Item에 남깁니다. Orca 화면에서는 예정으로 표시합니다.
 
+다른 Item을 기다리던 Item은 그 Item이 끝나면 원래 대화가 깨어납니다. 회신이 도착하고 10분이 지나도 수집되지 않거나 Orca 응답이 끊겨 배정을 보내지 못했을 때도 Agent-One이 원래 비서 대화에 알립니다.
+
 비서 작업 폴더의 명령 검사는 직접 대기 설정을 차단합니다. Codex, Claude, Antigravity 비서에 설치할 수 있으며 실제로 확인한 범위는 [공급자 호환표](docs/compat/providers.md)에 있습니다. 정식 검토와 연결된 GitHub 댓글은 등록한 검토 수신 도구에서 원래 Item 대화로 전달할 수 있습니다. 연결과 검증 방법은 [Windows 운영 가이드](docs/operations/windows.md)와 [macOS 운영 가이드](docs/operations/macos.md)에 있습니다.
 
 ### 보관과 찾기
