@@ -25,7 +25,8 @@ export const DEV_RELEASE_WAIT=7*24*3600_000;
 export const URGENT_RETRY=30*60_000;
 // 병합이 실패한 같은 커밋을 다시 시도하기까지 기다리는 시간.
 export const MERGE_RETRY=15*60_000;
-// 예약 작업은 5분마다 돈다. 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 직전 확인에서 한 일이 있거나 보내지 못한 알림이 있으면 5분마다 읽는다.
+// 예약 작업은 5분마다 돈다. 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 직전 확인에서 한 일이 있거나 보내지 못한 알림이 있거나
+// 초안이 아닌 열린 PR이 있으면 5분마다 읽는다.
 export const CHECK_EVERY=20*60_000;
 // 취소된 검사를 다시 돌리는 횟수와 간격.
 export const RERUN_LIMIT=3, RERUN_GAP=30*60*1000;
@@ -625,12 +626,15 @@ export function retryConnect(run,gh,sleep=ms=>Atomics.wait(new Int32Array(new Sh
   };
 }
 
+const hasWaitingPull=({gh,run})=>Number(run(gh,["api",`repos/${REPO}/pulls?state=open&per_page=100`,"--jq","map(select(.draft|not))|length"]))>0;
+
 // 한 번 확인한다. 실행 파일과 명령 실행기는 밖에서 받는다.
 export function tick(ctx) {
   const {statePath,side,now=Date.now(),run,gh}=ctx;
   let state=readState(statePath,now);
   const busy=["pr","publish"].includes(state.release?.stage) || state.queue.length>0 || state.active===true;
-  if (!busy && Number.isFinite(state.lastRun) && now-state.lastRun<CHECK_EVERY) return {skipped:true};
+  // 검사나 병합을 기다리는 PR이 있는지는 가벼운 조회 한 번으로 본다. 없을 때만 이번 확인을 건너뛴다.
+  if (!busy && Number.isFinite(state.lastRun) && now-state.lastRun<CHECK_EVERY && !hasWaitingPull({gh,run})) return {skipped:true};
   const failures={...(state.jobFailures||{})};
   const snapshot=readSnapshot({gh,run,failures});
   state.jobFailures=failures;

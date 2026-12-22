@@ -262,15 +262,22 @@ test("tick skips GitHub until twenty idle minutes pass, but keeps reading while 
   const raw={data:{repository:{defaultBranchRef:{target:{oid:"m".repeat(40)}},open:{nodes:[]},merged:{nodes:[]},issues:{nodes:[]},
     releases:{nodes:[{tagName:"agent-one-windows-x64-v1.1.21",isDraft:false,isPrerelease:false,publishedAt:"2026-12-12T05:00:00Z",tagCommit:{oid:"c".repeat(40)}}]}}}};
   const calls=[];
-  const run=(file,args)=>{ calls.push(args.slice(0,2).join(" ")); return args[1]==="graphql" ? JSON.stringify(raw) : ""; };
+  let waiting="0\n";
+  const run=(file,args)=>{ calls.push(args.slice(0,2).join(" ")); return args[1]==="graphql" ? JSON.stringify(raw) : String(args[1]).includes("/pulls?state=open") ? waiting : ""; };
   const go=(at,extra={})=>{
     writeFileSync(statePath,JSON.stringify({...initialState(NOW-3600_000),labels:true,lastRun:NOW,active:false,...extra}));
     calls.length=0;
     return tick({statePath,side:"windows",now:at,run,gh:"gh",me:"snetdori",publish:()=>({state:"waiting"})});
   };
   assert.deepEqual(go(NOW+CHECK_EVERY-1),{skipped:true});
-  assert.deepEqual(calls,[]);
+  assert.equal(calls.length,1);
+  assert.ok(calls[0].includes("/pulls?state=open"));
   assert.equal(JSON.parse(readFileSync(statePath,"utf8")).lastRun,NOW);
+  // 초안이 아닌 열린 PR이 있으면 20분을 기다리지 않는다.
+  waiting="1\n";
+  assert.equal(go(NOW+5*60_000).skipped,undefined);
+  assert.ok(calls.includes("api graphql"));
+  waiting="0\n";
   assert.equal(go(NOW+CHECK_EVERY).skipped,undefined);
   assert.ok(calls.includes("api graphql"));
   assert.equal(JSON.parse(readFileSync(statePath,"utf8")).active,false);
