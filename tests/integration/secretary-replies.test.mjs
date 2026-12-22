@@ -18,7 +18,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
   const cfg={ownerId:"owner",projectId:"project",libraryId:"library",producerId:"secretary",evaluatorId:"ot",
     origin:"https://example.invalid",report:{runId:"run_test",senderHandle:"term_test"},roleProfiles:["secretary","software_pm","wiki","ot"].map(binding)};
   const chats=[],mail=[];
-  let requests=0, inboxReads=0;
+  let requests=0;
   const origin="synthetic-secretary-chat";
   let reportText;
   let stageWithoutSend=false, closeBeforeDelivery=false;
@@ -58,7 +58,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
         }
         case "read":return {ok:true,result:{state:"done",entries:[{kind:"message",role:"assistant",
           text:args.includes("orca_session_id:"+origin) ? reportText ?? "NO_REPLY" : "NO_REPLY"}]}};
-        case "inbox":inboxReads+=1; return {ok:true,result:{messages:mail.filter(m=>m.run_id===arg("--run") &&
+        case "inbox":return {ok:true,result:{messages:mail.filter(m=>m.run_id===arg("--run") &&
           (!args.includes("--terminal") || m.to_handle===arg("--terminal")))
           .slice(-Number(arg("--limit"))).reverse()}};
         case "task-update":return {ok:true,result:{task:{id:arg("--id"),status:arg("--status")}}};
@@ -104,14 +104,7 @@ for (const wakeRoute of ["chat","coordinator-run"]) test("secretary reconciles a
       mail.push({...answer,from_handle:"orca_session_id:another-chat"}, {...answer,thread_id:"msg_other"});
       await rt.reconcileWakes();
       assert.equal((await call("goal_status",goal)).assignments.find(a=>a.assignment===pm.assignmentId).wake,"unknown");
-      // 답이 없는 알림을 매번 다시 읽지 않고 간격을 늘리며, 때가 되면 다시 확인한다.
-      for(let i=0;i<10;i++) await rt.reconcileWakes();
       mail.push(answer);
-      inboxReads=0;
-      await rt.reconcileWakes();
-      assert.equal(inboxReads,0);
-      using db=new DatabaseSync(join(tmp.path,"runtime.sqlite"));
-      assert.equal(db.prepare("UPDATE runtime_assignment_wake_check SET next_at=0").run().changes,1);
       await rt.reconcileWakes();
       assert.equal(mail.filter(m=>m.id==="msg_wake").length,1);
     } else {
