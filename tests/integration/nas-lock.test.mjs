@@ -30,7 +30,7 @@ function fixture(t, {v3Nas,travelRejects}={}) {
   }));
   const state = {requests:new Map(),submits:[],rowStatesAtSubmit:[],sent:[],clock:1_000_000,ids:0,reject:travelRejects,travelIds:[]};
   const command = async (route,action,parameters) => {
-    if (action==="baseline") return route.project==="travel" ? {main_sha:base,active_release:base} : {main:base,active:base};
+    if (action==="baseline") return route.project==="travel" ? {main_sha:state.travelMain ?? base,active_release:state.travelActive ?? base} : {main:base,active:base};
     if (action==="submit" && route.project==="travel") state.travelIds.push(parameters.requestId);
     if (action==="status" && route.project==="travel" && state.statusDown) throw Error("status unavailable");
     if (action==="submit" && route.project==="travel" && state.reject)
@@ -291,4 +291,91 @@ test("a held admin script waits in the same NAS line, counts as waiting and is w
   assert.doesNotMatch(f.state.sent[0].text,/nas_deploy_submit/);
   deployment.leaveScriptQueue("v3",item.uid,sha);
   assert.equal(deployment.queuedFor(item),undefined);
+});
+
+// 2026-12-23 Item 225: 배포가 실패해 이전 판으로 돌아온 뒤 같은 커밋을 다시 접수할 수 없어 내용이 같은 새 커밋을 만들었다.
+test("a verified failed travel deployment is retried once under a new request ID with the same candidate",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  assert.equal((await travel.submit({...f.travel,retryOf:first.requestId})).state,"running");
+  f.state.requests.get(first.requestId).status="failed";
+  f.state.travelMain=travelCandidate;
+  // retryOf 없이 다시 부르면 지금처럼 원래 결과만 돌려주고 방법을 알려 준다.
+  const seen=await travel.submit(f.travel);
+  assert.equal(seen.state,"failed");
+  assert.match(seen.next,/retryOf/);
+  assert.equal((await travel.submit({...f.travel,retryOf:"9".repeat(32)})).state,"failed");
+  assert.equal(f.state.travelIds.length,1);
+
+  const retry={...f.travel,retryOf:first.requestId};
+  const both=await Promise.all([travel.submit(retry),f.open("chat-travel").submit(retry)]);
+  assert.deepEqual(both.map(result=>result.state),["running","running"]);
+  assert.equal(both[0].requestId,both[1].requestId);
+  assert.notEqual(both[0].requestId,first.requestId);
+  assert.equal((await travel.submit(retry)).requestId,both[0].requestId);
+  assert.equal(f.state.travelIds.length,2);
+
+  const old=await travel.status({project:"travel",itemNumber:129,requestId:first.requestId});
+  assert.equal(old.state,"failed");
+  assert.equal(old.retriedAs,both[0].requestId);
+  f.state.requests.get(both[0].requestId).status="deployed";
+  assert.equal((await travel.status({project:"travel",itemNumber:129,requestId:both[0].requestId})).state,"deployed");
+});
+
+test("a candidate that failed twice is not retried again",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  f.state.requests.get(first.requestId).status="failed";
+  const second=await travel.submit({...f.travel,retryOf:first.requestId});
+  f.state.requests.get(second.requestId).status="failed";
+  const seen=await travel.submit(f.travel);
+  assert.equal(seen.state,"failed");
+  assert.equal(seen.next,undefined);
+  const third=await travel.submit({...f.travel,retryOf:second.requestId});
+  assert.equal(third.state,"circuit_breaker_open");
+  assert.deepEqual(third.requestIds,[first.requestId,second.requestId]);
+  assert.equal(f.state.travelIds.length,2);
+});
+
+test("an unverified recovery, a moved live release or another project is not retried",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  const retry={...f.travel,retryOf:first.requestId};
+  f.state.requests.get(first.requestId).status="failed";
+  f.state.travelActive=travelCandidate;
+  assert.equal((await travel.submit(retry)).state,"baseline_changed");
+  f.state.travelActive=undefined;
+  f.state.travelMain=otherV2;
+  assert.equal((await travel.submit(retry)).state,"baseline_changed");
+  f.state.travelMain=undefined;
+  f.state.requests.get(first.requestId).status="recovery_required";
+  assert.equal((await travel.submit(retry)).state,"recovery_required");
+  assert.equal(f.state.travelIds.length,1);
+
+  const v2=f.open("chat-v2");
+  const built=await v2.submit(f.v2);
+  f.state.requests.get(built.requestId).status="rolled_back";
+  assert.equal((await v2.submit({...f.v2,retryOf:built.requestId})).state,"rolled_back");
+  assert.deepEqual(f.state.submits,["v2"]);
+});
+
+test("a retry rejected on this PC keeps its own request ID and never reuses the failed one",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  f.state.requests.get(first.requestId).status="failed";
+  const retry={...f.travel,retryOf:first.requestId};
+  f.state.reject="ValueError: candidate_bundle_missing";
+  const rejected=await travel.submit(retry);
+  assert.equal(rejected.state,"submission_rejected");
+  assert.notEqual(rejected.requestId,first.requestId);
+  f.state.reject=undefined;
+  f.state.travelMain=travelCandidate;
+  const accepted=await travel.submit(retry);
+  assert.equal(accepted.state,"running",JSON.stringify(accepted));
+  assert.equal(accepted.requestId,rejected.requestId);
+  assert.equal((await travel.submit({...f.travel,candidate:v2Next,retryOf:first.requestId})).state,"request_not_registered");
 });
