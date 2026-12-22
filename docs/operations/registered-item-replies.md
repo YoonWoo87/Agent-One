@@ -74,9 +74,19 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 새 접수에는 후보가 수정할 수 없는 위치의 Python 실행 파일을 등록하고 `nas_deploy_preflight`의 `submissionEnabled`가 true인지 확인합니다. Windows 로컬 경로에는 드라이브 문자도 포함합니다. 원래 Item에 열린 사용자 결정이 있으면 기존 요청은 조회할 수 있고 새 요청은 결정이 끝날 때까지 접수하지 않습니다.
 
-### 승인된 NAS 관리 스크립트 실행
+### NAS 관리 스크립트 실행
 
-앱 서버·접속문 교체처럼 웹 배포 서비스 밖의 운영 쓰기는 `nas_script_run`으로 실행합니다. Orca의 Claude 봇 대화는 자동 모드 안전장치가 비서 지시만으로 하는 운영 쓰기를 거부하므로, 승인은 소유자가 Item에서 하고 실행은 Agent-One 코드가 합니다.
+앱 서버·접속문 교체처럼 웹 배포 서비스 밖의 운영 쓰기는 `nas_script_run`으로 실행합니다. Orca의 Claude 봇 대화는 자동 모드 안전장치가 비서 지시만으로 하는 운영 쓰기를 거부하므로, 실행은 Agent-One 코드가 합니다.
+
+되돌릴 수 있는 작업은 비서가 묻지 않고 `ownDecision: true`로 부릅니다. Agent-One은 다음을 모두 확인합니다.
+
+- 스크립트 sha256이 PM 회신의 `operationScripts`에 있습니다.
+- 같은 항목에 `rollbackScript`와 `checkScript`가 있고 파일 해시가 맞습니다. `writes`가 `false`인 읽기 스크립트에는 둘이 필요하지 않습니다.
+- 데이터 삭제, 계정 권한 변경, 외부 발송으로 보이는 명령이 없습니다. 있으면 `owner_approval_required`를 돌려줍니다. 이 확인은 글자 대조라 모든 경우를 잡지 못하므로, 비서 지침도 같은 일을 소유자에게 묻게 합니다.
+
+적용이나 적용 뒤 확인이 실패하면 `rollbackScript`를 실행하고 `rolled_back`을 돌려줍니다. 적용됐는지 알 수 없으면(`apply_unconfirmed`) 되돌리지 않습니다. 결과는 하루 요약에 실립니다.
+
+그 밖의 작업은 소유자 승인을 받습니다.
 
 1. 비서는 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 묻고, `prerequisite`에 스크립트마다 sha256 64자 전체, 효과, 되돌리는 방법을 적습니다.
 2. 소유자가 승인으로 답하면 비서는 그 답 이벤트 ID를 `approvalEventId`로 넘겨 `nas_script_run`을 부릅니다.
@@ -89,9 +99,9 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 앱 서버 교체처럼 배포마다 되풀이하는 운영은 스크립트를 매번 새로 쓰면 해시가 바뀌어 소유자 승인을 매번 다시 받게 됩니다(2026-12-20 점검: 같은 교체 승인 8번). 그래서 고정 템플릿을 한 번 등록해 씁니다.
 
 1. PM은 프로젝트 저장소의 고정 위치에 템플릿을 둡니다. 배포한 40자 커밋이 들어갈 자리에 `{{AGENT_ONE_CANDIDATE}}`를 쓰고, 실패하면 스스로 이전 판으로 복귀하게 만듭니다. 회신의 `operationTemplates`로 작업 이름·경로·sha256·쓰기 여부·효과·되돌리기를 넘깁니다.
-2. 비서는 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 한 번 묻고, 소유자가 승인하면 그 답 이벤트로 `register_nas_operation`을 부릅니다. Agent-One은 요청 글에 작업 이름과 템플릿 sha256 전체가 있는지, 파일 해시와 자리표시가 맞는지 확인하고 템플릿 바이트를 원장(`runtime_nas_operation`)에 보관합니다.
+2. 회신에 작업 이름, sha256, 효과, 자동 복귀가 모두 있으면 비서는 묻지 않고 `ownDecision: true`로 `register_nas_operation`을 부릅니다. `owner_approval_required`가 오면 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 한 번 묻고, 소유자가 승인하면 그 답 이벤트로 `register_nas_operation`을 부릅니다. Agent-One은 요청 글에 작업 이름과 템플릿 sha256 전체가 있는지, 파일 해시와 자리표시가 맞는지 확인하고 템플릿 바이트를 원장(`runtime_nas_operation`)에 보관합니다.
 3. 이후 배포마다 비서는 묻지 않고 `nas_operation_run`을 부릅니다. Agent-One은 그 커밋이 같은 프로젝트에서 NAS 배포에 성공한 후보인지 확인하고, 보관한 템플릿에 커밋을 넣은 사본을 등록 실행기로 실행합니다. 같은 Item·작업·템플릿·커밋은 한 번만 실행합니다. NAS가 바쁘면 차례 줄에 서고 비면 대화를 깨웁니다.
-4. 템플릿을 고치면 새 판을 다시 등록해야 하고, 이때만 소유자에게 다시 묻습니다. `nas_operation_list`로 등록된 작업을 볼 수 있습니다.
+4. 템플릿을 고치면 새 판을 같은 조건으로 다시 등록합니다. `nas_operation_list`로 등록된 작업을 볼 수 있습니다.
 
 루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.
 ## Travel의 시험 전용 보호 회신

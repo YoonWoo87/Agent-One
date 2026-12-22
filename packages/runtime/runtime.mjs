@@ -78,7 +78,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
   const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession,
     trialStatus:dependencies.readProtectedTrial,send:dependencies.sendWake});
-  const nasScript = openNasScript({dir:directory,db,scope,orca:callOrca,nativeSession,queue:nasDeployment,
+  const nasScript = openNasScript({dir:directory,db,scope,orca:callOrca,nativeSession,queue:nasDeployment,recordDecision:decision=>decisionDigest.record(decision),
     ...(dependencies.runNasScript ? {runScript:dependencies.runNasScript} : {})});
   const terminalHandle = dependencies.callOrca ? dependencies.terminalHandle : process.env.ORCA_TERMINAL_HANDLE?.trim();
   const briefDirectory = config.projectBriefDirectory ?? directory;
