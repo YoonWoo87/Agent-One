@@ -881,7 +881,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await libraryCuration.tick().catch(() => console.error("Library wiki curation could not be requested"));
     await decisionDigest.tick().catch(() => console.error("The secretary's decision digest could not be sent"));
   }
-  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
+  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), recordLoad:capacity.recordLoad, reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       const revoked = transaction(() => {

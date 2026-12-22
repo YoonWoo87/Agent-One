@@ -231,5 +231,8 @@ export function startWakeReconciliation(runtime) {
     });
   }
   tick();
-  return async ()=>{ stopped=true; clearTimeout(timer); await active; };
+  // PC가 바쁘면 위 확인 한 번이 몇 분씩 걸리므로, CPU 기록은 따로 남긴다.
+  const load=setInterval(()=>{ try { runtime.recordLoad?.(); } catch { /* 다음 기록에서 다시 남긴다. */ } },15_000);
+  load.unref();
+  return async ()=>{ stopped=true; clearTimeout(timer); clearInterval(load); await active; };
 }

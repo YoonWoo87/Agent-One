@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {DatabaseSync} from "node:sqlite";
+import {startWakeReconciliation} from "../../packages/runtime/mcp.mjs";
 import {capacityLimits,openWorkCapacity} from "../../packages/runtime/work-capacity.mjs";
 
 // 시나리오는 3개·어려운 일 1개 상한으로 검증한다. 기본값은 아래 시험이 따로 확인한다.
@@ -279,7 +280,7 @@ test("a busy PC holds new assignments while others work, and room wakes the secr
     orca:async()=>({ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId}))}}),
     send:async({target,text,requestId,begin})=>{ if(!begin())return null; state.sent.push(text); return {ok:true,result:{receipt:{orcaSessionId:target.slice(16),requestId}}}; }});
   const request=assignmentId=>({scope:"s",goalId:"g",revision:1,assignmentId,chat:"secretary"});
-  const pass=async(seconds,used)=>{ for(let i=0;i<seconds;i+=15){ state.clock+=15_000; state.total+=15_000; state.idle+=15_000*(1-used); await capacity.reconcile(); } };
+  const pass=async(seconds,used)=>{ for(let i=0;i<seconds;i+=15){ state.clock+=15_000; state.total+=15_000; state.idle+=15_000*(1-used); capacity.recordLoad(); await capacity.reconcile(); } };
   await pass(90,0.98);
   const held=await capacity.admit(request("a2"));
   assert.deepEqual([held.state,held.reason,held.pc.cpuPercent],["capacity_full","pc_busy",98]);
@@ -293,4 +294,16 @@ test("a busy PC holds new assignments while others work, and room wakes the secr
   assert.equal((await capacity.admit(request("a3"))).pc.freeMemoryMB,1024);
   state.working=[]; state.clock+=4*60_000;
   assert.equal(await capacity.admit(request("a3")),undefined);
+});
+
+test("the host records CPU use on its own clock even while one slow check is still running",async t=>{
+  t.mock.timers.enable({apis:["setInterval"]});
+  let records=0, finish;
+  const stop=startWakeReconciliation({reconcileWakes:()=>new Promise(done=>{finish=done;}),recordLoad:()=>{records+=1;}});
+  t.mock.timers.tick(60_000);
+  assert.equal(records,4);
+  finish();
+  await stop();
+  t.mock.timers.tick(60_000);
+  assert.equal(records,4);
 });
