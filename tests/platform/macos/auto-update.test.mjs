@@ -313,7 +313,7 @@ function devWorld(root,{working=false,record,placement="ahead"}={}) {
   writeFileSync(join(artifact,"macos-core.json"),JSON.stringify(record ?? {commit:NEW,sha256:sha(archive)}));
   const run=(file,args,options)=>{
     if (file==="gh" && args[0]==="run" && args[1]==="list")
-      return JSON.stringify([{databaseId:9,headSha:"c".repeat(40),status:"completed"},{databaseId:8,headSha:NEW,status:"completed"}]);
+      return JSON.stringify([{databaseId:9,headSha:"c".repeat(40),status:"completed"},{databaseId:8,headSha:NEW,status:"queued"}]);
     if (file==="gh" && args[0]==="api" && /\/runs\/9\/jobs/u.test(args[1])) return "failure\n";
     if (file==="gh" && args[0]==="api" && /\/runs\/8\/jobs/u.test(args[1])) return "success\n";
     if (file==="gh" && args[0]==="api" && /\/compare\//u.test(args[1])) return placement+"\n";

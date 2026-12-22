@@ -63,10 +63,11 @@ function setup(dir, { placement = "ahead", record } = {}) {
   const zip = Buffer.from("dev package");
   writeFileSync(join(artifact, `Agent-One-windows-x64-${NEW.slice(0, 7)}.zip`), zip);
   writeFileSync(join(artifact, "windows-core.json"), JSON.stringify(record ?? { commit: NEW, sha256: createHash("sha256").update(zip).digest("hex") }));
-  // 가장 최근 실행(9)은 Windows 빌드가 실패해 건너뛰고, 그다음(8)을 고른다. 아직 도는 실행(10)도 건너뛴다.
+  // 가장 최근 실행(9)은 Windows 빌드가 실패해 건너뛰고, 그다음(8)을 고른다. Windows 작업이 아직 도는 실행(10)도 건너뛴다.
+  // 8은 Windows 작업만 끝났고 Mac 작업을 기다리느라 실행 전체는 끝나지 않았다.
   writeFileSync(join(dir, "fixture.json"), JSON.stringify({
-    runs: [{ databaseId: 10, headSha: "d".repeat(40), status: "in_progress" }, { databaseId: 9, headSha: BROKEN, status: "completed" }, { databaseId: 8, headSha: NEW, status: "completed" }],
-    jobs: { 9: "failure", 8: "success" }, placement,
+    runs: [{ databaseId: 10, headSha: "d".repeat(40), status: "in_progress" }, { databaseId: 9, headSha: BROKEN, status: "completed" }, { databaseId: 8, headSha: NEW, status: "queued" }],
+    jobs: { 10: "", 9: "failure", 8: "success" }, placement,
   }));
   writeFileSync(join(dir, "gh.ps1"), fakeGh);
   writeFileSync(join(dir, "harness.ps1"), harness);
@@ -91,7 +92,6 @@ test("the dev channel installs the newest dev push whose Windows build passed, c
   const log = readFileSync(join(dir.path, "gh.log"), "utf8");
   assert.match(log, /run list --repo YoonWoo87\/Agent-One --workflow release-assets\.yml --branch dev --event push/u);
   assert.match(log, /run download 8 .*--name agent-one-windows-a{40}/u);
-  assert.doesNotMatch(log, /runs\/10\/jobs/u);
   // 연결이 두 번 끊겨도 같은 확인 안에서 다시 시도한다. 세 번 모두 실패하면 이번 확인은 실패로 끝난다.
   writeFileSync(join(dir.path, "drops.txt"), "2");
   assert.equal(run(dir.path).commit, NEW);
