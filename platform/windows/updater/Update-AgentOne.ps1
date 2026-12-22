@@ -144,10 +144,11 @@ try {
     $devState = if (Test-Path -LiteralPath $devStatePath) { Get-Content -LiteralPath $devStatePath -Raw | ConvertFrom-Json }
     if ($devChannel) {
         # 개발 단계(dev 채널): 서명·출시 없이 dev 브랜치의 최신 CI 빌드를 받는다. Windows 빌드가 통과한 가장 최근 dev 푸시를 고른다.
-        $runs = Invoke-GhRead run list --repo $repo --workflow release-assets.yml --branch dev --event push --json 'databaseId,headSha,status' --limit 20
+        # Mac 빌드는 실행기를 15분씩 기다리기도 하므로 실행 전체가 끝나기를 기다리지 않고 Windows 작업의 결과만 본다.
+        $runs = Invoke-GhRead run list --repo $repo --workflow release-assets.yml --branch dev --event push --json 'databaseId,headSha' --limit 20
         if ($LASTEXITCODE -ne 0) { throw 'Dev build listing failed' }
         $build = $null
-        foreach ($candidate in @($runs | ConvertFrom-Json | Where-Object { $_.status -ceq 'completed' -and $_.headSha -cmatch '^[a-f0-9]{40}$' })) {
+        foreach ($candidate in @($runs | ConvertFrom-Json | Where-Object { $_.headSha -cmatch '^[a-f0-9]{40}$' })) {
             $conclusion = Invoke-GhRead api "repos/$repo/actions/runs/$($candidate.databaseId)/jobs?per_page=100" --jq '.jobs[] | select(.name == "windows") | .conclusion'
             if ($LASTEXITCODE -eq 0 -and "$conclusion".Trim() -ceq 'success') { $build = $candidate; break }
         }

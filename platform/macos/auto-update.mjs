@@ -194,8 +194,8 @@ export async function checkOnce({settings,stateDir,run,now=Date.now(),trustedKey
 // dev 채널: Mac 빌드가 통과한 가장 최근 dev 푸시의 CI 산출물을 고르고, 빌드 기록의 커밋과 해시를 대조한다. 서명은 없다.
 // 설치할 것이 없으면 status를 돌려준다. 새 빌드가 처음 보인 때는 dev-pending.json에 남긴다.
 export function resolveDev({settings,stateDir,run,current,now,arch,attemptPath}) {
-  const runs=JSON.parse(run(settings.gh,["run","list","--repo",REPO,"--workflow","release-assets.yml","--branch","dev","--event","push","--json","databaseId,headSha,status","--limit","20"]));
-  const build=runs.filter(r=>r.status==="completed" && /^[a-f0-9]{40}$/u.test(r.headSha)).find(r=>{
+  const runs=JSON.parse(run(settings.gh,["run","list","--repo",REPO,"--workflow","release-assets.yml","--branch","dev","--event","push","--json","databaseId,headSha","--limit","20"]));
+  const build=runs.filter(r=>/^[a-f0-9]{40}$/u.test(r.headSha)).find(r=>{
     try { return run(settings.gh,["api",`repos/${REPO}/actions/runs/${r.databaseId}/jobs?per_page=100`,"--jq",'.jobs[] | select(.name == "macos") | .conclusion']).trim()==="success"; }
     catch { return false; }
   });
