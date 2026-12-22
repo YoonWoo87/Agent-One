@@ -27,7 +27,8 @@ const heavyMemory = 1024 ** 3;
 const targeted = args => args.replace(/["']/gu, "").split(/\s+/u).some(word =>
   !word.startsWith("-") && !word.includes("*") && /(?:[._-](?:test|spec)\.[cm]?[jt]sx?|(?:^|[\\/])test_[^\\/]*\.py)(?::\S*)?$/iu.test(word));
 
-const lead = String.raw`^[\s({]*(?:(?:\w+=\S*|env|time|nohup|call|exec|node|npx|bunx|start|Start-Process|-FilePath|timeout(?:\s+-\S+)*\s+\d\S*|(?:pnpm|yarn|npm)\s+exec|cmd(?:\.exe)?\s+\/c|(?:\S*[\\/])?(?:ba)?sh(?:\.exe)?\s+-l?c|(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*|-{1,2}[\w-]+)\s+)*(?:\S*[\\/])?`;
+// 파일 경로를 변수에 넣기만 하는 줄(f=…/gradlew.bat)은 실행이 아니다.
+const lead = String.raw`^[\s({]*(?:(?:\w+=\S*|env|time|nohup|call|exec|node|npx|bunx|start|Start-Process|-FilePath|timeout(?:\s+-\S+)*\s+\d\S*|(?:pnpm|yarn|npm)\s+exec|cmd(?:\.exe)?\s+\/c|(?:\S*[\\/])?(?:ba)?sh(?:\.exe)?\s+-l?c|(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*|-{1,2}[\w-]+)\s+)*(?:[^\s=]*[\\/])?`;
 const tool = (name, args = "") => new RegExp(lead + name + String.raw`(?:\.(?:cmd|bat|exe|ps1|[cm]?js))?(?=\s|$)` + args, "iu");
 const testTools = [tool("vitest"), tool("jest"), tool("playwright", String.raw`\s+test\b`), tool("pytest"),
   tool("python3?", String.raw`(?:\s+-\w)*\s+pytest\b`), tool("(?:npm|pnpm|yarn|bun)", String.raw`(?:\s+-\S+)*\s+(?:run\s+)?(?:test|e2e)\b`),

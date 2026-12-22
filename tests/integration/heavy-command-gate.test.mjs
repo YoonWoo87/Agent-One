@@ -18,7 +18,7 @@ test("full suites, builds and marked commands wait, while targeted tests and loo
     "npx vite build --outDir ../dist","node --test \"tests/**/*.test.mjs\"","bash -c 'npm test'","CI=1 pnpm run build","python -m pytest -q","npx playwright test",
     "# agent-one:heavy\npython scripts/recompute.py","cd x; timeout 1500 \"/c/a b/.venv/Scripts/python.exe\" -u scripts/verify.py > a.log","timeout -k 5 20m python a.py"])assert.equal(isHeavyCommand(command),true,command);
   for(const command of ["npx vitest run src/a.test.ts","npm test -- src/a.spec.tsx","node --test tests/a.test.mjs","pytest tests/test_a.py","grep -rn vitest package.json",
-    "git commit -m 'run npm test in CI'","./gradlew --stop","npx vitest --version","python scripts/recompute.py","timeout 225 python scripts/check.py","ls build","cat node_modules/vite/build.js",undefined])
+    "git commit -m 'run npm test in CI'","./gradlew --stop","npx vitest --version","python scripts/recompute.py","timeout 225 python scripts/check.py","ls build","cat node_modules/vite/build.js","f=\"$R/mobile/android/gradlew.bat\"; wc -l < \"$f\"","$p='C:\\a\\gradlew.bat'",undefined])
     assert.equal(isHeavyCommand(command),false,String(command));
   const started=performance.now();
   isHeavyCommand("echo "+"a/b ".repeat(20_000)+"x".repeat(100_000));
