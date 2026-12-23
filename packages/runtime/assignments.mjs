@@ -1168,8 +1168,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       const chat=await findChat(row);
       if (!chat) return "idle";
       const reply=await mailboxReply(row,chat);
-      if (reply?.body || reply?.conflict) return "replied";
+      if (reply?.body) return "replied";
+      if (reply?.conflict) return "conflict";
       const view=await call(["agent","show","orca_session_id:"+chat,"--environment","local","--json"]);
+      // Orca가 그런 대화가 없다고 답한 것은 모르는 것이 아니라 일하는 담당이 없는 것이다.
+      if (view?.ok===false && /_not_found$/u.test(view.error?.code ?? "")) return "idle";
       if (!view?.ok || view.result?.orcaSessionId!==chat || !Array.isArray(view.result.places)) return "unknown";
       if (view.result.places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working")) return "active";
       if (await awaitsHelper(chat,view.result.places)) return "active";

@@ -238,13 +238,21 @@ function fixture(t,legacyItemCompletions,workerRole="software_pm") {
   });
 }
 
-// 막힌 Item은 Orca에서 Agent-One 막힘 메모가 달린 대기로 보인다.
+// 확인된 막힘이 아니면 진행 중으로 두고 다시 볼 시각을 적어 둔다.
+function assertQuiet(f) {
+  assert.equal(f.item.status,"in_progress");
+  assert.equal(f.item.wait ?? null,null);
+  assert.ok(!f.writes.some(write=>/차단됨|막힘 ·/u.test(write.body ?? "")));
+  using db=f.openDatabase();
+  assert.ok(db.prepare("SELECT until FROM runtime_item_quiet WHERE item=?").get(f.item.uid)?.until>Date.now());
+}
+// 확인된 막힘만 Orca에서 Agent-One 막힘 메모가 달린 대기로 보인다.
 function assertParked(item) {
   assert.equal(item.status,"waiting");
-  assert.match(item.wait.text,/^Agent-One 막힘 · .+ · Agent-One이 1시간마다 다시 확인$/u);
+  assert.match(item.wait.text,/^Agent-One 막힘 · .+ · 소유자가 확인한 외부 문제$/u);
 }
 
-test("A finished idle Item parks after restart even when its working link is stale",async t => {
+test("A finished idle Item stays in progress with a next check after restart even when its working link is stale",async t => {
   const f=fixture(t);
   f.turn="done";
   f.item.links=[{kind:"dispatch",ref:"old",latest:"last-dispatch",state:"working"}];
@@ -253,65 +261,11 @@ test("A finished idle Item parks after restart even when its working link is sta
   f.workers.set("forgotten-dispatch",null);
   f.restart();
   const status=await f.call("item_progress",{itemNumber});
-  assert.equal(status.state,"blocked_no_wake");
-  assertParked(f.item);
+  assert.equal(status.state,"in_progress");
+  assertQuiet(f);
   assert.equal(f.item.links[0].latest,"last-dispatch");
-  assert.match(f.writes[0].body,/blocked_no_wake/);
-  // 소유자 답이 막힌 것으로 읽히지 않게 소유자가 할 일이 없다고 먼저 적는다.
-  assert.match(f.writes[0].body,/소유자가 할 일은 없습니다/u);
-  assert.doesNotMatch(f.writes[0].body,/검증된 회신 경로/u);
+  assert.deepEqual(f.writes,[]);
   assert.equal(f.deliveries.length,0);
-});
-
-// 막힘으로 내려간 Item을 다시 "할 일 없음"으로 보고 비서를 깨우면, 비서가 다시 막힘으로 내리며 몇 분마다 반복된다(Item 179).
-test("A parked Item is left to the hourly check and does not wake the secretary as idle work",async t => {
-  const f=fixture(t);
-  await f.call("register_chat_goal",{goalId:"parked-goal",revision:1,objective:"Deploy",requiredTestIds:["proof"],chatId});
-  f.turn="done";
-  assert.equal((await f.call("item_progress",{itemNumber})).state,"blocked_no_wake");
-  assertParked(f.item);
-  f.page=()=>({botId,items:structuredClone(f.items)});
-  for (const item of f.items) item.updatedAt=Date.now()-10*60_000;
-  await f.reconcile();
-  f.recoveryDue();
-  await f.reconcile();
-  assert.equal(f.deliveries.filter(delivery=>delivery.text.includes("no_active_work_or_wake")).length,0);
-});
-
-test("A parked Item is checked hourly without the model and the secretary asks the owner after two unchanged checks",async t => {
-  const f=fixture(t);
-  f.turn="done";
-  assert.equal((await f.call("item_progress",{itemNumber})).state,"blocked_no_wake");
-  assertParked(f.item);
-  const due=()=>{ using db=f.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); };
-  const asked=()=>f.deliveries.filter(delivery=>delivery.text.includes("blocked_unchanged"));
-  const hold=()=>{ using db=f.openDatabase(); return db.prepare("SELECT checks FROM runtime_item_hold").get(); };
-  await f.reconcile();
-  assert.equal(hold().checks,0);
-  due();
-  await f.reconcile();
-  assert.equal(hold().checks,1);
-  assert.equal(asked().length,0);
-  due();
-  await f.reconcile();
-  assert.equal(hold(),undefined);
-  assert.equal(asked().length,1);
-  assert.match(asked()[0].text,/approvalQuestion/u);
-  assert.doesNotMatch(asked()[0].text,/실패한 후속 요청/u);
-
-  // 막힌 채 댓글만 붙은 Item은 계속 세고, 진행 중으로 돌아간 Item은 확인을 멈춘다.
-  for (const [change,kept] of [[item=>{item.version++;},true],[item=>{item.version++;item.status="in_progress";item.wait=null;},false]]) {
-    const changed=fixture(t);
-    changed.turn="done";
-    await changed.call("item_progress",{itemNumber});
-    change(changed.item);
-    { using db=changed.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); }
-    await changed.reconcile();
-    { using db=changed.openDatabase();
-      const row=db.prepare("SELECT checks,version FROM runtime_item_hold").get();
-      assert.deepEqual(row && {...row},kept ? {checks:1,version:changed.item.version} : undefined); }
-    assert.equal(changed.deliveries.filter(delivery=>delivery.text.includes("blocked_unchanged")).length,0);
-  }
 });
 
 test("An ending turn preserves a current worker and an open question",async t => {
@@ -346,24 +300,24 @@ for (const [name,change] of Object.entries({
   "for another chat":f=>{ f.automation.bot.chat.sessionId="another-chat"; },
   "for another bot":f=>{ f.automation.bot.botId="another-bot"; },
   "already used":f=>{ f.runs=[{automationId:wakeId,trigger:"schedule",status:"completed"}]; }
-})) test("An ending turn parks an Item whose linked wake is "+name,async t => {
+})) test("An ending turn keeps an Item in progress with a next check when its linked wake is "+name,async t => {
   const f=fixture(t);
   f.link();
   delete f.automation.on;
   change(f);
-  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
-  assertParked(f.item);
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  assertQuiet(f);
 });
 
 // 비서가 배경 명령으로 NAS 회복을 기다리는데 "막힘"으로 표시됐다(2026-12-23 Item 225).
-test("배경 작업을 돌려 두고 끝난 차례는 막힘이 아니고, 배경 작업 없이 끝난 차례는 막힘으로 본다",async t => {
+test("배경 작업을 돌려 두고 끝난 차례는 배경 작업으로, 없이 끝난 차례는 다시 볼 시각을 적어 둔다",async t => {
   const f=fixture(t);
   const [kept]=await f.finishTurn({background:true});
   assert.equal(kept.state,"in_progress");
   assert.equal(kept.backgroundWork,true);
   assert.deepEqual(f.writes,[]);
-  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
-  assertParked(f.item);
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  assertQuiet(f);
 });
 
 test("An ending turn leaves the Item unchanged when its wake cannot be read",async t => {
@@ -397,7 +351,7 @@ test("A Stop process that runs out of time resumes at the next Item page and wra
   await f.finishTurn({budget:0});
   assert.deepEqual(visited,[null]);
   f.restart();
-  assert.equal((await f.finishTurn({budget:0}))[0].state,"blocked_no_wake");
+  assert.equal((await f.finishTurn({budget:0}))[0].state,"in_progress");
   await f.finishTurn({budget:0});
   assert.deepEqual(visited,[null,"older",null]);
 });
@@ -443,8 +397,8 @@ for (const pm of ["working","waiting-on-own-wake","idle"]) test("An ending turn 
     bot:{botId:workerBot,runsIn:"chat",chat:{sessionId:workerChat}}}];
   const [result]=await f.finishTurn();
   if (pm==="idle") {
-    assert.equal(result.state,"blocked_no_wake");
-    assertParked(f.item);
+    assert.equal(result.state,"in_progress");
+    assertQuiet(f);
     return;
   }
   assert.equal(result.state,"in_progress");
@@ -513,7 +467,7 @@ for (const link of ["at-registration","later","none"]) test("An ending turn keep
   f.chatStates={[workerChat]:"working"};
   const [result]=await f.finishTurn();
   if (link==="none") {
-    assert.equal(result.state,"blocked_no_wake");
+    assert.equal(result.state,"in_progress");
     return;
   }
   assert.equal(result.state,"in_progress");
@@ -536,8 +490,8 @@ test("An ending turn checks whether a finished PM turn awaits its helper: "+name
   f.chatStates={[workerChat]:"done"};
   f.chatDetails={[workerChat]:{updatedAt:updatedAt()}};
   const [result]=await f.finishTurn();
-  assert.equal(result.state,working ? "in_progress" : "blocked_no_wake");
-  if (!working) return;
+  assert.equal(result.state,"in_progress");
+  if (!working) { assertQuiet(f); return; }
   assert.deepEqual(result.activeWorkers,["build-1"]);
   assert.equal(f.writes.length,0);
   // 쉬는 Item을 찾는 확인도 비서를 깨우지 않는다.
@@ -594,7 +548,7 @@ test("An ending turn keeps an Item that waits in the NAS line in progress and do
   const again=f.openDatabase();
   again.exec("DELETE FROM runtime_nas_queue");
   again.close();
-  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
 });
 
 test("A registration that fails on bad input leaves no link behind",async t => {
@@ -630,8 +584,8 @@ test("An ending turn keeps a formal Item whose next assignment waits for a slot"
   const db=f.openDatabase();
   db.exec("DELETE FROM runtime_capacity_wait");
   db.close();
-  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
-  assertParked(f.item);
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  assertQuiet(f);
 });
 
 // 자리 대기는 24시간만 인정한다. 그보다 오래된 행은 reconcile이 지우기 전에도 Item을 붙잡지 않는다(PR 185 검수 권고).
@@ -651,8 +605,8 @@ test("A slot wait older than twenty-four hours no longer keeps the Item in progr
   age(24*60*60_000-60_000);
   assert.equal((await f.finishTurn())[0].state,"in_progress");
   age(24*60*60_000+60_000);
-  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
-  assertParked(f.item);
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  assertQuiet(f);
 });
 
 // Item이 다른 대화로 옮겨지면 이 대화는 그 Item을 판정하지 않는다. 옛 대화 앞으로 쌓인 자리 대기가 새 대화의 Item 판정에 끼어들지 않는다(PR 185 검수 권고).
@@ -696,9 +650,9 @@ test("A slot wait left on an earlier goal revision does not keep the Item in pro
   assert.equal(db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait WHERE revision=1").get().n,1);
   db.close();
   const [result]=await f.finishTurn();
-  assert.equal(result.state,"blocked_no_wake");
+  assert.equal(result.state,"in_progress");
   assert.equal(result.waitingAssignments,undefined);
-  assertParked(f.item);
+  assertQuiet(f);
 });
 
 test("An ending turn parks work mentioned only in a plan",async t => {
@@ -706,20 +660,8 @@ test("An ending turn parks work mentioned only in a plan",async t => {
   f.item.status="planned";
   assert.equal((await f.call("advance_item",{...noWake,nextActions:["Perform the authorized read"]})).state,"continue");
   assert.equal(f.item.status,"in_progress");
-  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
-  assertParked(f.item);
-});
-
-test("A late idle write does not overwrite a newer dispatch",async t => {
-  const f=fixture(t);
-  f.turn="done";
-  f.beforeWrite=item=>{
-    item.version++;
-    item.links.push({kind:"dispatch",ref:"new-dispatch",state:"working"});
-  };
-  assert.equal((await f.call("item_progress",{itemNumber})).reason,"item_changed");
-  assert.equal(f.item.status,"in_progress");
-  assert.equal(f.item.links[0].ref,"new-dispatch");
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+  assertQuiet(f);
 });
 
 for (const outcome of ["verified-reply","native-collection","ended-without-reply"]) test("The runtime reconciles a recovery assignment after "+outcome,async t => {
@@ -1186,7 +1128,7 @@ test("Four consecutive failed recovery turns in one chat stop the retries and an
   for (let step=0; step<4; step++) { t.mock.timers.tick(60*60_000); await f.reconcile(); }
   assert.equal(f.writes.length,writes);
   assert.equal(f.deliveries.length,4);
-  { using db=f.openDatabase(); assert.equal(db.prepare("SELECT count(*) n FROM runtime_item_hold").get().n,0); }
+  { using db=f.openDatabase(); assert.equal(db.prepare("SELECT count(*) n FROM runtime_item_recovery WHERE submitted=0").get().n,0); }
   assert.deepEqual((await f.call("list_stuck_item_chats",{})).items.map(item=>item.itemNumber),[itemNumber]);
   assert.equal((await f.call("transfer_item_chat",{itemNumber,expectedVersion:f.item.version})).state,"transferred");
 });
@@ -1213,28 +1155,6 @@ for (const marked of [false,true]) test("A failed chat that runs again, for exam
   await f.finishTurn();
   assert.equal(f.item.status,"in_progress");
   assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
-});
-
-test("An Item parked as planned before the update is checked once at once so the secretary can close or resume it",async t => {
-  const f=fixture(t);
-  f.turn="done";
-  assert.equal((await f.call("item_progress",{itemNumber})).state,"blocked_no_wake");
-  // 예전 판본은 메모 없이 예정으로만 남겼고 확인 기록도 없었다.
-  f.item.status="planned"; f.item.wait=null;
-  f.page=()=>({botId,items:structuredClone(f.items)});
-  { using db=f.openDatabase(); db.exec("DELETE FROM runtime_item_hold"); }
-  f.restart();
-  await f.reconcile();
-  const asked=()=>f.deliveries.filter(delivery=>delivery.text.includes("blocked_before_update"));
-  assert.equal(asked().length,1);
-  assert.match(asked()[0].text,/complete_existing_item/u);
-  // 비서가 댓글만 달아 판본이 바뀌어도 다시 묻지 않는다.
-  f.item.version++; f.item.lastEventId="e"+f.item.version;
-  f.restart();
-  { using db=f.openDatabase(); db.exec("UPDATE runtime_item_hold SET next_check=0"); }
-  await f.reconcile();
-  await f.reconcile();
-  assert.equal(asked().length,1);
 });
 
 test("A planned Item untouched for a day is shown to the secretary once",async t => {
@@ -1491,7 +1411,7 @@ test("A confirmed same-version repair clears the blocker and unsent diagnostic r
   f.beforeRoleSend=undefined;
   assert.equal((await advance()).state,"recovery_queued");
   await f.reconcile();
-  assert.equal((await advance()).state,"blocked_no_wake");
+  assert.equal((await advance()).state,"next_check_scheduled");
   const version=f.item.version;
   assert.equal((await f.registerReply("c".repeat(32))).state,"accepted");
   assert.equal((await advance()).state,"recovery_queued");
@@ -1519,7 +1439,7 @@ test("An in-flight scan cannot queue recovery after the same Item's blocker is c
     f.beforeRoleSend=()=>{f.item.version++;f.item.lastEventId="e"+f.item.version;};
     assert.equal((await advance({remediation})).state,"repair_unconfirmed");
     f.beforeRoleSend=undefined;
-    assert.equal((await advance()).state,"blocked_no_wake");
+    assert.equal((await advance()).state,"next_check_scheduled");
     t.mock.timers.tick(31_000);
     f.item.links=[{kind:"dispatch",ref:"related-work",state:"completed",settledAt:Date.now(),
       report:{body:"Completed while recovery scans."}}];
@@ -1731,7 +1651,7 @@ test("Reconciliation uses an admitted recovery's original message after its prom
   assert.equal(replays.length,1);
   assert.deepEqual(replays[0].slice(2,6),[first.target,first.text,"--retry-request",first.requestId]);
   assert.equal(f.deliveries.length,1);
-  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal((await f.call("advance_item",noWake)).state,"next_check_scheduled");
 });
 
 test("WAIT-01/02/05: continue authorized work and record unproven inputs without creating a wait",async t => {
@@ -1752,11 +1672,11 @@ test("WAIT-01/02/05: continue authorized work and record unproven inputs without
   assert.equal(f.deliveries.length,1);
   assert.match(f.deliveries[0].text,/원인 해결/);
   const result=await f.call("advance_item",noWake);
-  assert.equal(result.state,"blocked_no_wake");
+  assert.equal(result.state,"next_check_scheduled");
   assert.equal(result.missing,noWake.missing);
   assert.equal(result.userAction,"none");
   assert.equal(f.item.status,"in_progress");
-  assert.match(f.writes[0].body,/blocked_no_wake/);
+  assert.match(f.writes[0].body,/^Agent-One 다음 조치 확인/u);
   f.restart();
   assert.deepEqual(await f.call("item_progress",{itemNumber}),result);
   assert.deepEqual(await f.call("advance_item",{...noWake,expectedVersion:f.item.version}),result);
@@ -1782,7 +1702,7 @@ test("A recovery starts one turn, recovers a lost receipt after restart, and doe
   assert.equal(f.deliveries.length,1);
   assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,1);
   assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,
-    missing:"The same dependency still has no official read"})).state,"blocked_no_wake");
+    missing:"The same dependency still has no official read"})).state,"next_check_scheduled");
   await f.reconcile();
   assert.equal(f.deliveries.length,1);
 });
@@ -1850,7 +1770,7 @@ test("A new authoritative Item receipt permits recovery of the next stalled step
   await f.reconcile();
   const requestId="e".repeat(32);
   assert.equal((await f.registerReply(requestId,true)).state,"accepted");
-  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal((await f.call("advance_item",noWake)).state,"next_check_scheduled");
   assert.equal((await f.registerReply(requestId)).state,"accepted");
   assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).state,"recovery_queued");
   await f.reconcile();
@@ -1864,7 +1784,7 @@ test("A new completed specialist report rearms a blocked Item after restarting t
   const f=fixture(t);
   assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
   await f.reconcile();
-  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal((await f.call("advance_item",noWake)).state,"next_check_scheduled");
   assert.equal(f.item.status,"in_progress");
   t.mock.timers.tick(31_000);
   f.item.links=[{kind:"dispatch",ref:"original",latest:"result-2",state:"completed",settledAt:Date.now(),
@@ -1876,7 +1796,7 @@ test("A new completed specialist report rearms a blocked Item after restarting t
   assert.match(f.deliveries[1].text,/전문 작업 결과/);
   f.item.links[0].latest="result-3";
   f.item.links[0].report.body=" Recovered the original receipt\n and verified its hash. ";
-  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).state,"blocked_no_wake");
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version})).state,"next_check_scheduled");
   f.restart();
   await f.reconcile();
   assert.equal(f.deliveries.length,2);
@@ -1912,7 +1832,7 @@ test("Replaying an ambiguous receipt does not hide a specialist report settled a
   t.mock.timers.tick(31_000);
   await f.reconcile();
   assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,1);
-  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal((await f.call("advance_item",noWake)).state,"next_check_scheduled");
   f.item.links=[{kind:"dispatch",ref:"original",state:"completed",settledAt:admittedAt+20_000,
     report:{body:"The specialist result appeared after the receipt replay."}}];
   f.loseDelivery=false;
@@ -1933,7 +1853,7 @@ test("Migration preserves an ambiguous legacy receipt and rearms only from evide
   f.restart({legacyRecovery:true});
   await f.reconcile();
   assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,1);
-  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal((await f.call("advance_item",noWake)).state,"next_check_scheduled");
   f.item.links=[{kind:"dispatch",ref:"original",state:"completed",settledAt:originalTime+20_000,
     report:{body:"A report completed before the upgrade."}}];
   f.loseDelivery=false;
@@ -2092,7 +2012,7 @@ test("A ready formal completion supersedes an unsent specialist recovery for the
   assert.equal((await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target("finish-ready")]})).state,"bound");
   assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
   await f.reconcile();
-  assert.equal((await f.call("advance_item",noWake)).state,"blocked_no_wake");
+  assert.equal((await f.call("advance_item",noWake)).state,"next_check_scheduled");
   await f.establishGoal("finish-ready");
   t.mock.timers.tick(31_000);
   f.item.links=[{kind:"dispatch",ref:"specialist",state:"completed",settledAt:Date.now(),report:{body:"Finished."}}];
@@ -2255,6 +2175,9 @@ test("The secretary's own close stops at an owner's keep-open answer, an open qu
   assert.equal((await pending.call("register_chat_goal",{goalId,revision:1,objective:"Review",requiredTestIds:["proof"],chatId,itemNumber})).state,"registered");
   const sent=await pending.call("assign_role",{goalId,revision:1,role:"software_pm",assignmentId:"review-1",skill:"tdd",criteria:["proof"],instructions:"Review"});
   assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+  const handoff=pending.handoff();
+  pending.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body}];
+  pending.chatStates={[workerChat]:"working"};
   const refused=await pending.call("complete_existing_item",{itemNumber,expectedVersion:8,basis});
   assert.equal(refused.reason,"active_worker");
   assert.match(refused.next,/review-1/u);
@@ -2306,28 +2229,6 @@ test("The secretary's own close cites finished work or a succeeded deployment th
   assert.equal(f.writes.length,1);
   using digest=f.openDatabase();
   assert.deepEqual({...digest.prepare("SELECT item,kind,text FROM runtime_self_decision").get()},{item:itemNumber,kind:"close",text:basis});
-});
-
-// 닫기가 거부될 때 이유만 "승인 안 됨"이면 실제로 남은 배정이 가려진다. 묶인 목표의 끝나지 않은 배정 ID와 다음 조치를 함께 돌려준다(Item 187).
-test("A rejected close names the unfinished assignments of the Item's linked goals and what to do next",async t => {
-  const f=fixture(t), goalId="close-reason-goal", revision=1;
-  const goal={goalId,revision,objective:"Review the model",requiredTestIds:["proof"],chatId,itemNumber};
-  assert.equal((await f.call("register_chat_goal",goal)).state,"registered");
-  const none=await f.call("complete_existing_item",{itemNumber,expectedVersion:8});
-  assert.equal(none.reason,"legacy_completion_not_approved");
-  assert.deepEqual(none.unfinishedAssignments ?? [],[]);
-  const sent=await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"review-1",skill:"tdd",
-    criteria:["proof"],instructions:"Review the model"});
-  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
-  const result=await f.call("complete_existing_item",{itemNumber,expectedVersion:8});
-  assert.equal(result.state,"rejected");
-  assert.equal(result.reason,"legacy_completion_not_approved");
-  assert.deepEqual(result.unfinishedAssignments.map(({goalId,assignmentId,next})=>({goalId,assignmentId,hasNext:Boolean(next)})),
-    [{goalId,assignmentId:"review-1",hasNext:true}]);
-  assert.match(result.next,/review-1/u);
-  assert.match(result.next,/reassign_role|collect_role/u);
-  assert.match(result.next,/소유자의 닫기 승인/u,"The reason must also say that the owner's close approval is still missing");
-  assert.deepEqual(f.writes,[]);
 });
 
 // 기록을 읽지 못한 것을 "승인 없음"으로 알리면 비서가 소유자에게 닫기를 다시 묻는다(Item 184).
@@ -3073,29 +2974,102 @@ test("A failed wake for an ended waited Item is sent again, and an ending turn c
   assert.equal(f.item.wait,null);
 });
 
-// 막힘 표시는 담당이 다시 일하기 시작해도 저절로 지워지지 않아, 진행 중인 Item이 막힌 것처럼 보였다(2026-12-22 Item 225).
-for (const entry of ["turn end","item_progress"]) test("A blocked Item returns to in progress once its assignee works again: "+entry,async t => {
-  const f=fixture(t), goalId="blocked-then-working", revision=1;
+// 예전 판이 짐작으로 붙인 막힘 표시는 비서가 Item을 읽거나 차례를 끝낼 때 지우고, 그 전에도 비서를 깨운다.
+const oldPark={text:"Agent-One 막힘 · 비서가 다음 조치를 정하거나 PM 회신이 도착함 · Agent-One이 1시간마다 다시 확인",at:1};
+for (const entry of ["turn end","item_progress"]) test("A guessed blocker left by an earlier version is cleared at "+entry,async t => {
+  const f=fixture(t);
+  f.item.status="waiting"; f.item.wait=oldPark; f.item.updatedAt=Date.now()-31*60_000;
   f.page=()=>({botId,items:structuredClone(f.items)});
-  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
-  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
-  await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",
-    criteria:["proof"],instructions:"Build the signed bundle"});
-  const handoff=f.handoff();
-  f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body}];
   f.turn="done";
-  f.chatStates={[workerChat]:"done"};
-  await f.finishTurn();
-  assertParked(f.item);
-  const writes=f.writes.length;
-  await f.finishTurn();
-  assert.equal(f.writes.length,writes);
-  assertParked(f.item);
-  f.chatStates[workerChat]="working";
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
   const result=entry==="turn end" ? (await f.finishTurn())[0] : await f.call("item_progress",{itemNumber});
   assert.equal(result.state,"in_progress");
-  assert.equal(f.item.status,"in_progress");
   assert.equal(f.item.wait,null);
+});
+
+// 과거에 막힘으로 잘못 표시된 대기를 한 표로 다시 돌린다. 처음 보는 대기 방식이 와도 막힘을 적지 않고, 깨움은 끊기지 않아야 한다.
+const staleGoal={goalId:"stale-goal",revision:1,objective:"Build",requiredTestIds:["proof"],chatId,itemNumber};
+async function assigned(f) {
+  await f.call("register_chat_goal",staleGoal);
+  const sent=await f.call("assign_role",{goalId:"stale-goal",revision:1,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build"});
+  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+  const handoff=f.handoff();
+  f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body}];
+}
+for (const [name,prepare,wakes] of [
+  ["an unknown new kind of wait",()=>{},true],
+  ["a stale working link whose dispatch is gone",f=>{ f.item.links.push({kind:"dispatch",ref:"gone",state:"working"}); f.workers.set("gone",null); },true],
+  ["a worker Orca cannot describe",f=>{ f.item.links.push({kind:"dispatch",ref:"odd",state:"working"}); f.workers.set("odd",{liveness:"unknown"}); },true],
+  ["an always-on automation",f=>{ f.link(); f.automation.once=undefined; },true],
+  ["a PM turn that ended without a reply",async f=>{ await assigned(f); f.chatStates={[workerChat]:"done"}; },true],
+  ["a PM chat Orca no longer has",async f=>{ await assigned(f); f.chatStates={}; },true],
+  ["a PM that is still working",async f=>{ await assigned(f); f.chatStates={[workerChat]:"working"}; },false],
+  ["a one-shot wake that will return here",f=>{ f.link(); f.automation.once.by=Date.now()+48*60*60_000; },false],
+]) test("No guessed blocker and no lost wake over a day: "+name,async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await prepare(f);
+  f.item.updatedAt=Date.now();
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  f.turn="done";
+  await f.finishTurn();
+  const at=[Date.now()];
+  for (let step=0; step<24*6; step++) {
+    t.mock.timers.tick(10*60_000);
+    const before=f.deliveries.length;
+    await f.reconcile();
+    if (f.deliveries.length===before) continue;
+    assert.equal(f.deliveries.length,before+1);
+    at.push(Date.now());
+    await f.finishTurn(); // 깨어난 비서가 아무것도 바꾸지 못하고 차례를 끝낸 경우
+  }
+  assert.equal(f.item.status,"in_progress");
+  assert.ok(!f.writes.some(write=>/차단됨|막힘/u.test(write.body ?? "")));
+  if (!wakes) { assert.equal(f.deliveries.length,0); return; }
+  const gaps=at.slice(1).map((time,index)=>(time-at[index])/60_000);
+  assert.ok(gaps.length>=5 && gaps.length<=12,String(gaps));
+  assert.ok(gaps[0]<=90,String(gaps));
+  assert.ok(gaps.every(gap=>gap<=250),String(gaps));
+  assert.ok(Date.now()-at.at(-1)<=250*60_000,"A next wake is still due: "+gaps);
+});
+
+// 과거에 끝난 일인데 닫히지 않던 배정 기록을 한 표로 다시 돌린다. 지금 일하는 담당과 읽지 않은 회신만 닫기를 막는다.
+const settle=(f,text,...values)=>{ using db=f.openDatabase(); db.prepare(text).run(...values); };
+for (const [name,prepare,expected] of [
+  ["a PM reply that says blocked",f=>settle(f,"UPDATE runtime_assignment SET reply=?",JSON.stringify({disposition:"blocked",reason:"offline"})),"completed"],
+  ["a send that was cut off",f=>settle(f,"UPDATE runtime_assignment SET message=NULL,chat=NULL"),"completed"],
+  ["an assignment that was never sent",f=>settle(f,"UPDATE runtime_assignment SET sending=0,message=NULL,chat=NULL"),"completed"],
+  ["a PM turn that ended without a reply",()=>{},"completed"],
+  ["a PM chat Orca no longer has",f=>{ f.chatStates={}; },"completed"],
+  ["a stale working link",f=>{ f.item.links.push({kind:"dispatch",ref:"gone",state:"working"}); f.workers.set("gone",null); },"completed"],
+  ["a PM that is working now",f=>{ f.chatStates={[workerChat]:"working"}; },"active_worker"],
+  ["a reply nobody has read",f=>{ const handoff=f.handoff(); f.mail.push({id:"msg_ready",type:"status",run_id:nativeRun,from_handle:"orca_session_id:"+workerChat,
+    to_handle:"orca_session_id:"+chatId,thread_id:handoff.id,payload:{requestId:handoff.id,botAnswer:true},body:JSON.stringify({disposition:"ready"})}); },"reply_uncollected"],
+]) test("A checked close is stopped only by work seen now: "+name,async t => {
+  const f=fixture(t);
+  await assigned(f);
+  f.chatStates={[workerChat]:"done"};
+  await prepare(f);
+  const result=await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version,basis:"운영 화면에서 확인함"});
+  assert.equal(expected==="completed" ? result.state : result.reason,expected,JSON.stringify(result));
+  if (expected!=="completed") { assert.match(result.next,/build-1/u); assert.equal(f.item.status,"in_progress"); return; }
+  assert.equal(f.item.status,"done");
+  if (!/stale/u.test(name)) assert.match(f.writes.at(-1).body,/회신 없이 남은 배정 기록 정리: build-1/u);
+});
+
+test("A finished assignment ID counts as completion evidence and another Item's ID does not",async t => {
+  const f=fixture(t);
+  await assigned(f);
+  f.item.links.push({kind:"dispatch",ref:"ctx-1",state:"completed"});
+  settle(f,"UPDATE runtime_assignment SET reply=?",JSON.stringify({disposition:"ready",requiredOutputs:{}}));
+  const close=evidence=>f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version,basis:"확인함",evidence});
+  assert.equal((await close(["other-1"])).reason,"evidence_unverified");
+  settle(f,"UPDATE runtime_assignment SET reply=?",JSON.stringify({disposition:"blocked"}));
+  assert.equal((await close(["build-1"])).reason,"evidence_unverified");
+  settle(f,"UPDATE runtime_assignment SET reply=?",JSON.stringify({disposition:"ready",requiredOutputs:{}}));
+  const result=await close(["build-1"]);
+  assert.equal(result.state,"completed",JSON.stringify(result));
 });
 
 // 고친 Item은 검증이 끝나면 배포 묶음에 넘기고 닫고, 배포 Item 하나가 모아서 배포한다(2026-12-22 소유자 결정).
