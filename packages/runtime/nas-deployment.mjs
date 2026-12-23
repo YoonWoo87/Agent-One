@@ -239,9 +239,16 @@ export async function runDeploymentCommand(route, action, input={}) {
   const args = [...command,"submit","--sha",input.candidate,"--request",input.requestId,"--local-report",input.localReport,
     "--expect-main",input.main,"--expect-active",input.active];
   if (route.project === "travel") args.push("--bundle",input.bundle);
+  if (route.project === "travel" && input.artifact) args.push("--artifact",input.artifact.path,"--artifact-sha256",input.artifact.sha256);
   if (!isAbsolute(input.checkout ?? "")) throw Error("An exact registered candidate checkout is required");
   return cliOutput(python,["-I","-B","-c",trustedCli,adapter.module,readerRoot,...args.slice(safe.length+2)],
     input.checkout,360000);
+}
+
+async function artifactMatches(artifact) {
+  if (!isAbsolute(artifact?.path ?? "") || !matchesPattern(sha256Pattern,artifact.sha256)) return false;
+  try { return digest(await readFile(artifact.path))===artifact.sha256; }
+  catch { return false; }
 }
 
 export function openNasDeployment({dir, db, scope, orca, nativeSession, command=runDeploymentCommand,
@@ -532,6 +539,10 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (!proof || proof.itemUid !== item.uid || !isAbsolute(proof.localReport ?? "") || !isAbsolute(proof.checkout ?? "") ||
         (route.project === "travel" && !isAbsolute(proof.bundle ?? "")) ||
         (route.project === "v3" && route.fixedRequestId !== true)) return {state:"candidate_not_registered"};
+    // PC에서 빌드한 결과물이 등록돼 있으면 NAS는 빌드하지 않고 받은 것을 쓴다. 등록한 뒤 바뀐 파일은 줄을 세우지도 보내지도 않는다.
+    if (proof.artifact !== undefined && (route.project !== "travel" || !await artifactMatches(proof.artifact)))
+      return {state:"artifact_mismatch",candidate:input.candidate,
+        next:"등록한 PC 빌드 결과물이 없거나 해시가 다릅니다. 같은 커밋을 PC에서 다시 빌드하고 새 경로와 SHA-256을 등록한 뒤 접수하세요."};
     // Only a registered candidate takes a place in line. Its turn is used up by this attempt, whatever its result.
     const config = await registration();
     const busy = await busyElsewhere(config,route,item);
@@ -595,7 +606,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     if (existing) return inspect(route,row);
     try {
-      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,checkout:proof.checkout,...current});
+      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,artifact:proof.artifact,checkout:proof.checkout,...current});
       const official = raw?.request_id;
       if (route.project === "v3" && official !== requestId && matchesPattern(requestPattern,official) && raw.sha === input.candidate) {
         parseDeploymentReply({...route,requestId:official,candidate:input.candidate},raw);

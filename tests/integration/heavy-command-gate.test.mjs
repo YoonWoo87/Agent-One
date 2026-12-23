@@ -7,7 +7,7 @@ import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {heavyProcesses, isHeavyCommand, listProcesses, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
+import {heavyProcesses, isDeployCommand, isHeavyCommand, listProcesses, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
 
 const source=fileURLToPath(new URL("../../packages/runtime/heavy-command-gate.mjs",import.meta.url));
 const GB=1024**3;
@@ -50,7 +50,7 @@ function fixture(t) {
   t.after(()=>db.close());
   const state={clock:1_000_000,running:0,used:0.9,memory:8*GB,idle:0,total:0};
   const vitest=pid=>({pid,parent:0,name:"node",command:"node a/vitest.mjs run",memory:0});
-  const ask=(key,owner=key)=>waitForTurn({db,key,owner,now:()=>state.clock,list:()=>Array.from({length:state.running},(_,i)=>vitest(i+1)),
+  const ask=(key,owner=key,deploy=false)=>waitForTurn({db,key,owner,deploy,now:()=>state.clock,list:()=>Array.from({length:state.running},(_,i)=>vitest(i+1)),
     memory:()=>state.memory,cpu:()=>({idle:state.idle,total:state.total}),
     sleep:async ms=>{state.clock+=ms;state.total+=ms;state.idle+=ms*(1-state.used);await state.during?.();}});
   return {state,ask};
@@ -87,6 +87,21 @@ test("a command that keeps being retried starts after half an hour even on a bus
   let tries=0;
   while(await ask("a")){tries+=1;state.clock+=20_000;assert.ok(tries<20);}
   assert.ok(state.clock-start>=30*60_000 && state.clock-start<35*60_000);
+});
+
+test("a deployment build goes before earlier waiters but still waits for the running command",async t=>{
+  assert.equal(isHeavyCommand("node build-release.mjs # agent-one:deploy"),true);
+  assert.equal(isDeployCommand("node build-release.mjs # agent-one:deploy"),true);
+  assert.equal(isDeployCommand("npx vitest run # agent-one:heavy"),false);
+  const {state,ask}=fixture(t);
+  state.running=1;
+  assert.deepEqual(await ask("suite"),{running:1,ahead:0});
+  // 앞선 시각으로 줄을 서도 30분 기다린 것으로 치지 않는다.
+  assert.deepEqual(await ask("deploy","deploy",true),{running:1,ahead:0});
+  state.clock-=150_000;
+  assert.equal((await ask("suite")).ahead,1);
+  state.running=0;
+  assert.equal(await ask("deploy","deploy",true),undefined);
 });
 
 test("commands sent together take turns, but a chat's next command does not wait for its finished one",async t=>{

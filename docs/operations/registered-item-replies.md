@@ -62,11 +62,13 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 | `clientConfig` | V3의 선택 항목. 기존 보호 클라이언트 설정의 절대 경로 |
 | `anchoredSubmit` | 세 CLI의 기준 SHA 검사를 적용한 설치를 확인한 뒤 true로 전환 |
 | `fixedRequestId` | V3의 고정 요청 ID 지원을 확인한 뒤 true로 전환 |
-| `approved` | 정확 후보 SHA별 `itemUid`, `main`, `active`, `checkout`, `localReport` 및 여행의 `bundle` 경로 |
+| `approved` | 정확 후보 SHA별 `itemUid`, `main`, `active`, `checkout`, `localReport` 및 여행의 `bundle` 경로. 여행은 PC에서 빌드한 결과물을 `artifact`(`path` 절대 경로, `sha256`)로 더할 수 있음 |
 | `history` | 기존 정확 NAS 요청 ID별 원래 `itemUid`, `candidate`. 조회에 사용 |
 | `scriptRunner` | 선택 항목. `nas_script_run`이 쓰는 NAS 관리 실행기. `python`(절대 경로), `runner`(pc-nas-admin.py 절대 경로), `runnerSha256` |
 
 읽기 전용 전환에서는 `approved`를 생략하고 `anchoredSubmit`을 false로 둡니다. 배포 코드는 `readerRoot`의 검토된 도구에서 불러오며 작업 폴더인 `checkout`에서 정확 후보 Git 객체를 준비합니다. 도구의 관리자 설정은 담당자가 관리하고, 비서나 후보 소스에는 수정 권한을 주지 않습니다.
+
+여행 후보에 `artifact`를 등록하면 접수 명령에 `--artifact <경로> --artifact-sha256 <해시>`가 붙고, NAS는 빌드하지 않고 받은 결과물을 씁니다. Agent-One은 보내기 전에 파일의 SHA-256을 다시 계산해, 파일이 없거나 다르면 NAS에 보내지 않고 `artifact_mismatch`를 돌려줍니다. `artifact`가 없으면 지금처럼 NAS가 빌드합니다. `readerRoot`의 CLI가 두 인수를 지원하는 판인지 확인한 뒤에만 등록합니다. 지원하지 않는 판이면 접수가 PC에서 `submission_rejected`로 거절되고 NAS에는 아무것도 가지 않습니다.
 
 승인된 후보는 `approved`의 `itemUid`에 적힌 Item을 소유한 비서만 그 Item의 대화에서 접수할 수 있습니다. 비서의 모델이나 대화를 바꿔도 프로젝트 등록은 그대로 사용합니다. 이미 접수한 요청이 있는 Item은 그 요청을 접수한 대화에서 이어갑니다.
 
