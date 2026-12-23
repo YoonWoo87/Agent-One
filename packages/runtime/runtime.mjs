@@ -94,7 +94,8 @@ export function openRuntime(config, directory, dependencies = {}) {
     nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
-  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending, pc:dependencies.readPc ?? readPc});
+  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending,
+    releasing:(goalScope,goalId)=>items.releasingGoal(goalScope,goalId), pc:dependencies.readPc ?? readPc});
   // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
   const admission = input => ({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
     tier:input.tier,role:input.role,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});

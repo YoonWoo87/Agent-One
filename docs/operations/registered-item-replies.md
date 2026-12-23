@@ -86,7 +86,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 - 같은 항목에 `rollbackScript`와 `checkScript`가 있고 파일 해시가 맞습니다. `writes`가 `false`인 읽기 스크립트에는 둘이 필요하지 않습니다.
 - 데이터 삭제, 계정 권한 변경, 외부 발송으로 보이는 명령이 없습니다. 있으면 `owner_approval_required`를 돌려줍니다. 이 확인은 글자 대조라 모든 경우를 잡지 못하므로, 비서 지침도 같은 일을 소유자에게 묻게 합니다.
 
-적용이나 적용 뒤 확인이 실패하면 `rollbackScript`를 실행하고 `rolled_back`을 돌려줍니다. 적용됐는지 알 수 없으면(`apply_unconfirmed`) 되돌리지 않습니다. 결과는 하루 요약에 실립니다.
+적용이나 적용 뒤 확인이 실패하면 `rollbackScript`를 실행하고 `rolled_back`을 돌려줍니다. 적용됐는지 알 수 없으면(`apply_unconfirmed`) 되돌리지 않습니다. 되돌린 것이 확인된 스크립트는 갖춰지지 않았던 조건을 해결한 뒤 같은 값으로 다시 실행할 수 있고, 한 Item에서 모두 3번까지입니다. 읽기 스크립트는 다시 실행할 수 있습니다. 성공했거나 결과를 모르는 쓰기 스크립트는 다시 실행하지 않습니다. 결과는 하루 요약에 실립니다.
 
 그 밖의 작업은 소유자 승인을 받습니다.
 

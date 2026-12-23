@@ -5,6 +5,7 @@ import { formalPmRoles, validateAssignmentInput } from "./assignments.mjs";
 import { sendLocal } from "./receive-github-review.mjs";
 import { approvingText, findOwnerApproval, readAround } from "./owner-approval.mjs";
 import { openReleaseBundle } from "./release-bundle.mjs";
+import { deploymentAdapters } from "./nas-deployment.mjs";
 
 const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const itemEventId = /^e\d+$/u;
@@ -1524,6 +1525,18 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       db.prepare("DELETE FROM runtime_item_start WHERE scope=? AND item=?").run(scope,uid);
     } catch { /* 차례 끝에 다시 한다. */ }
   }
+  // 배포 후보를 잠갔거나 NAS 배포가 실패한 채 끝나지 않은 Item의 목표인지 본다. 표가 없으면 아닌 것으로 본다.
+  function releasingGoal(goalScope,goalId) {
+    try {
+      return db.prepare(`SELECT item FROM runtime_formal_item_goal WHERE scope=? AND goal=?
+        UNION SELECT item FROM runtime_item_goal_link WHERE scope=? AND goal=?`).all(goalScope,goalId,goalScope,goalId).some(({item})=>{
+        if (db.prepare("SELECT 1 FROM runtime_release_bundle WHERE scope=? AND item=? AND state='locked'").get(goalScope,item)) return true;
+        const last=db.prepare("SELECT project,last_state FROM runtime_nas_request WHERE scope=? AND item_uid=? ORDER BY rowid DESC LIMIT 1").get(goalScope,item);
+        const adapter=deploymentAdapters[last?.project];
+        return Boolean(adapter?.terminal.includes(last.last_state) && ![adapter.success,"prepared"].includes(last.last_state));
+      });
+    } catch { return false; }
+  }
   async function noteAssignmentSent(goalId,result) {
     if (!nativeSession || !["sent","waiting"].includes(result?.state)) return;
     const row=db.prepare(`SELECT item FROM runtime_formal_item_goal WHERE scope=? AND goal=?
@@ -2325,6 +2338,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {noteAssignmentSent,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {noteAssignmentSent,releasingGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

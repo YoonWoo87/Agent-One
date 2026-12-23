@@ -7,6 +7,8 @@ import { sendLocal } from "./receive-github-review.mjs";
 const local = ["--environment", "local", "--json"];
 // Every Claude bot shares one Claude Max account. The secretary is not counted.
 export const capacityLimits = Object.freeze({total:5, deep:2});
+// 배포를 마치지 못한 Item의 배정은 다른 Item이 자리를 다 써도 이만큼 더 보낸다. 배포가 멈추면 뒤의 Item도 모두 기다리기 때문이다.
+const releaseExtra = 1;
 // PC가 이보다 바쁘면 자리가 있어도 새 배정을 미룬다. 일하는 배정이 하나도 없으면 보낸다.
 // 무거운 명령은 heavy-command-gate가 따로 줄을 세우므로, CPU만 바쁠 때는 일하는 배정이 cpuFrom개 이상일 때만 미루고 독립 검수(ot)는 미루지 않는다.
 export const pcLimits = Object.freeze({cpu:0.85, cpuFrom:3, freeMemory:1.5 * 1024 ** 3});
@@ -34,8 +36,9 @@ export async function wakeChat({orca, send=sendLocal}, {chat, text, begin=()=>tr
 export const readPc = () => ({...cpuTimes(), freeMemory:process.platform === "win32" ? os.freemem() : undefined});
 
 // pc를 주면 새 배정 전에 CPU와 메모리도 확인한다.
+// releasing(목표)이 참이면 배포를 마치지 못한 Item의 배정이다. 먼저 깨우고 여분 자리를 쓰게 한다.
 // paused()가 값을 돌려주는 동안(새 판본 설치 대기)은 새 배정을 보내지 않고 기다리게 한다.
-export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now, paused=()=>undefined, pc}) {
+export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now, paused=()=>undefined, releasing=()=>false, pc}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_capacity_wait(
     scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
     chat TEXT NOT NULL, tier TEXT NOT NULL, requested_at INTEGER NOT NULL, woken_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0,
@@ -110,10 +113,14 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
   }
 
   // 깨워 두기만 한 대화는 아직 PC를 쓰지 않으므로 CPU 기준에서는 세지 않는다.
-  const heldByPc = (busy, use, role) => Boolean(busy) && use.total > 0 &&
-    (busy.lowMemory || role !== "ot" && use.total - use.reserved.woken >= pcLimits.cpuFrom);
+  // 배포를 마치지 못한 Item의 배정도 독립 검수처럼 CPU만 바쁠 때는 미루지 않는다.
+  const heldByPc = (busy, use, role, urgent) => Boolean(busy) && use.total > 0 &&
+    (busy.lowMemory || role !== "ot" && !urgent && use.total - use.reserved.woken >= pcLimits.cpuFrom);
 
-  const fits = (use, tier) => use.total < limits.total && (!heavy(tier) || use.deep < limits.deep);
+  const fits = (use, tier, urgent) => {
+    const extra = urgent ? releaseExtra : 0;
+    return use.total < limits.total + extra && (!heavy(tier) || use.deep < limits.deep + extra);
+  };
 
   // Returns undefined when the assignment may be sent now.
   async function admit({scope, goalId, revision, assignmentId, tier="standard", role, chat}) {
@@ -136,7 +143,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     const use = await running();
     // Without Orca's list the limit cannot be checked, so the work is not held back.
     if (!use) return undefined;
-    const at = now();
+    const at = now(), urgent = releasing(scope, goalId);
     db.exec("BEGIN IMMEDIATE");
     let admitted, counted, busy;
     try {
@@ -147,10 +154,10 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) {
         counted.total -= 1; counted.reserved.woken -= 1; if (heavy(own.tier)) counted.deep -= 1;
       }
-      admitted = fits(counted, tier);
+      admitted = fits(counted, tier, urgent);
       if (admitted && counted.total > 0) {
         const pcState = pcBusy();
-        if (heldByPc(pcState, counted, role)) { admitted = false; const {lowMemory, ...shown} = pcState; busy = shown; }
+        if (heldByPc(pcState, counted, role, urgent)) { admitted = false; const {lowMemory, ...shown} = pcState; busy = shown; }
       }
       if (admitted) {
         db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
@@ -194,7 +201,8 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     // A waiter woken twice without resending gives up its place, so it cannot keep reserving a slot.
     db.prepare("DELETE FROM runtime_capacity_wait WHERE woken_at<? AND wakes>=2").run(at - rewakeAfter);
     db.prepare("UPDATE runtime_capacity_wait SET woken_at=NULL WHERE woken_at<?").run(at - rewakeAfter);
-    const waiting = db.prepare("SELECT * FROM runtime_capacity_wait WHERE woken_at IS NULL ORDER BY requested_at,rowid").all();
+    const waiting = db.prepare("SELECT * FROM runtime_capacity_wait WHERE woken_at IS NULL ORDER BY requested_at,rowid").all()
+      .map(row => ({...row, urgent:releasing(row.scope, row.goal)})).sort((a, b) => b.urgent - a.urgent);
     if (!waiting.length || at < nextList) return;
     nextList = at + listEvery;
     const use = await running();
@@ -203,7 +211,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     const planned = withPending(use);
     const busy = pcBusy();
     for (const row of waiting) {
-      if (!fits(planned, row.tier) || heldByPc(busy, planned, row.role)) continue;
+      if (!fits(planned, row.tier, row.urgent) || heldByPc(busy, planned, row.role, row.urgent)) continue;
       const key = [row.scope, row.goal, row.revision, row.assignment];
       const text = [row.timed_out ? "Agent-One: Orca 응답이 늦어 보내지 못한 배정이 남아 있습니다." : "Agent-One: 동시 실행 자리가 생겼습니다.",
         `보류했던 배정 ${row.assignment}(목표 ${row.goal} r${row.revision})를 같은 배정 ID로 다시 보내세요.`,
