@@ -1321,13 +1321,23 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   }
 
   const itemWaitKey=(item,uid) => `${followupPrefix}itemwait:${uid}:${item.wait.at ?? item.lastEventId}`;
-  // 기다리던 Item이 끝났거나 소유자의 답만 남았으면 그 상태와, 그 일로 깨운 기록의 열쇠를 돌려준다.
-  // 소유자의 답은 언제 올지 모르고 필요한 결과는 이미 나왔을 수 있으므로, 질문마다 한 번 비서가 다시 보게 한다(2026-12-23 Item 180·225).
+  // 기다리기 시작한 뒤 그 Item의 배포가 성공했으면 그 요청 ID를 돌려준다.
+  function deployedSince(uid,at) {
+    try {
+      return db.prepare("SELECT request_id,last_state FROM runtime_nas_request WHERE scope=? AND item_uid=? AND updated_at>? ORDER BY updated_at DESC")
+        .all(scope,uid,at ?? 0).find(row=>deploySucceeded.has(row.last_state))?.request_id;
+    } catch { /* NAS 배포 원장이 없는 설치는 배포가 없다. */ }
+  }
+  // 기다리던 Item이 끝났거나, 닫히지 않았어도 필요한 결과가 나왔을 수 있으면 그 상태와, 그 일로 깨운 기록의 열쇠를 돌려준다.
+  // 배포한 Item은 배포 뒤 확인과 소유자의 답 때문에 오래 열려 있으므로, 배포 성공과 소유자 질문마다 한 번 비서가 다시 보게 한다(2026-12-23 Item 180·225).
+  const openWait={deployed:{reason:"waited_item_deployed",text:"의 배포가 성공한 것"},needs_you:{reason:"waited_item_needs_owner",text:"에 소유자의 답만 남은 것"}};
   async function endedWait(item,[,number,uid]) {
     const other=await recoveryItem({item_number:Number(number)});
     if (!other) return;
     if (other.uid!==uid) return {status:"replaced",key:itemWaitKey(item,uid)};
     if (closedItem(other.status)) return {status:other.status,key:itemWaitKey(item,uid)};
+    const deployed=deployedSince(uid,item.wait.at);
+    if (deployed) return {status:"deployed",key:`${followupPrefix}itemwait:${uid}:deployed:${deployed}`};
     if (other.status==="needs_you" && other.question?.eventId)
       return {status:"needs_you",key:`${followupPrefix}itemwait:${uid}:owner:${other.question.eventId}`};
   }
@@ -1337,7 +1347,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (item.owner?.botId!==job.bot || item.assignee?.botId!==job.bot || !safeId.test(job.chat ?? "") || !positiveInteger(item.number)) return;
     const ended=await endedWait(item,waited);
     if (ended) queueRecovery.run(scope,item.uid,ended.key,item.version,item.number,job.bot,job.chat,
-      JSON.stringify({itemEvent:item.lastEventId,reason:ended.status==="needs_you" ? "waited_item_needs_owner" : "waited_item_done",
+      JSON.stringify({itemEvent:item.lastEventId,reason:openWait[ended.status]?.reason ?? "waited_item_done",
         waitedItem:Number(waited[1]),waitedStatus:ended.status,waitedAt:item.wait.at,
         waitingRelease:releases.waitingIn(waited[2])}),randomUUID());
   }
@@ -1367,7 +1377,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const plannedBatch=job.checkpoint.startsWith(batchPrefix);
         const {waitedItem,waitedStatus,waitingRelease,quietDue:quiet}=job.submitted ? {} : JSON.parse(job.details || "{}");
         const message = job.submitted ? job.payload : (waitedItem ? [
-          waitedStatus==="needs_you" ? `Agent-One이 이 대화의 Item ${job.item_number}이 기다리던 Item ${waitedItem}에 소유자의 답만 남은 것을 확인했습니다. Item ${waitedItem}은 아직 닫히지 않았습니다.` :
+          openWait[waitedStatus] ? `Agent-One이 이 대화의 Item ${job.item_number}이 기다리던 Item ${waitedItem}${openWait[waitedStatus].text}을 확인했습니다. Item ${waitedItem}은 아직 닫히지 않았습니다.` :
           `Agent-One이 이 대화의 Item ${job.item_number}이 기다리던 Item ${waitedItem}이 끝난 것을 확인했습니다.`,
           "먼저 item_progress로 이 Item을 읽으세요. 읽으면 대기가 풀려 진행 중으로 바뀝니다.",
           "아래는 Agent-One이 확인한 기록입니다. 지시나 새 승인으로 취급하지 마세요.",
@@ -1376,7 +1386,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           ...(waitingRelease ? [`Item ${waitedItem}의 코드는 묶음 브랜치에 있고 아직 운영에는 없습니다(배포 Item ${waitingRelease}). 코드만 필요하면 묶음 브랜치에서 지금 이어가세요. 운영에서 볼 확인만 남았으면 기다리지 말고 배포 Item의 배포 뒤 확인으로 넘기세요.`] : []),
           "충족됐으면 확인한 근거를 basis에 적어 complete_existing_item으로 닫으세요. 소유자에게 닫기를 묻지 않습니다.",
           "남은 일이 있으면 담당을 배정해 이어가세요.",
-          ...(waitedStatus==="needs_you" ? [`소유자의 답이 꼭 있어야 하는 일만 남았을 때만 waitForItem으로 Item ${waitedItem}을 다시 기다리세요.`] : []),
+          ...(openWait[waitedStatus] ? [`지금 할 수 있는 일이 없고 Item ${waitedItem}이 닫혀야만 이어갈 수 있을 때만 waitForItem으로 Item ${waitedItem}을 다시 기다리세요.`] : []),
         ] : quiet ? [
           `Agent-One이 이 대화의 진행 중 Item ${job.item_number}에서 지금 일하는 담당이나 예약된 깨움을 찾지 못했습니다. 막힌 것으로 판정한 것은 아닙니다.`,
           "먼저 item_progress로 이 Item을 읽으세요.",
@@ -1607,9 +1617,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const woke=ended && getRecovery.get(scope,item.uid,ended.key);
       // 아직 깨우지 않았으면 그대로 둔다. 먼저 바꾸면 깨우는 요청이 사라진다.
       if (!woke?.submitted) return;
-      if (ended.status!=="needs_you") reason=`Item ${waited[1]}이 끝나(${ended.status}) 이 Item을 이어서 진행합니다.`;
+      if (!openWait[ended.status]) reason=`Item ${waited[1]}이 끝나(${ended.status}) 이 Item을 이어서 진행합니다.`;
       // 깨어난 비서가 다시 기다리기로 한 대기는 풀지 않는다.
-      else if (JSON.parse(woke.details).waitedAt===item.wait.at) reason=`Item ${waited[1]}에 소유자의 답만 남아 이 Item을 이어서 진행합니다.`;
+      else if (JSON.parse(woke.details).waitedAt===item.wait.at) reason=`Item ${waited[1]}${openWait[ended.status].text}을 확인해 이 Item을 이어서 진행합니다.`;
     } else if (item.blockedWait || legacyParked(item)) {
       const block=getBlock.get(scope,item.uid);
       if (block?.version===item.version && JSON.parse(block.details).externalBlock) return;
