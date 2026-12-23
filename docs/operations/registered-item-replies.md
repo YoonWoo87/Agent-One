@@ -109,7 +109,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 | `applied` 바뀜 | 0으로 끝남 | 안 함 |
 | `unknown` 모름 | 위의 말 없이 실패, `apply_unconfirmed`, `rollback_failed`, `runner_failed`, `transport_timeout`, `transport_error`, 끝난 기록 없음(`running`), 그 밖의 모든 상태 | 안 함 |
 
-바꾸지 않았다는 말은 스크립트가 스스로 알린 값이며, Agent-One이 NAS를 따로 대조하지는 않습니다. 실행 중인 스크립트는 읽기 스크립트여도 겹쳐 실행하지 않습니다.
+바꾸지 않았다는 말은 스크립트가 스스로 알린 값이며, Agent-One이 NAS를 따로 대조하지는 않습니다. 실행 중인 스크립트는 읽기 스크립트여도 겹쳐 실행하지 않습니다. Agent-One은 등록 실행기의 제한(서명 최대 20초, 스크립트 제한 시간+전송 40초)이 먼저 끝나도록 스크립트 제한 시간보다 120초 늦게 끊습니다.
 
 `scriptRunner`가 없으면 `script_runner_not_registered`를 돌려주고 아무것도 실행하지 않습니다.
 

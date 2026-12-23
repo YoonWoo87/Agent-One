@@ -30,7 +30,7 @@ const ownerOnly=[
 const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;
 // 같은 값으로 다시 실행할 수 있는지는 끝난 상태의 이름이 아니라 운영에 남은 영향 하나로 정한다. 승인 방식과 등록 여부에 상관없이 같다.
 // unchanged(바꾸지 않은 것이 확인됨)와 undone(되돌린 것이 확인됨)만 다시 실행한다. applied와 unknown은 막고, 모르는 상태는 모두 unknown이다.
-const runLimit=3, runWindow=11*60_000;
+const runLimit=3, runWindow=13*60_000;
 const succeeded=result=>result?.state==="completed" && result.exit_code===0;
 // 스크립트가 끝까지 돌고 마지막 출력 줄에 운영을 바꾸지 않았다고 스스로 알린 실행(쓰기 전 거절, 사본 연습).
 function statedUnchanged(result) {
@@ -62,9 +62,12 @@ function rerun(row,readOnly,at,fresh) {
 const unchangedNext="운영을 바꾸지 않고 멈췄습니다. 결과의 이유를 해결한 뒤 같은 값으로 다시 부르세요. 소유자에게 다시 묻지 않습니다. 모두 "+runLimit+"번까지 실행합니다.";
 const stoppedUnchanged=result=>!succeeded(result) && statedUnchanged(result);
 
+// 실행기는 서명에 최대 20초, 전송에 timeout+40초를 쓴다. 그 전에 끊으면 요청 ID와 결과를 잃으므로 실행기의 제한보다 늦게 끊는다.
+export const runnerDeadline=timeout=>(timeout+120)*1000;
+
 // 등록된 실행기(pc-nas-admin.py run)를 부른다. 시험에서는 가짜를 넣는다.
 export async function runRegisteredScript(runner,{script,purpose,timeout}) {
-  const options={timeout:(timeout+60)*1000,maxBuffer:1024*1024,windowsHide:true};
+  const options={timeout:runnerDeadline(timeout),maxBuffer:1024*1024,windowsHide:true};
   let stdout;
   try { ({stdout}=await run(runner.python,["-I","-B",runner.runner,"run","--script",script,"--purpose",purpose,"--timeout",String(timeout)],options)); }
   catch (error) {
