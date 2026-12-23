@@ -149,7 +149,9 @@ test("two quick assignments cannot take the same last slot, and a reservation la
   const results=await Promise.all([f.capacity.admit(f.request("b1")),f.capacity.admit(f.request("b2"))]);
   assert.deepEqual(results.map(result=>result?.state ?? "sent").sort(),["capacity_full","sent"]);
   f.state.clock+=4*60_000;
-  assert.equal(await f.capacity.admit(f.request("b3")),undefined);
+  // 먼저 보류된 b2가 b3보다 앞선다.
+  assert.equal((await f.capacity.admit(f.request("b3"))).state,"capacity_full");
+  assert.equal(await f.capacity.admit(f.request("b2")),undefined);
 });
 
 test("one free slot wakes only the first waiter until it resends or its turn lapses",async t=>{
@@ -197,7 +199,7 @@ test("an assignment's own earlier hold is not counted when it is sent again, but
 
 // 2026-12-19 완화: 기본 상한은 배정 대화 5개, 어려운 일(deep·critical) 2개다.
 test("default limits admit a fifth assignment and a second heavy one, and hold the sixth",async t=>{
-  assert.deepEqual({...capacityLimits},{total:5,deep:2});
+  assert.deepEqual({...capacityLimits},{total:5,deep:2,items:3});
   const f=fixture(t,capacityLimits);
   f.assign("a1","pm-1"); f.assign("a2","pm-2"); f.assign("a3","pm-3"); f.assign("d1","pm-d1","deep");
   f.state.working=["pm-1","pm-2","pm-3","pm-d1"];
@@ -339,4 +341,63 @@ test("an assignment for an unfinished release gets one extra slot, is woken firs
   await capacity.reconcile();
   assert.equal(state.sent.length,1);
   assert.match(state.sent[0],/fix-2/u);
+});
+
+// 2026-12-23: 여러 Item이 자리를 나눠 써 모두 늦어졌고, 깨워 둔 배정이 30분 동안 빈자리를 잡았다.
+function itemFixture(t, limits) {
+  const db=new DatabaseSync(":memory:");
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE runtime_assignment(scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, chat TEXT, sending INTEGER, body TEXT)");
+  const state={clock:1_000_000,working:[],sent:[]};
+  const capacity=openWorkCapacity({db,limits,now:()=>state.clock,itemOf:(scope,goal)=>goal.split("-")[0],
+    orca:async()=>({ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId}))}}),
+    send:async({target,text,requestId,begin})=>{ if(!begin())return null; state.sent.push(text.match(/배정 (\S+?)\(/u)[1]); return {ok:true,result:{receipt:{orcaSessionId:target.slice(16),requestId}}}; }});
+  const start=(goal,assignment)=>db.prepare("INSERT INTO runtime_assignment VALUES('s',?,1,?,?,1,'{}')").run(goal,assignment,"pm-"+assignment);
+  const admit=(goalId,assignmentId)=>capacity.admit({scope:"s",goalId,revision:1,assignmentId,chat:"secretary"});
+  return {state,capacity,start,admit};
+}
+
+test("the Item that started first gets the next free slot, even when a newer Item asked earlier",async t=>{
+  const f=itemFixture(t,{total:2,deep:1,items:5});
+  for(const goal of ["old","mid","new"])f.start(goal,goal+"1");
+  f.state.working=["pm-old1","pm-mid1"];
+  assert.equal((await f.admit("new","new2")).state,"capacity_full");
+  f.state.clock+=60_000;
+  assert.equal((await f.admit("old-fix","old2")).state,"capacity_full");
+  f.state.working=["pm-mid1"];
+  // old-fix는 배정이 처음인 목표지만 먼저 시작한 Item에 속한다.
+  assert.equal((await f.admit("new","new3")).state,"capacity_full");
+  await f.capacity.reconcile();
+  assert.deepEqual(f.state.sent,["old2"]);
+  assert.equal(await f.admit("old-fix","old2"),undefined);
+});
+
+test("a woken assignment keeps its slot for five minutes, then the next one may use it",async t=>{
+  const f=itemFixture(t,{total:1,deep:1,items:5});
+  f.start("a","a1"); f.start("b","b1");
+  f.state.working=["pm-b1"];
+  await f.admit("a","a2"); await f.admit("b","b2");
+  f.state.working=[];
+  await f.capacity.reconcile();
+  assert.deepEqual(f.state.sent,["a2"]);
+  f.state.clock+=4*60_000;
+  assert.equal((await f.admit("b","b2")).state,"capacity_full");
+  f.state.clock+=2*60_000;
+  assert.equal(await f.admit("b","b2"),undefined);
+});
+
+test("a new Item waits while three started Items are being worked on, but their own work goes on",async t=>{
+  const f=itemFixture(t);
+  for(const goal of ["a","b","c"])f.start(goal,goal+"1");
+  f.state.working=["pm-a1","pm-b1","pm-c1"];
+  const held=await f.admit("d","d1");
+  assert.deepEqual([held.state,held.reason,held.activeItems],["capacity_full","finish_started_items",3]);
+  await f.capacity.reconcile();
+  assert.deepEqual(f.state.sent,[]);
+  assert.equal(await f.admit("c-fix","c2"),undefined);
+  f.state.working=["pm-a1","pm-b1"];
+  f.state.clock+=4*60_000;
+  await f.capacity.reconcile();
+  assert.deepEqual(f.state.sent,["d1"]);
+  assert.equal(await f.admit("d","d1"),undefined);
 });

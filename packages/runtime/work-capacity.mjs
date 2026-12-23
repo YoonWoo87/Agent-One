@@ -6,7 +6,8 @@ import { sendLocal } from "./receive-github-review.mjs";
 
 const local = ["--environment", "local", "--json"];
 // Every Claude bot shares one Claude Max account. The secretary is not counted.
-export const capacityLimits = Object.freeze({total:5, deep:2});
+// items는 한꺼번에 진행하는 Item 수다. 이만큼 진행 중이면 새 Item은 앞의 Item이 끝나거나 답만 기다릴 때까지 시작하지 않는다.
+export const capacityLimits = Object.freeze({total:5, deep:2, items:3});
 // 배포를 마치지 못한 Item의 배정은 다른 Item이 자리를 다 써도 이만큼 더 보낸다. 배포가 멈추면 뒤의 Item도 모두 기다리기 때문이다.
 const releaseExtra = 1;
 // PC가 이보다 바쁘면 자리가 있어도 새 배정을 미룬다. 일하는 배정이 하나도 없으면 보낸다.
@@ -14,10 +15,14 @@ const releaseExtra = 1;
 export const pcLimits = Object.freeze({cpu:0.85, cpuFrom:3, freeMemory:1.5 * 1024 ** 3});
 // CPU는 1~4분 전 기록과 비교한 평균으로 본다. 잠깐 튀는 값으로 배정을 막지 않는다.
 const loadWindow = {newest:60_000, oldest:240_000};
+// 부하 조절의 효과를 나중에 비교할 수 있게 기록은 이틀 동안 남긴다.
+const loadKept = 2 * 24 * 60 * 60_000;
 // 책임연구원(deep)과 수석연구원(critical) 배정은 어려운 일 자리 하나를 함께 쓴다.
 const heavy = tier => tier === "deep" || tier === "critical";
 // A woken chat that does not come back in this time is woken again.
 const rewakeAfter = 30 * 60_000;
+// 깨운 대화가 다시 보내기까지 자리를 맡아 두는 시간. 넘으면 다음 배정이 그 자리를 쓰고, 깨운 배정은 순서를 유지한다.
+const reserveFor = 5 * 60_000;
 const forgetAfter = 24 * 60 * 60_000;
 // A sent assignment counts until its PM chat shows as working.
 const holdFor = 3 * 60_000;
@@ -37,8 +42,9 @@ export const readPc = () => ({...cpuTimes(), freeMemory:process.platform === "wi
 
 // pc를 주면 새 배정 전에 CPU와 메모리도 확인한다.
 // releasing(목표)이 참이면 배포를 마치지 못한 Item의 배정이다. 먼저 깨우고 여분 자리를 쓰게 한다.
+// itemOf(목표)는 그 목표가 속한 Item이다. 먼저 시작한 Item의 배정을 먼저 보낸다.
 // paused()가 값을 돌려주는 동안(새 판본 설치 대기)은 새 배정을 보내지 않고 기다리게 한다.
-export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now, paused=()=>undefined, releasing=()=>false, pc}) {
+export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now, paused=()=>undefined, releasing=()=>false, itemOf=()=>undefined, pc}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_capacity_wait(
     scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
     chat TEXT NOT NULL, tier TEXT NOT NULL, requested_at INTEGER NOT NULL, woken_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0,
@@ -57,23 +63,45 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       db.exec("ALTER TABLE runtime_capacity_wait ADD COLUMN role TEXT");
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
-  // Adds assignments admitted moments ago and secretaries woken to resend, so two callers cannot take one slot.
-  function withPending(use, {holds=true, woken=true, skip}={}) {
-    const at = now();
-    const counted = {...use, reserved:{admitted:0, woken:0}};
-    const add = (tier, kind) => { counted.total += 1; counted.reserved[kind] += 1; if (heavy(tier)) counted.deep += 1; };
+  const hasAssignments = () => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_assignment'").get());
+  const itemKey = (scope, goal) => itemOf(scope, goal) ?? JSON.stringify([scope, goal]);
+
+  // Item마다 첫 배정의 순서다. 없으면 아직 시작하지 않은 Item이다.
+  function startedItems() {
+    const started = new Map();
+    if (hasAssignments()) for (const {scope, goal, first} of
+      db.prepare("SELECT scope,goal,min(rowid) AS first FROM runtime_assignment GROUP BY scope,goal ORDER BY first").all()) {
+      const item = itemKey(scope, goal);
+      if (!started.has(item)) started.set(item, first);
+    }
+    return started;
+  }
+
+  // 보내는 순서. 배포를 마치지 못한 Item, 먼저 시작한 Item, 먼저 요청한 배정 순이다.
+  const rank = (row, started) => {
+    const item = itemKey(row.scope, row.goal);
+    return {...row, item, urgent:Boolean(releasing(row.scope, row.goal)), first:started.get(item) ?? Infinity};
+  };
+  const inOrder = (a, b) => b.urgent - a.urgent || (a.first === b.first ? 0 : a.first - b.first) || a.requested_at - b.requested_at || a.rowid - b.rowid;
+
+  // 방금 보낸 배정을 더해, 동시에 보낸 두 배정이 한 자리를 함께 쓰지 않게 한다.
+  function withHolds(use, skip) {
+    const counted = {...use, items:new Set(use.items), reserved:{admitted:0, woken:0}};
     // skip는 지금 보내려는 배정의 key다. 이전 시도가 남긴 이 배정 자신의 hold는 세지 않는다.
     // 배정 대화가 이미 running()에 세어졌으면 hold로 또 세지 않는다. 표나 행이 없으면 hold를 센다.
     const working = new Set(use.chats ?? []);
-    const chatOf = working.size && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_assignment'").get()
+    const chatOf = working.size && hasAssignments()
       ? db.prepare("SELECT chat FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?") : undefined;
-    if (holds) for (const row of db.prepare("SELECT tier,scope,goal,revision,assignment FROM runtime_capacity_hold WHERE held_at>=?").all(at - holdFor)) {
+    for (const row of db.prepare("SELECT tier,scope,goal,revision,assignment FROM runtime_capacity_hold WHERE held_at>=?").all(now() - holdFor)) {
       if (skip && row.scope === skip[0] && row.goal === skip[1] && row.revision === skip[2] && row.assignment === skip[3]) continue;
       if (chatOf && working.has(chatOf.get(row.scope, row.goal, row.revision, row.assignment)?.chat)) continue;
-      add(row.tier, "admitted");
+      take(counted, {...row, item:itemKey(row.scope, row.goal)}, "admitted");
     }
-    if (woken) for (const row of db.prepare("SELECT tier FROM runtime_capacity_wait WHERE woken_at>=?").all(at - rewakeAfter)) add(row.tier, "woken");
     return counted;
+  }
+  function take(counted, row, kind) {
+    counted.total += 1; counted.reserved[kind] += 1; counted.items.add(row.item);
+    if (heavy(row.tier)) counted.deep += 1;
   }
 
   // Counts assignment chats that Orca reports as working, across every project on this PC.
@@ -81,14 +109,12 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     const list = await orca(["agent","list","--state","working",...local]).catch(()=>undefined);
     if (!list?.ok || !Array.isArray(list.result?.agents)) return undefined;
     const working = new Set(list.result.agents.map(agent=>agent?.orcaSessionId).filter(Boolean));
-    if (!working.size) return {total:0, deep:0, chats:[]};
-    const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_assignment'").get();
-    if (!exists) return {total:0, deep:0, chats:[]};
-    const tiers = new Map();
-    for (const row of db.prepare(`SELECT chat,json_extract(body,'$.tier') AS tier FROM runtime_assignment
+    if (!working.size || !hasAssignments()) return {total:0, deep:0, chats:[], items:[]};
+    const tiers = new Map(), items = new Map();
+    for (const row of db.prepare(`SELECT chat,scope,goal,json_extract(body,'$.tier') AS tier FROM runtime_assignment
       WHERE sending=1 AND chat IS NOT NULL ORDER BY rowid`).all())
-      if (working.has(row.chat)) tiers.set(row.chat, row.tier ?? "standard");
-    return {total:tiers.size, deep:[...tiers.values()].filter(tier=>heavy(tier)).length, chats:[...tiers.keys()]};
+      if (working.has(row.chat)) { tiers.set(row.chat, row.tier ?? "standard"); items.set(row.chat, itemKey(row.scope, row.goal)); }
+    return {total:tiers.size, deep:[...tiers.values()].filter(tier=>heavy(tier)).length, chats:[...tiers.keys()], items:[...items.values()]};
   }
 
   // 뷰어 호스트가 15초마다 CPU 누적 시간을 남긴다. 비서 대화의 도구는 이 기록과 지금 값을 비교한다.
@@ -96,7 +122,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     if (!pc) return;
     const at = now();
     const {idle, total} = pc();
-    db.prepare("DELETE FROM runtime_pc_load WHERE at<?").run(at - loadWindow.oldest);
+    db.prepare("DELETE FROM runtime_pc_load WHERE at<?").run(at - loadKept);
     db.prepare("INSERT OR REPLACE INTO runtime_pc_load VALUES(?,?,?)").run(at, idle, total);
   }
 
@@ -122,12 +148,19 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     return use.total < limits.total + extra && (!heavy(tier) || use.deep < limits.deep + extra);
   };
 
+  // 이 배정을 막는 이유를 돌려준다. 막지 않으면 undefined다.
+  const blocked = (use, row, busy) => {
+    if (!fits(use, row.tier, row.urgent)) return "slots";
+    if (!row.urgent && row.first === Infinity && !use.items.has(row.item) && use.items.size >= limits.items) return "items";
+    return heldByPc(busy, use, row.role, row.urgent) ? "pc" : undefined;
+  };
+
   // Returns undefined when the assignment may be sent now.
   async function admit({scope, goalId, revision, assignmentId, tier="standard", role, chat}) {
     // Invalid input is left to the assignment check that follows.
     if (![scope, goalId, assignmentId].every(value=>typeof value==="string") || !Number.isSafeInteger(revision)) return undefined;
     const key = [scope, goalId, revision, assignmentId];
-    const known = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_assignment'").get() &&
+    const known = hasAssignments() &&
       db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key);
     // An assignment that already exists is being collected or recovered, not started.
     if (known) return undefined;
@@ -143,23 +176,22 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     const use = await running();
     // Without Orca's list the limit cannot be checked, so the work is not held back.
     if (!use) return undefined;
-    const at = now(), urgent = releasing(scope, goalId);
+    const at = now();
     db.exec("BEGIN IMMEDIATE");
-    let admitted, counted, busy;
+    let reason, counted, busy;
     try {
       db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
-      // This caller's own wake is its reserved slot.
-      const own = db.prepare("SELECT woken_at,tier FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").get(...key);
-      counted = withPending(use, {skip:key});
-      if (Number.isSafeInteger(own?.woken_at) && own.woken_at >= at - rewakeAfter) {
-        counted.total -= 1; counted.reserved.woken -= 1; if (heavy(own.tier)) counted.deep -= 1;
-      }
-      admitted = fits(counted, tier, urgent);
-      if (admitted && counted.total > 0) {
-        const pcState = pcBusy();
-        if (heldByPc(pcState, counted, role, urgent)) { admitted = false; const {lowMemory, ...shown} = pcState; busy = shown; }
-      }
-      if (admitted) {
+      const started = startedItems(), waiting = db.prepare("SELECT *,rowid FROM runtime_capacity_wait").all();
+      const mine = row => row.scope === scope && row.goal === goalId && row.revision === revision && row.assignment === assignmentId;
+      const own = rank({scope, goal:goalId, tier, role, requested_at:at, rowid:Infinity, ...waiting.find(mine), tier, role}, started);
+      const pcState = pcBusy();
+      counted = withHolds(use, key);
+      // 앞선 순서의 배정이 지금 쓸 수 있는 자리는 남겨 둔다. 깨운 지 오래됐거나 지금 보낼 수 없는 배정은 자리를 잡지 않는다.
+      for (const row of waiting.filter(row=>!mine(row) && (row.woken_at === null || row.woken_at >= at - reserveFor)).map(row=>rank(row, started)).sort(inOrder))
+        if (inOrder(row, own) < 0 && (row.woken_at !== null || !blocked(counted, row, pcState))) take(counted, row, "woken");
+      reason = blocked(counted, own, pcState);
+      if (reason === "pc") { const {lowMemory, ...shown} = pcState; busy = shown; }
+      if (!reason) {
         db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
         db.prepare("INSERT INTO runtime_capacity_hold VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET held_at=excluded.held_at").run(...key, tier, at);
       } else if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at)
@@ -167,13 +199,17 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       .run(...key, chat, tier, role ?? null, at);
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
-    if (admitted) return undefined;
+    if (!reason) return undefined;
     if (busy) return {state:"capacity_full", reason:"pc_busy", assignmentId, tier, running:use.total, pc:busy, limits:{...limits},
       next:chat ? "PC의 CPU나 메모리에 여유가 없어 배정을 보내지 않았습니다. 다른 독립 단계를 이어가세요. 여유가 생기면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
         : "PC의 CPU나 메모리에 여유가 없어 배정을 보내지 않았습니다. 이 대화는 등록된 원래 대화가 아니어서 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요."};
-    // running은 지금 일하는 대화 수이고, 방금 보낸 배정(3분)과 깨워 둔 대화(30분)는 자리를 예약해 counted에 더해진다.
+    if (reason === "items") return {state:"capacity_full", reason:"finish_started_items", assignmentId, tier, running:use.total, activeItems:counted.items.size, limits:{...limits},
+      next:`이미 시작한 Item ${counted.items.size}개를 먼저 끝내야 해서 새 Item의 배정을 보내지 않았습니다. 시작한 Item의 남은 일을 이어가세요. ` + (chat
+        ? "차례가 오면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
+        : "이 대화는 등록된 원래 대화가 아니어서 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요.")};
+    // running은 지금 일하는 대화 수이고, 방금 보낸 배정(3분)과 순서가 앞선 배정은 자리를 예약해 counted에 더해진다.
     const reservedNote = counted.reserved.admitted + counted.reserved.woken
-      ? ` 일하는 대화 ${use.total}개 외에 방금 보낸 배정 ${counted.reserved.admitted}개와 깨워 둔 대화 ${counted.reserved.woken}개가 자리를 예약해 총 ${counted.total}/${limits.total}입니다.` : "";
+      ? ` 일하는 대화 ${use.total}개 외에 방금 보낸 배정 ${counted.reserved.admitted}개와 순서가 앞선 배정 ${counted.reserved.woken}개가 자리를 예약해 총 ${counted.total}/${limits.total}입니다.` : "";
     return {state:"capacity_full", assignmentId, tier, running:use.total, runningDeep:use.deep, counted:counted.total, countedDeep:counted.deep,
       reserved:{...counted.reserved}, limits:{...limits},
       next:(chat ? "동시 실행 자리가 없어 배정을 보내지 않았습니다. 다른 독립 단계를 이어가세요. 자리가 나면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
@@ -201,17 +237,17 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     // A waiter woken twice without resending gives up its place, so it cannot keep reserving a slot.
     db.prepare("DELETE FROM runtime_capacity_wait WHERE woken_at<? AND wakes>=2").run(at - rewakeAfter);
     db.prepare("UPDATE runtime_capacity_wait SET woken_at=NULL WHERE woken_at<?").run(at - rewakeAfter);
-    const waiting = db.prepare("SELECT * FROM runtime_capacity_wait WHERE woken_at IS NULL ORDER BY requested_at,rowid").all()
-      .map(row => ({...row, urgent:releasing(row.scope, row.goal)})).sort((a, b) => b.urgent - a.urgent);
-    if (!waiting.length || at < nextList) return;
+    if (at < nextList || !db.prepare("SELECT 1 FROM runtime_capacity_wait WHERE woken_at IS NULL").get()) return;
     nextList = at + listEvery;
     const use = await running();
     if (!use) return;
     db.prepare("DELETE FROM runtime_capacity_hold WHERE held_at<?").run(at - holdFor);
-    const planned = withPending(use);
+    const started = startedItems(), rows = db.prepare("SELECT *,rowid FROM runtime_capacity_wait").all().map(row=>rank(row, started)).sort(inOrder);
+    const planned = withHolds(use);
+    for (const row of rows) if (row.woken_at !== null && row.woken_at >= at - reserveFor) take(planned, row, "woken");
     const busy = pcBusy();
-    for (const row of waiting) {
-      if (!fits(planned, row.tier, row.urgent) || heldByPc(busy, planned, row.role, row.urgent)) continue;
+    for (const row of rows) {
+      if (row.woken_at !== null || blocked(planned, row, busy)) continue;
       const key = [row.scope, row.goal, row.revision, row.assignment];
       const text = [row.timed_out ? "Agent-One: Orca 응답이 늦어 보내지 못한 배정이 남아 있습니다." : "Agent-One: 동시 실행 자리가 생겼습니다.",
         `보류했던 배정 ${row.assignment}(목표 ${row.goal} r${row.revision})를 같은 배정 ID로 다시 보내세요.`,
@@ -219,10 +255,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       const claim = () => db.prepare(`UPDATE runtime_capacity_wait SET woken_at=?, wakes=wakes+1 WHERE scope=? AND goal=? AND revision=?
         AND assignment=? AND woken_at IS NULL`).run(at, ...key).changes === 1;
       try {
-        if (await wakeChat({orca, send}, {chat:row.chat, text, begin:claim})) {
-          planned.total += 1;
-          if (heavy(row.tier)) planned.deep += 1;
-        }
+        if (await wakeChat({orca, send}, {chat:row.chat, text, begin:claim})) take(planned, row, "admitted");
       } catch { /* The row is woken again after rewakeAfter. */ }
     }
   }
