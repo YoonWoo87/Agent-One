@@ -350,3 +350,33 @@ test("the secretary registers a reported template that restores itself, and no o
   assert.equal((await f.nas.registerOperation(input)).state,"registered");
   assert.equal(f.nas.listOperations("travel").operations[0].approval,"secretary");
 });
+
+// Item 225 재현: 수신기가 준비되지 않아 아무것도 바꾸지 않고 거절된 정산을, 수신기를 고친 뒤 그대로 다시 실행한다.
+test("a script that was rolled back runs again with the same values once its condition is met",async t=>{
+  const outcomes={apply:{exit_code:1,output:'{"reason":"receiver_not_ready"}'}};
+  const f=ownFixture(t,{outcomes});
+  assert.equal((await f.nas.execute(f.input)).state,"rolled_back");
+  outcomes.apply={};
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.deepEqual(f.runs,["apply","rollback","apply","check"]);
+  assert.equal((await f.nas.execute(f.input)).state,"already_run");
+});
+
+test("the same rolled-back script stops after three runs, and an unconfirmed or half-restored one never repeats",async t=>{
+  const f=ownFixture(t,{outcomes:{apply:{exit_code:1}}});
+  for (let run=0;run<3;run++) assert.equal((await f.nas.execute(f.input)).state,"rolled_back");
+  const stopped=await f.nas.execute(f.input);
+  assert.deepEqual([stopped.state,stopped.runState,stopped.attempts],["already_run","rolled_back",3]);
+  for (const outcomes of [{apply:{state:"unknown",exit_code:null}},{check:{exit_code:1},rollback:{exit_code:1}}]) {
+    const other=ownFixture(t,{outcomes});
+    await other.nas.execute(other.input);
+    assert.equal((await other.nas.execute(other.input)).state,"already_run");
+  }
+});
+
+test("a reported read-only script can be read again",async t=>{
+  const f=ownFixture(t,{source:"SELECT 2;",entry:{writes:false,rollbackScript:undefined,checkScript:undefined}});
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.deepEqual(f.runs,["apply","apply"]);
+});

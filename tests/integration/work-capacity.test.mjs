@@ -314,3 +314,29 @@ test("the host records CPU use on its own clock even while one slow check is sti
   t.mock.timers.tick(60_000);
   assert.equal(records,4);
 });
+
+// Item 225 재현: 다른 Item 5개가 일하는 동안 배포 실패 원인 조사가 26분을 기다렸다.
+test("an assignment for an unfinished release gets one extra slot, is woken first and is not held by CPU alone",async t=>{
+  const db=new DatabaseSync(":memory:");
+  t.after(()=>db.close());
+  db.exec("CREATE TABLE runtime_assignment(scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, chat TEXT, sending INTEGER, body TEXT)");
+  for(const id of [1,2,3,4,5,6])db.prepare("INSERT INTO runtime_assignment VALUES('s','g',1,?,?,1,'{}')").run("w"+id,"pm-"+id);
+  const GB=1024**3, state={clock:1_000_000,working:[1,2,3,4,5].map(id=>"pm-"+id),sent:[],idle:0,total:0,freeMemory:8*GB};
+  const capacity=openWorkCapacity({db,now:()=>state.clock,pc:()=>({idle:state.idle,total:state.total,freeMemory:state.freeMemory}),
+    releasing:(scope,goal)=>scope==="s" && goal==="release",
+    orca:async()=>({ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId}))}}),
+    send:async({target,text,requestId,begin})=>{ if(!begin())return null; state.sent.push(text); return {ok:true,result:{receipt:{orcaSessionId:target.slice(16),requestId}}}; }});
+  const request=(assignmentId,goalId="g",tier="standard")=>({scope:"s",goalId,revision:1,assignmentId,tier,role:"software_pm",chat:"secretary"});
+  for(let i=0;i<6;i++){ state.clock+=15_000; state.total+=15_000; state.idle+=150; capacity.recordLoad(); }
+  assert.equal((await capacity.admit(request("other"))).state,"capacity_full");
+  assert.equal(await capacity.admit(request("fix","release","deep")),undefined);
+  // 여분은 하나뿐이고, 메모리가 모자라면 배포 배정도 기다린다.
+  assert.equal((await capacity.admit(request("fix-2","release"))).state,"capacity_full");
+  db.exec("DELETE FROM runtime_capacity_hold");
+  state.freeMemory=GB;
+  assert.equal((await capacity.admit(request("fix-3","release"))).reason,"pc_busy");
+  state.freeMemory=8*GB; state.clock+=5*60_000;
+  await capacity.reconcile();
+  assert.equal(state.sent.length,1);
+  assert.match(state.sent[0],/fix-2/u);
+});

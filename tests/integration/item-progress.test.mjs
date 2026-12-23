@@ -3217,3 +3217,20 @@ test("One PM reply on the release Item's goal lets another Item's fix close into
   f.sql("UPDATE runtime_assignment SET goal='release-goal' WHERE scope=? RETURNING goal",scope);
   assert.equal((await f.close()).state,"completed");
 });
+
+test("A goal counts as releasing only while its Item's locked bundle or last NAS deployment is unfinished",t=>{
+  const f=fixture(t);
+  using db=f.openDatabase();
+  const items=openItemProgress({db,scope:"synthetic",call:f.callOrca,nativeSession:chatId,secretary:()=>({botId}),transaction:change=>change()});
+  db.prepare("INSERT INTO runtime_item_goal_link VALUES('synthetic','release','release-item')").run();
+  assert.equal(items.releasingGoal("synthetic","release"),false);
+  const deployed=state=>db.prepare(`INSERT INTO runtime_nas_request(scope,project,item,item_uid,chat,bot,candidate,request_id,baseline,last_state)
+    VALUES('synthetic','travel',1,'release-item','chat','bot',?,?,'{}',?)`).run(state,state,state);
+  const seen=["running","recovery_required","failed","deployed"].map(state=>{ deployed(state); return items.releasingGoal("synthetic","release"); });
+  assert.deepEqual(seen,[false,true,true,false]);
+  db.prepare("INSERT INTO runtime_release_bundle(scope,item,item_number,project,state) VALUES('synthetic','release-item',1,'여행','locked')").run();
+  assert.equal(items.releasingGoal("synthetic","release"),true);
+  assert.equal(items.releasingGoal("synthetic","other"),false);
+  db.exec("UPDATE runtime_release_bundle SET state='done'");
+  assert.equal(items.releasingGoal("synthetic","release"),false);
+});

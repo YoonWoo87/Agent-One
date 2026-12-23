@@ -28,6 +28,8 @@ const ownerOnly=[
 ];
 // 읽기만 한다고 회신했는데 이 표시가 있으면 쓰는 스크립트로 보고 되돌리기를 요구한다.
 const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;
+// 되돌린 것이 확인된 스크립트는 조건이 갖춰진 뒤 그대로 다시 실행할 수 있다. 같은 실패를 끝없이 되풀이하지 않게 횟수를 막는다.
+const runLimit=3;
 const succeeded=result=>result?.state==="completed" && result.exit_code===0;
 
 // 등록된 실행기(pc-nas-admin.py run)를 부른다. 시험에서는 가짜를 넣는다.
@@ -53,6 +55,13 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     scope TEXT NOT NULL, project TEXT NOT NULL, item_uid TEXT NOT NULL, approval TEXT NOT NULL, script_sha256 TEXT NOT NULL,
     item INTEGER NOT NULL, purpose TEXT NOT NULL, state TEXT NOT NULL, result TEXT, started_at INTEGER NOT NULL, finished_at INTEGER,
     PRIMARY KEY(scope,project,item_uid,approval,script_sha256)) STRICT`);
+  // 비서와 호스트가 동시에 열어도 한 번만 더하도록 쓰기 잠금을 잡고 확인한다.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_nas_script_run') WHERE name='attempts'").get())
+      db.exec("ALTER TABLE runtime_nas_script_run ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1");
+    db.exec("COMMIT");
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_operation (
     scope TEXT NOT NULL, project TEXT NOT NULL, operation TEXT NOT NULL, template_sha256 TEXT NOT NULL, template BLOB NOT NULL,
     file_name TEXT NOT NULL, writes INTEGER NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL, approval TEXT NOT NULL,
@@ -190,10 +199,12 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     db.exec("BEGIN IMMEDIATE");
     try {
       const done=stored();
-      if (done) {
+      // 읽기만 하는 스크립트는 다시 읽어도 되고, 쓰는 스크립트는 되돌린 것이 확인됐을 때만 다시 실행한다.
+      const again=done && plan && (plan.rollback ? done.state==="rolled_back" && done.attempts<runLimit : done.state!=="running");
+      if (done && !again) {
         db.exec("COMMIT");
-        return {state:"already_run",runState:done.state,...(done.result ? {result:JSON.parse(done.result)} : {}),
-          next:own ? "비서가 정한 같은 스크립트는 이 Item에서 한 번만 실행합니다. 고쳐야 하면 PM에게 새 스크립트를 받으세요." : "같은 승인으로 같은 스크립트는 한 번만 실행합니다. 다시 실행해야 하면 소유자에게 새로 승인받으세요."};
+        return {state:"already_run",runState:done.state,attempts:done.attempts,...(done.result ? {result:JSON.parse(done.result)} : {}),
+          next:own ? done.state==="rolled_back" ? `같은 스크립트를 ${runLimit}번 되돌렸습니다. PM에게 원인을 고친 새 스크립트를 받으세요.` : "이미 적용됐거나 결과를 확인하지 못한 스크립트는 다시 실행하지 않습니다. 고쳐야 하면 PM에게 새 스크립트를 받으세요." : "같은 승인으로 같은 스크립트는 한 번만 실행합니다. 다시 실행해야 하면 소유자에게 새로 승인받으세요."};
       }
       const busy=nasBusy(config,project);
       if (busy) {
@@ -204,7 +215,8 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
           ...(position ? {position,next:"다시 예약하지 마세요. NAS가 비면 Agent-One이 이 대화를 깨웁니다. 그때 "+(own ? "같은 값으로" : "같은 승인 이벤트로")+" 한 번만 다시 부르세요."} : {})};
       }
       queue?.leaveScriptQueue(project,item.uid,scriptSha256);
-      db.prepare("INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,started_at) VALUES(?,?,?,?,?,?,?,?,?)")
+      db.prepare(`INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,started_at) VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT DO UPDATE SET purpose=excluded.purpose,state=excluded.state,started_at=excluded.started_at,result=NULL,finished_at=NULL,attempts=attempts+1`)
         .run(...key,item.number,purpose,"running",now());
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
@@ -228,7 +240,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (succeeded(checked)) return {...applied,check:checked};
     const restored=await run(rollback,"되돌리기");
     return {state:succeeded(restored) ? "rolled_back" : "rollback_failed",applied,...(checked ? {check:checked} : {}),rollback:restored,
-      next:succeeded(restored) ? "이전 상태로 되돌렸습니다. PM에게 실패 원인을 고친 새 스크립트를 맡기세요."
+      next:succeeded(restored) ? "이전 상태로 되돌렸습니다. 결과에서 거절 이유를 확인하세요. 아직 갖춰지지 않은 조건 때문이면 그 조건을 먼저 해결한 뒤 같은 값으로 다시 부르고, 스크립트가 틀렸으면 PM에게 고친 새 스크립트를 맡기세요."
         : "되돌리기도 실패했습니다. 바로 PM에게 복구를 맡기고 소유자에게 알리세요."};
   }
   // 반복 운영(앱 서버 교체 등)의 템플릿을 소유자 승인 한 번으로 등록한다. 템플릿 바이트는 원장에 보관해 원본 파일이 바뀌어도 영향이 없다.
