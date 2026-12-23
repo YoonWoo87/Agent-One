@@ -2950,6 +2950,41 @@ test("An Item whose remaining work moved to another Item waits for it and wakes 
   assert.equal((await closed.call("advance_item",{...noWake,waitForItem:212})).reason,"item_wait_target_closed");
 });
 
+// 기다리던 Item에 소유자의 답만 남으면, 필요한 결과가 이미 나왔을 수 있으므로 질문마다 한 번 깨운다(2026-12-23 Item 180·225).
+test("An Item waiting for another Item is woken once per owner question on it, and again when it ends",async t => {
+  const f=fixture(t);
+  f.refuseHostWrites=true;
+  const other={...structuredClone(f.item),uid:"synthetic-other-item",number:212};
+  f.items.push(other);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  const wait=()=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:212});
+  const settle=async () => { f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  const woken=reason=>f.deliveries.filter(delivery=>delivery.text.includes(reason));
+  await wait();
+  other.status="needs_you"; other.question={eventId:"e20",decisions:[{question:"Does it work on the phone?"}]};
+  f.turn="done";
+  await settle();
+  assert.equal(woken("waited_item_needs_owner").length,1);
+  assert.match(woken("waited_item_needs_owner")[0].text,/Item 212에 소유자의 답만 남은/u);
+  f.turn="working";
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"in_progress");
+
+  // 비서가 다시 기다리기로 하면 같은 질문으로는 대기를 풀지도, 깨우지도 않는다.
+  t.mock.timers.enable({apis:["Date"],now:Date.now()+1000});
+  assert.equal((await wait()).state,"waiting");
+  f.turn="done";
+  assert.equal((await f.finishTurn())[0].state,"waiting");
+  await settle();
+  assert.equal(f.deliveries.length,1);
+  assert.equal(f.item.status,"waiting");
+
+  // 그 Item이 실제로 끝나면 다시 깨운다.
+  other.status="done"; other.question=null;
+  await settle();
+  assert.equal(woken("waited_item_done").length,1);
+  assert.equal((await f.finishTurn())[0].state,"in_progress");
+});
+
 // 깨운 차례가 한도 같은 이유로 실패하면 Item은 아직 대기로 남는다. 그 대기 때문에 다시 깨우기를 멈추면 안 된다.
 test("A failed wake for an ended waited Item is sent again, and an ending turn clears the wait",async t => {
   const f=fixture(t);
