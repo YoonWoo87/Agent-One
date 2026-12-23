@@ -416,3 +416,76 @@ test("a registered operation that refused before writing runs again for the same
   assert.equal((await nas.runOperation(f.run)).exit_code,0);
   assert.equal((await nas.runOperation(f.run)).state,"already_run");
 });
+
+// 같은 값으로 다시 실행하는 규칙. 끝난 상태를 모두 적어 두고, 승인 방식과 등록 여부에 상관없이 같은 답이 나오는지 본다.
+const ended=(exit_code,last)=>({state:"completed",exit_code,...(last===undefined ? {} : {output:"진행 기록\n"+(typeof last==="string" ? last : JSON.stringify(last))+"\n"})});
+const endings=[
+  // [이름, 실행 결과, 운영에 남은 영향, 모두 실행할 수 있는 횟수]
+  ["쓰기 전 거절",ended(1,{state:"refused",reason:"publisher_lock_held"}),"unchanged",3],
+  // Item 225 재현: 사본 연습의 마지막 확인만 제한 시간을 넘겼고 운영은 그대로였다.
+  ["운영을 바꾸지 않은 사본 연습 실패",ended(1,{state:"failed_helper_alive",mode:"rehearse",production_unchanged:true}),"unchanged",3],
+  ["운영을 바꾸지 않은 사본 연습 성공",ended(0,{state:"rehearsed",production_unchanged:true}),"unchanged",3],
+  ["적용 성공",ended(0,{state:"applied"}),"applied",1],
+  ["출력 없는 성공",ended(0),"applied",1],
+  ["0으로 끝난 refused",ended(0,{state:"refused"}),"applied",1],
+  ["운영이 바뀐 실패",ended(1,{state:"failed",production_unchanged:false}),"unknown",1],
+  ["운영이 바뀌었다는 refused",ended(1,{state:"refused",production_unchanged:false}),"unknown",1],
+  ["true가 아닌 값",ended(1,{state:"failed",production_unchanged:"true"}),"unknown",1],
+  ["말없는 실패",ended(1,{state:"failed"}),"unknown",1],
+  ["예외로 끝남",ended(1,"Traceback"),"unknown",1],
+  ["마지막 줄이 아닌 말",ended(1,'{"production_unchanged":true}\nTraceback'),"unknown",1],
+  ["종료 코드 없음",{...ended(null,{production_unchanged:true})},"unknown",1],
+  ["실행기 실패",{state:"runner_failed",reason:"timeout"},"unknown",1],
+  ["전송 시간 초과",{state:"transport_timeout"},"unknown",1],
+  ["전송 오류",{state:"transport_error",exit_code:1,output:'{"production_unchanged":true}'},"unknown",1],
+  ["모르는 상태",{state:"something_new",exit_code:0},"unknown",1],
+];
+
+test("whether a NAS run may repeat depends only on what it left in production, for every way it can end",async t=>{
+  for (const [name,outcome,effect,limit] of endings) {
+    const f=fixture(t), db=new DatabaseSync(":memory:"); let runs=0;
+    t.after(()=>db.close());
+    const nas=openNasScript({dir:f.dir,db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>{ runs++; return outcome; }});
+    let last;
+    for (let call=0;call<5;call++) last=await nas.execute(f.input);
+    assert.deepEqual([last.state,last.effect,runs],["already_run",effect,limit],"approved: "+name);
+  }
+  for (const [name,outcome,effect,limit] of endings) {
+    const f=operationFixture(t); let runs=0;
+    await f.openShared().registerOperation(f.registration);
+    const nas=openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>{ runs++; return outcome; }});
+    let last;
+    for (let call=0;call<5;call++) last=await nas.runOperation(f.run);
+    assert.deepEqual([last.state,last.effect,runs],["already_run",effect,limit],"operation: "+name);
+  }
+});
+
+test("a secretary-decided run follows the same rule, and one that changed nothing is not rolled back",async t=>{
+  // 적용 결과가 모르는 실패면 되돌리고, 되돌린 것이 확인되면 다시 실행할 수 있다.
+  for (const [name,outcome,effect] of endings) {
+    const f=ownFixture(t,{outcomes:{apply:{exit_code:undefined,...outcome}}});
+    const undone=effect==="unknown" && outcome.state==="completed", stopped=effect==="unchanged" && outcome.exit_code!==0;
+    let last;
+    for (let call=0;call<5;call++) last=await f.nas.execute(f.input);
+    assert.deepEqual([last.state,last.effect],["already_run",undone ? "undone" : effect],name);
+    assert.equal(f.runs.filter(run=>run==="apply").length,undone || effect==="unchanged" ? 3 : 1,name);
+    assert.equal(f.runs.filter(run=>run==="rollback").length,undone ? 3 : 0,name);
+    if (stopped) assert.match(f.decisions[0].text,/바꾸지 않고 멈춤/u,name);
+  }
+  // 되돌리기까지 실패하면 운영 상태를 모르므로 막는다.
+  const half=ownFixture(t,{outcomes:{apply:{exit_code:1},rollback:{exit_code:1}}});
+  assert.equal((await half.nas.execute(half.input)).state,"rollback_failed");
+  assert.equal((await half.nas.execute(half.input)).effect,"unknown");
+});
+
+test("an interrupted run never overlaps, and only a read-only one may start again later",async t=>{
+  for (const [writes,later] of [[true,"already_run"],[false,"completed"]]) {
+    const f=ownFixture(t,writes ? {} : {source:"SELECT 3;",entry:{writes:false,rollbackScript:undefined,checkScript:undefined}});
+    await f.nas.execute(f.input);
+    const interrupt=started=>f.db.prepare("UPDATE runtime_nas_script_run SET state='running',result=NULL,finished_at=NULL,started_at=?").run(started);
+    interrupt(Date.now());
+    assert.equal((await f.nas.execute(f.input)).state,"already_run");
+    interrupt(Date.now()-3_600_000);
+    assert.equal((await f.nas.execute(f.input)).state,later);
+  }
+});

@@ -28,16 +28,39 @@ const ownerOnly=[
 ];
 // 읽기만 한다고 회신했는데 이 표시가 있으면 쓰는 스크립트로 보고 되돌리기를 요구한다.
 const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;
-// 되돌린 것이 확인된 스크립트는 조건이 갖춰진 뒤 그대로 다시 실행할 수 있다. 같은 실패를 끝없이 되풀이하지 않게 횟수를 막는다.
-const runLimit=3;
+// 같은 값으로 다시 실행할 수 있는지는 끝난 상태의 이름이 아니라 운영에 남은 영향 하나로 정한다. 승인 방식과 등록 여부에 상관없이 같다.
+// unchanged(바꾸지 않은 것이 확인됨)와 undone(되돌린 것이 확인됨)만 다시 실행한다. applied와 unknown은 막고, 모르는 상태는 모두 unknown이다.
+const runLimit=3, runWindow=11*60_000;
 const succeeded=result=>result?.state==="completed" && result.exit_code===0;
-// 스크립트가 쓰기 전 확인에서 멈췄다고 스스로 알린 실행. 바뀐 것이 없으므로 승인이나 실행 기회를 쓴 것으로 보지 않는다.
-function refusedBeforeWriting(result) {
-  if (result?.state!=="completed" || !Number.isInteger(result.exit_code) || result.exit_code===0) return false;
-  try { return JSON.parse(String(result.output).trim().split(/\r?\n/u).at(-1))?.state==="refused"; } catch { return false; }
+// 스크립트가 끝까지 돌고 마지막 출력 줄에 운영을 바꾸지 않았다고 스스로 알린 실행(쓰기 전 거절, 사본 연습).
+function statedUnchanged(result) {
+  if (result?.state!=="completed" || !Number.isInteger(result.exit_code)) return false;
+  try {
+    const last=JSON.parse(String(result.output).trim().split(/\r?\n/u).at(-1));
+    return last?.production_unchanged===true || last?.state==="refused" && last.production_unchanged===undefined && result.exit_code!==0;
+  } catch { return false; }
 }
-const refusedAgain=row=>row.attempts<runLimit && Boolean(row.result) && refusedBeforeWriting(JSON.parse(row.result));
-const refusedNext="스크립트가 아무것도 바꾸지 않고 멈췄습니다. 결과의 이유를 해결한 뒤 같은 값으로 다시 부르세요. 소유자에게 다시 묻지 않습니다. 모두 "+runLimit+"번까지 실행합니다.";
+function runEffect({state,result,readOnly=false}) {
+  if (readOnly) return "unchanged";
+  if (state==="rolled_back") return "undone";
+  if (state!=="completed") return "unknown";
+  if (statedUnchanged(result)) return "unchanged";
+  return succeeded(result) ? "applied" : "unknown";
+}
+// 기록된 실행을 다시 해도 되는지 판단한다. 막으면 이유와 다음 행동을 돌려준다.
+function rerun(row,readOnly,at,fresh) {
+  const result=row.result ? JSON.parse(row.result) : undefined;
+  const effect=runEffect({state:row.state,result,readOnly});
+  const running=row.state==="running" && row.started_at>at-runWindow;
+  const allowed=!running && (readOnly || (effect==="unchanged" || effect==="undone") && row.attempts<runLimit);
+  const next=running ? "아직 실행 중입니다. 끝난 뒤 결과를 확인하세요."
+    : effect==="applied" ? "이미 적용됐으므로 다시 실행하지 않습니다. 바꿔야 하면 "+fresh
+    : effect==="unknown" ? "운영이 바뀌었는지 확인되지 않아 다시 실행하지 않습니다. PM에게 실제 상태를 읽어 확인하게 하고, 다시 실행해야 하면 "+fresh
+    : `운영은 바뀌지 않았지만 같은 스크립트를 ${runLimit}번 실행했습니다. PM에게 원인을 고치게 하고 `+fresh;
+  return {allowed,stopped:{state:"already_run",runState:row.state,effect,attempts:row.attempts,...(result ? {result} : {}),next}};
+}
+const unchangedNext="운영을 바꾸지 않고 멈췄습니다. 결과의 이유를 해결한 뒤 같은 값으로 다시 부르세요. 소유자에게 다시 묻지 않습니다. 모두 "+runLimit+"번까지 실행합니다.";
+const stoppedUnchanged=result=>!succeeded(result) && statedUnchanged(result);
 
 // 등록된 실행기(pc-nas-admin.py run)를 부른다. 시험에서는 가짜를 넣는다.
 export async function runRegisteredScript(runner,{script,purpose,timeout}) {
@@ -157,6 +180,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (typeof path!=="string" || !isAbsolute(path) || !sha256.test(hash ?? "")) return;
     try { const bytes=readFileSync(path); return bytes.length<=maxScript && digest(bytes)===hash ? {name:basename(path),bytes} : undefined; } catch { return undefined; }
   };
+  const readsOnly=(writes,bytes)=>writes===false && !writing.test(bytes.toString("utf8"));
   // 비서가 스스로 정해 실행할 조건. PM이 회신한 스크립트이고, 쓰는 일이면 되돌리기와 적용 뒤 확인 스크립트가 있어야 한다.
   function ownPlan(scriptSha256,bytes) {
     const refused=ownerNeeded(bytes);
@@ -164,7 +188,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     const reported=reportedOperation(scriptSha256);
     if (!reported) return {stop:{state:"operation_not_reported",
       next:"PM 회신의 operationScripts에 이 sha256이 없습니다. PM에게 스크립트와 되돌리기·확인 스크립트를 맡기거나 소유자에게 물으세요."}};
-    if (reported.writes===false && !writing.test(bytes.toString("utf8"))) return {};
+    if (readsOnly(reported.writes,bytes)) return {};
     const rollback=readHashed(reported.rollbackScript?.path,reported.rollbackScript?.sha256);
     const check=readHashed(reported.checkScript?.path,reported.checkScript?.sha256);
     if (!rollback || !check || reported.rollbackScript.sha256===scriptSha256 || reported.checkScript.sha256===scriptSha256)
@@ -201,19 +225,15 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (digest(runnerBytes)!==runner.runnerSha256) return {state:"script_runner_changed"};
     const plan=own ? ownPlan(scriptSha256,bytes) : undefined;
     if (plan?.stop) return plan.stop;
+    const readOnly=readsOnly(reportedOperation(scriptSha256)?.writes,bytes);
 
     const key=[scope,project,item.uid,approvalEventId,scriptSha256];
     const stored=()=>db.prepare("SELECT * FROM runtime_nas_script_run WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").get(...key);
     db.exec("BEGIN IMMEDIATE");
     try {
       const done=stored();
-      // 읽기만 하는 스크립트는 다시 읽어도 되고, 쓰는 스크립트는 되돌린 것이 확인됐거나 쓰기 전에 거절됐을 때만 다시 실행한다.
-      const again=done && (refusedAgain(done) || plan && (plan.rollback ? done.state==="rolled_back" && done.attempts<runLimit : done.state!=="running"));
-      if (done && !again) {
-        db.exec("COMMIT");
-        return {state:"already_run",runState:done.state,attempts:done.attempts,...(done.result ? {result:JSON.parse(done.result)} : {}),
-          next:own ? done.state==="rolled_back" ? `같은 스크립트를 ${runLimit}번 되돌렸습니다. PM에게 원인을 고친 새 스크립트를 받으세요.` : "이미 적용됐거나 결과를 확인하지 못한 스크립트는 다시 실행하지 않습니다. 고쳐야 하면 PM에게 새 스크립트를 받으세요." : `이미 적용됐거나 결과를 확인하지 못했거나 ${runLimit}번 거절된 스크립트는 같은 승인으로 다시 실행하지 않습니다. 다시 실행해야 하면 소유자에게 새로 승인받으세요.`};
-      }
+      const again=done && rerun(done,readOnly,now(),own ? "PM에게 새 스크립트를 받으세요." : "새 스크립트를 받거나 소유자에게 새로 승인받으세요.");
+      if (again && !again.allowed) { db.exec("COMMIT"); return again.stopped; }
       const busy=nasBusy(config,project);
       if (busy) {
         // NAS 차례 줄에 서서, 비면 Agent-One이 이 대화를 깨운다. 승인은 쓰지 않았으므로 같은 승인으로 다시 부를 수 있다.
@@ -235,14 +255,16 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     db.prepare("UPDATE runtime_nas_script_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?")
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
     // 실행은 이미 끝났으므로 요약 기록이 실패해도 결과는 그대로 돌려준다.
-    if (own) try { recordDecision({item:item.number,kind:"decision",text:`운영 작업 실행 — ${purpose.trim()} (결과: ${ownOutcome[result.state] ?? "확인 필요"})`}); } catch { /* 요약에서만 빠진다. */ }
-    return {...result,...(refusedBeforeWriting(result) ? {next:refusedNext} : {}),scriptSha256,...(own ? {decidedBy:"secretary"} : {approvalEventId})};
+    if (own) try { recordDecision({item:item.number,kind:"decision",text:`운영 작업 실행 — ${purpose.trim()} (결과: ${stoppedUnchanged(result) ? "바꾸지 않고 멈춤" : ownOutcome[result.state] ?? "확인 필요"})`}); } catch { /* 요약에서만 빠진다. */ }
+    return {...result,...(stoppedUnchanged(result) ? {next:unchangedNext} : {}),scriptSha256,...(own ? {decidedBy:"secretary"} : {approvalEventId})};
   }
   const ownOutcome={completed:"성공",rolled_back:"실패해 되돌림",rollback_failed:"되돌리기 실패"};
   // 적용이 실패했거나 적용 뒤 확인이 실패하면 되돌린다. 실행 여부를 모르면 되돌리지 않고 실제 상태부터 보게 한다.
   async function settleOwn({rollback,check},applied,run) {
     if (applied?.state!=="completed") return {...applied,state:"apply_unconfirmed",
       next:"적용됐는지 확인되지 않았습니다. 다시 실행하지 말고 PM에게 실제 상태를 읽어 확인하게 하세요."};
+    // 바꾸지 않고 멈췄으면 되돌릴 것이 없다. 되돌리기를 부르면 "되돌릴 것 없음" 거절이 되돌리기 실패로 남는다.
+    if (stoppedUnchanged(applied)) return applied;
     if (!rollback) return succeeded(applied) ? applied : {...applied,state:"read_failed"};
     const checked=succeeded(applied) ? await run(check,"적용 뒤 확인") : undefined;
     if (succeeded(checked)) return {...applied,check:checked};
@@ -320,11 +342,8 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     db.exec("BEGIN IMMEDIATE");
     try {
       const done=db.prepare("SELECT * FROM runtime_nas_operation_run WHERE scope=? AND project=? AND operation=? AND template_sha256=? AND candidate=? AND item_uid=?").get(...key);
-      if (done && !refusedAgain(done)) {
-        db.exec("COMMIT");
-        return {state:"already_run",runState:done.state,attempts:done.attempts,...(done.result ? {result:JSON.parse(done.result)} : {}),
-          next:"같은 템플릿·후보는 이 Item에서 한 번만 실행합니다. 실패를 고치려면 PM이 템플릿을 고치고 다시 등록하세요."};
-      }
+      const again=done && rerun(done,readsOnly(registered.writes===1,bytes),now(),"PM이 고친 템플릿을 다시 등록하세요.");
+      if (again && !again.allowed) { db.exec("COMMIT"); return again.stopped; }
       const busy=nasBusy(config,project);
       if (busy) {
         const position=queue?.queueScript(config,project,item,renderedSha256);
@@ -341,7 +360,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     const result=await runCopy(runner,registered.file_name,bytes,`Agent-One Item ${item.number} ${operation} ${candidate.slice(0,8)}`,timeout);
     db.prepare("UPDATE runtime_nas_operation_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND operation=? AND template_sha256=? AND candidate=? AND item_uid=?")
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
-    return {...result,...(refusedBeforeWriting(result) ? {next:refusedNext} : {}),operation,candidate,templateSha256:registered.template_sha256,renderedSha256,writes:registered.writes===1};
+    return {...result,...(stoppedUnchanged(result) ? {next:unchangedNext} : {}),operation,candidate,templateSha256:registered.template_sha256,renderedSha256,writes:registered.writes===1};
   }
 
   function listOperations(project) {
