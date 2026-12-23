@@ -11,8 +11,8 @@ const windows = process.platform === "win32";
 export const gateLimits = Object.freeze({
   // 하나는 언제나, 두 번째는 PC에 여유가 있을 때만 시작한다.
   roomyCpu:0.6, roomyMemory:4 * 1024 ** 3,
-  // 팀원 대화의 저장된 문맥이 5분이면 사라지므로 한 번에 4분 안쪽으로만 기다린다.
-  waitMs:230_000, pollMs:10_000,
+  // 팀원 대화의 저장된 문맥이 5분이면 사라진다. 차례가 온 명령이 이어서 3분까지 돌 수 있으므로 여기서는 2분 안쪽으로만 기다린다.
+  waitMs:110_000, pollMs:10_000,
   // 허용한 명령이 프로세스 목록에 보이기까지 자리를 잡아 두는 시간이다.
   holdMs:45_000,
   togetherMs:5_000,
