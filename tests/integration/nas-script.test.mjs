@@ -6,7 +6,7 @@ import {mkdtempDisposableSync,readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
-import {candidatePlaceholder,openNasScript} from "../../packages/runtime/nas-script.mjs";
+import {candidatePlaceholder,openNasScript,runnerDeadline} from "../../packages/runtime/nas-script.mjs";
 
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const script=Buffer.from("print('swap app server')\n"), scriptSha=sha(script);
@@ -488,4 +488,9 @@ test("an interrupted run never overlaps, and only a read-only one may start agai
     interrupt(Date.now()-3_600_000);
     assert.equal((await f.nas.execute(f.input)).state,later);
   }
+});
+
+// 등록 실행기는 서명 최대 20초와 전송 제한(스크립트 제한+40초)을 쓴다. Agent-One이 먼저 끊으면 요청 ID와 결과를 잃는다.
+test("Agent-One outwaits the registered runner's own limits, with room for a slow PC",()=>{
+  for (const timeout of [1,60,600]) assert.ok(runnerDeadline(timeout)>=(20+timeout+40+30)*1000);
 });
