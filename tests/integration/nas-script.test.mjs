@@ -380,3 +380,39 @@ test("a reported read-only script can be read again",async t=>{
   assert.equal((await f.nas.execute(f.input)).state,"completed");
   assert.deepEqual(f.runs,["apply","apply"]);
 });
+
+// Item 225 재현: 승인받은 게이트웨이 시작이 공용 잠금 때문에 쓰기 전에 거절되자 소유자에게 같은 승인을 다시 물었다.
+test("an approved script that refused before writing runs again under the same approval, up to three times",async t=>{
+  const refused={state:"completed",exit_code:1,output:'읽는 중\n{"stage":"precheck","state":"refused","reason":"publisher_lock_held"}\n'};
+  const open=outcomes=>{
+    const f=fixture(t), db=new DatabaseSync(":memory:"); let runs=0;
+    t.after(()=>db.close());
+    const nas=openNasScript({dir:f.dir,db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>outcomes[Math.min(runs++,outcomes.length-1)]});
+    return {...f,run:()=>nas.execute(f.input),runs:()=>runs};
+  };
+  const recovered=open([refused,{state:"completed",exit_code:0,output:'{"state":"applied"}'}]);
+  assert.match((await recovered.run()).next,/다시 묻지 않습니다/u);
+  assert.equal((await recovered.run()).exit_code,0);
+  assert.equal((await recovered.run()).state,"already_run");
+  const stuck=open([refused]);
+  for (let i=0;i<3;i++) await stuck.run();
+  const stopped=await stuck.run();
+  assert.deepEqual([stopped.state,stopped.attempts,stuck.runs()],["already_run",3,3]);
+  // 바꾸지 않았다는 말이 없거나 결과를 모르면 새 승인이 필요하다.
+  for (const outcome of [{state:"completed",exit_code:1,output:'{"stage":"start","state":"failed"}'},{state:"completed",exit_code:1,output:"Traceback"},
+    {state:"runner_failed",reason:"timeout"},{state:"completed",exit_code:0,output:'{"state":"refused"}'}]) {
+    const other=open([outcome]);
+    await other.run();
+    assert.equal((await other.run()).state,"already_run");
+  }
+});
+
+test("a registered operation that refused before writing runs again for the same commit",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  const outcomes=[{state:"completed",exit_code:1,output:'{"state":"refused","reason":"publisher_lock_held"}'},{state:"completed",exit_code:0}];
+  const nas=openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>outcomes.shift()});
+  assert.equal((await nas.runOperation(f.run)).exit_code,1);
+  assert.equal((await nas.runOperation(f.run)).exit_code,0);
+  assert.equal((await nas.runOperation(f.run)).state,"already_run");
+});

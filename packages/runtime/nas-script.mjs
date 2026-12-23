@@ -31,6 +31,13 @@ const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+t
 // 되돌린 것이 확인된 스크립트는 조건이 갖춰진 뒤 그대로 다시 실행할 수 있다. 같은 실패를 끝없이 되풀이하지 않게 횟수를 막는다.
 const runLimit=3;
 const succeeded=result=>result?.state==="completed" && result.exit_code===0;
+// 스크립트가 쓰기 전 확인에서 멈췄다고 스스로 알린 실행. 바뀐 것이 없으므로 승인이나 실행 기회를 쓴 것으로 보지 않는다.
+function refusedBeforeWriting(result) {
+  if (result?.state!=="completed" || !Number.isInteger(result.exit_code) || result.exit_code===0) return false;
+  try { return JSON.parse(String(result.output).trim().split(/\r?\n/u).at(-1))?.state==="refused"; } catch { return false; }
+}
+const refusedAgain=row=>row.attempts<runLimit && Boolean(row.result) && refusedBeforeWriting(JSON.parse(row.result));
+const refusedNext="스크립트가 아무것도 바꾸지 않고 멈췄습니다. 결과의 이유를 해결한 뒤 같은 값으로 다시 부르세요. 소유자에게 다시 묻지 않습니다. 모두 "+runLimit+"번까지 실행합니다.";
 
 // 등록된 실행기(pc-nas-admin.py run)를 부른다. 시험에서는 가짜를 넣는다.
 export async function runRegisteredScript(runner,{script,purpose,timeout}) {
@@ -55,13 +62,6 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     scope TEXT NOT NULL, project TEXT NOT NULL, item_uid TEXT NOT NULL, approval TEXT NOT NULL, script_sha256 TEXT NOT NULL,
     item INTEGER NOT NULL, purpose TEXT NOT NULL, state TEXT NOT NULL, result TEXT, started_at INTEGER NOT NULL, finished_at INTEGER,
     PRIMARY KEY(scope,project,item_uid,approval,script_sha256)) STRICT`);
-  // 비서와 호스트가 동시에 열어도 한 번만 더하도록 쓰기 잠금을 잡고 확인한다.
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_nas_script_run') WHERE name='attempts'").get())
-      db.exec("ALTER TABLE runtime_nas_script_run ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1");
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_operation (
     scope TEXT NOT NULL, project TEXT NOT NULL, operation TEXT NOT NULL, template_sha256 TEXT NOT NULL, template BLOB NOT NULL,
     file_name TEXT NOT NULL, writes INTEGER NOT NULL, item INTEGER NOT NULL, item_uid TEXT NOT NULL, approval TEXT NOT NULL,
@@ -70,6 +70,14 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     scope TEXT NOT NULL, project TEXT NOT NULL, operation TEXT NOT NULL, template_sha256 TEXT NOT NULL, candidate TEXT NOT NULL,
     item_uid TEXT NOT NULL, item INTEGER NOT NULL, state TEXT NOT NULL, result TEXT, started_at INTEGER NOT NULL, finished_at INTEGER,
     PRIMARY KEY(scope,project,operation,template_sha256,candidate,item_uid)) STRICT`);
+  // 비서와 호스트가 동시에 열어도 한 번만 더하도록 쓰기 잠금을 잡고 확인한다.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const table of ["runtime_nas_script_run","runtime_nas_operation_run"])
+      if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='attempts'`).get())
+        db.exec(`ALTER TABLE ${table} ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1`);
+    db.exec("COMMIT");
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
 
   const registration=()=>{
     try {
@@ -199,12 +207,12 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     db.exec("BEGIN IMMEDIATE");
     try {
       const done=stored();
-      // 읽기만 하는 스크립트는 다시 읽어도 되고, 쓰는 스크립트는 되돌린 것이 확인됐을 때만 다시 실행한다.
-      const again=done && plan && (plan.rollback ? done.state==="rolled_back" && done.attempts<runLimit : done.state!=="running");
+      // 읽기만 하는 스크립트는 다시 읽어도 되고, 쓰는 스크립트는 되돌린 것이 확인됐거나 쓰기 전에 거절됐을 때만 다시 실행한다.
+      const again=done && (refusedAgain(done) || plan && (plan.rollback ? done.state==="rolled_back" && done.attempts<runLimit : done.state!=="running"));
       if (done && !again) {
         db.exec("COMMIT");
         return {state:"already_run",runState:done.state,attempts:done.attempts,...(done.result ? {result:JSON.parse(done.result)} : {}),
-          next:own ? done.state==="rolled_back" ? `같은 스크립트를 ${runLimit}번 되돌렸습니다. PM에게 원인을 고친 새 스크립트를 받으세요.` : "이미 적용됐거나 결과를 확인하지 못한 스크립트는 다시 실행하지 않습니다. 고쳐야 하면 PM에게 새 스크립트를 받으세요." : "같은 승인으로 같은 스크립트는 한 번만 실행합니다. 다시 실행해야 하면 소유자에게 새로 승인받으세요."};
+          next:own ? done.state==="rolled_back" ? `같은 스크립트를 ${runLimit}번 되돌렸습니다. PM에게 원인을 고친 새 스크립트를 받으세요.` : "이미 적용됐거나 결과를 확인하지 못한 스크립트는 다시 실행하지 않습니다. 고쳐야 하면 PM에게 새 스크립트를 받으세요." : `이미 적용됐거나 결과를 확인하지 못했거나 ${runLimit}번 거절된 스크립트는 같은 승인으로 다시 실행하지 않습니다. 다시 실행해야 하면 소유자에게 새로 승인받으세요.`};
       }
       const busy=nasBusy(config,project);
       if (busy) {
@@ -228,7 +236,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
     // 실행은 이미 끝났으므로 요약 기록이 실패해도 결과는 그대로 돌려준다.
     if (own) try { recordDecision({item:item.number,kind:"decision",text:`운영 작업 실행 — ${purpose.trim()} (결과: ${ownOutcome[result.state] ?? "확인 필요"})`}); } catch { /* 요약에서만 빠진다. */ }
-    return {...result,scriptSha256,...(own ? {decidedBy:"secretary"} : {approvalEventId})};
+    return {...result,...(refusedBeforeWriting(result) ? {next:refusedNext} : {}),scriptSha256,...(own ? {decidedBy:"secretary"} : {approvalEventId})};
   }
   const ownOutcome={completed:"성공",rolled_back:"실패해 되돌림",rollback_failed:"되돌리기 실패"};
   // 적용이 실패했거나 적용 뒤 확인이 실패하면 되돌린다. 실행 여부를 모르면 되돌리지 않고 실제 상태부터 보게 한다.
@@ -312,9 +320,9 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     db.exec("BEGIN IMMEDIATE");
     try {
       const done=db.prepare("SELECT * FROM runtime_nas_operation_run WHERE scope=? AND project=? AND operation=? AND template_sha256=? AND candidate=? AND item_uid=?").get(...key);
-      if (done) {
+      if (done && !refusedAgain(done)) {
         db.exec("COMMIT");
-        return {state:"already_run",runState:done.state,...(done.result ? {result:JSON.parse(done.result)} : {}),
+        return {state:"already_run",runState:done.state,attempts:done.attempts,...(done.result ? {result:JSON.parse(done.result)} : {}),
           next:"같은 템플릿·후보는 이 Item에서 한 번만 실행합니다. 실패를 고치려면 PM이 템플릿을 고치고 다시 등록하세요."};
       }
       const busy=nasBusy(config,project);
@@ -325,14 +333,15 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
           ...(position ? {position,next:"다시 예약하지 마세요. NAS가 비면 Agent-One이 이 대화를 깨웁니다. 그때 nas_operation_run을 같은 값으로 한 번 다시 부르세요."} : {})};
       }
       queue?.leaveScriptQueue(project,item.uid,renderedSha256);
-      db.prepare("INSERT INTO runtime_nas_operation_run(scope,project,operation,template_sha256,candidate,item_uid,item,state,started_at) VALUES(?,?,?,?,?,?,?,?,?)")
+      db.prepare(`INSERT INTO runtime_nas_operation_run(scope,project,operation,template_sha256,candidate,item_uid,item,state,started_at) VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT DO UPDATE SET state=excluded.state,started_at=excluded.started_at,result=NULL,finished_at=NULL,attempts=attempts+1`)
         .run(...key,item.number,"running",now());
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     const result=await runCopy(runner,registered.file_name,bytes,`Agent-One Item ${item.number} ${operation} ${candidate.slice(0,8)}`,timeout);
     db.prepare("UPDATE runtime_nas_operation_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND operation=? AND template_sha256=? AND candidate=? AND item_uid=?")
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
-    return {...result,operation,candidate,templateSha256:registered.template_sha256,renderedSha256,writes:registered.writes===1};
+    return {...result,...(refusedBeforeWriting(result) ? {next:refusedNext} : {}),operation,candidate,templateSha256:registered.template_sha256,renderedSha256,writes:registered.writes===1};
   }
 
   function listOperations(project) {
