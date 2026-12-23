@@ -42,7 +42,7 @@ const gradle = tool("gradlew?");
 // 봇이 실행하려는 셸 명령이 차례를 기다려야 하는 무거운 명령인지 판단한다.
 export function isHeavyCommand(command) {
   if (typeof command !== "string") return false;
-  if (/#\s*agent-one:heavy\b/iu.test(command)) return true;
+  if (/#\s*agent-one:(?:heavy|deploy)\b/iu.test(command)) return true;
   // 봇이 스스로 10분 이상 걸릴 것으로 잡은 스크립트는 표시가 없어도 큰 계산으로 본다.
   const allowed = command.match(/\btimeout(?:\s+-\S+(?:\s+\d\S*)?)*\s+(\d+)([smh]?)\s[^;&|\r\n]*(?:python|node)/iu);
   if (allowed && Number(allowed[1]) * ({m:60, h:3600}[allowed[2].toLowerCase()] ?? 1) >= 600) return true;
@@ -52,6 +52,11 @@ export function isHeavyCommand(command) {
     return [...buildTools, ...typeCheck].some(pattern => pattern.test(part)) || testTools.some(pattern => pattern.test(part)) && !targeted(part);
   });
 }
+
+// 배포에 쓰는 빌드는 다른 시험과 빌드보다 먼저 시작한다.
+export const isDeployCommand = command => typeof command === "string" && /#\s*agent-one:deploy\b/iu.test(command);
+// 줄은 요청한 시각 순서다. 배포 빌드는 이만큼 앞선 시각으로 적어, 먼저 온 다른 명령보다 앞에 선다.
+const deployLead = 2 ** 42;
 
 // 이미 도는 무거운 작업을 센다. 시작 명령을 놓쳤거나 봇 밖에서 시작한 큰 계산은 메모리 크기로 알아본다.
 export function heavyProcesses(processes) {
@@ -105,15 +110,16 @@ const freeMemory = () => windows ? os.freemem() : Infinity;
 const pause = ms => new Promise(done => setTimeout(done, ms));
 
 // 시작해도 되면 undefined, 이번에 기다린 시간이 다 되면 아직 줄에 있다는 상태를 돌려준다.
-export async function waitForTurn({db, key, owner = key, limits = gateLimits, now = Date.now, sleep = pause, list = listProcesses,
+export async function waitForTurn({db, key, owner = key, deploy = false, limits = gateLimits, now = Date.now, sleep = pause, list = listProcesses,
   cpu = cpuTimes, memory = freeMemory}) {
   db.exec(`PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS heavy_wait(key TEXT PRIMARY KEY, requested_at INTEGER NOT NULL, seen_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS heavy_hold(key TEXT PRIMARY KEY, owner TEXT NOT NULL, held_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS heavy_scan(id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL, running INTEGER NOT NULL) STRICT`);
   const started = now();
+  const queued = deploy ? started - deployLead : started;
   db.prepare("DELETE FROM heavy_wait WHERE seen_at<?").run(started - limits.patienceMs);
-  db.prepare("INSERT INTO heavy_wait VALUES(?,?,?) ON CONFLICT DO UPDATE SET seen_at=excluded.seen_at").run(key, started, started);
+  db.prepare("INSERT INTO heavy_wait VALUES(?,?,?) ON CONFLICT DO UPDATE SET seen_at=excluded.seen_at").run(key, queued, started);
   // 같은 대화가 다음 명령을 청하면 앞 명령은 끝났거나 이미 프로세스 목록에 보인다. 함께 보낸 명령끼리는 자리를 지킨다.
   db.prepare("DELETE FROM heavy_hold WHERE owner=? AND held_at<?").run(owner, started - limits.togetherMs);
   let before = cpu();
@@ -133,11 +139,11 @@ export async function waitForTurn({db, key, owner = key, limits = gateLimits, no
       db.prepare("DELETE FROM heavy_hold WHERE held_at<?").run(at - limits.holdMs);
       occupied = running + db.prepare("SELECT count(*) AS n FROM heavy_hold WHERE key<>?").get(key).n;
       const {requested_at:requested} = db.prepare(`INSERT INTO heavy_wait VALUES(?,?,?)
-        ON CONFLICT DO UPDATE SET seen_at=excluded.seen_at RETURNING requested_at`).get(key, started, at);
+        ON CONFLICT DO UPDATE SET seen_at=excluded.seen_at RETURNING requested_at`).get(key, queued, at);
       ahead = db.prepare("SELECT count(*) AS n FROM heavy_wait WHERE key<>? AND seen_at>=? AND (requested_at<? OR requested_at=? AND key<?)")
         .get(key, at - limits.seenMs, requested, requested, key).n;
       const roomy = used < limits.roomyCpu && memory() >= limits.roomyMemory;
-      admitted = ahead === 0 && (occupied === 0 || occupied === 1 && (roomy || at - requested >= limits.patienceMs));
+      admitted = ahead === 0 && (occupied === 0 || occupied === 1 && (roomy || at - requested - (deploy ? deployLead : 0) >= limits.patienceMs));
       if (admitted) {
         db.prepare("DELETE FROM heavy_wait WHERE key=?").run(key);
         db.prepare("INSERT INTO heavy_hold VALUES(?,?,?) ON CONFLICT DO UPDATE SET held_at=excluded.held_at").run(key, owner, at);
@@ -167,7 +173,7 @@ async function gate(input) {
   const owner = JSON.stringify([input.session_id ?? input.conversationId ?? process.ppid, input.agent_id ?? ""]);
   const key = createHash("sha256").update(JSON.stringify([owner, input.cwd ?? "", command])).digest("hex");
   using db = new DatabaseSync(join(os.tmpdir(), "agent-one-heavy-commands.sqlite"), {timeout:5_000});
-  const waiting = await waitForTurn({db, key, owner});
+  const waiting = await waitForTurn({db, key, owner, deploy:isDeployCommand(command)});
   return waiting && waitingReason(waiting);
 }
 

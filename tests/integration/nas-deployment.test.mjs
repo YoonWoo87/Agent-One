@@ -1,6 +1,7 @@
 // 기존 NAS 경로에 결속된 후보와 원래 배포 요청의 중복 방지를 검증한다.
 import assert from "node:assert/strict";
 import test from "node:test";
+import {createHash} from "node:crypto";
 import {mkdtempDisposableSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {tmpdir} from "node:os";
@@ -290,4 +291,34 @@ test("distinct concurrent candidates reserve only one pending request across dat
   status="succeeded";
   assert.equal((await runtime.submit({...input,candidate:next})).state,"succeeded");
   assert.equal(submitCount,2);
+});
+
+test("a registered PC build is sent with its hash, and a changed or missing file is refused before the NAS",async t=>{
+  const dir=mkdtempDisposableSync(join(tmpdir(),"nas-artifact-"));
+  const db=new DatabaseSync(":memory:");
+  t.after(()=>{db.close();dir.remove();});
+  const base="b".repeat(40), path=join(dir.path,"build.tar.gz"), sha256=createHash("sha256").update("build").digest("hex");
+  const item={uid:"item",number:126,version:7,status:"working",chat:{id:"chat"},owner:{botId:"bot"},assignee:{botId:"bot"}};
+  const proof={itemUid:item.uid,main:base,active:base,localReport:join(dir.path,"checks.json"),bundle:join(dir.path,"c.bundle"),checkout:dir.path};
+  const sent=[];
+  const register=artifact=>writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({travel:{bot:"bot",readerRoot:dir.path,
+    python:process.execPath,anchoredSubmit:true,approved:{[candidate]:{...proof,artifact}}}}));
+  const dep=openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:"chat",makeId:()=>rid,
+    orca:async()=>({ok:true,result:{item}}),command:async(_route,action,params)=>{
+      if(action==="baseline") return {main_sha:base,active_release:base};
+      if(action==="submit") sent.push(params.artifact);
+      return {kind:"travel-delivery",nonce:rid,request_id:rid,sha:candidate,state:"pending"};
+    }});
+  const ask={project:"travel",itemNumber:126,expectedVersion:7,candidate};
+  register({path,sha256});
+  assert.equal((await dep.submit(ask)).state,"artifact_mismatch");
+  writeFileSync(path,"changed after registration");
+  assert.equal((await dep.submit(ask)).state,"artifact_mismatch");
+  register("not an artifact");
+  assert.equal((await dep.submit(ask)).state,"artifact_mismatch");
+  assert.equal(sent.length,0);
+  register({path,sha256});
+  writeFileSync(path,"build");
+  assert.equal((await dep.submit(ask)).state,"pending");
+  assert.deepEqual(sent,[{path,sha256}]);
 });
