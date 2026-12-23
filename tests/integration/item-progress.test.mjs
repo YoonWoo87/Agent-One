@@ -2950,8 +2950,11 @@ test("An Item whose remaining work moved to another Item waits for it and wakes 
   assert.equal((await closed.call("advance_item",{...noWake,waitForItem:212})).reason,"item_wait_target_closed");
 });
 
-// 기다리던 Item에 소유자의 답만 남으면, 필요한 결과가 이미 나왔을 수 있으므로 질문마다 한 번 깨운다(2026-12-23 Item 180·225).
-test("An Item waiting for another Item is woken once per owner question on it, and again when it ends",async t => {
+// 기다리던 Item이 닫히지 않았어도 배포됐거나 소유자의 답만 남으면, 필요한 결과가 이미 나왔을 수 있으므로 한 번 깨운다(2026-12-23 Item 180·225).
+for (const [reason,said,happen] of [
+  ["waited_item_needs_owner",/Item 212에 소유자의 답만 남은 것/u,(f,other)=>{ other.status="needs_you"; other.question={eventId:"e20",decisions:[{question:"Does it work on the phone?"}]}; }],
+  ["waited_item_deployed",/Item 212의 배포가 성공한 것/u,(f,other)=>{ f.deploy(other,"new-deploy",Date.now()+1); }],
+]) test("An Item waiting for another Item is woken once before that Item closes, and again when it ends: "+reason,async t => {
   const f=fixture(t);
   f.refuseHostWrites=true;
   const other={...structuredClone(f.item),uid:"synthetic-other-item",number:212};
@@ -2960,16 +2963,26 @@ test("An Item waiting for another Item is woken once per owner question on it, a
   const wait=()=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:212});
   const settle=async () => { f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
   const woken=reason=>f.deliveries.filter(delivery=>delivery.text.includes(reason));
+  f.deploy=(item,request,at,state="deployed")=>{
+    using db=f.openDatabase();
+    db.prepare(`INSERT INTO runtime_nas_request(scope,project,item,item_uid,chat,bot,candidate,request_id,baseline,last_state,updated_at)
+      VALUES(?,'travel',?,?,?,?,?,?,'{}',?,?)`).run(JSON.stringify(["owner","project","library"]),item.number,item.uid,chatId,botId,request,request,state,at);
+  };
   await wait();
-  other.status="needs_you"; other.question={eventId:"e20",decisions:[{question:"Does it work on the phone?"}]};
+  // 기다리기 전의 배포와 실패한 배포로는 깨우지 않는다.
+  f.deploy(other,"old-deploy",Date.now()-60_000);
+  f.deploy(other,"failed-deploy",Date.now()+1,"failed");
   f.turn="done";
   await settle();
-  assert.equal(woken("waited_item_needs_owner").length,1);
-  assert.match(woken("waited_item_needs_owner")[0].text,/Item 212에 소유자의 답만 남은/u);
+  assert.equal(f.deliveries.length,0);
+  happen(f,other);
+  await settle();
+  assert.equal(woken(reason).length,1);
+  assert.match(woken(reason)[0].text,said);
   f.turn="working";
   assert.equal((await f.call("item_progress",{itemNumber})).state,"in_progress");
 
-  // 비서가 다시 기다리기로 하면 같은 질문으로는 대기를 풀지도, 깨우지도 않는다.
+  // 비서가 다시 기다리기로 하면 같은 일로는 대기를 풀지도, 깨우지도 않는다.
   t.mock.timers.enable({apis:["Date"],now:Date.now()+1000});
   assert.equal((await wait()).state,"waiting");
   f.turn="done";
