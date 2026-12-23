@@ -45,6 +45,13 @@ test("running work is counted from processes without idle daemons or helper chil
     [{pid:12,parent:3,memory:2048*1024,command:"/usr/bin/node a.js --test",name:"node"}]);
 });
 
+test("a test run that names many files waits like a full run",()=>{
+  const files=n=>Array.from({length:n},(_,i)=>`src/f${i}.test.ts`).join(" ");
+  assert.equal(isHeavyCommand("npx vitest run "+files(3)),false);
+  assert.equal(isHeavyCommand("npx vitest run "+files(4)),true);
+  assert.equal(heavyProcesses([{pid:1,parent:0,name:"node.exe",command:"node vitest/vitest.mjs run "+files(4),memory:0}]).length,1);
+});
+
 function fixture(t) {
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
@@ -80,13 +87,13 @@ test("one heavy command runs at a time, a second only with room, and waiting kee
   assert.equal((await ask("f")).running,2);
 });
 
-test("a command that keeps being retried starts after half an hour even on a busy PC",async t=>{
+test("a command that keeps being retried starts after an hour even on a busy PC",async t=>{
   const {state,ask}=fixture(t);
   state.running=1;
   const start=state.clock;
   let tries=0;
-  while(await ask("a")){tries+=1;state.clock+=20_000;assert.ok(tries<20);}
-  assert.ok(state.clock-start>=30*60_000 && state.clock-start<35*60_000);
+  while(await ask("a")){tries+=1;state.clock+=20_000;assert.ok(tries<40);}
+  assert.ok(state.clock-start>=60*60_000 && state.clock-start<65*60_000);
 });
 
 test("a deployment build goes before earlier waiters but still waits for the running command",async t=>{
@@ -96,7 +103,7 @@ test("a deployment build goes before earlier waiters but still waits for the run
   const {state,ask}=fixture(t);
   state.running=1;
   assert.deepEqual(await ask("suite"),{running:1,ahead:0});
-  // 앞선 시각으로 줄을 서도 30분 기다린 것으로 치지 않는다.
+  // 앞선 시각으로 줄을 서도 오래 기다린 것으로 치지 않는다.
   assert.deepEqual(await ask("deploy","deploy",true),{running:1,ahead:0});
   state.clock-=150_000;
   assert.equal((await ask("suite")).ahead,1);

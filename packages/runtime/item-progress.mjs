@@ -1555,13 +1555,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       });
     } catch { return false; }
   }
+  // 목표가 속한 Item. 아직 Item에 묶이지 않은 목표면 undefined다.
+  const itemOfGoal=(goalScope,goalId)=>db.prepare(`SELECT item FROM runtime_formal_item_goal WHERE scope=? AND goal=?
+    UNION SELECT item FROM runtime_item_goal_link WHERE scope=? AND goal=?`).get(goalScope,goalId,goalScope,goalId)?.item;
   async function noteAssignmentSent(goalId,result) {
     if (!nativeSession || !["sent","waiting"].includes(result?.state)) return;
-    const row=db.prepare(`SELECT item FROM runtime_formal_item_goal WHERE scope=? AND goal=?
-      UNION SELECT item FROM runtime_item_goal_link WHERE scope=? AND goal=?`).get(scope,goalId,scope,goalId);
-    if (!row) return;
-    db.prepare("INSERT OR REPLACE INTO runtime_item_start VALUES(?,?,?)").run(scope,row.item,nativeSession);
-    await showStarted(row.item);
+    const item=itemOfGoal(scope,goalId);
+    if (!item) return;
+    db.prepare("INSERT OR REPLACE INTO runtime_item_start VALUES(?,?,?)").run(scope,item,nativeSession);
+    await showStarted(item);
   }
 
   async function observeTurn(chat) {
@@ -2359,6 +2361,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {noteAssignmentSent,releasingGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

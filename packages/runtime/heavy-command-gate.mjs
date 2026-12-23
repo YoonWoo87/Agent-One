@@ -19,13 +19,17 @@ export const gateLimits = Object.freeze({
   // 다시 실행하지 않는 대기자는 이 시간이 지나면 줄에서 빠진 것으로 본다.
   seenMs:90_000,
   // 이만큼 기다린 명령은 앞의 일이 끝나지 않아도 두 번째 자리로 시작한다.
-  patienceMs:30 * 60_000,
+  // 바쁜 PC에서는 여행 전체 시험이 37분 걸린 적이 있어, 정상으로 도는 앞의 일과 겹치지 않게 그보다 길게 둔다.
+  patienceMs:60 * 60_000,
 });
 const heavyMemory = 1024 ** 3;
 
-// 시험 파일을 직접 지정한 짧은 시험은 차례를 기다리지 않는다.
-const targeted = args => args.replace(/["']/gu, "").split(/\s+/u).some(word =>
-  !word.startsWith("-") && !word.includes("*") && /(?:[._-](?:test|spec)\.[cm]?[jt]sx?|(?:^|[\\/])test_[^\\/]*\.py)(?::\S*)?$/iu.test(word));
+// 시험 파일을 세 개까지 직접 지정한 짧은 시험은 차례를 기다리지 않는다. 파일을 많이 적은 시험은 전체 시험처럼 줄을 선다.
+const targeted = args => {
+  const files = args.replace(/["']/gu, "").split(/\s+/u).filter(testFile).length;
+  return files > 0 && files <= 3;
+};
+const testFile = word => !word.startsWith("-") && !word.includes("*") && /(?:[._-](?:test|spec)\.[cm]?[jt]sx?|(?:^|[\\/])test_[^\\/]*\.py)(?::\S*)?$/iu.test(word);
 
 // 파일 경로를 변수에 넣기만 하는 줄(f=…/gradlew.bat)은 실행이 아니다.
 const lead = String.raw`^[\s({]*(?:(?:\w+=\S*|env|time|nohup|call|exec|node|npx|bunx|start|Start-Process|-FilePath|timeout(?:\s+-\S+)*\s+\d\S*|(?:pnpm|yarn|npm)\s+exec|cmd(?:\.exe)?\s+\/c|(?:\S*[\\/])?(?:ba)?sh(?:\.exe)?\s+-l?c|(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*|-{1,2}[\w-]+)\s+)*(?:[^\s=]*[\\/])?`;
