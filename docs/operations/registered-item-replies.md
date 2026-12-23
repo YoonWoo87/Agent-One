@@ -88,13 +88,28 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 - 같은 항목에 `rollbackScript`와 `checkScript`가 있고 파일 해시가 맞습니다. `writes`가 `false`인 읽기 스크립트에는 둘이 필요하지 않습니다.
 - 데이터 삭제, 계정 권한 변경, 외부 발송으로 보이는 명령이 없습니다. 있으면 `owner_approval_required`를 돌려줍니다. 이 확인은 글자 대조라 모든 경우를 잡지 못하므로, 비서 지침도 같은 일을 소유자에게 묻게 합니다.
 
-적용이나 적용 뒤 확인이 실패하면 `rollbackScript`를 실행하고 `rolled_back`을 돌려줍니다. 적용됐는지 알 수 없으면(`apply_unconfirmed`) 되돌리지 않습니다. 되돌린 것이 확인된 스크립트는 갖춰지지 않았던 조건을 해결한 뒤 같은 값으로 다시 실행할 수 있고, 한 Item에서 모두 3번까지입니다. 읽기 스크립트는 다시 실행할 수 있습니다. 성공했거나 결과를 모르는 쓰기 스크립트는 다시 실행하지 않습니다. 결과는 하루 요약에 실립니다.
+적용이나 적용 뒤 확인이 실패하면 `rollbackScript`를 실행하고 `rolled_back`을 돌려줍니다. 적용됐는지 알 수 없으면(`apply_unconfirmed`) 되돌리지 않습니다. 스크립트가 운영을 바꾸지 않고 멈췄으면 되돌릴 것이 없으므로 `rollbackScript`를 실행하지 않습니다. 결과는 하루 요약에 실립니다.
 
 그 밖의 작업은 소유자 승인을 받습니다.
 
 1. 비서는 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 묻고, `prerequisite`에 스크립트마다 sha256 64자 전체, 효과, 되돌리는 방법을 적습니다.
 2. 소유자가 승인으로 답하면 비서는 그 답 이벤트 ID를 `approvalEventId`로 넘겨 `nas_script_run`을 부릅니다.
-3. Agent-One은 답이 소유자의 승인이고 그 질문 글에 sha256이 있는지, 파일 해시와 `scriptRunner.runnerSha256`이 맞는지 확인합니다. 확인한 바이트의 사본을 실행하고, 같은 승인·같은 스크립트는 한 번만 실행합니다. 스크립트가 0이 아닌 코드로 끝나면서 마지막 출력 줄에 `{"state":"refused"}`를 남겼으면 아무것도 바꾸지 않은 것이므로, 이유를 해결한 뒤 같은 승인으로 모두 3번까지 다시 실행합니다. 같은 NAS에 열린 웹 배포 요청이 있으면 실행하지 않습니다.
+3. Agent-One은 답이 소유자의 승인이고 그 질문 글에 sha256이 있는지, 파일 해시와 `scriptRunner.runnerSha256`이 맞는지 확인합니다. 확인한 바이트의 사본을 실행하고, 같은 승인·같은 스크립트는 아래 규칙에 맞을 때만 다시 실행합니다. 같은 NAS에 열린 웹 배포 요청이 있으면 실행하지 않습니다.
+
+#### 같은 스크립트를 다시 실행하는 규칙
+
+비서가 정한 스크립트, 소유자가 승인한 스크립트, 등록 운영 절차가 모두 같은 규칙을 씁니다. 끝난 상태마다 예외를 두지 않고, 운영에 남은 영향(`effect`) 하나로 정합니다.
+
+| 영향 | 끝난 상태 | 같은 값으로 다시 실행 |
+| --- | --- | --- |
+| `unchanged` 바꾸지 않은 것이 확인됨 | PM이 `writes` false로 회신하고 쓰는 명령이 없는 읽기 스크립트 | 횟수 제한 없음 |
+| `unchanged` | 마지막 출력 줄이 `{"state":"refused"}`이고 0이 아닌 코드로 끝남 | 모두 3번까지 |
+| `unchanged` | 마지막 출력 줄 JSON에 `"production_unchanged":true`(사본 연습). 성공과 실패 모두 | 모두 3번까지 |
+| `undone` 되돌린 것이 확인됨 | `rolled_back` | 모두 3번까지 |
+| `applied` 바뀜 | 0으로 끝남 | 안 함 |
+| `unknown` 모름 | 위의 말 없이 실패, `apply_unconfirmed`, `rollback_failed`, `runner_failed`, `transport_timeout`, `transport_error`, 끝난 기록 없음(`running`), 그 밖의 모든 상태 | 안 함 |
+
+바꾸지 않았다는 말은 스크립트가 스스로 알린 값이며, Agent-One이 NAS를 따로 대조하지는 않습니다. 실행 중인 스크립트는 읽기 스크립트여도 겹쳐 실행하지 않습니다.
 
 `scriptRunner`가 없으면 `script_runner_not_registered`를 돌려주고 아무것도 실행하지 않습니다.
 
