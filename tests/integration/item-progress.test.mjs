@@ -355,6 +355,17 @@ for (const [name,change] of Object.entries({
   assertParked(f.item);
 });
 
+// 비서가 배경 명령으로 NAS 회복을 기다리는데 "막힘"으로 표시됐다(2026-12-23 Item 225).
+test("배경 작업을 돌려 두고 끝난 차례는 막힘이 아니고, 배경 작업 없이 끝난 차례는 막힘으로 본다",async t => {
+  const f=fixture(t);
+  const [kept]=await f.finishTurn({background:true});
+  assert.equal(kept.state,"in_progress");
+  assert.equal(kept.backgroundWork,true);
+  assert.deepEqual(f.writes,[]);
+  assert.equal((await f.finishTurn())[0].state,"blocked_no_wake");
+  assertParked(f.item);
+});
+
 test("An ending turn leaves the Item unchanged when its wake cannot be read",async t => {
   const f=fixture(t);
   f.link();

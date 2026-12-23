@@ -60,6 +60,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   transaction(()=>{
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_stopped_repair_task') WHERE name='settling_at'").get())
       db.exec("ALTER TABLE runtime_stopped_repair_task ADD COLUMN settling_at INTEGER");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment') WHERE name='sending_at'").get())
+      db.exec("ALTER TABLE runtime_assignment ADD COLUMN sending_at INTEGER");
   });
   const bindings = config.roleProfiles ?? [];
   if (new Set(bindings.map(b=>b.botId)).size!==bindings.length) throw Error("Each native bot must have one role binding");
@@ -334,7 +336,27 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const previous=get({...a,assignmentId:a.supersedes});
     return previous && confirmedSuccessor(previous,await history(previous.run),previous.message);
   }
+  // 보내는 도중 대화가 끊기면 sending만 남아, 전달되지 않았는데도 일하는 중으로 보인다(2026-12-23 Item 250).
+  // Run의 메일 전체와 담당 봇의 대화에 이 배정이 없을 때만 보내지 않은 배정으로 본다. 확인하지 못하면 그대로 둔다.
+  async function lostBeforeDelivery(row) {
+    if (!row?.sending || row.role==="ot" || !row.native_task || row.message!==null || row.reply!==null ||
+        Date.now()-(row.sending_at ?? 0)<60_000) return false;
+    try {
+      const limit=5000;
+      // 본문을 뺀 목록이라 메일이 많은 Run도 읽기 한도를 넘지 않는다.
+      const inbox=await call(["orchestration","inbox","--environment","local","--run",row.run,"--limit",String(limit),"--json"]);
+      const mail=inbox?.ok && inbox.result?.messages;
+      if (!Array.isArray(mail) || mail.length>=limit || [inbox,inbox.result].some(page=>page.nextCursor || page.hasMore || page.truncated) ||
+          mail.some(m=>m.type==="handoff" && m.subject===row.title)) return false;
+      return !(await botChats(row)).some(chat=>matchingTitle(chat,row.title));
+    } catch { return false; }
+  }
+  const releaseLost=row=>db.prepare(`UPDATE runtime_assignment SET sending=0,sending_at=NULL,chat=NULL
+    WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=1 AND sending_at IS ? AND message IS NULL AND reply IS NULL`)
+    .run(scope,row.goal,row.revision,row.assignment,row.sending_at);
   async function predecessor(a) {
+    const sent=get({...a,assignmentId:a.supersedes});
+    if (await lostBeforeDelivery(sent)) releaseLost(sent);
     const prior=get({...a,assignmentId:a.supersedes});
     if (!prior || prior.assignment===a.assignmentId || linkedPrior.get(scope,prior.goal,prior.revision,prior.assignment) ||
         followups.successorOf(prior) || ((a.defect || prior.role==="ot") && prior.role!==a.role))
@@ -433,6 +455,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (old) {
       if (old.input!==input) throw Error("Assignment ID reused");
       if (evidence && !nativeSession) await verifyCoordinatorTerminal();
+      if (!recursed && await lostBeforeDelivery(old)) releaseLost(old);
       // 재귀로 들어온 호출(동시 예약에서 진 쪽, 재작업 확인)은 다른 호출이 아직 Task를 만드는 중일 수 있으므로 만들지 않는다.
       return collect(a,!recursed);
     }
@@ -854,7 +877,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       ? `AND NOT EXISTS (SELECT 1 FROM runtime_item_repair r WHERE r.scope=a.scope AND r.assignment=a.assignment
           AND json_extract(r.plan,'$.goalId')=a.goal AND json_extract(r.plan,'$.revision')=a.revision
           AND (r.superseded_by IS NOT NULL ${recovery ? "" : "OR json_extract(r.details,'$.assignmentFailure') IS NOT NULL"}))` : "";
-    const admission=db.prepare(`UPDATE runtime_assignment AS a SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
+    const admission=db.prepare(`UPDATE runtime_assignment AS a SET native_task=?,chat=?,sending=1,sending_at=? WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
       AND NOT EXISTS (SELECT 1 FROM runtime_assignment n WHERE n.scope=a.scope AND n.goal=a.goal AND n.revision=a.revision AND n.supersedes=a.assignment)
       AND NOT EXISTS (SELECT 1 FROM runtime_undelivered_assignment_link l WHERE l.scope=a.scope AND l.goal=a.goal AND l.revision=a.revision AND l.assignment=a.assignment)
       AND ${recovery ? "" : "NOT "}EXISTS (SELECT 1 FROM runtime_stopped_repair_task t
@@ -862,7 +885,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         ${recovery ? "AND t.approval=? AND t.task=a.native_task AND t.run=a.run AND a.message IS NULL AND a.chat IS NULL AND a.reply IS NULL" : ""})
       ${repairGuard}`);
     const sent=transaction(()=>currentAssignment(row,baseline(a)) &&
-      admission.run(task,chat,...key(a),...(recovery ? [recovery.approval] : [])).changes);
+      admission.run(task,chat,Date.now(),...key(a),...(recovery ? [recovery.approval] : [])).changes);
     if (sent) {
       const receipt=await call(send,Buffer.from(row.body));
       if (receipt?.ok && /^msg_[a-z0-9]+$/i.test(receipt.result?.messageId)) {
@@ -1159,7 +1182,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     } catch { return "unknown"; }
   }
   // 아직 아무것도 보내지 못한 배정이 왜 unknown인지 알려 준다. Orca Task가 없으면 같은 ID로 다시 부르면 된다.
-  const unsentUnknown=row=>row.native_task ? {state:"unknown"}
+  const unsentUnknown=row=>row.sending ? {state:"unknown",reason:"보내는 도중 끊겨 전달됐는지 확인하지 못했습니다. 1분 뒤 assign_role을 같은 배정 ID로 다시 부르세요. Orca 기록에 전달된 적이 없으면 다시 보냅니다. 다른 배정이 이미 이 일을 끝냈으면 다시 보내지 말고 link_followup으로 연결하세요."}
+    : row.native_task ? {state:"unknown"}
     : {state:"unknown",reason:"배정을 보내지 못했고 Orca Task도 확인되지 않았습니다. assign_role을 같은 배정 ID로 한 번 더 부르세요(collect_role은 Task를 만들지 않습니다). 그래도 같으면 reassign_role(supersedes)로 새 배정 ID를 보내세요."};
   async function collect(a,mayCreate) {
     baseline(a);
@@ -1298,7 +1322,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const a={goalId,revision,assignmentId};
     if (nativeSession ? originFor(goalId,revision)?.chatId!==nativeSession : !terminalHandle) throw Error("Use the registered secretary chat");
     const goal=baseline(a);
+    const sent=get(a), lost=await lostBeforeDelivery(sent);
     const result=transaction(()=>{
+      if (lost) releaseLost(sent);
       const prior=get(a), next=get({...a,assignmentId:successorId});
       if (prior && next && !currentAssignment(next,goal)) throw Error("The successor was replaced or belongs to an earlier candidate");
       if (prior && db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
