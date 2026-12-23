@@ -111,7 +111,7 @@ async function operate(configPath, mode, orcaExecutable, extra) {
       });
       await serveTools(runtime, mode);
     } else if (mode === "item-turn-end") {
-      await runtime.reconcileItemTurn();
+      await runtime.reconcileItemTurn({ background: process.env.AGENT_ONE_BACKGROUND_WORK === "1" });
     } else if (mode === "viewer") {
       await runViewer(config, runtime, Number(extra[0]), dirname(configPath), configPath);
     } else if (mode === "doctor") {

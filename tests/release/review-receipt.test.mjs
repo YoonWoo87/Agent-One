@@ -205,12 +205,12 @@ test("Secretary Stop calls the verified manager for the registered release and s
   writeFileSync(selected,digest);
   if (windows) writeFileSync(manager,`param($Action,$Root,$ConfigPath,$NodePath,$OrcaPath,$Mode,$ManifestSha256)
 if ((Get-Content -LiteralPath (Join-Path $Root 'selected') -Raw) -ceq $ManifestSha256) {
-  [IO.File]::WriteAllText($ConfigPath,$Mode)
+  [IO.File]::WriteAllText($ConfigPath,$Mode+':'+$env:AGENT_ONE_BACKGROUND_WORK)
 }`);
   else writeFileSync(manager,`import {readFileSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
 const [action,root,config,mode,digest]=process.argv.slice(2);
-if(action==="run" && readFileSync(join(root,"selected"),"utf8")===digest) writeFileSync(config,mode);`);
+if(action==="run" && readFileSync(join(root,"selected"),"utf8")===digest) writeFileSync(config,mode+":"+process.env.AGENT_ONE_BACKGROUND_WORK);`);
   const args=[digest,manager,workspace.path,observed];
   if (windows) args.push(process.execPath,execFileSync("where.exe",["pwsh.exe"],{encoding:"utf8"}).trim().split(/\r?\n/u)[0]);
   for (let i=0;i<2;i++) execFileSync(process.execPath,[source,"--install",workspace.path,...args]);
@@ -219,10 +219,14 @@ if(action==="run" && readFileSync(join(root,"selected"),"utf8")===digest) writeF
   assert.equal(hooks.Stop.length,1);
   assert.ok(hooks.Stop[0].hooks[0].command.includes("--turn-end"));
   const policy=join(workspace.path,".codex","agent-one-item-policy.mjs");
-  const stop=()=>execFileSync(process.execPath,[policy,"--turn-end",...args],
-    {input:'{"hook_event_name":"Stop"}',env:{...process.env,ORCA_AGENT_SESSION_ID:"synthetic-secretary"}});
+  const stop=(input={})=>execFileSync(process.execPath,[policy,"--turn-end",...args],
+    {input:JSON.stringify({hook_event_name:"Stop",...input}),env:{...process.env,ORCA_AGENT_SESSION_ID:"synthetic-secretary"}});
   stop();
-  assert.equal(readFileSync(observed,"utf8"),"item-turn-end");
+  assert.equal(readFileSync(observed,"utf8"),"item-turn-end:0");
+  stop({background_tasks:[],session_crons:[]});
+  assert.equal(readFileSync(observed,"utf8"),"item-turn-end:0");
+  stop({background_tasks:[{id:"task-1",type:"shell",status:"running"}]});
+  assert.equal(readFileSync(observed,"utf8"),"item-turn-end:1");
   writeFileSync(selected,"b".repeat(64));
   writeFileSync(observed,"stale candidate did not run");
   stop();

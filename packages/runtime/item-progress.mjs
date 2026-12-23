@@ -149,6 +149,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     checks INTEGER NOT NULL DEFAULT 0,next_check INTEGER NOT NULL,PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_turn_page (
     scope TEXT NOT NULL,chat TEXT NOT NULL,cursor TEXT NOT NULL, PRIMARY KEY(scope,chat)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_chat_background (
+    scope TEXT NOT NULL,chat TEXT NOT NULL,until INTEGER NOT NULL, PRIMARY KEY(scope,chat)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_start (
     scope TEXT NOT NULL,item TEXT NOT NULL,chat TEXT NOT NULL, PRIMARY KEY(scope,item)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_recovery (
@@ -1137,6 +1139,14 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       place.orcaSessionId===chat && place.kind==="chat" && place.hostId==="local" && place.state==="done");
   }
 
+  // 대화가 배경 작업을 돌려 두고 차례를 끝냈으면, 그 작업이 끝날 때 대화가 다시 이어지므로 막힘도 멈춤도 아니다(2026-12-23 Item 225).
+  // 끝나지 않는 배경 작업이 멈춘 일을 가리지 않게 1시간까지만 인정한다.
+  const backgroundWork=(chat,now=Date.now())=>Boolean(db.prepare("SELECT 1 FROM runtime_chat_background WHERE scope=? AND chat=? AND until>?").get(scope,chat,now));
+  function noteBackground(chat,active) {
+    if (active) db.prepare("INSERT OR REPLACE INTO runtime_chat_background VALUES(?,?,?)").run(scope,chat,Date.now()+holdInterval);
+    else db.prepare("DELETE FROM runtime_chat_background WHERE scope=? AND chat=?").run(scope,chat);
+  }
+
   async function idleItem(job,item,now,registeredRequest=false) {
     // 이미 막힘으로 내린 Item은 1시간 확인이 맡는다. 여기서 다시 깨우면 비서가 또 막힘으로 내려 몇 분마다 반복된다.
     if (!item || !activeRecoveryRoute(job,item) || item.question || item.wait || (item.blockedWait && !registeredRequest) ||
@@ -1148,6 +1158,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!registeredRequest && capacityWaits(itemGoals(item.uid),job.chat).length) return false;
     // NAS 차례를 기다리는 Item은 차례가 오면 NAS 줄이 깨우므로 먼저 깨우지 않는다.
     if (!registeredRequest && nasQueued(item)) return false;
+    if (!registeredRequest && backgroundWork(job.chat,now)) return false;
     if (!registeredRequest && (!knownChat.get(scope,job.bot,job.chat) || !positiveInteger(item.updatedAt) ||
         now-item.updatedAt<90_000 || item.status==="planned" && !getBlock.get(scope,item.uid) &&
         !item.links.some(link=>link.kind==="dispatch"))) return false;
@@ -1570,6 +1581,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // NAS가 바빠 줄을 선 배포·관리 스크립트는 차례가 오면 이 대화를 깨우므로 막힘이 아니다.
       const queued=nasQueued(item);
       if (queued) return {state:item.status,nasQueued:queued.project,...summary(item)};
+      if (backgroundWork(item.chat.id)) return {state:item.status,backgroundWork:true,...summary(item)};
       // A wake that will still return to this chat keeps the Item in progress.
       let wakeUnknown=false;
       for (const {kind,ref,active} of item.links) {
@@ -1606,8 +1618,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return {...details,...summary(movedItem)};
   }
 
-  async function reconcileTurn({budget=25_000}={}) {
+  async function reconcileTurn({budget=25_000,background=false}={}) {
     if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
+    noteBackground(nativeSession,background);
     // The Stop hook ends this process after 55 seconds. Save the Orca cursor after each small page so the next turn continues there.
     const until=Date.now()+budget;
     const results=[];

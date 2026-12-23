@@ -236,7 +236,10 @@ if (import.meta.main && process.argv[2]==="--install") {
       const argv=pwsh ? ["-NoProfile","-NonInteractive","-File",manager,"-Action","Operate","-Root",root,
         "-ConfigPath",config,"-NodePath",process.execPath,"-OrcaPath",orca,"-Mode","item-turn-end","-ManifestSha256",digest] :
         [manager,"run",root,config,"item-turn-end",digest];
-      const result=spawnSync(command,argv,{windowsHide:true,timeout:55000,stdio:["ignore","ignore","inherit"]});
+      // Claude Code는 아직 도는 배경 작업과 예약 깨움을 Stop 입력에 적는다. 둘 중 하나라도 있으면 이 대화는 저절로 이어진다.
+      const background=[input.background_tasks,input.session_crons].some(list=>Array.isArray(list) && list.length>0);
+      const result=spawnSync(command,argv,{windowsHide:true,timeout:55000,stdio:["ignore","ignore","inherit"],
+        env:{...process.env,AGENT_ONE_BACKGROUND_WORK:background ? "1" : "0"}});
       if(result.status!==0) process.exitCode=1;
     }
     const reason=secretaryPolicy(input,dirname(import.meta.dirname));

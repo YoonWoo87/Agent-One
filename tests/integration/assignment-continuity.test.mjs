@@ -289,3 +289,60 @@ test("the tier is recorded and deep work states its question",async t=>{
   assert.deepEqual((await call("goal_status",{goalId:goal.goalId})).assignments.map(({assignment,tier})=>[assignment,tier]),
     [["critical","critical"],["deep","deep"],["plain","standard"]]);
 });
+
+// 비서 대화가 보내는 도중 끊기면 sending만 남아 다시 보내지도, 교체하지도, 닫지도 못했다(2026-12-23 Item 250).
+async function interrupted(t) {
+  const opened=await open(t);
+  // 업무 제목이 있어야 배정마다 다른 이름이 붙어 다른 배정의 전달과 구분된다.
+  const cut=opened.job("cut",{taskTitle:"Release the feature"});
+  opened.fixture.interruptHandoff();
+  assert.equal((await opened.call("assign_role",cut)).state,"unknown");
+  const settle=()=>opened.sql("UPDATE runtime_assignment SET sending_at=sending_at-60000 WHERE assignment='cut'");
+  return {...opened,settle,cut};
+}
+
+test("보내다 끊긴 배정은 전달된 적이 없을 때 같은 ID로 다시 보낸다",async t=>{
+  const {fixture,call,cut,at,settle}=await interrupted(t);
+  assert.equal((await call("assign_role",cut)).state,"unknown","A send that may still be running must not repeat");
+  assert.equal(fixture.handoffAttempts.length,1);
+  settle();
+  assert.match((await call("collect_role",at("cut"))).reason,/link_followup/u);
+  assert.equal(fixture.handoffAttempts.length,1,"collect_role must not send again");
+  assert.equal((await call("assign_role",cut)).state,"sent");
+  assert.equal(fixture.handoffAttempts.length,2);
+  assert.equal(fixture.tasks.length,1);
+});
+
+test("보내다 끊긴 배정은 새 배정으로 교체할 수 있다",async t=>{
+  const {call,job,status,settle,fixture}=await interrupted(t);
+  settle();
+  assert.equal((await call("reassign_role",job("next",{supersedes:"cut"}))).state,"sent");
+  fixture.reply("next");
+  assert.deepEqual(await status(),[]);
+});
+
+test("보내다 끊긴 배정은 같은 일을 끝낸 뒤 배정에 연결해 닫는다",async t=>{
+  const {fixture,call,job,status,link,settle,query}=await interrupted(t);
+  settle();
+  await call("assign_role",job("other",{separateChat:true,taskTitle:"Release the feature"}));
+  await assert.rejects(link("cut","other"),/finished result from the successor/);
+  assert.equal(query("SELECT sending FROM runtime_assignment WHERE assignment='cut'")[0].sending,1,"A refused link must leave the assignment as it was");
+  fixture.reply("other");
+  await call("collect_role",{goalId:"release",revision:1,assignmentId:"other"});
+  assert.equal((await link("cut","other")).state,"linked");
+  assert.deepEqual(await status(),[]);
+});
+
+test("영수증만 잃고 전달된 배정과 메일을 다 읽지 못한 배정은 다시 보내지 않는다",async t=>{
+  const {fixture,call,job,sql}=await open(t);
+  fixture.loseNextHandoff();
+  await call("assign_role",job("delivered"));
+  sql("UPDATE runtime_assignment SET chat=NULL,message=NULL,sending_at=0");
+  await call("assign_role",job("delivered"));
+  assert.equal(fixture.handoffAttempts.length,1);
+  const cut=await interrupted(t);
+  cut.settle();
+  cut.fixture.onHistoryRead(()=>({hasMore:true}));
+  assert.equal((await cut.call("assign_role",cut.cut)).state,"unknown");
+  assert.equal(cut.fixture.handoffAttempts.length,1);
+});
