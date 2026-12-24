@@ -10,7 +10,7 @@ import {openNasDeployment, presendRejection} from "../../packages/runtime/nas-de
 const travelCandidate = "e".repeat(40);
 const base = "b".repeat(40), v2Candidate = "a".repeat(40), v3Candidate = "c".repeat(40), v2Next = "d".repeat(40), otherV2 = "f".repeat(40);
 
-function fixture(t, {v3Nas,travelRejects}={}) {
+function fixture(t, {v3Nas,travelRejects,travelCandidates=[travelCandidate]}={}) {
   const dir = mkdtempDisposableSync(join(tmpdir(),"nas-lock-"));
   const db = new DatabaseSync(":memory:");
   t.after(() => {db.close(); dir.remove();});
@@ -25,7 +25,8 @@ function fixture(t, {v3Nas,travelRejects}={}) {
   const common = {bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true};
   writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({
     v2:{...common,approved:{...proof(items[126],v2Candidate),...proof(items[126],v2Next),...proof(items[128],otherV2)}},
-    travel:{...common,nas:"other-nas",approved:{[travelCandidate]:{...proof(items[129],travelCandidate)[travelCandidate],bundle:dir.path+"/travel.bundle"}}},
+    travel:{...common,nas:"other-nas",approved:Object.fromEntries(travelCandidates.map(candidate=>
+      [candidate,{...proof(items[129],candidate)[candidate],bundle:dir.path+"/travel.bundle"}]))},
     v3:{...common,fixedRequestId:true,approved:proof(items[127],v3Candidate),...(v3Nas ? {nas:v3Nas} : {})},
   }));
   const state = {requests:new Map(),submits:[],rowStatesAtSubmit:[],sent:[],clock:1_000_000,ids:0,reject:travelRejects,travelIds:[]};
@@ -39,7 +40,7 @@ function fixture(t, {v3Nas,travelRejects}={}) {
       if (action==="submit") state.requests.set(parameters.requestId,{candidate:parameters.candidate,status:"running"});
       const request=state.requests.get(parameters.requestId);
       return {kind:"travel-delivery",nonce:parameters.requestId,request_id:parameters.requestId,
-        ...(request ? {sha:request.candidate,state:request.status} : {state:"absent"})};
+        ...(request ? {sha:request.candidate,state:request.status,...(request.reason ? {reason:request.reason} : {})} : {state:"absent"})};
     }
     if (action==="submit") {
       state.submits.push(route.project);
@@ -58,7 +59,7 @@ function fixture(t, {v3Nas,travelRejects}={}) {
   };
   const open = session => openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:session,command,send,
     now:()=>state.clock,makeId:()=>String(++state.ids).padStart(32,"0"),
-    orca:async args=>({ok:true,result:{item:structuredClone(items[Number(args[3])])}})});
+    orca:async args=>({ok:true,result:{item:structuredClone(items[Number(args[3])]),events:state.events ?? []}})});
   const v2 = {itemNumber:126,expectedVersion:3,project:"v2",candidate:v2Candidate};
   const v3 = {itemNumber:127,expectedVersion:5,project:"v3",candidate:v3Candidate};
   const travel = {itemNumber:129,expectedVersion:2,project:"travel",candidate:travelCandidate};
@@ -337,6 +338,51 @@ test("a candidate that failed twice is not retried again",async t=>{
   assert.equal(third.state,"circuit_breaker_open");
   assert.deepEqual(third.requestIds,[first.requestId,second.requestId]);
   assert.equal(f.state.travelIds.length,2);
+});
+
+// 2026-12-24 Item 237: 두 번 실패한 뒤에는 원인을 고쳐도 푸는 방법이 없어 새 Item을 만들어야 했다.
+test("an owner approval naming the candidate and the last failure opens one more submission",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const fail=(result,reason)=>Object.assign(f.state.requests.get(result.requestId),{status:"failed",reason});
+  const first=await travel.submit(f.travel);
+  fail(first);
+  const second=await travel.submit({...f.travel,retryOf:first.requestId});
+  fail(second);
+  const retry={...f.travel,retryOf:second.requestId};
+  const ask=(id,answer,text)=>[
+    {id:"e"+id,kind:"commented",actor:{kind:"bot",botId:"biseo"},data:{text,ask:{questions:[{prompt:"재배포할까요?"}]}}},
+    {id:"e"+(id+1),kind:"commented",actor:{kind:"owner"},data:{text:answer,answers:"e"+id}}];
+  f.state.events=[...ask(1,"승인",travelCandidate+" "+first.requestId),...ask(3,"보류",travelCandidate+" "+second.requestId)];
+  // 앞선 실패를 적은 승인과 보류 답으로는 열리지 않는다.
+  assert.equal((await travel.submit({...retry,approvalEventId:"e2"})).state,"circuit_breaker_open");
+  assert.equal((await travel.submit({...retry,approvalEventId:"e4"})).state,"circuit_breaker_open");
+  f.state.events.push(...ask(5,"승인",travelCandidate+" "+second.requestId));
+  const third=await travel.submit({...retry,approvalEventId:"e6"});
+  assert.equal(third.state,"running");
+  assert.equal(f.state.travelIds.length,3);
+  // 또 실패하면 같은 승인으로 다시 열리지 않는다.
+  fail(third);
+  const fourth=await travel.submit({...f.travel,retryOf:third.requestId,approvalEventId:"e6"});
+  assert.equal(fourth.state,"circuit_breaker_open");
+  assert.match(fourth.next,new RegExp(third.requestId,"u"));
+  assert.equal(f.state.travelIds.length,3);
+});
+
+test("the same approval rule opens a new candidate after the same failure reason repeated",async t=>{
+  const f=fixture(t,{travelCandidates:[travelCandidate,v2Next]});
+  const travel=f.open("chat-travel");
+  const fail=result=>Object.assign(f.state.requests.get(result.requestId),{status:"failed",reason:"settled_after_verified_restore"});
+  const first=await travel.submit(f.travel);
+  fail(first);
+  const second=await travel.submit({...f.travel,retryOf:first.requestId});
+  fail(second);
+  const next={...f.travel,candidate:v2Next};
+  assert.equal((await travel.submit(next)).state,"circuit_breaker_open");
+  f.state.events=[{id:"e1",kind:"commented",actor:{kind:"bot",botId:"biseo"},data:{text:v2Next+" "+second.requestId}},
+    {id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"승인"}}];
+  assert.equal((await travel.submit({...next,approvalEventId:"e2"})).state,"running");
+  assert.equal(f.state.travelIds.length,3);
 });
 
 test("an unverified recovery, a moved live release or another project is not retried",async t=>{

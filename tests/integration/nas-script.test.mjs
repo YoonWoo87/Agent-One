@@ -319,6 +319,15 @@ for (const [name,outcomes,state,runs] of [
   assert.deepEqual(f.runs,runs);
 });
 
+test("collecting a reply names every script that needs the owner, so they are asked at once",async t=>{
+  const f=ownFixture(t,{source:"DELETE FROM trips;"});
+  const reply=scripts=>JSON.stringify({requiredOutputs:{operationScripts:scripts}});
+  const {apply,rollback}=f.files;
+  assert.deepEqual(f.nas.ownerScripts(reply([apply,rollback])),[{name:"apply.py",sha256:apply.sha256,reasons:["데이터 삭제"]}]);
+  assert.deepEqual(f.nas.ownerScripts(reply([rollback,{...apply,sha256:"0".repeat(64)},null])),[]);
+  assert.deepEqual(f.nas.ownerScripts("회신 원문"),[]);
+});
+
 test("the secretary cannot decide unreported, irreversible or owner-only scripts",async t=>{
   for (const [options,state] of [
     [{entry:{sha256:"0".repeat(64)}},"operation_not_reported"],

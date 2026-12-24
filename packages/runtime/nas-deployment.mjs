@@ -6,6 +6,7 @@ import {isAbsolute, join, parse} from "node:path";
 import {promisify} from "node:util";
 
 import {readTrialTurns} from "./trial-turns.mjs";
+import {findOwnerApproval,readAround} from "./owner-approval.mjs";
 import {wakeChat} from "./work-capacity.mjs";
 
 const matchesPattern=(pattern,value)=>typeof value==="string" && pattern.test(value);
@@ -447,10 +448,28 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     }
     for (const [repeatedReason, requestIds] of streaks.entries()) {
       if (requestIds.length >= failureLimit) {
-        return {state: "circuit_breaker_open", repeatedReason, failureCount: requestIds.length, requestIds};
+        return breaker({repeatedReason, failureCount: requestIds.length, requestIds});
       }
     }
     return undefined;
+  }
+
+  // 되풀이된 실패로 막힌 접수는 원인을 고친 뒤 소유자가 승인하면 한 번 연다. 승인 요청 글에 후보와 마지막 실패 요청 ID가
+  // 있어야 하므로, 다시 실패하면 마지막 ID가 바뀌어 같은 승인으로는 열리지 않는다.
+  const breaker=guard=>({state:"circuit_breaker_open",...guard,
+    next:"같은 실패가 되풀이돼 접수를 막았습니다. 새 Item으로 우회하지 마세요. 원인을 고치고 확인한 뒤 advance_item의 approvalQuestion(approvalKind operation)으로 한 번 묻고, "+
+      "prerequisite에 접수할 후보 커밋 40자 전체와 마지막 실패 요청 ID "+guard.requestIds.at(-1)+", 고친 원인을 적으세요. 승인 답의 이벤트 ID를 approvalEventId로 넣어 접수하면 한 번 접수합니다."});
+  async function releasedFailure(item,input,guard) {
+    if (guard?.state!=="circuit_breaker_open" || input.approvalEventId===undefined) return undefined;
+    const show=async(number,after)=>{
+      const response=await orca(["bot","item","show",String(number),...(after ? ["--after",after] : []),...local]);
+      if (!response?.ok || response.result?.item?.number!==number) throw Error("Orca Item is unreadable");
+      return response.result;
+    };
+    const failure=guard.requestIds.at(-1);
+    const around=await readAround(show,item.number,input.approvalEventId).catch(()=>undefined);
+    return around && findOwnerApproval({events:around.events,approvalEventId:input.approvalEventId,botId:item.owner.botId,
+      mustInclude:[input.candidate,failure]}).approved ? failure : undefined;
   }
 
   // 이유를 모르는 실패도 같은 후보로 끝없이 다시 접수하지 않게 횟수로 막는다.
@@ -458,7 +477,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     const requestIds=[...supersededRows.all(scope,route.project,item.uid).filter(old=>old.candidate===row.candidate),row]
       .map(old=>old.nas_request_id ?? old.request_id);
     if (requestIds.length>=failureLimit)
-      return {state:"circuit_breaker_open",repeatedReason:row.last_reason ?? "same_candidate_failed",failureCount:requestIds.length,requestIds};
+      return breaker({repeatedReason:row.last_reason ?? "same_candidate_failed",failureCount:requestIds.length,requestIds});
   }
 
   async function evaluateGuards(route,item,resending) {
@@ -504,7 +523,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (!["in_progress","working"].includes(item.status) || !matchesPattern(shaPattern,input.candidate))
       throw Error("An active Item and an exact candidate are required");
     let row = byCandidate.get(scope,route.project,item.uid,input.candidate);
-    let resending, retrying;
+    let resending, retrying, released;
+    // 소유자가 승인한 실패까지만 연다. 그 뒤에 또 실패했으면 막힌 채로 둔다.
+    const held=guard=>guard?.state==="circuit_breaker_open" && guard.requestIds.at(-1)===released ? undefined : guard;
     if (input.retryOf!==undefined && !matchesPattern(requestPattern,input.retryOf)) throw Error("Invalid NAS request ID");
     if (input.retryOf!==undefined && !row && supersededBy(route.project,item.uid,input.retryOf)?.candidate!==input.candidate)
       return {state:"request_not_registered"};
@@ -517,7 +538,8 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         // retryOf가 지금 기록된 실패 요청일 때만 새로 접수한다. 같은 호출이 반복되거나 겹쳐도 한 번만 배포된다.
         if (![row.request_id,row.nas_request_id].includes(input.retryOf)) return blocked ? seen : {...seen,
           next:"배포가 실패했고 이전 판으로 돌아온 것이 확인됐습니다. 실패 원인을 해소한 뒤 같은 후보에 retryOf로 이 requestId를 넣어 다시 접수하세요. 새 커밋은 필요 없습니다."};
-        if (blocked) return blocked;
+        released=await releasedFailure(item,input,blocked);
+        if (held(blocked)) return blocked;
         retrying=row.request_id;
       } else {
         // 제출 호출이 끝나지 않은 채 끊겨 NAS가 이 요청을 받지 못한 경우(absent)다. 기다린 뒤에도 없으면 같은 요청 ID로 다시 보낸다.
@@ -528,7 +550,8 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     }
     if (item.question?.decisions?.length) return {state:"decision_pending",version:item.version};
     const guard = await evaluateGuards(route, item, resending);
-    if (guard) {
+    released ??= await releasedFailure(item,input,guard);
+    if (held(guard)) {
       if (retrying) return guard;
       row=byCandidate.get(scope,route.project,item.uid,input.candidate);
       if (row && matches(row,item)) return inspect(route,row);
@@ -574,7 +597,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         (existing.updated_at ?? 0)<=now()-submittingWindow;
       const retry=retrying!==undefined && existing?.request_id===retrying && adapterFor(route.project).retryable.includes(existing.last_state);
       if (!existing || resend || retry) {
-        const currentGuard=(retry && retryGuard(route,item,existing)) || storedGuard(route,item,resend ? resending : undefined);
+        const currentGuard=held(retry && retryGuard(route,item,existing)) || held(storedGuard(route,item,resend ? resending : undefined));
         if (currentGuard) { db.exec("COMMIT"); return currentGuard; }
         // Another chat may have reserved the NAS while this one read the baseline.
         const busy=storedBusy(config,route,item);
