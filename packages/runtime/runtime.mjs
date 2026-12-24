@@ -671,7 +671,9 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (["wait_role","collect_role"].includes(action) && role==="producer") {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
       if (!assignments.isHistoricalStalePm(input)) await items.noteRepairCollected(input,result);
-      return result;
+      const ownerScripts=result.reply ? nasScript.ownerScripts(result.reply) : [];
+      return ownerScripts.length ? {...result,ownerScripts,
+        ownerScriptsNext:"이 스크립트들은 소유자 승인이 필요합니다. 배포 승인을 물을 때 prerequisite에 함께 적어 한 번에 물으세요."} : result;
     }
     if (action==="list_experiences" && role==="producer") {
       const {botId}=assignments.binding(input.role);

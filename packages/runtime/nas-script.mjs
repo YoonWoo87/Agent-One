@@ -179,6 +179,16 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     return reasons.length ? {state:"owner_approval_required",reasons,
       next:"비서가 정할 수 없는 작업입니다. advance_item의 approvalQuestion(approvalKind operation)으로 소유자에게 물으세요."} : undefined;
   }
+  // PM 회신의 스크립트 가운데 소유자 승인이 필요한 것을 회신을 읽을 때 모두 알려, 승인을 나눠 묻지 않게 한다.
+  function ownerScripts(reply) {
+    let listed;
+    try { const body=JSON.parse(reply); listed=(body.requiredOutputs ?? body).operationScripts; } catch { return []; }
+    return (Array.isArray(listed) ? listed : []).flatMap(entry=>{
+      const script=readHashed(entry?.path,entry?.sha256);
+      const needed=script && ownerNeeded(script.bytes);
+      return needed ? [{name:script.name,sha256:entry.sha256,reasons:needed.reasons}] : [];
+    });
+  }
   const readHashed=(path,hash)=>{
     if (typeof path!=="string" || !isAbsolute(path) || !sha256.test(hash ?? "")) return;
     try { const bytes=readFileSync(path); return bytes.length<=maxScript && digest(bytes)===hash ? {name:basename(path),bytes} : undefined; } catch { return undefined; }
@@ -370,5 +380,5 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     return {operations:db.prepare("SELECT operation,template_sha256 AS templateSha256,writes,item,approval,registered_at AS registeredAt FROM runtime_nas_operation WHERE scope=? AND project=? ORDER BY operation")
       .all(scope,project).map(row=>({...row,writes:row.writes===1}))};
   }
-  return {execute,registerOperation,runOperation,listOperations};
+  return {execute,registerOperation,runOperation,listOperations,ownerScripts};
 }
