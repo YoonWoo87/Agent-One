@@ -119,3 +119,17 @@ test("the secretary gathers small fixes into one Item, runs large features side 
   assert.match(text,/다른 Item의 배포나 묶음 잠금은 시작 조건이 아니다/u);
   assert.match(text,/`item_progress` 결과에 `split`이 있으면/u);
 });
+
+test("members who build run only the tests of what they changed, and audit members keep the scope they were given",()=>{
+  for (const [role,file] of [["software_pm","dev-builder.md"],["ui_ux_pm","ui-builder.md"],["quant_pm","quant-modeler.md"]])
+    assert.match(renderTeam(role,readTiers()).find(({path})=>path.endsWith(file))!.text,/실패한 시험만 다시 돌려 고치고[\s\S]*전체 시험은 지시에 있을 때만/u);
+  for (const {text} of renderTeam("audit_pm",readTiers())) assert.doesNotMatch(text,/전체 시험은 지시에 있을 때만/u);
+});
+
+test("the secretary builds screen choices first and decides doubtful questions by whether they can be undone",()=>{
+  const text=readFileSync(join(import.meta.dirname,"..","..","profiles","roles","secretary","SOUL.template.md"),"utf8");
+  assert.match(text,/화면 배치·문구·색·동작과 제품 결정도 묻지 않는다/u);
+  assert.match(text,/물을지 애매하면 되돌릴 수 있는지로 가른다/u);
+  assert.match(text,/질문을 올려도 Item을 세우지 않는다/u);
+  assert.doesNotMatch(text,/애매하면 묻는 쪽/u);
+});
