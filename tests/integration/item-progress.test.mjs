@@ -97,6 +97,7 @@ function fixture(t,legacyItemCompletions,workerRole="software_pm") {
         assert.equal(arg("--retry-request"),state.deliveries[0].requestId);
         assert.equal(args[3],state.deliveries[0].text);
         return replyTo(state.deliveries[0]);
+      case "agent list": return ok({agents:(state.workingChats ?? []).map(orcaSessionId=>({orcaSessionId,state:"working"}))});
       case "agent wait": {
         const original=state.deliveries.find(delivery=>delivery.requestId===args[2]);
         assert.ok(original);
@@ -2950,6 +2951,34 @@ test("An Item whose remaining work moved to another Item waits for it and wakes 
   const closed=fixture(t);
   closed.items.push({...structuredClone(other),status:"done"});
   assert.equal((await closed.call("advance_item",{...noWake,waitForItem:212})).reason,"item_wait_target_closed");
+});
+
+test("item_progress shows where the Item's time went, using the assignment, slot and wait records",async t => {
+  const f=fixture(t), goalId="formal-time", revision=1;
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  const other={...structuredClone(f.item),uid:"synthetic-other-item",number:212,links:[]};
+  f.items.push(other);
+  f.page=args=>({botId,items:structuredClone(f.items.filter(entry=>args[args.indexOf("--status")+1].split(",").includes(entry.status)))});
+  const elapse=()=>{ using db=f.openDatabase(); db.exec("UPDATE runtime_item_time SET started_at=started_at-300000,seen_at=seen_at-300000; UPDATE runtime_item_time_check SET at=at-300000"); };
+  const state=async()=>{ for (let turn=0;turn<2;turn++) { elapse(); await f.reconcile(); } return (await f.call("item_progress",{itemNumber})).time.now; };
+  f.turn="done";
+  assert.equal((await state()).state,"empty");
+  f.update={tag:"v9.9.9"};
+  const job={goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"};
+  assert.equal((await f.call("assign_role",job)).state,"update_pending");
+  f.update=undefined;
+  assert.equal((await state()).state,"slot");
+  assert.equal((await f.call("assign_role",job)).state,"sent");
+  { using db=f.openDatabase(); db.exec("UPDATE runtime_assignment SET chat='worker-chat'"); }
+  assert.equal((await state()).state,"assigned");
+  f.workingChats=["worker-chat"];
+  assert.equal((await state()).state,"work");
+  f.workingChats=[];
+  { using db=f.openDatabase(); db.exec("UPDATE runtime_assignment SET reply='{}'"); }
+  Object.assign(f.item,{status:"waiting",wait:{text:"Agent-One [item:212:synthetic-other-item] Item 212이 끝나면 재개 · 결과",at:Date.now()}});
+  const waiting=await state();
+  assert.deepEqual([waiting.state,waiting.detail],["item","212"]);
 });
 
 // 기다리던 Item이 닫히지 않았어도 배포됐거나 소유자의 답만 남으면, 필요한 결과가 이미 나왔을 수 있으므로 한 번 깨운다(2026-12-23 Item 180·225).

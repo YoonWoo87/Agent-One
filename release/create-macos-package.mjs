@@ -43,7 +43,7 @@ if (paths.includes("platform/macos/runtime.mjs")) {
   if (runtimeSource.includes("./nas-script.mjs")) sharedModules.push("packages/runtime/nas-script.mjs");
 }
 const sessionModules = ["profiles/orca-session-policy.md", "packages/orca-adapter/setup-orca-session.mjs", "packages/orca-adapter/codex-recents.mjs"];
-const optionalModules = [...sessionModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/runtime/owner-approval.mjs", "packages/runtime/release-bundle.mjs", "packages/orca-adapter/named-worker.mjs",
+const optionalModules = [...sessionModules, "packages/library/checkpoints.mjs", "packages/runtime/item-progress.mjs", "packages/runtime/owner-approval.mjs", "packages/runtime/release-bundle.mjs", "packages/runtime/item-time.mjs", "packages/runtime/time-allotment.mjs", "packages/orca-adapter/named-worker.mjs",
   "packages/runtime/orca-wait-command-hook.mjs", "packages/runtime/heavy-command-gate.mjs", "packages/runtime/receive-github-review.mjs", "packages/runtime/registered-item-replies.mjs",
   "packages/runtime/trial-turns.mjs", "packages/runtime/work-capacity.mjs", "packages/profile-binding/team-agents.mts", "packages/profile-binding/team-sync.mts", "packages/profile-binding/skill-sync.mts",
   "packages/runtime/update-briefing.mjs", "packages/runtime/item-health.mjs", "packages/runtime/update-drain.mjs", "packages/runtime/claude-models.mjs", "packages/runtime/limit-resume.mjs", "platform/macos/auto-update.mjs", "packages/runtime/github-autopilot.mjs", "packages/runtime/orca-feature-watch.mjs",
