@@ -124,5 +124,7 @@ export function openItemTime({ db, scope, call, bot, readers }) {
       .map((row) => `Item ${row.item_number} · ${timeStates[row.state]}${row.detail ? `(Item ${row.detail})` : ""} · ${hours(row.seen_at - row.started_at)}째`);
     return { spent, stuck };
   }
-  return { sample, view, front, report };
+  const spent = (uid, since, states) => Math.round(db.prepare("SELECT * FROM runtime_item_time WHERE scope=? AND item=? AND coalesce(ended_at,seen_at)>?").all(scope, uid, since)
+    .filter((row) => states.includes(row.state)).reduce((sum, row) => sum + (row.ended_at ?? row.seen_at) - Math.max(row.started_at, since), 0) / 60_000);
+  return { sample, view, front, report, spent };
 }
