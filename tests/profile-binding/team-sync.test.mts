@@ -106,6 +106,31 @@ test("an untouched paragraph from the earlier template is replaced, and an edite
 });
 
 // PM과 독립 검수는 책임연구원과 같은 모델로 일을 나누고 대조한다. 비서와 다른 봇의 모델은 건드리지 않는다.
+test("a changed shared session policy reaches a SOUL that already has its heading",()=>{
+  using dir=scratch();
+  const policy=(name:string,rule:string,text:string)=>{
+    const root=release(dir.path,name.repeat(64),rule);
+    writeFileSync(join(root,"profiles","orca-session-policy.md"),`## 대화 재사용\n\n같은 대화를 잇는다.\n\n${text}\n`);
+    return join(root,"profiles","roles","software_pm","SOUL.template.md");
+  };
+  const old=policy("a","규칙이다.","옛 공통 지침이다."), next=policy("b","규칙이다.","새 공통 지침이다."), path=join(dir.path,"SOUL.md");
+  const own="# 내 봇\n\n## 대화 재사용\n\n같은 대화를 내 방식으로 잇는다.\n\n";
+  writeFileSync(path,own+"옛 공통 지침이다.\n");
+  assert.equal(syncSoul(path,"software_pm",next,old).state,"added");
+  const text=readFileSync(path,"utf8");
+  assert.ok(text.startsWith(own));
+  assert.match(text,/## 바뀐 운영 기준\n\n새 공통 지침이다\./u);
+  assert.doesNotMatch(text,/옛 공통 지침|같은 대화를 잇는다/u);
+  // 다음 판본에서도 구간에 남는다.
+  assert.equal(syncSoul(path,"software_pm",next,next).state,"verified");
+  // Mac 설정이 표시 구간으로 관리하는 지침은 그대로 둔다.
+  const managed="# 내 봇\n\n<!-- agent-one:orca-session-policy sha256=0 -->\n옛 공통 지침이다.\n<!-- /agent-one:orca-session-policy -->\n";
+  writeFileSync(path,managed);
+  syncSoul(path,"software_pm",next,old);
+  assert.ok(readFileSync(path,"utf8").startsWith(managed));
+  assert.doesNotMatch(readFileSync(path,"utf8"),/새 공통 지침/u);
+});
+
 test("PMs run on the standard model, review on the deep model, and the secretary keeps its model",()=>{
   using dir=scratch();
   const next=release(dir.path,"next","규칙"), pm=join(dir.path,"pm"), secretary=join(dir.path,"secretary"), table=join(dir.path,"providers.json");

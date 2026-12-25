@@ -2,7 +2,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import {copyFileSync,existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from "node:fs";
 import {homedir} from "node:os";
-import {isAbsolute,join} from "node:path";
+import {dirname,isAbsolute,join} from "node:path";
 import {explicitClaudeTiers,installTeam,leadRoles,readTiers} from "./team-agents.mts";
 
 const sections=["총괄과 배정","팀원 활용","인계 카드"];
@@ -26,11 +26,15 @@ export function syncSoul(soulPath:string,role:string,template:string,baseline?:s
   if (found.length>1 || (!found.length && text.includes(prefix))) return {state:"preserved_custom"};
   const [current]=found;
   if (current && hash(current[2])!==current[1]) return {state:"preserved_custom"};
-  const source=readFileSync(template,"utf8").replace(/\r\n/gu,"\n");
+  // 공통 대화 지침도 역할 템플릿처럼 바뀐 문단을 넣는다. Mac 설정처럼 표시 구간으로 직접 관리하면 건드리지 않는다.
+  const policy=(file:string)=>join(dirname(file),"..","..","orca-session-policy.md");
+  const shared=!!baseline && existsSync(baseline) && existsSync(policy(baseline)) && existsSync(policy(template)) && !text.includes("agent-one:orca-session-policy");
+  const read=(file:string)=>[file,...shared ? [policy(file)] : []].map(path=>readFileSync(path,"utf8").replace(/\r\n/gu,"\n")).join("\n\n");
+  const source=read(template);
   const sectionsOf=(value:string)=>value.split(/\n(?=## )/u).filter(part=>sections.includes(part.split("\n",1)[0].slice(3).trim())).map(part=>part.trim());
   // 앞 판 템플릿 문단이 그대로 남아 있고 새 템플릿에서 바뀌었거나 빠졌으면 지운다. 새 문단은 아래 구간에 들어가므로 두면 같은 기준이
   // 두 번 실린다. 소유자가 한 글자라도 고친 문단과 소유자가 가진 절 안의 문단은 그대로 둔다.
-  const previous=baseline && existsSync(baseline) ? readFileSync(baseline,"utf8").replace(/\r\n/gu,"\n") : source;
+  const previous=baseline && existsSync(baseline) ? read(baseline) : source;
   const now=new Set(paras(source));
   const stale=paras(previous).filter(p=>!p.startsWith("#") && !now.has(p) && !sectionsOf(previous).some(part=>part.includes(p)));
   const tidy=(value:string)=>stale.reduce((rest,p)=>rest.replace(new RegExp("(?<=^|\\n\\r?\\n)"+escape(p).replace(/\n/gu,"\\r?\\n")+"[ \\t]*(?:(?:\\r?\\n)+|$)","u"),""),value);
