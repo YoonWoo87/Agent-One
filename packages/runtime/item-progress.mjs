@@ -1100,8 +1100,12 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   // 실질 변화 없이 되풀이한 복구는 여기서 멈춘다. 정상으로 끝난 차례는 3번, 실패한 차례는 5번까지다.
   const turnCap=3, failureCap=5;
   const spent=budget=>budget.turns>=turnCap || budget.failures>=failureCap;
-  const lastBudget=db.prepare(`SELECT transport,details,submitted,turn_status,rearm_after FROM runtime_item_recovery WHERE scope=? AND item=?
-    AND CASE WHEN json_valid(details) THEN json_type(details,'$.budget') END IS NOT NULL ORDER BY rowid DESC LIMIT 1`);
+  // 횟수는 재시도 줄이 아니라 Item에 속한다. 마지막으로 센 값(budget.at이 가장 큰 행)을 모든 경로가 이어받는다.
+  const lastCounted=db.prepare(`SELECT details FROM runtime_item_recovery WHERE scope=? AND item=?
+    AND CASE WHEN json_valid(details) THEN json_extract(details,'$.budget.at') END IS NOT NULL
+    ORDER BY CASE WHEN json_valid(details) THEN json_extract(details,'$.budget.at') END DESC,rowid DESC LIMIT 1`);
+  const lastBudget=uid=>{ const row=lastCounted.get(scope,uid); return row && JSON.parse(row.details).budget; };
+  const unsettledSince=db.prepare("SELECT 1 FROM runtime_item_recovery WHERE scope=? AND item=? AND submitted=1 AND turn_status IS NULL AND rearm_after>? LIMIT 1");
   // 판본은 봇의 일반 댓글로도 오르므로 쓰지 않는다. 담당 연결, 작업 결과, 등록 회신, 배정 회신이 실질 변화다.
   function progressFacts(item) {
     const replies=[];
@@ -1129,12 +1133,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   async function carriedBudget(item,prior) {
     const facts=progressFacts(item);
     const same=prior && prior.facts===facts && !await ownerOrWakeSince(item,prior.event);
-    return {turns:same ? prior.turns : 0,failures:same ? prior.failures : 0,facts,event:item.lastEventId};
+    return {turns:same ? prior.turns : 0,failures:same ? prior.failures : 0,facts,event:item.lastEventId,
+      ...(same && prior.at ? {at:prior.at} : {}),...(same && prior.noted ? {noted:1} : {})};
   }
   // 횟수를 적기 전에 쌓인 재시도 행은 recoveryAttempt를 그대로 횟수로 본다.
   const legacyBudget=(item,{recoveryAttempt=0,priorRecoveryResult})=>{
     const ended=priorRecoveryResult==="turn_finished_without_item_progress";
-    return {turns:ended ? recoveryAttempt : 0,failures:ended ? 0 : recoveryAttempt,facts:progressFacts(item),event:item.lastEventId};
+    return {turns:ended ? recoveryAttempt : 0,failures:ended ? 0 : recoveryAttempt,facts:progressFacts(item),event:item.lastEventId,at:Date.now()};
   };
   const exhaust=(transport,details)=>db.prepare("UPDATE runtime_item_recovery SET turn_status='recovery_exhausted',details=? WHERE transport=?")
     .run(JSON.stringify(details),transport);
@@ -1144,17 +1149,24 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const rows=db.prepare(`SELECT * FROM runtime_item_recovery WHERE scope=? AND turn_status='recovery_exhausted'
       AND json_extract(details,'$.exhaustedNoted') IS NULL ORDER BY rowid DESC LIMIT 8`).all(scope);
     const noted=row=>db.prepare("UPDATE runtime_item_recovery SET details=json_set(details,'$.exhaustedNoted',1) WHERE transport=?").run(row.transport);
+    const done=new Set();
     for (const row of rows) {
+      if (done.has(row.item)) continue;
       const item=await recoveryItem(row);
       if (!item || item.uid!==row.item) continue;
-      const {budget}=JSON.parse(row.details);
-      if (!spent(JSON.parse(lastBudget.get(scope,row.item).details).budget) || closedItem(item.status) ||
-          !spent(await carriedBudget(item,budget))) { noted(row); continue; }
+      const latest=lastBudget(row.item);
+      const budget=latest && !closedItem(item.status) && await carriedBudget(item,latest);
+      // 이유는 실질 변화가 있기 전까지 Item에 한 번만 남긴다.
+      if (!budget || !spent(budget) || budget.noted) { noted(row); continue; }
       if (!isWorking(item.status) || item.question || item.owner?.botId!==secretary().botId) continue;
+      done.add(row.item);
       const moved=await move(item,"in-progress","--comment-file",
         `Agent-One 자동 복구를 멈췄습니다. 실질 변화 없이 정상 종료 ${budget.turns}번, 실패 ${budget.failures}번이 쌓였습니다. 소유자 댓글, 새 담당 작업이나 회신, 예약 깨움이 있으면 다시 시작합니다.`+
           (budget.failures>=failureCap ? "" : " 오래 조용한 Item을 30분에서 4시간 간격으로 확인하는 것은 계속합니다."));
-      if (!moved.error) noted(row);
+      if (moved.error) continue;
+      noted(row);
+      db.prepare(`UPDATE runtime_item_recovery SET details=json_set(details,'$.budget.noted',1) WHERE scope=? AND item=?
+        AND CASE WHEN json_valid(details) THEN json_type(details,'$.budget') END IS NOT NULL`).run(scope,row.item);
     }
   }
 
@@ -1188,9 +1200,16 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const previous=checkAgain && !ambiguous && JSON.parse(job.details || "{}");
         // 오래 조용한 Item의 확인은 간격이 따로 늘어나므로, 정상으로 끝난 것은 세지 않는다.
         if (previous && (retryable || !previous.quietDue)) {
-          budget=await carriedBudget(item,previous.budget ?? (previous.recoveryAttempt ? legacyBudget(item,previous) : undefined));
+          // 배포·대기 해제처럼 새 사건이 만든 첫 요청은 처음부터 센다. 비서의 진행 요청과 재시도는 이어서 센다.
+          const fresh=!previous.budget && !previous.state && !previous.recoveryAttempt;
+          const latest=lastBudget(item.uid);
+          budget=await carriedBudget(item,fresh ? undefined :
+            latest ?? previous.budget ?? (previous.recoveryAttempt ? legacyBudget(item,previous) : undefined));
+          budget.at=Math.max(Date.now(),(latest?.at ?? 0)+1);
           if (retryable) budget.failures++; else budget.turns++;
         }
+        // 상한은 따로다. 정상 종료는 정상 종료 횟수로, 실패는 실패 횟수로만 멈춘다.
+        const over=budget && (retryable ? budget.failures>=failureCap : budget.turns>=turnCap);
         let stopped;
         transaction(()=>{
           if (!settleFollowup.run(state,job.transport).changes) return;
@@ -1198,7 +1217,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
             db.prepare("UPDATE runtime_item_recovery SET accepted=1 WHERE transport=?").run(job.transport);
           if (budget) {
             const counted={...JSON.parse(job.details || "{}"),budget};
-            if (spent(budget)) exhaust(job.transport,counted);
+            if (over) exhaust(job.transport,counted);
             else db.prepare("UPDATE runtime_item_recovery SET details=? WHERE transport=?").run(JSON.stringify(counted),job.transport);
           }
           if (item?.version!==job.version || !activeRecoveryRoute(job,item) || workInProgress(item).length) return;
@@ -1227,7 +1246,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
             stopped={item,reason};
             return;
           }
-          if (budget && spent(budget)) return;
+          if (over) return;
           const transport=randomUUID();
           queueRecovery.run(scope,item.uid,followupPrefix+"retry:"+job.transport,item.version,item.number,job.bot,job.chat,details,transport);
           const delay=Math.max(Math.min(30_000 * 2**Math.min(attempt-1,7),60*60_000),
@@ -1371,14 +1390,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (due ? recoveryInFlight(item,now) :
           recoveryAtVersion.get(scope,item.uid,item.version,followupPrefix) || repairAssignments(item).length) continue;
       try {
-        const prior=lastBudget.get(scope,item.uid);
         // 방금 보낸 요청의 결과를 아직 세지 못했으면 다음 확인에서 본다.
-        if (prior?.submitted && prior.turn_status===null && prior.rearm_after>now-30_000) continue;
+        if (unsettledSince.get(scope,item.uid,now-30_000)) continue;
         if (!await idleItem(job,item,now)) continue;
         // 목록의 Item이 아니라 차례를 셀 때와 같은 조회 결과로 실질 변화를 비교한다.
         const current=await recoveryItem({item_number:item.number});
         if (current?.uid!==item.uid || current.version!==item.version) continue;
-        const budget=await carriedBudget(current,prior && JSON.parse(prior.details).budget);
+        const budget=await carriedBudget(current,lastBudget(item.uid));
         // 때가 된 조용한 Item의 확인은 실패 상한에서만 멈춘다. 새 대기 방식이 생겨도 깨움이 끊기지 않게 한다.
         if (due ? budget.failures>=failureCap : spent(budget)) continue;
         const details=JSON.stringify({itemEvent:item.lastEventId,reason:"no_active_work_or_wake",...(due ? {quietDue:true} : {}),budget,
@@ -1455,9 +1473,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         if (!item) continue;
         const formal=job.checkpoint.startsWith(formalWakePrefix);
         const queued=job.submitted ? {} : JSON.parse(job.details || "{}");
-        if (!queued.budget && queued.priorRecoveryResult) {
-          const budget=legacyBudget(item,queued);
-          if (spent(budget)) { exhaust(job.transport,{...queued,budget}); continue; }
+        // 옛 누적 행과, 상한 뒤에 비서가 새로 올린 진행 요청은 보내지 않고 끝낸다.
+        if (!queued.budget && (queued.priorRecoveryResult || queued.state)) {
+          const latest=!queued.priorRecoveryResult && lastBudget(item.uid);
+          const budget=queued.priorRecoveryResult ? legacyBudget(item,queued) : latest && await carriedBudget(item,latest);
+          if (budget && spent(budget)) { exhaust(job.transport,{...queued,budget}); continue; }
         }
         if (job.submitted ? !activeRecoveryRoute(job,item) || (formal && formalWakeCheckpoint(job)!==job.checkpoint)
             : !canStartRecovery(job,item)) continue;

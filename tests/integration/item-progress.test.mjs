@@ -1060,10 +1060,12 @@ test("Failed recovery turns retain their lineage across restarts and retry with 
   const request={...noWake,failedFollowupId:"external-attempt-1"};
   assert.equal((await f.call("advance_item",request)).state,"recovery_queued");
   assert.equal((await f.call("advance_item",request)).state,"recovery_queued");
-  // 성공이 사이에 끼어 실패가 네 번 연속되지 않으면 상한까지 다시 시도한다.
+  // 성공이 사이에 끼어 실패가 네 번 연속되지 않고 차례마다 실질 변화가 있으면 계속 다시 시도한다.
   f.recoveryOutcome=index=>({status:index===1 ? "refused" : "done",outcome:index%3===0 ? "success" : "failure"});
   await f.reconcile();
-  for (const [n,delay] of [30,60,120,240,480,960].entries()) {
+  for (const [n,delay] of [30,60,120,240,480,960,1920,3600,3600].entries()) {
+    // 판본은 그대로인 채 끝난 담당 작업이 늘어난다.
+    f.item.links.push({kind:"dispatch",state:"completed",ref:"progress-"+n});
     t.mock.timers.tick(30_000);
     await f.reconcile();
     const pending=await f.call("advance_item",request);
@@ -3372,4 +3374,103 @@ test("The exhausted reason is shown on the Item once without asking the owner or
   assert.equal(f.item.status,"in_progress");
   await f.spin(3);
   assert.equal(f.deliveries.length,3);
+});
+
+const notes=f=>f.writes.filter(write=>write.body?.includes("자동 복구를 멈췄습니다"));
+const passes=async (t,f,steps,gap=2*60*60_000)=>{
+  for (let step=0; step<steps; step++) { await f.reconcile(); t.mock.timers.tick(gap); }
+};
+async function exhaustedRequest(t,outcomes=[]) {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await f.call("advance_item",{...noWake,failedFollowupId:"first-original"});
+  f.recoveryOutcome=index=>({status:"done",outcome:outcomes[index] ?? "success"});
+  await passes(t,f,12);
+  return f;
+}
+
+test("A new failed request ID cannot restart counting on an unchanged Item",async t => {
+  const f=await exhaustedRequest(t);
+  assert.equal(f.deliveries.length,3);
+  for (let n=0; n<8; n++) {
+    await f.call("advance_item",{...noWake,expectedVersion:f.item.version,failedFollowupId:"renamed-"+n});
+    await passes(t,f,3);
+  }
+  assert.equal(f.deliveries.length,3);
+});
+
+test("A new failed request ID during each turn does not extend the three turns",async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  for (let n=0; n<20; n++) {
+    await f.call("advance_item",{...noWake,expectedVersion:f.item.version,failedFollowupId:"per-turn-"+n});
+    await passes(t,f,1);
+  }
+  assert.ok(f.deliveries.length<=5,String(f.deliveries.length));
+});
+
+test("An advance without a failed request ID sends nothing after the cap",async t => {
+  const f=await exhaustedRequest(t);
+  await f.call("advance_item",noWake);
+  await passes(t,f,6);
+  assert.equal(f.deliveries.length,3);
+});
+
+test("A failed quiet check after three unchanged turns retries in 30 seconds and the reason stays noted once",async t => {
+  const f=await idleLoop(t);
+  await f.spin();
+  await f.finishTurn();
+  assert.equal(notes(f).length,1);
+  f.recoveryOutcome=index=>({status:"done",outcome:index>=3 && index%2 ? "failure" : "success"});
+  t.mock.timers.tick(5*60*60_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,4);
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  t.mock.timers.tick(30_000);
+  await f.reconcile();
+  assert.equal(f.deliveries.length,5);
+  for (let step=0; step<12; step++) {
+    await f.finishTurn();
+    t.mock.timers.tick(5*60*60_000);
+    await f.reconcile();
+    t.mock.timers.tick(60_000);
+    await f.reconcile();
+  }
+  assert.equal(notes(f).length,1);
+  const settled=f.deliveries.length;
+  await passes(t,f,6,5*60*60_000);
+  assert.equal(f.deliveries.length,settled);
+});
+
+test("Two accumulated rows of one Item leave one reason",async t => {
+  const f=fixture(t);
+  for (const id of ["legacy-one","legacy-two"]) await f.call("advance_item",{...noWake,failedFollowupId:id});
+  f.updateRecoveryDetails(JSON.stringify({recoveryAttempt:33,priorRecoveryRequest:"legacy-request",
+    priorRecoveryResult:"turn_finished_without_item_progress"}));
+  await f.reconcile();
+  await f.finishTurn();
+  await f.finishTurn();
+  assert.equal(f.deliveries.length,0);
+  assert.equal(notes(f).length,1);
+});
+
+test("A successful deployment of the awaited Item wakes an exhausted Item and counts again",async t => {
+  const f=await exhaustedRequest(t,["failure","failure","failure","success","failure","failure"]);
+  assert.equal(f.deliveries.length,6);
+  const other={...structuredClone(f.item),uid:"synthetic-other-item",number:212};
+  f.items.push(other);
+  f.page=()=>({botId,items:structuredClone(f.items.filter(item=>item.number===itemNumber))});
+  await f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:212});
+  {
+    using db=f.openDatabase();
+    db.prepare(`INSERT INTO runtime_nas_request(scope,project,item,item_uid,chat,bot,candidate,request_id,baseline,last_state,updated_at)
+      SELECT scope,'v3',212,?,chat,bot,?,'awaited-deploy','{}','deployed',? FROM runtime_item_recovery LIMIT 1`)
+      .run(other.uid,"a".repeat(40),Date.now()+1);
+  }
+  f.recoveryOutcome=index=>({status:"done",outcome:index===6 ? "failure" : "success"});
+  await passes(t,f,2,60_000);
+  assert.match(f.deliveries[6]?.text ?? "",/waited_item_deployed/u);
+  await passes(t,f,12);
+  assert.equal(f.deliveries.length,10);
 });
