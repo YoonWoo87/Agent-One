@@ -142,6 +142,28 @@ test("a held assignment counts as waiting for exactly twenty-four hours, and rec
   assert.equal(f.state.sent.length,0);
 });
 
+test("a finished wait stays in the history with its reason, whichever path removed it",async t=>{
+  const f=fixture(t);
+  for(const id of ["a1","a2","a3"])f.assign(id,"pm-"+id);
+  f.state.working=["pm-a1","pm-a2","pm-a3"];
+  f.state.clock=Date.now();
+  const history=()=>f.db.prepare("SELECT assignment,reason,requested_at,ended_at FROM runtime_capacity_wait_history ORDER BY rowid").all();
+  await f.capacity.admit(f.request("a4"));
+  await f.capacity.admit(f.request("a5"));
+  assert.deepEqual(history(),[]);
+  const requested=f.state.clock;
+  f.state.working=["pm-a1"];
+  assert.equal(await f.capacity.admit(f.request("a4")),undefined);
+  f.db.exec("DELETE FROM runtime_capacity_wait");
+  assert.deepEqual(history().map(({assignment,reason,requested_at})=>({assignment,reason,requested_at})),
+    [{assignment:"a4",reason:"slots",requested_at:requested},{assignment:"a5",reason:"slots",requested_at:requested}]);
+  assert.ok(history().every(row=>row.ended_at>=requested));
+  // 30일이 지난 기록은 지운다.
+  f.state.clock+=31*24*60*60_000;
+  await f.capacity.reconcile();
+  assert.deepEqual(history(),[]);
+});
+
 test("two quick assignments cannot take the same last slot, and a reservation lapses once its chat would show",async t=>{
   const f=fixture(t);
   for(const id of ["a1","a2"])f.assign(id,"pm-"+id);
