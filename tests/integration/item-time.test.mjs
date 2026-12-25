@@ -87,3 +87,11 @@ test("a reply's reason for running over is read only in the agreed form",()=>{
   assert.deepEqual(timeOver(JSON.stringify({timeOver:{cause:"scope"}})),{cause:"scope",note:""});
   for (const reply of ["free text",JSON.stringify({}),JSON.stringify({timeOver:{cause:"mood"}}),null]) assert.equal(timeOver(reply),undefined);
 });
+
+test("the daily report counts only its own window and names waits that stay open for hours",async t=>{
+  const {state,time,item}=ledger(t);
+  state.items=[item(1),item(3,"waiting",{waits:"1"})]; state.assignees={i1:["pm-1"]}; state.working=["pm-1"];
+  for (let at=0;at<=300;at+=5) await time.sample(at*minute);
+  // 마지막 두 시간만 본다.
+  assert.deepEqual(time.report(180*minute,300*minute),{spent:["작업 2시간","앞 Item 차례 2시간"],stuck:["Item 3 · 앞 Item 차례(Item 1) · 5시간째"]});
+});

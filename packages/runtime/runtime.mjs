@@ -111,6 +111,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   };
   // 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약한다.
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
+    timeReport:(since,now)=>items.timeReport(since,now),
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,

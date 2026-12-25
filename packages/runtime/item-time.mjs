@@ -5,6 +5,10 @@ const every = 5 * 60_000;
 const longestGap = 20 * 60_000;
 const kept = 90 * 24 * 60 * 60_000;
 const maxPages = 20;
+const hour = 60 * 60_000;
+// 하루 요약에 풀리지 않은 대기로 올리는 길이.
+const stuckAfter = 4 * hour;
+const hours = (ms) => `${Math.round(ms / hour * 10) / 10}시간`;
 
 export const timeStates = {
   work: "작업", assigned: "맡겼으나 움직임 없음", owner: "소유자 답", item: "앞 Item 차례", slot: "실행 자리·NAS 차례",
@@ -108,5 +112,17 @@ export function openItemTime({ db, scope, call, bot, readers }) {
     }
     return { chain, loop: false, moving: !chain.length || ["work", "assigned", "slot"].includes(chain.at(-1).state) };
   }
-  return { sample, view, front };
+
+  // 하루 요약에 싣는 줄. 어디서 시간을 썼는지와, 오래 이어져 아직 풀리지 않은 대기를 보인다.
+  function report(since, now = Date.now()) {
+    const rows = db.prepare("SELECT * FROM runtime_item_time WHERE scope=? AND coalesce(ended_at,seen_at)>? AND started_at<?").all(scope, since, now);
+    const total = {};
+    for (const row of rows) total[row.state] = (total[row.state] ?? 0) + (Math.min(row.ended_at ?? row.seen_at, now) - Math.max(row.started_at, since));
+    const spent = Object.entries(total).filter(([, ms]) => ms >= hour / 2).sort((a, b) => b[1] - a[1]).map(([state, ms]) => `${timeStates[state]} ${hours(ms)}`);
+    const stuck = rows.filter((row) => row.ended_at === null && !["work", "planned", "bundle"].includes(row.state) && row.seen_at - row.started_at >= stuckAfter)
+      .sort((a, b) => a.started_at - b.started_at).slice(0, 8)
+      .map((row) => `Item ${row.item_number} · ${timeStates[row.state]}${row.detail ? `(Item ${row.detail})` : ""} · ${hours(row.seen_at - row.started_at)}째`);
+    return { spent, stuck };
+  }
+  return { sample, view, front, report };
 }

@@ -5,6 +5,7 @@ import { formalPmRoles, validateAssignmentInput } from "./assignments.mjs";
 import { sendLocal } from "./receive-github-review.mjs";
 import { approvingText, findOwnerApproval, readAround } from "./owner-approval.mjs";
 import { openReleaseBundle } from "./release-bundle.mjs";
+import { overNames, timeOver } from "./time-allotment.mjs";
 import { openItemTime } from "./item-time.mjs";
 import { deploymentAdapters } from "./nas-deployment.mjs";
 
@@ -2454,6 +2455,22 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       "한 묶음의 재작업이 길어진 것이면 나누지 말고 그대로 진행하세요."};
   }
 
+  // 하루 요약에 싣는 시간 기록. 질문 수와 할당 시간을 넘긴 까닭을 함께 센다.
+  function timeReport(since,now=Date.now()) {
+    const {spent,stuck}=itemTime.report(since,now);
+    const {asked}=db.prepare("SELECT count(*) AS asked FROM runtime_item_question WHERE scope=? AND asked_at>?").get(scope,since);
+    const causes={};
+    try {
+      for (const {reply} of db.prepare("SELECT reply FROM runtime_assignment WHERE scope=? AND replied_at>?").all(scope,since)) {
+        const over=timeOver(reply);
+        if (over) causes[overNames[over.cause]]=(causes[overNames[over.cause]] ?? 0)+1;
+      }
+    } catch { /* 배정 원장이 없는 설치는 넘긴 배정도 없다. */ }
+    const over=Object.entries(causes).sort((a,b)=>b[1]-a[1]).map(([name,count])=>`${name} ${count}건`);
+    return [...(spent.length ? ["Item 시간 합계 · "+spent.join(", ")] : []),...(asked ? [`소유자에게 물은 질문 · ${asked}건`] : []),
+      ...(over.length ? ["할당 시간을 넘긴 까닭 · "+over.join(", ")] : []),...stuck.map(line=>"아직 풀리지 않은 대기 · "+line)];
+  }
+
   async function status({itemNumber}) {
     const {item} = await show(itemNumber);
     const result=await statusOf(item);
@@ -2560,6 +2577,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {sampleTime:itemTime.sample,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {sampleTime:itemTime.sample,timeReport,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

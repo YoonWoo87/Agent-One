@@ -85,3 +85,15 @@ test("a check only the owner can do is shown for a week and never needs an answe
   assert.equal(f.digest.ownerChecks({ settle: { id: open[0].id, result: "됨" } }).open.length, 0);
   assert.equal(f.digest.ownerChecks({ settle: { id: open[0].id, result: "됨" } }).state, "check_not_found");
 });
+
+test("where the time went is sent even on a day without a decision", async () => {
+  const f = setup();
+  f.orca.chats.push({ id: "news1", closed: false, title: SUBJECT });
+  const asked = [];
+  const digest = openDecisionDigest({ db: f.db, scope: "s", call: async (args) => ({ ok: true, result: { chats: f.orca.chats } }),
+    send: async (input) => { input.begin(); asked.push(input.text); return { ok: true }; }, secretaryBot: () => "bot_biseo",
+    timeReport: (since, now) => { asked.push(now - since); return ["아직 풀리지 않은 대기 · Item 12 · 앞 Item 차례(Item 9) · 6시간째"]; } });
+  assert.equal((await digest.tick(100 * day)).state, "sent");
+  assert.equal(asked[0], 2 * day, "a long silence reports the last two days only");
+  assert.match(asked[1], /새로 정한 것이 없습니다[\s\S]*Item 12 · 앞 Item 차례\(Item 9\) · 6시간째/u);
+});
