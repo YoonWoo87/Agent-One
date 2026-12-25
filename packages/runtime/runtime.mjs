@@ -876,6 +876,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (report?.delivery==="verified") recordFinishProgress(candidate);
     }
     await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
+    await items.sampleTime().catch(() => console.error("Item time could not be recorded"));
     await capacity.reconcile().catch(() => console.error("Assignment capacity waits could not be read"));
     await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));

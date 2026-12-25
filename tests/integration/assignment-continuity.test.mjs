@@ -64,6 +64,22 @@ test("a mail time without a time zone is read as UTC on any PC",()=>{
   assert.ok(Number.isNaN(mailTime(undefined)));
 });
 
+test("an assignment states the time earlier ones took, once there are enough of them",async t=>{
+  const {fixture,call,job,at,sql,query}=await open(t);
+  await call("assign_role",job("first"));
+  assert.equal(fixture.handoff("first").spec.timeAllotted,undefined);
+  fixture.reply("first");
+  await call("collect_role",at("first"));
+  const columns=query("PRAGMA table_info(runtime_assignment)").map(({name})=>name).filter(name=>name!=="assignment");
+  for (const id of ["e1","e2","e3","e4"])
+    sql(`INSERT INTO runtime_assignment(assignment,${columns}) SELECT ?,${columns} FROM runtime_assignment WHERE assignment='first'`,id);
+  sql("UPDATE runtime_assignment SET sending_at=1000,replied_at=1000+rowid*600000");
+  await call("assign_role",job("second",{separateChat:true}));
+  const {timeAllotted,timeRule}=fixture.handoff("second").spec;
+  assert.deepEqual(timeAllotted,{typicalMinutes:30,limitMinutes:40,samples:5});
+  assert.match(timeRule,/never skip or narrow a test/);
+});
+
 test("finish collects arrived replies and names what is still open",async t=>{
   const {fixture,call,goal,job}=await open(t);
   const {candidate}=await call("submit",{...goal,files:[{path:"result.txt",base64:Buffer.from("done").toString("base64")}]});

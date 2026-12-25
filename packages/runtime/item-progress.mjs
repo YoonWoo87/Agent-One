@@ -5,6 +5,7 @@ import { formalPmRoles, validateAssignmentInput } from "./assignments.mjs";
 import { sendLocal } from "./receive-github-review.mjs";
 import { approvingText, findOwnerApproval, readAround } from "./owner-approval.mjs";
 import { openReleaseBundle } from "./release-bundle.mjs";
+import { openItemTime } from "./item-time.mjs";
 import { deploymentAdapters } from "./nas-deployment.mjs";
 
 const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
@@ -324,6 +325,26 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     for (const {goal,revision} of itemGoals(uid))
       db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=?").run(scope,goal,revision);
   };
+  // 보냈지만 회신하지 않은 배정의 대화. 다시 맡긴 배정과 예전 판본의 배정은 뺀다.
+  const openAssignees=item=>{
+    try {
+      const repairs=activeRepairs.all(scope,item.uid,item.owner?.botId ?? "",item.chat?.id ?? "").map(({assignment,plan})=>({assignment,...JSON.parse(plan)}));
+      const find=db.prepare(`SELECT a.chat FROM runtime_assignment a WHERE a.scope=? AND a.goal=? AND a.revision=? AND a.sending=1 AND a.reply IS NULL AND a.chat IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM runtime_assignment n WHERE n.scope=a.scope AND n.goal=a.goal AND n.revision=a.revision AND n.supersedes=a.assignment)`);
+      return [...itemGoals(item.uid).filter(({goal,revision})=>(latestGoal(goal)?.revision ?? revision)===revision)
+        .flatMap(({goal,revision})=>find.all(scope,goal,revision).map(row=>row.chat)),
+        // 차단 원인을 풀려고 맡긴 배정은 Item에 묶이지 않은 목표에 있다.
+        ...repairs.flatMap(({goalId,revision,assignment})=>db.prepare(`SELECT chat FROM runtime_assignment
+          WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=1 AND reply IS NULL AND chat IS NOT NULL`)
+          .all(scope,goalId,revision,assignment).map(row=>row.chat))];
+    } catch { return []; }
+  };
+  const itemTime=openItemTime({db,scope,call,bot:()=>secretary().botId,readers:{assignees:openAssignees,
+    waitedItem:item=>item.status==="waiting" ? itemWait.exec(item.wait?.text ?? "")?.[1] : undefined,
+    slot:item=>Boolean(capacityWaits(itemGoals(item.uid),item.chat?.id).length || nasQueued(item)),
+    bundle:uid=>releases.get(uid)?.state==="open",
+    held:item=>confirmedBlock(item) || item.snoozedUntil>Date.now(),
+    background:chat=>Boolean(chat && backgroundWork(chat))}});
   const repairAssignments=item=>activeRepairs.all(scope,item.uid,item.owner.botId,item.chat.id).map(row=>row.assignment);
   let repairCursor=0;
 
@@ -2370,8 +2391,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   async function status({itemNumber}) {
     const {item} = await show(itemNumber);
     const result=await statusOf(item);
-    const split=splitAdvice(item), release=releases.view(item.uid);
-    return {...result,...(split ? {split} : {}),...(release ? {release} : {})};
+    const split=splitAdvice(item), release=releases.view(item.uid), time=itemTime.view(item.uid);
+    return {...result,...(time ? {time} : {}),...(split ? {split} : {}),...(release ? {release} : {})};
   }
 
   async function statusOf(item) {
@@ -2473,6 +2494,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {sampleTime:itemTime.sample,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }
