@@ -3029,6 +3029,70 @@ for (const [reason,said,happen] of [
   assert.equal((await f.finishTurn())[0].state,"in_progress");
 });
 
+// 순서를 정한 까닭이 사라져도 기다리기만 하던 것을 막는다(2026-12-25 측정: 차례 대기가 Item 시간의 27%).
+test("An Item order expires after two hours, and keeping it doubles the next check",async t => {
+  const f=fixture(t);
+  f.refuseHostWrites=true;
+  f.items.push({...structuredClone(f.item),uid:"synthetic-other-item",number:212});
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  const hour=60*60_000, wait=()=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:212});
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const pass=async hours => { t.mock.timers.tick(hours*hour); f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  const woken=()=>f.deliveries.filter(delivery=>delivery.text.includes("waited_item_overdue"));
+  await wait();
+  f.turn="done";
+  await pass(1.9);
+  assert.equal(woken().length,0);
+  await pass(0.2);
+  assert.equal(woken().length,1);
+  assert.match(woken()[0].text,/이 순서가 지금도 필요한지 다시 판단하세요/u);
+  f.turn="working";
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"in_progress");
+  t.mock.timers.tick(1000);
+  assert.equal((await wait()).state,"waiting");
+  f.turn="done";
+  await pass(3);
+  assert.equal(woken().length,1);
+  await pass(1.1);
+  assert.equal(woken().length,2);
+});
+
+test("Items that wait for each other are shown to the secretary after half an hour",async t => {
+  const f=fixture(t);
+  f.refuseHostWrites=true;
+  const other={...structuredClone(f.item),uid:"synthetic-other-item",number:212,status:"waiting",
+    wait:{text:`Agent-One [item:${itemNumber}:${f.item.uid}] Item ${itemNumber}이 끝나면 재개 · 결과`,at:Date.now()}};
+  f.items.push(other);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const pass=async minutes => { t.mock.timers.tick(minutes*60_000); f.recoveryDue(); f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  const woken=()=>f.deliveries.filter(delivery=>delivery.text.includes("waited_item_overdue") && delivery.text.includes(`Item ${itemNumber}이 Item 212`));
+  await f.call("advance_item",{...noWake,waitForItem:212});
+  f.turn="done";
+  await pass(1); await pass(15);
+  assert.equal(woken().length,0);
+  await pass(15);
+  assert.equal(woken().length,1);
+  assert.match(woken()[0].text,/"loop":true/u);
+});
+
+test("An assignment past twice its allotted time is shown to the secretary once",async t => {
+  const f=fixture(t), goalId="formal-overtime", revision=1;
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"});
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  const took=minutes=>{ using db=f.openDatabase();
+    db.prepare("UPDATE runtime_assignment SET sending_at=?,body=json_set(body,'$.timeAllotted',json('{\"limitMinutes\":30}'))").run(Date.now()-minutes*60_000); };
+  const check=async()=>{ f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  const woken=()=>f.deliveries.filter(delivery=>delivery.text.includes("assignment_over_time"));
+  took(50); await check();
+  assert.equal(woken().length,0);
+  took(70); await check(); await check();
+  assert.equal(woken().length,1);
+  assert.match(woken()[0].text,/할당 시간의 두 배/u);
+});
+
 // 깨운 차례가 한도 같은 이유로 실패하면 Item은 아직 대기로 남는다. 그 대기 때문에 다시 깨우기를 멈추면 안 된다.
 test("A failed wake for an ended waited Item is sent again, and an ending turn clears the wait",async t => {
   const f=fixture(t);
