@@ -1,5 +1,5 @@
-// 배정 대화의 실제 토큰 사용량과 걸린 시간을 Claude·Codex 대화 기록에서 모델 호출 없이 읽어 대화 단위로 남긴다.
-import { createReadStream, readdirSync, statSync } from "node:fs";
+// 배정을 보낸 때부터 회신할 때까지 쓴 토큰과 일한 시간을 Claude·Codex 대화 기록에서 모델 호출 없이 읽어 배정 단위로 남긴다.
+import { createReadStream, readFileSync, readdirSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -12,6 +12,11 @@ const recentFiles = 14 * 24 * hour, maxFileBytes = 512 * 1024 * 1024;
 // 한 번에 재는 배정 수.
 const perPass = 40;
 const chatId = /^[a-f0-9-]{36}$/;
+// 기록이 이보다 오래 비면 일하지 않은 시간으로 본다.
+const restAfter = 10 * 60_000;
+const amounts = ["input", "output", "cacheRead", "cacheWrite"];
+const none = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+const add = (sum, value) => { for (const key of amounts) sum[key] += value[key]; return sum; };
 
 function walk(directory, depth, keep, out = []) {
   let entries;
@@ -41,7 +46,7 @@ export function transcriptFiles(home = homedir(), now = Date.now()) {
     for (const path of walk(project, 0, (file, name) => name.endsWith(".jsonl") && fresh(file))) claude.push({ provider: "claude", path });
     for (const session of subdirectories(project)) {
       const parent = join(project, basename(session) + ".jsonl");
-      const children = walk(join(session, "subagents"), 0, (file, name) => name.endsWith(".jsonl") && fresh(file));
+      const children = walk(join(session, "subagents"), 0, (file, name) => /^agent-.+\.jsonl$/u.test(name) && fresh(file));
       for (const path of children) claude.push({ provider: "claude", path, parent });
       // 오래된 부모 기록도 최근 하위 기록이 어느 대화 것인지 알려 주므로 크기만 보고 함께 읽는다.
       if (children.length && !claude.some((file) => file.path === parent)) {
@@ -54,42 +59,79 @@ export function transcriptFiles(home = homedir(), now = Date.now()) {
   return [...claude, ...codex];
 }
 
-// 한 기록 파일을 한 번 읽어, 자기 회신 주소로 나오는 Orca 대화 ID와 사용량을 모은다. 필요한 줄만 JSON으로 푼다.
-export async function readTranscript({ provider, path }) {
-  const chats = new Set();
-  const messages = new Map();
-  let codexTotal, first, last;
+// 봇이 직접 실행한 명령에 적힌 자기 주소다. 배정문이나 다른 대화의 기록을 읽은 결과에 나온 주소는 세지 않는다.
+function ownChats(entry) {
+  const calls = entry.type === "assistant" && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block?.type === "tool_use").map((block) => block.input)
+    : entry.type === "response_item" && /_call$/u.test(entry.payload?.type ?? "") ? [entry.payload] : [];
+  return calls.flatMap((call) => [...JSON.stringify(call).matchAll(/--from orca_session_id:([a-f0-9-]{36})/g)].map((match) => match[1]));
+}
+
+// 하위 에이전트 기록 옆의 meta.json에 팀원 종류가 있다. 없으면 기록 줄에 적힌 값을 쓴다.
+function memberOf(path, attributed) {
+  try {
+    const { agentType } = JSON.parse(readFileSync(path.replace(/\.jsonl$/u, ".meta.json"), "utf8"));
+    if (typeof agentType === "string" && agentType) return agentType;
+  } catch { /* 옛 기록에는 meta 파일이 없다. */ }
+  return attributed ?? "unknown";
+}
+
+// 한 기록 파일을 한 번 읽어 자기 대화 ID, 시각이 붙은 사용량, 줄마다의 시각을 모은다. 필요한 줄만 JSON으로 푼다.
+export async function readTranscript({ provider, path, parent }) {
+  const chats = new Set(), messages = new Map(), totals = [], times = [];
+  let opening, attributed;
   const lines = createInterface({ input: createReadStream(path, { encoding: "utf8" }), crlfDelay: Infinity });
   for await (const line of lines) {
-    if (line.includes("--from orca_session_id:")) {
-      for (const match of line.matchAll(/--from orca_session_id:([a-f0-9-]{36})/g)) chats.add(match[1]);
-    }
     const stamp = /"timestamp":"([^"]+)"/.exec(line);
     const at = stamp ? Date.parse(stamp[1]) : NaN;
-    if (Number.isFinite(at)) { first ??= at; last = at; }
-    const wanted = provider === "claude" ? line.includes("\"usage\"") && line.includes("\"assistant\"") : line.includes("\"token_count\"");
-    if (!wanted) continue;
+    if (Number.isFinite(at)) times.push(at);
+    // 대화를 여는 첫 user 줄의 회신 주소는 자기 대화다(2026-12-26 PC 기록 95개 모두). 아직 명령을 실행하지 않은 대화만 이것으로 정한다.
+    if (opening === undefined && line.includes("\"type\":\"user\"")) opening = /--from orca_session_id:([a-f0-9-]{36})/.exec(line)?.[1] ?? "";
+    if (parent) attributed ??= /"attributionAgent":"([^"]+)"/.exec(line)?.[1];
+    const addressed = line.includes("--from orca_session_id:");
+    const counted = provider === "claude" ? line.includes("\"usage\"") && line.includes("\"assistant\"") : line.includes("\"token_count\"");
+    if (!addressed && !counted) continue;
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
+    if (addressed) for (const chat of ownChats(entry)) chats.add(chat);
+    if (!Number.isFinite(at)) continue;
     if (provider === "claude" && entry.type === "assistant" && entry.message?.id && entry.message.usage) {
       const value = entry.message.usage;
-      messages.set(entry.message.id, { input: value.input_tokens ?? 0, output: value.output_tokens ?? 0,
+      messages.set(entry.message.id, { at, input: value.input_tokens ?? 0, output: value.output_tokens ?? 0,
         cacheRead: value.cache_read_input_tokens ?? 0, cacheWrite: value.cache_creation_input_tokens ?? 0 });
     } else if (provider === "codex" && entry.payload?.type === "token_count" && entry.payload.info?.total_token_usage) {
-      codexTotal = entry.payload.info.total_token_usage;
+      const value = entry.payload.info.total_token_usage, cacheRead = value.cached_input_tokens ?? 0;
+      // Codex의 input_tokens는 캐시에서 읽은 양을 포함한다. 캐시 밖 입력만 input으로 둔다.
+      totals.push({ at, input: Math.max(0, (value.input_tokens ?? 0) - cacheRead), output: value.output_tokens ?? 0,
+        cacheRead, cacheWrite: value.cache_write_input_tokens ?? 0 });
     }
   }
-  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-  if (provider === "claude") {
-    for (const value of messages.values()) for (const key of Object.keys(usage)) usage[key] += value[key];
-  } else if (codexTotal) {
-    // Codex의 input_tokens는 캐시에서 읽은 양을 포함한다. 캐시 밖 입력만 input으로 둔다.
-    usage.cacheRead = codexTotal.cached_input_tokens ?? 0;
-    usage.input = Math.max(0, (codexTotal.input_tokens ?? 0) - usage.cacheRead);
-    usage.cacheWrite = codexTotal.cache_write_input_tokens ?? 0;
-    usage.output = codexTotal.output_tokens ?? 0;
+  if (!chats.size && opening) chats.add(opening);
+  return { provider, chats, messages, totals, times, ...(parent && { member: memberOf(path, attributed) }) };
+}
+
+// 보낸 때부터 회신한 때까지만 센다. 같은 메시지가 여러 기록에 겹쳐도 ID마다 한 번만 센다.
+function usageBetween(reads, from, to) {
+  const inside = (value) => value.at >= from && value.at <= to;
+  const sum = none(), seen = new Set();
+  for (const read of reads) {
+    for (const [id, value] of read.messages) if (inside(value) && !seen.has(id)) { seen.add(id); add(sum, value); }
   }
-  return { chats, provider, usage, messages, first, last };
+  // Codex는 누적 합계를 적으므로 구간 앞의 마지막 값을 뺀다. 이어받은 기록은 앞 기록을 되풀이하므로 가장 많이 읽은 기록 하나만 쓴다.
+  const codex = reads.map((read) => {
+    const last = read.totals.findLast(inside), before = read.totals.findLast((value) => value.at < from) ?? none();
+    return last ? Object.fromEntries(amounts.map((key) => [key, Math.max(0, last[key] - before[key])])) : none();
+  }).reduce((best, value) => value.input + value.cacheRead > best.input + best.cacheRead ? value : best, none());
+  return add(sum, codex);
+}
+
+function workedBetween(reads, from, to) {
+  const times = reads.flatMap((read) => read.times.filter((at) => at >= from && at <= to)).sort((a, b) => a - b);
+  let worked = 0;
+  for (let index = 1; index < times.length; index++) {
+    const gap = times[index] - times[index - 1];
+    if (gap <= restAfter) worked += gap;
+  }
+  return { count: times.length, worked };
 }
 
 export function openUsageMeter({ db, scope, files = () => transcriptFiles(), interval = hour }) {
@@ -98,15 +140,24 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     provider TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, started_at INTEGER, ended_at INTEGER,
     first_measured_at INTEGER NOT NULL, measured_at INTEGER NOT NULL,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;`);
+  // worked_ms가 비어 있는 행은 대화 전체를 배정마다 적던 예전 측정이거나 재지 못한 배정이다. 합계에 넣지 않는다.
+  // 비서와 호스트가 동시에 열어도 한 번만 더하도록 쓰기 잠금을 잡고 확인한다.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment_usage') WHERE name='worked_ms'").get())
+      db.exec("ALTER TABLE runtime_assignment_usage ADD COLUMN worked_ms INTEGER; ALTER TABLE runtime_assignment_usage ADD COLUMN members TEXT");
+    db.exec("COMMIT");
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
   // 아직 한 번도 재지 않은 배정을 먼저 고른다. 최근 배정을 다시 재느라 오래된 배정이 48시간 밀리지 않게 한다.
-  const due = db.prepare(`SELECT a.goal,a.revision,a.assignment,a.role,a.chat,u.first_measured_at
+  const due = db.prepare(`SELECT a.goal,a.revision,a.assignment,a.role,a.chat,a.sending_at,a.replied_at,u.first_measured_at
     FROM runtime_assignment a LEFT JOIN runtime_assignment_usage u USING(scope,goal,revision,assignment)
-    WHERE a.scope=? AND a.chat IS NOT NULL AND a.reply IS NOT NULL AND (u.first_measured_at IS NULL OR ?-u.first_measured_at<?)
+    WHERE a.scope=? AND a.chat IS NOT NULL AND a.sending_at IS NOT NULL AND a.replied_at IS NOT NULL AND (u.first_measured_at IS NULL OR ?-u.first_measured_at<?)
     ORDER BY u.first_measured_at IS NOT NULL, a.rowid DESC LIMIT ?`);
-  const save = db.prepare(`INSERT INTO runtime_assignment_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  const save = db.prepare(`INSERT INTO runtime_assignment_usage(scope,goal,revision,assignment,role,provider,input,output,cache_read,cache_write,
+      started_at,ended_at,first_measured_at,measured_at,worked_ms,members) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(scope,goal,revision,assignment) DO UPDATE SET provider=excluded.provider,input=excluded.input,output=excluded.output,
       cache_read=excluded.cache_read,cache_write=excluded.cache_write,started_at=excluded.started_at,ended_at=excluded.ended_at,
-      measured_at=excluded.measured_at`);
+      measured_at=excluded.measured_at,worked_ms=excluded.worked_ms,members=excluded.members`);
   let nextPass = 0;
   // 바뀌지 않은 파일은 다시 읽지 않는다.
   const cache = new Map();
@@ -119,6 +170,23 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     const read = await readTranscript(file).catch(() => null);
     cache.set(file.path, { key, read });
     return read;
+  }
+
+  // 한 배정의 토큰과 일한 시간. 기록이 없거나 공급자가 섞이면 재지 못한 것으로 둔다.
+  function measureOne(reads, from, to) {
+    if (new Set(reads.map((read) => read.provider)).size !== 1) return null;
+    const { count, worked } = workedBetween(reads, from, to);
+    if (!count) return null;
+    const members = {};
+    for (const read of reads) {
+      if (!read.member) continue;
+      const one = workedBetween([read], from, to);
+      if (!one.count) continue;
+      const member = members[read.member] ??= { runs: 0, workedMs: 0, ...none() };
+      member.runs++; member.workedMs += one.worked;
+      add(member, usageBetween([read], from, to));
+    }
+    return { provider: reads[0].provider, usage: usageBetween(reads, from, to), worked, members };
   }
 
   // 유휴 감시용 모델 호출은 없다. 한 시간에 한 번 파일만 읽는다.
@@ -143,62 +211,40 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     }
     let measured = 0;
     for (const row of rows) {
-      const reads = byChat.get(row.chat) ?? [];
-      // 한 대화가 여러 기록 파일에 나오면 같은 공급자일 때만 합친다. Claude는 메시지 ID로 중복을 없앤다.
-      const providers = new Set(reads.map((read) => read.provider));
-      const usage = { input: null, output: null, cacheRead: null, cacheWrite: null };
-      let provider = null, started = null, ended = null;
-      if (providers.size === 1) {
-        provider = [...providers][0];
-        started = Math.min(...reads.map((read) => read.first ?? Infinity));
-        ended = Math.max(...reads.map((read) => read.last ?? -Infinity));
-        if (provider === "codex") Object.assign(usage, reads.reduce((best, read) =>
-          read.usage.input + read.usage.cacheRead >= best.input + best.cacheRead ? read.usage : best, reads[0].usage));
-        else {
-          // 세션 기록과 하위 에이전트 기록에 같은 메시지가 일부만 겹쳐도 메시지 ID마다 한 번만 센다.
-          const merged = new Map();
-          for (const read of reads) for (const [id, value] of read.messages) merged.set(id, value);
-          Object.assign(usage, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-          for (const value of merged.values()) for (const key of Object.keys(usage)) usage[key] += value[key];
-        }
-        measured++;
-      }
-      save.run(scope, row.goal, row.revision, row.assignment, row.role, provider, usage.input, usage.output,
-        usage.cacheRead, usage.cacheWrite, Number.isFinite(started) ? started : null, Number.isFinite(ended) ? ended : null,
-        row.first_measured_at ?? now, now);
+      const found = measureOne(byChat.get(row.chat) ?? [], row.sending_at, row.replied_at);
+      if (found) measured++;
+      save.run(scope, row.goal, row.revision, row.assignment, row.role, found?.provider ?? null, found?.usage.input ?? null, found?.usage.output ?? null,
+        found?.usage.cacheRead ?? null, found?.usage.cacheWrite ?? null, row.sending_at, row.replied_at,
+        row.first_measured_at ?? now, now, found?.worked ?? null, found ? JSON.stringify(found.members) : null);
     }
     return { state: "measured", measured, unmeasured: rows.length - measured };
   }
 
-  // 목표 판본별 합계. 측정은 대화 단위다. 한 대화를 여러 배정이 다시 쓰면 그 대화를 한 번만 센다.
-  // 측정하지 못한 대화는 0이 아니라 따로 센다.
+  // 목표 판본별 합계. 측정하지 못한 배정은 0이 아니라 따로 센다.
   function summary(goal, revision) {
-    const rows = db.prepare(`SELECT a.role, a.chat, u.provider, u.input, u.output, u.cache_read, u.cache_write, u.started_at, u.ended_at
+    const rows = db.prepare(`SELECT a.role, u.input, u.output, u.cache_read, u.cache_write, u.worked_ms, u.members
       FROM runtime_assignment a LEFT JOIN runtime_assignment_usage u USING(scope,goal,revision,assignment)
       WHERE a.scope=? AND a.goal=? AND a.revision=? AND a.chat IS NOT NULL`).all(scope, goal, revision);
-    const size = (row) => (row.input ?? 0) + (row.output ?? 0) + (row.cache_read ?? 0) + (row.cache_write ?? 0);
-    const measuredRow = (row) => row.input !== null && row.provider !== null;
-    // 대화마다 측정된 행 중 가장 많이 읽은 행 하나만 쓴다. 측정된 행이 없으면 측정 못 함이다.
-    const byChat = new Map();
+    const minutes = (ms) => Math.round(ms / 60_000);
+    const total = { measured: 0, unmeasured: 0, ...none(), workedMs: 0 }, byRole = {}, byMember = {};
     for (const row of rows) {
-      const best = byChat.get(row.chat);
-      if (!best || (measuredRow(row) && (!measuredRow(best) || size(row) > size(best)))) byChat.set(row.chat, row);
-    }
-    const blank = () => ({ measured: 0, unmeasured: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, minutes: 0 });
-    const total = blank();
-    const byRole = {};
-    for (const row of byChat.values()) {
-      const role = byRole[row.role] ??= blank();
+      const role = byRole[row.role] ??= { measured: 0, unmeasured: 0, ...none(), workedMs: 0 };
       for (const bucket of [total, role]) {
-        if (!measuredRow(row)) { bucket.unmeasured++; continue; }
-        bucket.measured++;
-        bucket.input += row.input; bucket.output += row.output;
-        bucket.cacheRead += row.cache_read; bucket.cacheWrite += row.cache_write;
-        if (row.started_at !== null && row.ended_at !== null) bucket.minutes += Math.round((row.ended_at - row.started_at) / 60_000);
+        if (row.worked_ms === null) { bucket.unmeasured++; continue; }
+        bucket.measured++; bucket.workedMs += row.worked_ms;
+        add(bucket, { input: row.input, output: row.output, cacheRead: row.cache_read, cacheWrite: row.cache_write });
+      }
+      if (row.worked_ms === null) continue;
+      for (const [name, value] of Object.entries(JSON.parse(row.members))) {
+        const member = byMember[name] ??= { runs: 0, ...none(), workedMs: 0 };
+        member.runs += value.runs; member.workedMs += value.workedMs;
+        add(member, value);
       }
     }
-    return { unit: "conversation", assignments: rows.length, ...total, byRole,
-      note: "측정은 배정이 아니라 대화 단위다. 같은 대화를 쓴 배정은 한 번만 세고, 대화 안의 다른 일의 토큰도 포함한다. Claude 하위 에이전트(팀원) 기록은 같은 대화에 더한다. unmeasured는 Gemini·Antigravity 대화이거나 기록 파일을 찾지 못한 대화다." };
+    const shown = ({ workedMs, ...rest }) => ({ ...rest, minutes: minutes(workedMs) });
+    const shownAll = (buckets) => Object.fromEntries(Object.entries(buckets).map(([name, bucket]) => [name, shown(bucket)]));
+    return { unit: "assignment", assignments: rows.length, ...shown(total), byRole: shownAll(byRole), byMember: shownAll(byMember),
+      note: "배정을 보낸 때부터 회신할 때까지만 센다. minutes는 일한 시간이고 기록이 10분 넘게 빈 구간은 뺀다. byRole에는 팀원의 양이 들어 있고 byMember는 그중 팀원 종류별 몫이다. unmeasured는 회신 전이거나, 보낸 시각·회신 시각을 적기 전의 배정이거나, Gemini·Antigravity 대화이거나, 기록 파일을 찾지 못한 배정이다." };
   }
   return { measure, summary };
 }

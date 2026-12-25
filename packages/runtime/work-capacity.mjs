@@ -24,6 +24,8 @@ const rewakeAfter = 30 * 60_000;
 // 깨운 대화가 다시 보내기까지 자리를 맡아 두는 시간. 넘으면 다음 배정이 그 자리를 쓰고, 깨운 배정은 순서를 유지한다.
 const reserveFor = 5 * 60_000;
 const forgetAfter = 24 * 60 * 60_000;
+// 지나간 대기 기록을 남겨 두는 기간. 어디서 얼마나 기다렸는지 나중에 잴 때 쓴다.
+const historyKept = 30 * 24 * 60 * 60_000;
 // A sent assignment counts until its PM chat shows as working.
 const holdFor = 3 * 60_000;
 // 자리를 기다리는 배정이 있을 때 Orca 작업 목록을 다시 읽는 간격. 5초마다 읽으면 몇 시간 기다리는 동안 Orca를 수천 번 부른다.
@@ -61,6 +63,15 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       db.exec("ALTER TABLE runtime_capacity_wait ADD COLUMN timed_out INTEGER NOT NULL DEFAULT 0");
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_capacity_wait') WHERE name='role'").get())
       db.exec("ALTER TABLE runtime_capacity_wait ADD COLUMN role TEXT");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_capacity_wait') WHERE name='reason'").get())
+      db.exec("ALTER TABLE runtime_capacity_wait ADD COLUMN reason TEXT");
+    // 대기 행은 여러 곳에서 지운다. 어디서 지우든 지나간 대기가 남도록 지울 때 옮겨 적는다.
+    db.exec(`CREATE TABLE IF NOT EXISTS runtime_capacity_wait_history(
+      scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
+      tier TEXT NOT NULL, role TEXT, reason TEXT, requested_at INTEGER NOT NULL, ended_at INTEGER NOT NULL) STRICT;
+      CREATE TRIGGER IF NOT EXISTS runtime_capacity_wait_ended AFTER DELETE ON runtime_capacity_wait BEGIN
+        INSERT INTO runtime_capacity_wait_history VALUES(OLD.scope,OLD.goal,OLD.revision,OLD.assignment,OLD.tier,OLD.role,OLD.reason,
+          OLD.requested_at,CAST(unixepoch('subsec')*1000 AS INTEGER)); END`);
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
   const hasAssignments = () => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_assignment'").get());
@@ -166,8 +177,8 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     if (known) return undefined;
     const update = paused();
     if (update) {
-      if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at)
-        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=0, chat=excluded.chat, tier=excluded.tier, role=excluded.role`)
+      if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at,reason)
+        VALUES(?,?,?,?,?,?,?,?,'update') ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=0, chat=excluded.chat, tier=excluded.tier, role=excluded.role, reason=excluded.reason`)
         .run(...key, chat, tier, role ?? null, now());
       return {state:"update_pending", assignmentId, tier, update:update.tag,
         next:chat ? "Agent-One 결함 수정판을 설치하는 동안 새 배정을 보내지 않습니다. 진행 상황을 체크포인트로 남기고 차례를 끝내세요. 설치가 끝나면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
@@ -194,9 +205,9 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       if (!reason) {
         db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
         db.prepare("INSERT INTO runtime_capacity_hold VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET held_at=excluded.held_at").run(...key, tier, at);
-      } else if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at)
-      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=0, chat=excluded.chat, tier=excluded.tier, role=excluded.role`)
-      .run(...key, chat, tier, role ?? null, at);
+      } else if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at,reason)
+      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=0, chat=excluded.chat, tier=excluded.tier, role=excluded.role, reason=excluded.reason`)
+      .run(...key, chat, tier, role ?? null, at, reason);
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     if (!reason) return undefined;
@@ -220,8 +231,8 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
   function resendLater({scope, goalId, revision, assignmentId, tier="standard", role, chat}) {
     const key = [scope, goalId, revision, assignmentId];
     db.prepare("DELETE FROM runtime_capacity_hold WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
-    if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at,timed_out)
-      VALUES(?,?,?,?,?,?,?,?,1) ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=1, chat=excluded.chat, tier=excluded.tier, role=excluded.role`)
+    if (chat) db.prepare(`INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at,timed_out,reason)
+      VALUES(?,?,?,?,?,?,?,?,1,'orca_timeout') ON CONFLICT DO UPDATE SET woken_at=NULL, wakes=0, timed_out=1, chat=excluded.chat, tier=excluded.tier, role=excluded.role, reason=excluded.reason`)
       .run(...key, chat, tier, role ?? null, now());
     return {state:"not_sent", reason:"orca_timeout", assignmentId, tier,
       next:"Orca 응답이 늦어 배정을 보내지 못했습니다. 자리를 기다리는 것이 아닙니다. 지금 같은 배정 ID로 다시 보내세요." +
@@ -233,6 +244,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     // 설치를 기다리는 동안은 자리가 나도 깨우지 않는다. 설치가 끝나면 다음 확인에서 차례대로 깨운다.
     if (paused()) return;
     const at = now();
+    db.prepare("DELETE FROM runtime_capacity_wait_history WHERE ended_at<?").run(at - historyKept);
     db.prepare("DELETE FROM runtime_capacity_wait WHERE requested_at<?").run(at - forgetAfter);
     // A waiter woken twice without resending gives up its place, so it cannot keep reserving a slot.
     db.prepare("DELETE FROM runtime_capacity_wait WHERE woken_at<? AND wakes>=2").run(at - rewakeAfter);

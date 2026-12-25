@@ -20,6 +20,9 @@ export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","a
 // 하위 팀원에게 일을 맡기거나 이어 시키는 도구 이름(Claude, Codex, Gemini).
 const helperTool=/^(?:Agent|Task|SendMessage)$|(?:^|[._/])(?:spawn_agent|invoke_subagent)$/u;
 
+// Orca는 메일 시각을 시간대 표시 없는 UTC로 적는다. 그대로 읽으면 PC의 시간대만큼 어긋난다.
+export const mailTime=value=>Date.parse(/^\d{4}-\d\d-\d\d[ T][\d:.]+$/u.test(value ?? "") ? value.replace(" ","T")+"Z" : value);
+
 export function validateAssignmentInput(a) {
   const instructions=a.instructions;
   if (!validArchiveReference(a.assignmentId) || typeof instructions!=="string" || !instructions.trim()
@@ -62,6 +65,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       db.exec("ALTER TABLE runtime_stopped_repair_task ADD COLUMN settling_at INTEGER");
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment') WHERE name='sending_at'").get())
       db.exec("ALTER TABLE runtime_assignment ADD COLUMN sending_at INTEGER");
+    // 회신 메일이 도착한 시각이다. 이 열이 생기기 전에 회신한 배정은 비어 있다.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment') WHERE name='replied_at'").get())
+      db.exec("ALTER TABLE runtime_assignment ADD COLUMN replied_at INTEGER");
   });
   const bindings = config.roleProfiles ?? [];
   if (new Set(bindings.map(b=>b.botId)).size!==bindings.length) throw Error("Each native bot must have one role binding");
@@ -708,7 +714,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const trace=mail ? undefined : await readAssignmentTrace(prior,chat);
     const reply=mail?.body ?? (trace?.done ? trace.answer : null);
     if (reply) {
-      const saved=await rememberChat({goalId:prior.goal,revision:prior.revision,assignmentId:prior.assignment},chat,reply);
+      const saved=await rememberChat({goalId:prior.goal,revision:prior.revision,assignmentId:prior.assignment},chat,reply,mail?.at);
       if (!saved || !(await response(saved,chat,saved.reply)).taskSettled) return {state:"unknown"};
       return {chat};
     }
@@ -1098,15 +1104,17 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     // Orca gives acknowledgements and results the same reply metadata. Only role output is actionable.
     const replies=roleAnswers(source,answers,request);
     const distinct=new Set(replies.map(m=>m.body));
-    const at=Math.max(...replies.map(m=>Date.parse(m.created_at)));
+    const at=Math.max(...replies.map(m=>mailTime(m.created_at)));
     if (distinct.size>1) return {conflict:true,at};
     if (distinct.size===1) return {body:replies[0].body,at};
   }
-  async function rememberChat(a, chat, reply) {
-    const updated=db.prepare(`UPDATE runtime_assignment AS a SET chat=?,reply=coalesce(reply,?)
+  async function rememberChat(a, chat, reply, at) {
+    const repliedAt=typeof reply!=="string" ? null : Number.isFinite(at) ? at : Date.now();
+    const updated=db.prepare(`UPDATE runtime_assignment AS a SET chat=?,reply=coalesce(reply,?),
+      replied_at=CASE WHEN reply IS NULL THEN ? ELSE replied_at END
       WHERE scope=? AND goal=? AND revision=? AND assignment=? AND (chat IS NULL OR chat=?)
       AND NOT EXISTS (SELECT 1 FROM runtime_undelivered_assignment_link l WHERE l.scope=a.scope AND l.goal=a.goal AND l.revision=a.revision AND l.assignment=a.assignment)`)
-      .run(chat,reply,...key(a),chat);
+      .run(chat,reply,repliedAt,...key(a),chat);
     if (!updated.changes) return;
     const stored=get(a);
     await nameChat(stored).catch(()=>{});
@@ -1225,7 +1233,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         if (mail?.conflict) return {state:"conflict",reason:"Different outcomes for the same handoff. Review the original replies before proceeding."};
         if (mail) {
           if (!fresh()) return {state:"stale"};
-          const stored=await rememberChat(a,chat,mail.body);
+          const stored=await rememberChat(a,chat,mail.body,mail.at);
           return stored ? response(stored,chat,stored.reply) : {state:"unknown"};
         }
         const trace=await readAssignmentTrace(row,chat);
