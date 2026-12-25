@@ -42,6 +42,21 @@ test("a reply that reached the mailbox counts without collect_role",async t=>{
   assert.equal(fixture.handoffAttempts.length,1);
 });
 
+test("an assignment records when it was sent and when its reply reached the mailbox",async t=>{
+  const {fixture,call,job,at,query}=await open(t);
+  const before=Date.now();
+  await call("assign_role",job("first"));
+  const times=()=>({...query("SELECT sending_at,replied_at FROM runtime_assignment WHERE assignment='first'")[0]});
+  assert.equal(times().replied_at,null);
+  // 비서가 늦게 수집해도 메일이 도착한 시각을 적는다.
+  const arrived=before+90_000;
+  fixture.reply("first",{},undefined,"ready",arrived);
+  await call("collect_role",at("first"));
+  await call("collect_role",at("first"));
+  assert.ok(times().sending_at>=before);
+  assert.equal(times().replied_at,arrived);
+});
+
 test("finish collects arrived replies and names what is still open",async t=>{
   const {fixture,call,goal,job}=await open(t);
   const {candidate}=await call("submit",{...goal,files:[{path:"result.txt",base64:Buffer.from("done").toString("base64")}]});
