@@ -94,5 +94,19 @@ export function openItemTime({ db, scope, call, bot, readers }) {
       ...(last.ended_at === null && { now: { state: last.state, meaning: timeStates[last.state], ...(last.detail && { detail: last.detail }),
         minutes: Math.round((last.seen_at - last.started_at) / 60_000) } }) };
   }
-  return { sample, view };
+
+  // 앞 Item이 또 다른 Item을 기다리면 끝까지 따라가, 이 순서가 실제로 어디에서 멈춰 있는지 돌려준다. 서로 기다리면 loop다.
+  function front(number) {
+    const chain = [];
+    for (let next = Number(number); chain.length < 8;) {
+      const row = db.prepare("SELECT * FROM runtime_item_time WHERE scope=? AND item_number=? AND ended_at IS NULL").get(scope, next);
+      if (!row) break;
+      if (chain.some((step) => step.item === next)) return { chain, loop: true, moving: false };
+      chain.push({ item: next, state: row.state, meaning: timeStates[row.state], minutes: Math.round((row.seen_at - row.started_at) / 60_000) });
+      if (row.state !== "item") break;
+      next = Number(row.detail);
+    }
+    return { chain, loop: false, moving: !chain.length || ["work", "assigned", "slot"].includes(chain.at(-1).state) };
+  }
+  return { sample, view, front };
 }
