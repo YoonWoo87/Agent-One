@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { confirmOwnerArchive, sha256, validArchiveReference, type ArchivePort } from "../../contracts/archive-v1.mts";
 import { isSha256, type Candidate, type Evidence, type EvidenceId, type GoalContract, type GoalId, type OtVerdict } from "../../contracts/draft.mts";
 import type { AcceptanceDecision, AcceptanceInput, CallerContext, FixedReport } from "../../contracts/integration-draft.mts";
-import { assessmentBlock, hasDocumentedOtCitations, isDocumentedPass, isOtEvidence, sameCandidate } from "./assessment.mts";
+import { assessmentBlock, currentEvidenceProjection, hasDocumentedOtCitations, isDocumentedPass, isOtEvidence, sameCandidate } from "./assessment.mts";
 import { schema } from "./schema.mts";
 
 type Permission = "manage" | "produce" | "evaluate" | "accept" | "read";
@@ -106,6 +106,7 @@ export class GoalLedger {
     if (actor.principalId !== evidence.submittedBy) throw new CoreDenied("Evidence author does not match caller");
     if (![evidence.id, evidence.testId, evidence.sourceRef].every(validArchiveReference)
       || typeof evidence.expected !== "string" || typeof evidence.observed !== "string"
+      || (evidence.supersedesEvidenceId !== undefined && !validArchiveReference(evidence.supersedesEvidenceId))
       || !["PASS", "FAIL", "UNPROVEN", "NOT_RUN"].includes(evidence.verdict)) throw new TypeError("Invalid evidence");
     this.#write(() => {
       const current = this.#requireCurrent(actor, evidence);
@@ -121,6 +122,18 @@ export class GoalLedger {
       if (prior) throw new CoreConflict("Evidence ID already belongs to different evidence");
       if (evidence.verdict === "PASS" && !isDocumentedPass(evidence)) {
         throw new TypeError("PASS evidence requires an expected and observed outcome");
+      }
+      if (evidence.supersedesEvidenceId !== undefined) {
+        if (evidence.verdict !== "PASS" || !isDocumentedPass(evidence)) {
+          throw new TypeError("Only documented PASS evidence can supersede an earlier UNPROVEN record");
+        }
+        const target = this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=? AND id=?")
+          .get(current.sequence, evidence.supersedesEvidenceId);
+        if (!target) throw new CoreConflict("Follow-up evidence must cite a prior UNPROVEN record on this candidate");
+        const previous = this.#json<Evidence>(target);
+        if (previous.verdict !== "UNPROVEN" || previous.testId !== evidence.testId || previous.expected !== evidence.expected) {
+          throw new CoreConflict("Follow-up evidence must match the prior UNPROVEN record's testId and expected outcome");
+        }
       }
       this.#db.prepare("INSERT INTO core_evidence VALUES (?,?,?)").run(current.sequence, evidence.id, value);
     });
@@ -185,9 +198,10 @@ export class GoalLedger {
       FROM core_evidence e JOIN core_candidate c ON c.sequence=e.candidate
       WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=?
       AND json_extract(e.value,'$.verdict')='FAIL'`).all(actor.ownerId,actor.projectId,candidate.goalId,candidate.revision);
-    return previous.filter(({test}) => !current.some(e=>e.testId===test && isDocumentedPass(e)
+    const projected = currentEvidenceProjection(current);
+    return previous.filter(({test}) => !projected.some(e=>e.testId===test && isDocumentedPass(e)
         && (!e.testId.startsWith("ot:") || citations?.includes(e.id)))
-      || current.some(e=>e.testId===test && e.verdict!=="PASS"));
+      || projected.some(e=>e.testId===test && e.verdict!=="PASS"));
   }
 
   recordDefectReview(actor: CoreActor, candidate: Candidate, unresolved: number): void {

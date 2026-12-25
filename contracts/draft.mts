@@ -36,6 +36,7 @@ export type Evidence = Candidate & {
   observed: string;
   sourceRef: string;
   verdict: TestVerdict;
+  supersedesEvidenceId?: EvidenceId;
 };
 
 export type OtVerdict = Candidate & {

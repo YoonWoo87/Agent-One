@@ -768,7 +768,8 @@ export function openRuntime(config, directory, dependencies = {}) {
         throw new Error(`Independent OT evidence needs a testId starting with ot:. Record this check as ot:${input.testId} and cite its evidence.id in the verdict.`);
       const actor=role==="producer"?producer:evaluator;
       const observation={...candidate,id:input.id,testId:input.testId,submittedBy:actor.principalId,
-        environment,verdict:input.verdict,expected:input.expected,observed:input.observed,sourceRef:input.sourceRef};
+        environment,verdict:input.verdict,expected:input.expected,observed:input.observed,sourceRef:input.sourceRef,
+        ...(input.supersedesEvidenceId!==undefined?{supersedesEvidenceId:input.supersedesEvidenceId}:{})};
       if (role==="evaluator") {
         const assignment=await assignments.evaluatorAssignment(candidate);
         transaction(()=>{
