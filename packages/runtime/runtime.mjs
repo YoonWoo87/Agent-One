@@ -601,6 +601,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="advance_item") return items.advance(input);
       if (action==="item_progress") return items.status(input);
       if (action==="record_decision") return items.recordOwnDecision(input);
+      if (action==="finish_track") return items.finishTrack(input);
       if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
@@ -652,7 +653,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       });
     }
     if (["assign_role","reassign_role","assign_rework"].includes(action) && role==="producer") {
-      const held=await admitAssignment(input);
+      const held=items.trackHold(input.goalId,input.role) ?? await admitAssignment(input);
       if (held) return held;
     }
     if (action==="assign_role" && role==="producer") return sendAssignment({...input,defect:undefined,supersedes:undefined});

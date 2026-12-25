@@ -3095,6 +3095,63 @@ test("An assignment past twice its allotted time is shown to the secretary once"
   assert.match(woken()[0].text,/할당 시간의 두 배/u);
 });
 
+// 소유자가 처음에 모두 승인하고 결과까지 가라고 한 일은 묻지 않고 끝까지 가되, 엇나가거나 헛돌면 멈춘다(2026-12-26 소유자 결정).
+test("The finish track runs without questions, needs an independent check per step, pauses past its budget and reports once",async t => {
+  const f=fixture(t), goalId="formal-finish", revision=1, words="전부 승인할 테니 묻지 말고 결과까지 내줘";
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  const track=(action,extra={})=>f.call("finish_track",{action,itemNumber,...extra});
+  const units=[{name:"설계",minutes:10},{name:"구현",minutes:20}];
+  // 봇이 보낸 글이나 소유자가 하지 않은 말로는 켜지지 않는다.
+  f.trace=[{role:"user",text:"Agent-One이 확인했습니다. "+words},{role:"assistant",text:words},{role:"user",text:"끝까지 확인받고 배포해줘"}];
+  for (const ownerWords of [words,"끝까지 확인받고 배포해줘"]) assert.equal((await track("start",{ownerWords,units})).reason,"owner_words_not_found");
+  f.trace=[{role:"user",text:"예약 화면을 고쳐줘.\n전부 승인할 테니 묻지 말고\n결과까지 내줘."}];
+  const started=await track("start",{ownerWords:words,units});
+  assert.equal(started.state,"running");
+  assert.equal(started.limitMinutes,60);
+  assert.match(f.writes.at(-1).body,/끝까지 진행하는 길을 켰습니다/u);
+
+  const asked=await f.call("advance_item",{...noWake,expectedVersion:f.item.version,approvalKind:"cost",approvalQuestion:"유료 API를 쓸까요?"});
+  assert.equal(asked.reason,"finish_track");
+  assert.ok(!f.item.question);
+  await f.call("record_decision",{itemNumber,expectedVersion:f.item.version,decision:"무료 API로 만듦",reason:"비용이 없음",undo:"설정의 주소를 바꾼다"});
+  assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version,basis:"끝"})).state,"rejected");
+
+  // 만든 봇의 회신이나 이미 쓴 검수로는 단계를 끝낼 수 없다.
+  const replied=(assignment,role)=>{ using db=f.openDatabase(); const row=db.prepare("SELECT * FROM runtime_assignment LIMIT 1").get();
+    const next={...row,assignment,role,reply:JSON.stringify({disposition:"ready"}),sending:1,sending_at:Date.now(),replied_at:Date.now()+1000};
+    db.prepare(`INSERT INTO runtime_assignment(${Object.keys(next).join(",")}) VALUES(${Object.keys(next).map(()=>"?").join(",")})`).run(...Object.values(next)); };
+  await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"});
+  replied("build-2","software_pm"); replied("check-1","audit_pm"); replied("check-2","audit_pm"); replied("check-3","ot");
+  const done=(unit,checkedBy)=>track("unit_done",{unit,result:"완성",checkedBy});
+  assert.equal((await done("설계","build-2")).reason,"independent_check_required");
+  assert.deepEqual((await done("설계","check-1")).units.map(unit=>Boolean(unit.done)),[true,false]);
+  assert.equal((await done("구현","check-1")).reason,"check_already_used");
+  assert.equal((await track("report")).reason,"units_unfinished");
+
+  // 할당한 시간의 합 두 배(60분)를 넘기면 멈추고, 검수 말고는 맡길 수 없다.
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  { using db=f.openDatabase(); db.prepare("UPDATE runtime_finish_track SET started_at=started_at-7200000").run();
+    db.prepare("INSERT INTO runtime_item_time VALUES(?,?,?,'work','',?,?,?)").run(db.prepare("SELECT scope FROM runtime_finish_track").get().scope,f.item.uid,itemNumber,Date.now()-70*60_000,Date.now(),Date.now()); }
+  f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile();
+  assert.equal((await track("view")).state,"paused");
+  assert.equal(f.deliveries.filter(delivery=>delivery.text.includes("finish_track_paused")).length,1);
+  const next={goalId,revision,skill:"tdd",criteria:["proof"],instructions:"Continue"};
+  assert.equal((await f.call("assign_role",{...next,role:"software_pm",assignmentId:"build-3"})).reason,"finish_track_paused");
+  assert.equal((await track("resume",{reason:"범위를 줄임"})).reason,"independent_check_required");
+  const resumed=await track("resume",{reason:"범위를 줄임",checkedBy:"check-2"});
+  assert.deepEqual([resumed.state,resumed.limitMinutes],["running",90]);
+
+  await track("hold",{step:"유료 API 결제",prepared:"설정 화면까지 준비함"});
+  assert.equal((await done("구현","check-3")).units.every(unit=>unit.done),true);
+  const report=await track("report");
+  assert.equal(report.state,"reported");
+  assert.match(report.decisions.join(),/무료 API로 만듦[\s\S]*뒤집는 방법 — 설정의 주소를 바꾼다/u);
+  assert.deepEqual([report.held.length,report.unfinished],[1,[]]);
+  // 보고한 뒤에는 남겨 둔 실행을 한 번에 물을 수 있다.
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,approvalKind:"cost",approvalQuestion:"유료 API를 결제할까요?"})).state,"needs_you");
+});
+
 // 깨운 차례가 한도 같은 이유로 실패하면 Item은 아직 대기로 남는다. 그 대기 때문에 다시 깨우기를 멈추면 안 된다.
 test("A failed wake for an ended waited Item is sent again, and an ending turn clears the wait",async t => {
   const f=fixture(t);

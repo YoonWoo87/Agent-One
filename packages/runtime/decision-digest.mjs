@@ -46,7 +46,7 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, timeReport =
   const unsent = db.prepare("SELECT rowid,item,kind,text FROM runtime_self_decision WHERE scope=? AND rowid>? ORDER BY rowid LIMIT ?");
 
   function record({ item, kind, text, at = Date.now() }) {
-    insert.run(scope, at, item, kind, flat(text, 300));
+    insert.run(scope, at, item, kind, flat(text, 1200));
   }
 
   const openChecks = (now = Date.now()) => db.prepare("SELECT id,item,text FROM runtime_owner_check WHERE scope=? AND result IS NULL AND at>? ORDER BY id")
