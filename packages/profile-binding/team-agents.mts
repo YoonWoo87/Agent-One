@@ -80,7 +80,9 @@ export const teams:Record<string,Member[]>={
 
 const answer="마지막 답은 한국어로 10줄 이내로 쓴다. 결과, 근거 파일 경로, 확인하지 못한 점을 적고 긴 로그나 원문은 붙이지 않는다. 받은 범위를 벗어난 일이 필요하면 하지 말고 이유를 적는다. 키, 토큰, 인증 파일은 읽거나 출력하지 않는다.";
 // 팀원 대화의 저장된 문맥은 5분 동안 요청이 없으면 사라져 다음 요청에서 전체를 다시 쓴다(2026-12-22 측정: 팀원 사용량의 약 13%).
-const waiting="명령 하나를 3분 넘게 기다리지 않는다. 더 걸리는 시험이나 빌드는 백그라운드로 실행해 출력을 파일에 남기고, 한 번에 3분 안쪽으로 나눠 끝났는지 확인한다. 시험 범위는 줄이지 않으며, 실행한 명령이 끝난 결과를 확인하기 전에는 마지막 답을 쓰지 않는다. 몇 분 넘게 걸리거나 메모리를 1GB 넘게 쓸 계산은 명령 첫 줄에 `# agent-one:heavy`를 적어 PC 전체에서 차례로 돌게 한다.";
+const waiting="명령 하나를 3분 넘게 기다리지 않는다. 더 걸리는 시험이나 빌드는 백그라운드로 실행해 출력을 파일에 남기고, 한 번에 3분 안쪽으로 나눠 끝났는지 확인한다. 실행한 명령이 끝난 결과를 확인하기 전에는 마지막 답을 쓰지 않는다. 몇 분 넘게 걸리거나 메모리를 1GB 넘게 쓸 계산은 명령 첫 줄에 `# agent-one:heavy`를 적어 PC 전체에서 차례로 돌게 한다.";
+// 팀원 작업 시간의 78%가 시험과 명령 대기였다(2026-12-25 측정). 전체 시험은 지시받았을 때만 돌린다.
+const testScope="시험은 바꾼 파일과 그 파일을 쓰는 코드의 시험만 파일 이름으로 지정해 돌린다. 세 개까지 지정한 시험은 차례를 기다리지 않는다. 실패하면 실패한 시험만 다시 돌려 고치고, 마지막에 지정한 시험을 한 번 함께 돌린다. 통과한 뒤 파일이 바뀌지 않았으면 같은 시험을 다시 돌리지 않는다. 전체 시험은 지시에 있을 때만 한 번 돌리고, 로그인·권한·DB나 여러 화면이 함께 쓰는 코드를 바꿨으면 전체 시험이 필요하다고 마지막 답에 적는다. 실패한 시험을 지우거나 건너뛰게 하지 않는다.";
 const digest=(text:string)=>createHash("sha256").update(text).digest("hex");
 const seal=(body:string)=>`# agent-one-team ${digest(body)}\n${body}`;
 
@@ -125,7 +127,7 @@ export function explicitClaudeTiers(file?:string):Set<Tier> {
 
 export function renderTeam(role:string,tiers:Tiers) {
   return (Object.hasOwn(teams,role) ? teams[role] : []).flatMap(member=>{
-    const description=`${member.use} (${grades[member.tier]}, ${member.tier})`, prompt=[member.work,...(member.tools.includes("Bash") ? [waiting] : []),answer].join("\n");
+    const description=`${member.use} (${grades[member.tier]}, ${member.tier})`, prompt=[member.work,...(member.tools.includes("Bash") ? [waiting] : []),...(member.writes && role!=="audit_pm" ? [testScope] : []),answer].join("\n");
     const claude={...tiers.claude[member.tier],...(member.effort && {effort:member.effort})};
     const codex={...tiers.codex[member.tier],...(member.effort && {effort:member.effort})};
     return [
