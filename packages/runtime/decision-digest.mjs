@@ -1,4 +1,4 @@
-// 비서가 소유자에게 묻지 않고 정한 것을 모아 하루 한 번 "Agent-One 업데이트 소식" 대화로 요약을 보낸다.
+// 비서가 소유자에게 묻지 않고 정한 것과 소유자만 할 수 있는 확인을 모아 하루 한 번 "Agent-One 업데이트 소식" 대화로 요약을 보낸다.
 import { randomUUID } from "node:crypto";
 import { sendLocal } from "./receive-github-review.mjs";
 import { SUBJECT } from "./update-briefing.mjs";
@@ -9,14 +9,19 @@ const day = 24 * 3600_000;
 // 한 번에 싣는 결정 수. 남은 것은 다음 요약에 이어서 싣는다.
 const perDigest = 40;
 const recheck = 10 * 60_000;
+// 소유자만 할 수 있는 확인은 일을 막지 않는다. 이 기간 동안 하루 요약에 보여 주고, 답이 없으면 확인하지 않은 채로 내린다.
+const checkKept = 7 * day;
+const kinds = { close: "닫음", screen: "화면(먼저 만듦)" };
 const flat = (value, size) => String(value ?? "").replace(/\s+/gu, " ").trim().slice(0, size);
 
-export function digestMessage(rows, date) {
+export function digestMessage(rows, date, checks = []) {
   return [
     `[비서 자율 결정 요약 ${date}] 지난 요약 뒤 비서가 소유자에게 묻지 않고 정한 것입니다.`,
     "이 목록을 소유자에게 짧게 그대로 보여 주세요. 바꾸고 싶은 것이 있으면 해당 Item에서 말해 달라고 한 줄 덧붙이고, 이 대화에서는 다른 일을 하지 마세요.",
     "",
-    ...rows.map((row) => `- Item ${row.item} · ${row.kind === "close" ? "닫음" : "결정"} · ${row.text}`),
+    ...rows.map((row) => `- Item ${row.item} · ${kinds[row.kind] ?? "결정"} · ${row.text}`),
+    ...(checks.length ? ["", "소유자만 할 수 있는 확인입니다. 급하지 않으며 답이 없어도 일은 계속됩니다. 소유자가 이 대화에서 결과를 말하면 owner_checks의 settle로 적고, 안 된다고 하면 고칠 Item을 하나 만드세요.",
+      ...checks.map((check) => `- 확인 ${check.id} · Item ${check.item} · ${check.text}`)] : []),
   ].join("\n");
 }
 
@@ -25,7 +30,9 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, send = (inpu
     scope TEXT NOT NULL, at INTEGER NOT NULL, item INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_decision_digest(
     scope TEXT PRIMARY KEY, chat TEXT, sent_at INTEGER NOT NULL DEFAULT 0, upto INTEGER NOT NULL DEFAULT 0,
-    pending_request TEXT, pending_message TEXT, pending_upto INTEGER, pending_submitted INTEGER NOT NULL DEFAULT 0) STRICT;`);
+    pending_request TEXT, pending_message TEXT, pending_upto INTEGER, pending_submitted INTEGER NOT NULL DEFAULT 0) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_owner_check(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, item INTEGER NOT NULL, text TEXT NOT NULL,
+    at INTEGER NOT NULL, result TEXT, settled_at INTEGER) STRICT;`);
   db.prepare("INSERT INTO runtime_decision_digest(scope) VALUES(?) ON CONFLICT DO NOTHING").run(scope);
   const state = db.prepare("SELECT * FROM runtime_decision_digest WHERE scope=?");
   const update = (fields) => {
@@ -40,6 +47,21 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, send = (inpu
     insert.run(scope, at, item, kind, flat(text, 300));
   }
 
+  const openChecks = (now = Date.now()) => db.prepare("SELECT id,item,text FROM runtime_owner_check WHERE scope=? AND result IS NULL AND at>? ORDER BY id")
+    .all(scope, now - checkKept).map((row) => ({ ...row }));
+  // 실기기 확인처럼 소유자만 할 수 있지만 일을 막지 않는 확인을 적거나, 소유자가 말한 결과를 적는다.
+  function ownerChecks({ add, settle, itemNumber }) {
+    if (add !== undefined) {
+      if (!Number.isSafeInteger(itemNumber) || itemNumber < 1 || !flat(add, 300)) throw Error("add needs itemNumber and one to 300 characters");
+      const text = flat(add, 300);
+      const same = db.prepare("SELECT 1 FROM runtime_owner_check WHERE scope=? AND item=? AND text=? AND result IS NULL").get(scope, itemNumber, text);
+      if (!same) db.prepare("INSERT INTO runtime_owner_check(scope,item,text,at) VALUES(?,?,?,?)").run(scope, itemNumber, text, Date.now());
+    }
+    if (settle !== undefined && !(flat(settle?.result, 300) && db.prepare("UPDATE runtime_owner_check SET result=?,settled_at=? WHERE scope=? AND id=? AND result IS NULL")
+      .run(flat(settle.result, 300), Date.now(), scope, settle.id).changes)) return { state: "check_not_found", open: openChecks() };
+    return { state: "listed", open: openChecks() };
+  }
+
   let nextCheck = 0;
   // now는 시험에서 바꿔 넣는다. 하루가 지나지 않았거나 실을 결정이 없으면 Orca를 부르지 않는다.
   async function tick(now = Date.now()) {
@@ -51,7 +73,8 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, send = (inpu
     const pending = saved.pending_request && saved.pending_message
       ? { request: saved.pending_request, message: saved.pending_message, upto: saved.pending_upto } : null;
     const rows = pending ? [] : unsent.all(scope, saved.upto, perDigest);
-    if ((!pending && !rows.length) || now < nextCheck) return { state: "idle" };
+    const checks = pending ? [] : openChecks(now);
+    if ((!pending && !rows.length && !checks.length) || now < nextCheck) return { state: "idle" };
     nextCheck = now + recheck;
     const list = await call(["bot", "chats", "--bot", bot, ...local]);
     if (!list?.ok || !Array.isArray(list.result?.chats)) return { state: "unavailable" };
@@ -61,7 +84,7 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, send = (inpu
       ?? open.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0];
     if (!chat || !safeId.test(chat.id ?? "")) return { state: "waiting_for_chat" };
     const sending = pending ?? {
-      request: randomUUID(), message: digestMessage(rows, new Date(now).toISOString().slice(0, 10)), upto: rows.at(-1).rowid,
+      request: randomUUID(), message: digestMessage(rows, new Date(now).toISOString().slice(0, 10), checks), upto: rows.at(-1)?.rowid ?? saved.upto,
     };
     if (!pending) update({ pending_request: sending.request, pending_message: sending.message, pending_upto: sending.upto, pending_submitted: 0 });
     const target = "orca_session_id:" + chat.id;
@@ -80,5 +103,5 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, send = (inpu
     update({ chat: chat.id, sent_at: now, upto: sending.upto, pending_request: null, pending_message: null, pending_upto: null, pending_submitted: 0 });
     return { state: "sent", chat: chat.id, upto: sending.upto };
   }
-  return { record, tick };
+  return { record, tick, ownerChecks };
 }

@@ -72,3 +72,16 @@ test("a lost send is retried with the same request and list", async () => {
   assert.equal(retried[3], pending.pending_message);
   assert.doesNotMatch(retried[3], /Item 99/u);
 });
+
+test("a check only the owner can do is shown for a week and never needs an answer", async () => {
+  const f = setup();
+  f.orca.chats.push({ id: "news1", closed: false, title: SUBJECT });
+  const now = Date.now();
+  const { open } = f.digest.ownerChecks({ itemNumber: 12, add: "휴대폰에서 알림이 오는지" });
+  assert.equal(f.digest.ownerChecks({ itemNumber: 12, add: "휴대폰에서 알림이 오는지" }).open.length, 1, "the same check is not listed twice");
+  assert.equal((await f.digest.tick(now + 1)).state, "sent");
+  assert.match(f.sent()[0][3], /확인 1 · Item 12 · 휴대폰에서 알림이 오는지/u);
+  assert.equal((await f.digest.tick(now + 8 * day)).state, "idle", "an unanswered check is dropped after a week");
+  assert.equal(f.digest.ownerChecks({ settle: { id: open[0].id, result: "됨" } }).open.length, 0);
+  assert.equal(f.digest.ownerChecks({ settle: { id: open[0].id, result: "됨" } }).state, "check_not_found");
+});
