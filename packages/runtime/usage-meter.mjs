@@ -46,7 +46,7 @@ export function transcriptFiles(home = homedir(), now = Date.now()) {
     for (const path of walk(project, 0, (file, name) => name.endsWith(".jsonl") && fresh(file))) claude.push({ provider: "claude", path });
     for (const session of subdirectories(project)) {
       const parent = join(project, basename(session) + ".jsonl");
-      const children = walk(join(session, "subagents"), 0, (file, name) => name.endsWith(".jsonl") && fresh(file));
+      const children = walk(join(session, "subagents"), 0, (file, name) => /^agent-.+\.jsonl$/u.test(name) && fresh(file));
       for (const path of children) claude.push({ provider: "claude", path, parent });
       // 오래된 부모 기록도 최근 하위 기록이 어느 대화 것인지 알려 주므로 크기만 보고 함께 읽는다.
       if (children.length && !claude.some((file) => file.path === parent)) {
@@ -66,22 +66,27 @@ function ownChats(entry) {
   return calls.flatMap((call) => [...JSON.stringify(call).matchAll(/--from orca_session_id:([a-f0-9-]{36})/g)].map((match) => match[1]));
 }
 
-// 하위 에이전트 기록 옆의 meta.json에 팀원 종류가 있다.
-function memberOf(path) {
+// 하위 에이전트 기록 옆의 meta.json에 팀원 종류가 있다. 없으면 기록 줄에 적힌 값을 쓴다.
+function memberOf(path, attributed) {
   try {
     const { agentType } = JSON.parse(readFileSync(path.replace(/\.jsonl$/u, ".meta.json"), "utf8"));
-    return typeof agentType === "string" && agentType ? agentType : "unknown";
-  } catch { return "unknown"; }
+    if (typeof agentType === "string" && agentType) return agentType;
+  } catch { /* 옛 기록에는 meta 파일이 없다. */ }
+  return attributed ?? "unknown";
 }
 
 // 한 기록 파일을 한 번 읽어 자기 대화 ID, 시각이 붙은 사용량, 줄마다의 시각을 모은다. 필요한 줄만 JSON으로 푼다.
 export async function readTranscript({ provider, path, parent }) {
   const chats = new Set(), messages = new Map(), totals = [], times = [];
+  let opening, attributed;
   const lines = createInterface({ input: createReadStream(path, { encoding: "utf8" }), crlfDelay: Infinity });
   for await (const line of lines) {
     const stamp = /"timestamp":"([^"]+)"/.exec(line);
     const at = stamp ? Date.parse(stamp[1]) : NaN;
     if (Number.isFinite(at)) times.push(at);
+    // 대화를 여는 첫 user 줄의 회신 주소는 자기 대화다(2026-12-26 PC 기록 95개 모두). 아직 명령을 실행하지 않은 대화만 이것으로 정한다.
+    if (opening === undefined && line.includes("\"type\":\"user\"")) opening = /--from orca_session_id:([a-f0-9-]{36})/.exec(line)?.[1] ?? "";
+    if (parent) attributed ??= /"attributionAgent":"([^"]+)"/.exec(line)?.[1];
     const addressed = line.includes("--from orca_session_id:");
     const counted = provider === "claude" ? line.includes("\"usage\"") && line.includes("\"assistant\"") : line.includes("\"token_count\"");
     if (!addressed && !counted) continue;
@@ -100,7 +105,8 @@ export async function readTranscript({ provider, path, parent }) {
         cacheRead, cacheWrite: value.cache_write_input_tokens ?? 0 });
     }
   }
-  return { provider, chats, messages, totals, times, ...(parent && { member: memberOf(path) }) };
+  if (!chats.size && opening) chats.add(opening);
+  return { provider, chats, messages, totals, times, ...(parent && { member: memberOf(path, attributed) }) };
 }
 
 // 보낸 때부터 회신한 때까지만 센다. 같은 메시지가 여러 기록에 겹쳐도 ID마다 한 번만 센다.

@@ -116,12 +116,17 @@ test("a transcript that only shows another chat's address is not counted for tha
   const usage = (output) => ({ input_tokens: 1, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
   writeFileSync(join(claudeDir, "pm.jsonl"), mention(chat(1)) + reply(chat(1)) + claudeTurn("m1", "2026-12-12T10:05:00.000Z", usage(10)));
   // 비서는 PM 대화의 주소가 적힌 기록을 읽는다.
-  writeFileSync(join(claudeDir, "secretary.jsonl"), mention(chat(1)) + reply(chat(9)) + claudeTurn("s1", "2026-12-12T10:05:00.000Z", usage(9000)));
+  writeFileSync(join(claudeDir, "secretary.jsonl"), mention(chat(9)) + mention(chat(1)) + claudeTurn("s1", "2026-12-12T10:05:00.000Z", usage(9000)));
   for (const file of transcriptFiles(home, now)) utimesSync(file.path, now / 1000, now / 1000);
+  // 회신 명령을 실행하지 않은 대화는 대화를 연 첫 줄의 주소로 안다.
+  writeFileSync(join(claudeDir, "silent.jsonl"), mention(chat(2)) + mention(chat(1)) + claudeTurn("q1", "2026-12-12T10:05:00.000Z", usage(300)));
+  utimesSync(join(claudeDir, "silent.jsonl"), now / 1000, now / 1000);
   assign("pm", "software_pm", chat(1));
+  assign("silent", "ot", chat(2));
   const meter = openUsageMeter({ db, scope: "s", files: () => transcriptFiles(home, now) });
   await meter.measure(now);
-  assert.equal(meter.summary("g1", 1).output, 10);
+  assert.equal(meter.summary("g1", 1).byRole.software_pm.output, 10);
+  assert.equal(meter.summary("g1", 1).byRole.ot.output, 300);
 });
 
 test("conversation totals stored by the earlier meter are left out until they are measured again", async () => {
@@ -152,6 +157,7 @@ test("subagent transcripts of an Orca bot session are added to that session's us
   // 같은 메시지가 부모 기록에도 나오면 한 번만 센다.
   appendFileSync(join(claudeDir, `${session}.jsonl`),
     claudeTurn("s1", "2026-12-12T10:10:00.000Z", { input_tokens: 20, output_tokens: 5000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }));
+  writeFileSync(join(subagents, "journal.jsonl"), "");
   // 다른 프로젝트 폴더의 하위 에이전트와 부모 없는 기록은 읽지 않는다.
   const other = join(home, ".claude", "projects", "C--Users-x-Desktop-project", session, "subagents");
   mkdirSync(other, { recursive: true });

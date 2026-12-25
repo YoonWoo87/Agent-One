@@ -20,6 +20,9 @@ export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","a
 // 하위 팀원에게 일을 맡기거나 이어 시키는 도구 이름(Claude, Codex, Gemini).
 const helperTool=/^(?:Agent|Task|SendMessage)$|(?:^|[._/])(?:spawn_agent|invoke_subagent)$/u;
 
+// Orca는 메일 시각을 시간대 표시 없는 UTC로 적는다. 그대로 읽으면 PC의 시간대만큼 어긋난다.
+export const mailTime=value=>Date.parse(/^\d{4}-\d\d-\d\d[ T][\d:.]+$/u.test(value ?? "") ? value.replace(" ","T")+"Z" : value);
+
 export function validateAssignmentInput(a) {
   const instructions=a.instructions;
   if (!validArchiveReference(a.assignmentId) || typeof instructions!=="string" || !instructions.trim()
@@ -1101,7 +1104,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     // Orca gives acknowledgements and results the same reply metadata. Only role output is actionable.
     const replies=roleAnswers(source,answers,request);
     const distinct=new Set(replies.map(m=>m.body));
-    const at=Math.max(...replies.map(m=>Date.parse(m.created_at)));
+    const at=Math.max(...replies.map(m=>mailTime(m.created_at)));
     if (distinct.size>1) return {conflict:true,at};
     if (distinct.size===1) return {body:replies[0].body,at};
   }

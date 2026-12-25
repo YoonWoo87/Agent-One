@@ -5,6 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
+import {mailTime} from "../../packages/runtime/assignments.mjs";
 import {createFormalWorkflowFixture} from "./formal-workflow-fixture.mjs";
 
 async function open(t) {
@@ -55,6 +56,12 @@ test("an assignment records when it was sent and when its reply reached the mail
   await call("collect_role",at("first"));
   assert.ok(times().sending_at>=before);
   assert.equal(times().replied_at,arrived);
+});
+
+test("a mail time without a time zone is read as UTC on any PC",()=>{
+  const utc=Date.UTC(2026,11,25,16,41,17);
+  for (const written of ["2026-12-25 16:41:17","2026-12-25T16:41:17","2026-12-25T16:41:17.000Z","2026-12-26T01:41:17+09:00"]) assert.equal(mailTime(written),utc);
+  assert.ok(Number.isNaN(mailTime(undefined)));
 });
 
 test("finish collects arrived replies and names what is still open",async t=>{
