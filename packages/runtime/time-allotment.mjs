@@ -2,7 +2,7 @@
 const minute = 60_000;
 // 최근 배정만 보고, 견줄 배정이 이보다 적으면 시간을 정하지 않는다.
 const recent = 50, enough = 5;
-export const overCauses = ["tests", "scope", "earlier_step", "command_wait", "rework", "other"];
+export const overNames = { tests: "시험이 느림", scope: "지시보다 일이 많음", earlier_step: "앞 단계 결과가 모자람", command_wait: "PC·NAS 차례", rework: "고친 것을 다시 고침", other: "그 밖" };
 export const timeRule = "timeAllotted comes from how long earlier assignments of this kind took. It is a signal, not a deadline: never skip or narrow a test or a review to fit it. " +
   "If the work took longer than limitMinutes, put timeOver:{cause,note} beside requiredOutputs. cause is tests (tests or builds were slow), scope (more work than the instructions said), " +
   "earlier_step (the previous result was incomplete), command_wait (waiting for a PC or NAS turn), rework (a fix failed and was redone) or other, and note is one Korean sentence. " +
@@ -27,6 +27,6 @@ export function allotTime(db, scope, { role, tier = "standard" }) {
 // 회신에 적힌 초과 사유. 형식이 다르면 없는 것으로 본다.
 export function timeOver(reply) {
   const value = parsed(reply)?.timeOver;
-  if (!overCauses.includes(value?.cause)) return undefined;
+  if (!Object.hasOwn(overNames, value?.cause ?? "")) return undefined;
   return { cause: value.cause, note: typeof value.note === "string" ? value.note.replace(/\s+/gu, " ").trim().slice(0, 300) : "" };
 }
