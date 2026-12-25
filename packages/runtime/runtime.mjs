@@ -600,6 +600,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="advance_item") return items.advance(input);
       if (action==="item_progress") return items.status(input);
       if (action==="record_decision") return items.recordOwnDecision(input);
+      if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
       if (action==="nas_deploy_status") return nasDeployment.status(input);

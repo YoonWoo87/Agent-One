@@ -735,9 +735,10 @@ test("An owner decision puts the original planned Item in Needs you exactly once
   f.item.status="planned";
   const approvalQuestion="별도 등록 경로의 판독 전용 슬롯 1회 사용을 승인하시겠습니까?";
   const request={...noWake,approvalKind:"cost",approvalQuestion};
-  assert.deepEqual(await f.call("advance_item",request),{
-    state:"needs_you",itemNumber,version:10,approvalQuestion
-  });
+  const {next,...asked}=await f.call("advance_item",request);
+  assert.deepEqual(asked,{state:"needs_you",itemNumber,version:10,approvalQuestion});
+  // 질문이 열려 있어도 답이 필요 없는 일을 이어가게 한다.
+  assert.match(next,/답 없이 할 수 있는 일/u);
   assert.equal(f.item.chat.id,chatId);
   assert.equal(f.item.owner.botId,botId);
   assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["승인","보류"]);
@@ -776,9 +777,8 @@ test("A lost owner decision write is confirmed by its two native events without 
   f.item.status="planned";
   f.loseWrite=true;
   const approvalQuestion="Approve the isolated run?";
-  assert.deepEqual(await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion}),{
-    state:"needs_you",itemNumber,version:10,approvalQuestion
-  });
+  const {next,...asked}=await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion});
+  assert.deepEqual(asked,{state:"needs_you",itemNumber,version:10,approvalQuestion});
   assert.equal(f.item.question.eventId,"e9");
   assert.equal(f.item.lastEventId,"e10");
   assert.equal(f.writes.length,1);
@@ -787,13 +787,13 @@ test("A lost owner decision write is confirmed by its two native events without 
 // 대부분의 결정은 추천안대로 갔다. 묻는 종류가 없는 질문은 올리지 않고 비서에게 직접 정하라고 돌려보낸다.
 test("An owner question without an owner-only kind is sent back for the secretary to decide",async t => {
   const f=fixture(t);
-  for (const approvalKind of [undefined,"deploy","close"]) {
+  for (const approvalKind of [undefined,"deploy","close","ui"]) {
     const result=await f.call("advance_item",{...noWake,...(approvalKind && {approvalKind}),approvalQuestion:"운영에 배포할까요?"});
     assert.equal(result.reason,"decide_yourself");
-    assert.ok(result.askKinds.includes("ui"));
-    assert.match(result.next,/비서가 추천안대로 정하세요/u);
+    assert.ok(!result.askKinds.includes("ui"));
+    assert.match(result.next,approvalKind==="ui" ? /추천안으로 먼저 만드세요/u : /비서가 추천안대로 정하세요/u);
   }
-  assert.equal((await f.call("advance_item",{...noWake,approvalKind:"ui"})).reason,"invalid_approval_question");
+  assert.equal((await f.call("advance_item",{...noWake,approvalKind:"scope"})).reason,"invalid_approval_question");
   assert.deepEqual(f.writes,[]);
   assert.equal(f.item.question,undefined);
 });
@@ -812,17 +812,18 @@ test("A decision the secretary made alone is noted on an in-progress Item and ke
   const planned=await f.call("record_decision",{...input,expectedVersion:f.item.version});
   assert.equal(planned.commented,false);
   assert.equal(f.writes.length,1,"a planned Item keeps its status untouched");
+  await f.call("record_decision",{...input,expectedVersion:f.item.version,whereToSee:"미리보기 첫 화면"});
   using db=f.openDatabase();
   assert.deepEqual(db.prepare("SELECT item,kind FROM runtime_self_decision ORDER BY rowid").all().map(row=>({...row})),
-    [{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"decision"}]);
+    [{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"screen"}]);
 });
 
-test("A user-visible choice can offer its own options, and only for ui, scope or owner_action",async t => {
+test("An owner choice can offer its own options, and only for scope or owner_action",async t => {
   const f=fixture(t);
   f.item.status="planned";
-  const approvalQuestion="첫 화면 로고는 어느 시안으로 할까요?";
+  const approvalQuestion="예약 기능을 어디까지 넓힐까요?";
   // 맞지 않는 선택지는 거부하지 않고 기본 선택지(승인·보류)로 올린다.
-  for (const [approvalKind,approvalOptions] of [["cost",["A","B"]],["ui",["A"]],["ui",["A","A"]],["ui",["A","B","C","D","E"]],["ui",["A",""]]]) {
+  for (const [approvalKind,approvalOptions] of [["cost",["A","B"]],["scope",["A"]],["scope",["A","A"]],["scope",["A","B","C","D","E"]],["scope",["A",""]]]) {
     const g=fixture(t);
     g.item.status="planned";
     const posted=await g.call("advance_item",{...noWake,approvalKind,approvalQuestion,approvalOptions});
@@ -830,10 +831,12 @@ test("A user-visible choice can offer its own options, and only for ui, scope or
     assert.deepEqual(posted.normalized,["approvalOptions"]);
     assert.deepEqual(g.item.question.decisions[0].replies.map(reply=>reply.label),["승인","보류"]);
   }
-  const result=await f.call("advance_item",{...noWake,approvalKind:"ui",approvalQuestion,approvalOptions:["시안 A","시안 B","시안 C"]});
+  const result=await f.call("advance_item",{...noWake,nextActions:["조회 화면부터 만든다"],approvalKind:"scope",approvalQuestion,approvalOptions:["시안 A","시안 B","시안 C"]});
   assert.equal(result.state,"needs_you");
   assert.deepEqual(f.item.question.decisions[0].replies.map(reply=>reply.label),["시안 A","시안 B","시안 C"]);
-  assert.match(f.writes[0].body,/질문 종류 — 사용자에게 보이는 UI·제품 결정/u);
+  assert.match(f.writes[0].body,/질문 종류 — 목표·범위 변경/u);
+  assert.match(f.writes[0].body,/답을 기다리는 동안 할 일 — 조회 화면부터 만든다/u);
+  assert.match(result.next,/nextActions에 적은 일을 이번 차례에 배정하세요/u);
   const check=fixture(t);
   check.item.status="planned";
   const posted=await check.call("advance_item",{...noWake,approvalKind:"owner_action",approvalQuestion:"휴대폰에서 알림이 왔나요?",approvalOptions:["됨","안 됨"]});
@@ -851,7 +854,7 @@ test("A scope question can offer the goal revision confirmation line as a choice
   const approvalQuestion="목표 범위를 rev2로 바꿀까요?";
   const digest=JSON.parse(confirmation).digest;
   const bad=[
-    ["ui",confirmation],["scope",confirmation+" "],["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.toUpperCase()})],
+    ["scope",confirmation+" "],["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.toUpperCase()})],
     ["scope",JSON.stringify({decision:"approve_goal_revision",digest:digest.slice(1)})],
     ["scope",JSON.stringify({digest,decision:"approve_goal_revision"})],
     ["scope",JSON.stringify({decision:"approve_goal_revision",digest,extra:1})]];
@@ -981,9 +984,8 @@ test("A lost owner decision write is recovered when Orca trims the approval cont
   f.loseWrite=true;
   const approvalQuestion="Approve the isolated run?";
   const prerequisite=noWake.prerequisite+"  \n\t";
-  assert.deepEqual(await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion,prerequisite}),{
-    state:"needs_you",itemNumber,version:10,approvalQuestion
-  });
+  const {next,...asked}=await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion,prerequisite});
+  assert.deepEqual(asked,{state:"needs_you",itemNumber,version:10,approvalQuestion});
   assert.equal(f.writes.length,1);
   assert.ok(f.writes[0].body.endsWith(noWake.prerequisite));
   assert.equal(f.events[0].data.ask.context,f.writes[0].body);

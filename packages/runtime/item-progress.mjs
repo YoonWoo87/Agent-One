@@ -59,7 +59,8 @@ const revisionConfirmation = label => {
   } catch { return false; }
 };
 // 소유자에게 묻는 질문의 종류. 이 밖의 결정(배포, Item 닫기, 계속 기다릴지, 구현 방법)은 비서가 정하고 근거를 남긴다.
-const askKinds = {ui:"사용자에게 보이는 UI·제품 결정",scope:"목표·범위 변경",cost:"새 비용",irreversible:"되돌리기 어려운 일",
+// 화면·제품 결정은 묻지 않고 먼저 만들어 보여 준다(2026-12-26 소유자 결정).
+const askKinds = {scope:"목표·범위 변경",cost:"새 비용",irreversible:"되돌리기 어려운 일",
   external:"외부 발송·돈",permission:"권한 확대",owner_action:"소유자만 할 수 있는 조치",
   operation:"운영 스크립트 실행"};
 const deploySucceeded = new Set(["succeeded","deployed"]);
@@ -1629,7 +1630,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           "막힌 단계가 목표의 완료 기준에 꼭 필요한지부터 판단하세요. 프로젝트 규칙이나 사용자 지시에 근거가 없는 조건이면 그 단계를 빼고 원래 목표로 돌아가세요.",
           "원래 목표·요청과 승인 범위를 대조하고, 막힌 단계의 원인 해결과 독립적으로 할 수 있는 일을 모두 확인하세요.",
           "별도로 해결할 수 있는 원인이면 이 대화의 등록 목표와 승인 역할로 advance_item의 remediation을 제출하세요. 같은 Item에 배정과 결과 확인이 연결됩니다. 독립 단계는 계속 진행하세요.",
-          "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 사용자에게 보이는 UI 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일에 대한 소유자 결정만 필요하면 advance_item의 approvalQuestion과 그 종류(approvalKind)로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
+          "이미 실패한 입력을 반복하거나 새 승인·권한을 가정하지 마세요. 목표·범위 변경, 새 비용, 되돌리기 어려운 일에 대한 소유자 결정만 필요하면 advance_item의 approvalQuestion과 그 종류(approvalKind)로 원래 Item에 질문하세요. 조치할 수 없는 외부 조건만 남으면 실제 시도와 증거를 기록하세요.",
         ]).join("\n");
         let receipt;
         if (job.submitted && job.payload===null) {
@@ -2164,8 +2165,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // 묻는 종류에 들지 않는 결정은 비서가 정한다. 종류가 없으면 질문을 올리지 않고 돌려보낸다.
       if (typeof approvalKind!=="string" || !Object.hasOwn(askKinds,approvalKind))
         return {...rejected(item,"decide_yourself"),askKinds:Object.keys(askKinds),
-          next:"이 결정은 비서가 추천안대로 정하세요. 정한 내용과 이유를 Item에 한 줄 남기고 진행하세요. 소유자에게 물어야 하는 종류(사용자에게 보이는 UI·제품 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일, 외부 발송·돈, 권한 확대, 소유자만 할 수 있는 조치)일 때만 approvalKind를 적어 다시 부르세요."};
-      if (askOptions!==undefined && (!["ui","scope","owner_action"].includes(approvalKind) || !Array.isArray(askOptions) || askOptions.length<2 ||
+          next:approvalKind==="ui" ? "화면·제품 결정은 묻지 않고 추천안으로 먼저 만드세요. record_decision에 고른 안과 이유, whereToSee에 볼 수 있는 곳을 적으면 소유자의 하루 요약에 실립니다. 소유자가 고쳐 달라고 하면 그때 고칩니다." :
+            "이 결정은 비서가 추천안대로 정하세요. 정한 내용과 이유를 Item에 한 줄 남기고 진행하세요. 소유자에게 물어야 하는 종류(목표·범위 변경, 새 비용, 되돌리기 어려운 일, 외부 발송·돈, 권한 확대, 소유자만 할 수 있는 조치)일 때만 approvalKind를 적어 다시 부르세요."};
+      if (askOptions!==undefined && (!["scope","owner_action"].includes(approvalKind) || !Array.isArray(askOptions) || askOptions.length<2 ||
           askOptions.length>4 || !askOptions.every(label=>text(label) && (label.length<=40 || approvalKind==="scope" && revisionConfirmation(label)) && label===label.trim() && !/[\u0000-\u001f]/u.test(label)) ||
           new Set(askOptions).size!==askOptions.length)) {
         // 범위 변경 확인 값을 잘못 옮긴 선택지는 기본 선택지로 바꾸면 승인해도 범위가 바뀌지 않으므로 돌려보낸다.
@@ -2339,6 +2341,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       const revisionAsk=approvalKind==="scope" && revisionConfirmation(askOptions?.[0] ?? "") && !askOptions.slice(1).includes("승인");
       const comment=["확인한 시도",...attempts.map(value=>"- "+value),
         ...(approvalReview ? ["앞선 답변으로 진행할 수 없는 이유 — "+approvalReview] : []),
+        ...(nextActions.length ? ["답을 기다리는 동안 할 일 — "+nextActions.join(" · ")] : []),
         "확인되지 않은 근거 — "+missing,"질문 종류 — "+askKinds[approvalKind],"승인이 필요한 범위 — "+prerequisite,
         ...(input.fullQuestion ? ["질문 전문 — "+input.fullQuestion] : []),
         // 범위 변경 확인 문구는 소유자에게 긴 버튼 대신 본문으로 보여 주고, 버튼은 "승인"으로 단다. 그 답은 확인 문구를 고른 것으로 인정된다.
@@ -2348,7 +2351,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (moved.error) return moved.error;
       db.prepare("INSERT INTO runtime_item_question VALUES(?,?,?,?,?)").run(scope,item.uid,approvalQuestion,approvalReview ?? null,Date.now());
       retireContinued.run(scope,item.uid,item.version);
-      return {state:"needs_you",approvalQuestion,...(normalized.length ? {normalized} : {}),...summary(moved.item)};
+      return {state:"needs_you",approvalQuestion,...(normalized.length ? {normalized} : {}),...summary(moved.item),
+        next:nextActions.length ? "질문이 열려 있어도 이 Item의 일은 멈추지 않습니다. nextActions에 적은 일을 이번 차례에 배정하세요." :
+          "질문이 열려 있어도 이 Item의 일은 멈추지 않습니다. 답 없이 할 수 있는 일(답마다 달라지지 않는 구현, 시험, 미리보기, 다음 단계 준비)을 찾아 이번 차례에 배정하세요. 정말 없을 때만 차례를 끝내세요."};
     }
     if (wakeId) {
       let verified;
@@ -2413,11 +2418,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   }
 
   // 소유자에게 묻지 않고 정한 결정을 Item에 한 줄 남기고 하루 요약에 싣는다.
-  async function recordOwnDecision({itemNumber,expectedVersion,decision,reason}) {
+  async function recordOwnDecision({itemNumber,expectedVersion,decision,reason,whereToSee}) {
     if (!text(decision) || decision.length>300 || !text(reason) || reason.length>300) throw Error("decision and reason must each be one to 300 characters");
+    if (whereToSee!==undefined && (!text(whereToSee) || whereToSee.length>200)) throw Error("whereToSee must be one to 200 characters");
     const {item}=await show(itemNumber);
     if (item.version!==expectedVersion) return rejected(item,"item_changed");
-    const line="비서 결정 — "+decision.trim()+" · 이유 — "+reason.trim();
+    const see=whereToSee ? " · 볼 곳 — "+whereToSee.trim() : "";
+    const line="비서 결정 — "+decision.trim()+" · 이유 — "+reason.trim()+see;
     // 진행 중인 Item에만 댓글을 단다. 예정·대기 Item은 상태 표시가 바뀌지 않게 요약에만 싣는다.
     let current=item;
     if (isWorking(item.status)) {
@@ -2425,7 +2432,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (moved.error) return moved.error;
       current=moved.item;
     }
-    recordDecision({item:item.number,kind:"decision",text:decision.trim()+" (이유: "+reason.trim()+")"});
+    recordDecision({item:item.number,kind:whereToSee ? "screen" : "decision",text:decision.trim()+" (이유: "+reason.trim()+")"+see});
     return {state:"recorded",commented:current!==item,...summary(current)};
   }
 
