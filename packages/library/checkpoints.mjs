@@ -5,6 +5,7 @@ import { archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveRefere
 const kinds = new Set(["decision", "interim", "test_finished", "item_closed"]);
 const maxBytes = 1024 * 1024;
 const fingerprint = (value) => sha256(Buffer.from(JSON.stringify(value)));
+const resendInterval = 10 * 60_000, resendsPerRound = 20;
 const validId = (value) => validArchiveReference(value) && value.length <= 128;
 export const checkpointPrefix = "checkpoint:";
 
@@ -105,8 +106,26 @@ export function openCheckpoints({ db, scope, ownerId, projectId, archive, transa
     return replay(input);
   }
 
+  // 자료실이 닫혀 있어 PC에 남은 체크포인트를 이어서 올린다. 닫힌 Item 기록은 Item 보관이 스스로 다시 올린다.
+  const waiting = db.prepare(`SELECT rowid,* FROM runtime_checkpoints
+    WHERE scope=? AND receipt IS NULL AND revoked=0 AND kind<>'item_closed' AND rowid>? ORDER BY rowid LIMIT ?`);
+  let nextResend = 0, last = 0;
+  async function resend(now = Date.now()) {
+    if (now < nextResend) return;
+    nextResend = now + resendInterval;
+    const rows = waiting.all(scope, last, resendsPerRound);
+    for (const row of rows) {
+      const result = await replay(details(row)).catch(() => undefined);
+      last = row.rowid;
+      // 아직 닫혀 있으면 더 시도하지 않는다. 한 건이 계속 막혀도 뒤의 것이 올라가도록 다음에는 그 뒤부터 본다.
+      if (result?.state === "held") return;
+    }
+    // 끝까지 봤으면 다음 확인 때 처음부터 다시 본다.
+    if (rows.length < resendsPerRound) last = 0;
+  }
+
   return {
-    capture, replay, find,
+    capture, replay, find, resend,
     rows: () => db.prepare(`SELECT source AS goal, 1 AS revision, text_by_path FROM runtime_checkpoints
       WHERE scope=? AND receipt IS NOT NULL AND revoked=0 ORDER BY goal, revision`).all(scope),
     revoke: (goal, revision) => db.prepare(`UPDATE runtime_checkpoints SET revoked=1,pending=NULL,text_by_path=NULL

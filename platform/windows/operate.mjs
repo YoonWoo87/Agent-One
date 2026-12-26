@@ -1,7 +1,7 @@
 // 검증된 Windows 환경을 공통 운영 MCP와 사설 원문 뷰어에 연결한다.
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { bindWindowsOwnerNas } from "./bind-owner-nas.mts";
 import { startPcCleanup } from "./pc-cleanup.mjs";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
@@ -19,6 +19,18 @@ function publicOriginal(href) {
   const url = new URL(href);
   url.pathname = viewerMount + url.pathname;
   return url.href;
+}
+
+// 개인 설정 폴더에 이 파일이 있는 동안 자료실에 연결하지 않는다. 실행 중인 프로그램도 바로 따르도록 매번 확인한다.
+export const libraryPause = (directory) => () => existsSync(join(directory, "library-paused"));
+
+export async function confirmLibrary(archive, paused) {
+  const library = archive.sink.kind === "owner-local" ? "local" : "nas";
+  if (paused()) return { library, smb: "paused" };
+  if ((await archive.probe()).state !== "ready") {
+    throw new Error(library === "local" ? "Windows local library could not be verified" : "Windows owner SMB connection could not be verified");
+  }
+  return { library, smb: library === "nas" ? "matched" : "not_used" };
 }
 
 function viewerIdentity(config) {
@@ -98,10 +110,11 @@ async function operate(configPath, mode, orcaExecutable, extra) {
   const policy = new URL("../../profiles/orca-session-policy.md", import.meta.url);
   const updateSettings = () => updateLocalSettings({ configPath, config, policy,
     roles: new URL("../../profiles/roles.json", import.meta.url), installPath: import.meta.dirname });
-  const archive = bindWindowsOwnerNas({ ownerId: config.ownerId, libraryId: config.libraryId }, config.nas);
+  const libraryPaused = libraryPause(dirname(configPath));
+  const archive = bindWindowsOwnerNas({ ownerId: config.ownerId, libraryId: config.libraryId }, config.nas, libraryPaused);
   if (archive.kind !== "ok") throw new Error("Windows owner NAS binding unavailable");
   const runtime = openRuntime(config, dirname(configPath), {
-    archive: archive.value, environment: "windows-native", publicOriginal,
+    archive: archive.value, environment: "windows-native", publicOriginal, libraryPaused,
     ...(["producer","evaluator"].includes(mode) && await resolveOrcaCaller(compatibleOrca(orcaExecutable))),
   });
   try {
@@ -116,13 +129,10 @@ async function operate(configPath, mode, orcaExecutable, extra) {
       await runViewer(config, runtime, Number(extra[0]), dirname(configPath), configPath);
     } else if (mode === "doctor") {
       viewerIdentity(config);
-      const library = archive.value.sink.kind === "owner-local" ? "local" : "nas";
-      if ((await archive.value.probe()).state !== "ready") {
-        throw new Error(library === "local" ? "Windows local library could not be verified" : "Windows owner SMB connection could not be verified");
-      }
+      const library = await confirmLibrary(archive.value, libraryPaused);
       await probeOrcaReportRoute(compatibleOrca(orcaExecutable), config.report.runId);
       const localSettings = existsSync(policy) ? await updateSettings().catch(() => ({ state: "unconfirmed" })) : undefined;
-      console.log(JSON.stringify({ orca: "reachable", library, smb: library === "nas" ? "matched" : "not_used", reportInbox: "readable", database: "open", viewerConfig: "valid", localSettings }));
+      console.log(JSON.stringify({ orca: "reachable", ...library, reportInbox: "readable", database: "open", viewerConfig: "valid", localSettings }));
     } else if (mode === "revoke") {
       const [goal, revision] = extra;
       console.log(JSON.stringify({ revoked: runtime.revoke(goal, Number(revision)) }));
