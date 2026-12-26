@@ -978,7 +978,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   async function response(row, chat, reply) {
     const review=reviewReply(row,reply);
-    // 나중 회신을 결과로 받았으면 앞선 다른 회신이 있었다는 것도 함께 알린다.
+    // 나중 회신을 결과로 받았으면 앞선 다른 회신이 있었다는 것도 함께 알린다. 큰 회신은 대화에 앞부분만 보이므로 결과의 맨 앞에 둔다.
     const earlier=row.earlier_replies ? {earlierReplies:JSON.parse(row.earlier_replies),
       earlierRepliesNext:"담당이 앞서 다른 내용으로 회신한 적이 있습니다. 결과는 나중 회신입니다. 앞선 회신의 원본을 Orca 메일에서 읽고, 물었던 것이나 막혔던 것이 나중 회신에서 풀렸는지 확인하세요. needs_owner였던 질문이 풀리지 않았으면 소유자에게 확인하세요."} : {};
     let taskSettled=Boolean(row.task_settled);
@@ -991,11 +991,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         if (historical) {
           // Native settlement may have succeeded before its local acknowledgement was saved.
           if (task?.status!=="completed" && task?.status!=="blocked") return {state:"unknown"};
-          return {state:"replied",chat,reply,outputReview:task.status==="completed"?{state:"present"}:review,taskSettled:true,...earlier};
+          return {...earlier,state:"replied",chat,reply,outputReview:task.status==="completed"?{state:"present"}:review,taskSettled:true};
         }
         taskSettled=task?.status===status;
       } catch {
-        return historical ? {state:"unknown"} : {state:"replied",chat,reply,outputReview:review,taskSettled:false,...earlier};
+        return historical ? {state:"unknown"} : {...earlier,state:"replied",chat,reply,outputReview:review,taskSettled:false};
       }
     }
     if (!taskSettled) {
@@ -1009,7 +1009,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         }
       } catch { /* Reconcile this idempotent status update when the secretary resumes. */ }
     }
-    return {state:"replied",chat,reply,outputReview:review,taskSettled,...earlier};
+    return {...earlier,state:"replied",chat,reply,outputReview:review,taskSettled};
   }
   async function botChats(row) {
     const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
