@@ -54,7 +54,7 @@ function localParts(root: string): boolean {
 }
 
 function bindWindowsOwnerLocal(
-  caller: LibraryScope, configured: Readonly<WindowsOwnerLocalBinding>,
+  caller: LibraryScope, configured: Readonly<WindowsOwnerLocalBinding>, paused: () => boolean,
 ): BoundaryResult<WindowsOwnerArchivePort> {
   const { ownerId, libraryId, sinkId, localRoot } = configured;
   if (ownerId !== caller.ownerId || libraryId !== caller.libraryId || !validArchiveReference(sinkId)) {
@@ -76,18 +76,19 @@ function bindWindowsOwnerLocal(
     }
     return { state: "ready" };
   }
-  return { kind: "ok", value: guardedPort(ownerId, archive, probe) };
+  return { kind: "ok", value: guardedPort(ownerId, archive, probe, paused) };
 }
 
 // Select the binding from trusted local settings after authenticating the owner and authorizing their library.
 export function bindWindowsOwnerNas(
   caller: LibraryScope, configured: Readonly<WindowsOwnerNasBinding | WindowsOwnerLocalBinding> | undefined,
+  paused: () => boolean = () => false,
 ): BoundaryResult<WindowsOwnerArchivePort> {
   if (![caller.ownerId, caller.libraryId].every(validArchiveReference)) {
     return { kind: "denied", reason: "An authenticated owner and authorized library are required" };
   }
   if (!configured) return { kind: "unknown", reason: "No Windows NAS binding is configured" };
-  if ("location" in configured && configured.location === "local") return bindWindowsOwnerLocal(caller, configured);
+  if ("location" in configured && configured.location === "local") return bindWindowsOwnerLocal(caller, configured, paused);
   if ("location" in configured && configured.location !== "nas") {
     return { kind: "denied", reason: "Choose nas or local as the library location" };
   }
@@ -134,13 +135,16 @@ export function bindWindowsOwnerNas(
     return { state: "ready" };
   }
 
-  return { kind: "ok", value: guardedPort(ownerId, archive, probe) };
+  return { kind: "ok", value: guardedPort(ownerId, archive, probe, paused) };
 }
 
 // Every storage access first confirms the owner and the configured location.
 function guardedPort(
-  ownerId: OwnerId, archive: FilesystemArchivePort, probe: WindowsOwnerArchivePort["probe"],
+  ownerId: OwnerId, archive: FilesystemArchivePort, connect: WindowsOwnerArchivePort["probe"], paused: () => boolean,
 ): WindowsOwnerArchivePort {
+  // 자료실을 잠시 멈춘 동안에는 폴더를 열지 않는다.
+  const probe: WindowsOwnerArchivePort["probe"] = async () => paused()
+    ? { state: "unknown", reason: "The library is paused on this PC. Retry the same request after the pause ends" } : connect();
   async function check(request: ArchiveRequest): Promise<Exclude<ArchiveResult, { state: "verified" }> | undefined> {
     if (request?.manifest?.ownerId !== ownerId || !validArchiveReference(request.requestRef)) {
       return { state: "denied", reason: "Archive request is invalid for the owner binding" };

@@ -47,7 +47,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   if (!/^run_[a-z0-9]+$/i.test(config.report?.runId ?? "") || !/^term_[a-z0-9_-]+$/i.test(config.report?.senderHandle ?? "")
     || (!dependencies.callOrca && !(typeof config.orcaExecutable === "string" && isAbsolute(config.orcaExecutable))))
     throw new Error("Invalid Orca report route or executable");
-  const { archive, environment, publicOriginal = (url) => url } = dependencies;
+  const { archive, environment, publicOriginal = (url) => url, libraryPaused = () => false } = dependencies;
   const originalLink = (locator) => publicOriginal(sourceUrl(origin, locator));
   if (environment !== "macos-native" && environment !== "windows-native") throw new Error("Unknown operational environment");
   if (!archive || archive.sink.ownerId !== ownerId) throw new Error("NAS binding unavailable");
@@ -333,12 +333,12 @@ export function openRuntime(config, directory, dependencies = {}) {
   // 중간·종료 보관은 기본으로 켠다. 소유자가 설정에 false를 적은 경우만 끈다.
   const checkpointCapture = config.checkpointCapture !== false;
   const itemArchive = openItemArchive({db, scope, call:callOrca, capture:input=>checkpoints.capture(input),
-    enabled:()=>checkpointCapture,secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
+    enabled:()=>checkpointCapture && !libraryPaused(),secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   // 배정 대화의 실제 토큰·시간을 공급자 기록 파일에서 읽는다. 모델을 부르지 않는다.
   const usageMeter = openUsageMeter({db, scope, ...(dependencies.callOrca && {files:dependencies.transcriptFiles ?? (()=>[])})});
   // 공식 수락이 드물어도 닫힌 Item과 체크포인트가 위키에 들어가도록 하루 한 번 도서관봇에게 정리를 맡긴다.
   const libraryCuration = openLibraryCuration({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
-    enabled:()=>checkpointCapture && Boolean(librarian && archive.wiki),
+    enabled:()=>checkpointCapture && !libraryPaused() && Boolean(librarian && archive.wiki),
     librarianBot:()=>{ try { const wiki=assignments.binding("wiki"); return Object.keys(wiki.skills ?? {}).includes("library-wiki") ? wiki.botId : undefined; } catch { return undefined; } }});
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
@@ -890,6 +890,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
     await itemArchive.sweep().catch(() => console.error("Closed Items could not be archived"));
+    if (checkpointCapture && !libraryPaused()) await checkpoints.resend().catch(() => console.error("Waiting checkpoints could not be archived"));
     await usageMeter.measure().catch(() => console.error("Assignment token usage could not be read"));
     await libraryCuration.tick().catch(() => console.error("Library wiki curation could not be requested"));
     await decisionDigest.tick().catch(() => console.error("The secretary's decision digest could not be sent"));
