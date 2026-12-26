@@ -208,8 +208,10 @@ for (const [kind,age,expected] of [["old",30*60_000,1],["just arrived",60_000,0]
       await execute("register_chat_goal",{...goal,chatId:fixture.origin});
       const review=fixture.job(goal,"ui_ux_pm","uncollected-review");
       await execute("assign_role",review);
-      fixture.reply(review.assignmentId,{},undefined,"ready",Date.now()-age);
-      if (kind==="conflicting") fixture.reply(review.assignmentId,{},undefined,"blocked",Date.now()-age);
+      // 시각이 같아야 충돌이다. 따로 재면 1ms 차이로 나중 회신이 선택돼 시험이 가끔 실패한다.
+      const at=Date.now()-age;
+      fixture.reply(review.assignmentId,{},undefined,"ready",at);
+      if (kind==="conflicting") fixture.reply(review.assignmentId,{},undefined,"blocked",at);
       // 확인은 비서 대화가 아닌 호스트에서 돈다. 다시 시작해도 두 번 알리지 않는다.
       for (let i=0;i<2;i++) {
         const host=fixture.open();
