@@ -225,6 +225,38 @@ for (const [kind,age,expected] of [["old",30*60_000,1],["just arrived",60_000,0]
     }
   });
 
+// 여행 237은 "소유자 답 필요" 회신 3분 뒤에 온 완료 회신이 충돌로 처리되어 모으지도 닫지도 못했다.
+for (const [kind,role,times,state] of [
+  ["the later one wins","ui_ux_pm",[60_000,240_000],"ready"],
+  ["the same time stays a conflict","ui_ux_pm",[60_000,60_000],"conflict"],
+  ["an unknown time stays a conflict","ui_ux_pm",[60_000,undefined],"conflict"],
+  ["an independent review stays a conflict","ot",[60_000,240_000],"conflict"],
+]) test("two different replies to one handoff: "+kind, async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-two-replies-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic second reply");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-two-replies",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const work=fixture.job(goal,role,"two-replies");
+    await execute("assign_role",work);
+    const base=Date.now()-600_000;
+    // 메일함은 최신 회신이 앞에 오는 순서를 보장하지 않으므로 나중 회신을 뒤에 둔다.
+    for (const [i,disposition] of ["needs_owner","ready"].entries())
+      fixture.reply("two-replies",{},undefined,disposition,times[i] && base+times[i]);
+    const collected=await execute("collect_role",work);
+    if (state==="conflict") return assert.equal(collected.state,"conflict");
+    assert.equal(collected.state,"replied");
+    assert.equal(JSON.parse(collected.reply).disposition,state);
+    assert.equal(collected.outputReview.state,"present");
+  } finally {
+    runtime.close();
+  }
+});
+
 test("an assignment cut off by an Orca timeout before it is recorded says so and can be sent again", async () => {
   using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-assign-timeout-"));
   const fixture=createFormalWorkflowFixture(directory.path,"synthetic assign timeout");

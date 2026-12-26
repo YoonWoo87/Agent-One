@@ -1105,10 +1105,12 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       m=>isReplyFor(source,request,m));
     // Orca gives acknowledgements and results the same reply metadata. Only role output is actionable.
     const replies=roleAnswers(source,answers,request);
-    const distinct=new Set(replies.map(m=>m.body));
+    if (!replies.length) return;
     const at=Math.max(...replies.map(m=>mailTime(m.created_at)));
-    if (distinct.size>1) return {conflict:true,at};
-    if (distinct.size===1) return {body:replies[0].body,at};
+    // 담당이 같은 지시에 다시 회신하면 나중 회신이 앞 회신을 고친 것이다. 독립 검수의 판정과 선후를 알 수 없는 회신은 고르지 않는다.
+    const latest=row.role==="ot" || Number.isNaN(at) ? replies : replies.filter(m=>mailTime(m.created_at)===at);
+    if (new Set(latest.map(m=>m.body)).size>1) return {conflict:true,at};
+    return {body:latest[0].body,at};
   }
   async function rememberChat(a, chat, reply, at) {
     const repliedAt=typeof reply!=="string" ? null : Number.isFinite(at) ? at : Date.now();
