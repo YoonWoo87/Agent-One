@@ -225,6 +225,35 @@ for (const [kind,age,expected] of [["old",30*60_000,1],["just arrived",60_000,0]
     }
   });
 
+test("an objection in a reply reaches the secretary with the result and stays until it is answered", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-objection-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic objection");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-objection",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const work=fixture.job(goal,"ui_ux_pm","objection-work");
+    await execute("assign_role",work);
+    assert.match(fixture.handoff("objection-work").spec.voiceRule,/You may disagree/);
+    fixture.reply("objection-work",{},undefined,"ready",Date.now()-60_000,
+      {objection:{what:"목록보다 달력이 먼저여야 합니다",evidence:"사용 기록 3건"},proposals:["지시에 대상 화면 이름이 없었습니다"]});
+    const collected=await execute("collect_role",work);
+    assert.equal(collected.outputReview.state,"present");
+    const [objection]=collected.objections;
+    assert.deepEqual([objection.text,objection.evidence],["목록보다 달력이 먼저여야 합니다","사용 기록 3건"]);
+    assert.match(collected.objectionsNext,/issue_board/u);
+    const answered=await execute("issue_board",{answer:{id:objection.id,verdict:"accept",reason:"사용 기록을 확인함"}});
+    assert.equal(answered.open.length,0);
+    assert.equal(answered.proposals[0].text,"지시에 대상 화면 이름이 없었습니다");
+    assert.equal((await execute("collect_role",work)).objections,undefined);
+  } finally {
+    runtime.close();
+  }
+});
+
 // 여행 237은 "소유자 답 필요" 회신 3분 뒤에 온 완료 회신이 충돌로 처리되어 모으지도 닫지도 못했다.
 for (const [kind,role,times,state] of [
   ["the later one wins","ui_ux_pm",[60_000,240_000],"ready"],

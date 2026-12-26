@@ -9,6 +9,7 @@ import { formatRoleSubject, formatSessionName, readProjectBrief } from "./projec
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
 import { handoffFile, handoffRule, workspaceRule, operationRule, releaseRule, itemRule, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { wakeChat } from "./work-capacity.mjs";
+import { voiceRule } from "./issue-board.mjs";
 import { teamRule } from "../profile-binding/team-agents.mts";
 import { allotTime, timeRule } from "./time-allotment.mjs";
 // 회신이 온 뒤 이만큼 지나도 수집되지 않으면 비서를 깨운다. 수집은 보통 1분 안에 끝난다. 오래된 회신은 이미 다른 방법으로 끝난 일일 수 있어 깨우지 않는다.
@@ -571,7 +572,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const handoff=formalPmRoles.includes(a.role) ? {handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
-      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,
+      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,
       ...(timeAllotted && {timeAllotted,timeRule}),
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
       ...(otEvaluation && {otManifest,otEvaluation}),profile:JSON.parse(snapshot),returnFormat});

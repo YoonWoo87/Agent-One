@@ -97,3 +97,14 @@ test("where the time went is sent even on a day without a decision", async () =>
   assert.equal(asked[0], 2 * day, "a long silence reports the last two days only");
   assert.match(asked[1], /새로 정한 것이 없습니다[\s\S]*Item 12 · 앞 Item 차례\(Item 9\) · 6시간째/u);
 });
+
+test("objections and proposals are shown with the secretary's answer", async () => {
+  const f = setup();
+  f.orca.chats.push({ id: "news1", closed: false, title: SUBJECT });
+  const digest = openDecisionDigest({ db: f.db, scope: "s", call: async () => ({ ok: true, result: { chats: f.orca.chats } }), secretaryBot: () => "bot_biseo",
+    issueReport: () => ["이의 1 · ui_ux_pm · 달력이 먼저여야 합니다 (근거: 사용 기록 3건) · 비서: 받아들이지 않음, 이번 범위가 아님"],
+    send: async (input) => { f.text = input.text; input.begin(); return { ok: true }; } });
+  assert.equal((await digest.tick(day)).state, "sent");
+  assert.match(f.text, /이의 1 · ui_ux_pm · 달력이 먼저여야 합니다/u);
+  assert.match(f.text, /ownerSaid/u);
+});

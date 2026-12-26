@@ -12,6 +12,7 @@ import { openItemArchive } from "./item-archive.mjs";
 import { openUsageMeter } from "./usage-meter.mjs";
 import { openLibraryCuration } from "./library-curation.mjs";
 import { openDecisionDigest } from "./decision-digest.mjs";
+import { openIssueBoard } from "./issue-board.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -109,9 +110,10 @@ export function openRuntime(config, directory, dependencies = {}) {
     await items.noteAssignmentSent(input.goalId,result);
     return result;
   };
+  const issueBoard = openIssueBoard({db,scope});
   // 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약한다.
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
-    timeReport:(since,now)=>items.timeReport(since,now),
+    timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
@@ -602,6 +604,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="item_progress") return items.status(input);
       if (action==="record_decision") return items.recordOwnDecision(input);
       if (action==="finish_track") return items.finishTrack(input);
+      if (action==="issue_board") return issueBoard.board(input);
       if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
@@ -675,6 +678,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
       if (!assignments.isHistoricalStalePm(input)) await items.noteRepairCollected(input,result);
       const ownerScripts=result.reply ? nasScript.ownerScripts(result.reply) : [];
+      if (result.reply) Object.assign(result,issueBoard.raisedBy(input.assignmentId));
       return ownerScripts.length ? {...result,ownerScripts,
         ownerScriptsNext:"이 스크립트들은 소유자 승인이 필요합니다. 배포 승인을 물을 때 prerequisite에 함께 적어 한 번에 물으세요."} : result;
     }
