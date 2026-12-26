@@ -245,13 +245,37 @@ for (const [kind,role,times,state] of [
     await execute("assign_role",work);
     const base=Date.now()-600_000;
     // 메일함은 최신 회신이 앞에 오는 순서를 보장하지 않으므로 나중 회신을 뒤에 둔다.
-    for (const [i,disposition] of ["needs_owner","ready"].entries())
-      fixture.reply("two-replies",{},undefined,disposition,times[i] && base+times[i]);
+    const [first]=["needs_owner","ready"].map((disposition,i)=>
+      fixture.reply("two-replies",{},undefined,disposition,times[i] && base+times[i]));
     const collected=await execute("collect_role",work);
     if (state==="conflict") return assert.equal(collected.state,"conflict");
     assert.equal(collected.state,"replied");
     assert.equal(JSON.parse(collected.reply).disposition,state);
     assert.equal(collected.outputReview.state,"present");
+    // 앞 회신은 결과로 쓰지 않아도 있었다는 사실, 상태, 메일 ID를 알린다. 메일함에서 밀려난 뒤 다시 읽어도 남는다.
+    assert.deepEqual(collected.earlierReplies,[{messageId:first,receivedAt:new Date(base+times[0]).toISOString(),disposition:"needs_owner"}]);
+    assert.match(collected.earlierRepliesNext,/needs_owner/u);
+    fixture.mail.splice(0);
+    assert.deepEqual((await execute("collect_role",work)).earlierReplies,collected.earlierReplies);
+  } finally {
+    runtime.close();
+  }
+});
+
+test("the same reply sent twice reports no earlier reply", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-same-reply-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic repeated reply");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-same-reply",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const work=fixture.job(goal,"ui_ux_pm","same-reply");
+    await execute("assign_role",work);
+    for (const age of [200_000,60_000]) fixture.reply("same-reply",{},undefined,"ready",Date.now()-age);
+    const collected=await execute("collect_role",work);
+    assert.equal(collected.state,"replied");
+    assert.equal(collected.earlierReplies,undefined);
   } finally {
     runtime.close();
   }

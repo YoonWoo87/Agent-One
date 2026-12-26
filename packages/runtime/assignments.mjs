@@ -69,6 +69,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     // 회신 메일이 도착한 시각이다. 이 열이 생기기 전에 회신한 배정은 비어 있다.
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment') WHERE name='replied_at'").get())
       db.exec("ALTER TABLE runtime_assignment ADD COLUMN replied_at INTEGER");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment') WHERE name='earlier_replies'").get())
+      db.exec("ALTER TABLE runtime_assignment ADD COLUMN earlier_replies TEXT");
   });
   const bindings = config.roleProfiles ?? [];
   if (new Set(bindings.map(b=>b.botId)).size!==bindings.length) throw Error("Each native bot must have one role binding");
@@ -716,7 +718,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const trace=mail ? undefined : await readAssignmentTrace(prior,chat);
     const reply=mail?.body ?? (trace?.done ? trace.answer : null);
     if (reply) {
-      const saved=await rememberChat({goalId:prior.goal,revision:prior.revision,assignmentId:prior.assignment},chat,reply,mail?.at);
+      const saved=await rememberChat({goalId:prior.goal,revision:prior.revision,assignmentId:prior.assignment},chat,reply,mail?.at,mail?.earlier);
       if (!saved || !(await response(saved,chat,saved.reply)).taskSettled) return {state:"unknown"};
       return {chat};
     }
@@ -976,6 +978,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   async function response(row, chat, reply) {
     const review=reviewReply(row,reply);
+    // 나중 회신을 결과로 받았으면 앞선 다른 회신이 있었다는 것도 함께 알린다.
+    const earlier=row.earlier_replies ? {earlierReplies:JSON.parse(row.earlier_replies),
+      earlierRepliesNext:"담당이 앞서 다른 내용으로 회신한 적이 있습니다. 결과는 나중 회신입니다. 앞선 회신의 원본을 Orca 메일에서 읽고, 물었던 것이나 막혔던 것이 나중 회신에서 풀렸는지 확인하세요. needs_owner였던 질문이 풀리지 않았으면 소유자에게 확인하세요."} : {};
     let taskSettled=Boolean(row.task_settled);
     const status=review.state==="present"?"completed":"blocked";
     const historical=historicalStalePm(row,review);
@@ -986,11 +991,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         if (historical) {
           // Native settlement may have succeeded before its local acknowledgement was saved.
           if (task?.status!=="completed" && task?.status!=="blocked") return {state:"unknown"};
-          return {state:"replied",chat,reply,outputReview:task.status==="completed"?{state:"present"}:review,taskSettled:true};
+          return {state:"replied",chat,reply,outputReview:task.status==="completed"?{state:"present"}:review,taskSettled:true,...earlier};
         }
         taskSettled=task?.status===status;
       } catch {
-        return historical ? {state:"unknown"} : {state:"replied",chat,reply,outputReview:review,taskSettled:false};
+        return historical ? {state:"unknown"} : {state:"replied",chat,reply,outputReview:review,taskSettled:false,...earlier};
       }
     }
     if (!taskSettled) {
@@ -1004,7 +1009,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         }
       } catch { /* Reconcile this idempotent status update when the secretary resumes. */ }
     }
-    return {state:"replied",chat,reply,outputReview:review,taskSettled};
+    return {state:"replied",chat,reply,outputReview:review,taskSettled,...earlier};
   }
   async function botChats(row) {
     const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
@@ -1110,15 +1115,20 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     // 담당이 같은 지시에 다시 회신하면 나중 회신이 앞 회신을 고친 것이다. 독립 검수의 판정과 선후를 알 수 없는 회신은 고르지 않는다.
     const latest=row.role==="ot" || Number.isNaN(at) ? replies : replies.filter(m=>mailTime(m.created_at)===at);
     if (new Set(latest.map(m=>m.body)).size>1) return {conflict:true,at};
-    return {body:latest[0].body,at};
+    const {body}=latest[0];
+    const earlier=[...new Map(replies.filter(m=>m.body!==body).map(m=>[m.body,m])).values()]
+      .sort((x,y)=>mailTime(x.created_at)-mailTime(y.created_at))
+      .map(m=>({messageId:m.id,receivedAt:m.created_at,disposition:JSON.parse(m.body).disposition ?? null}));
+    return {body,at,...(earlier.length ? {earlier} : {})};
   }
-  async function rememberChat(a, chat, reply, at) {
+  async function rememberChat(a, chat, reply, at, earlier) {
     const repliedAt=typeof reply!=="string" ? null : Number.isFinite(at) ? at : Date.now();
     const updated=db.prepare(`UPDATE runtime_assignment AS a SET chat=?,reply=coalesce(reply,?),
-      replied_at=CASE WHEN reply IS NULL THEN ? ELSE replied_at END
+      replied_at=CASE WHEN reply IS NULL THEN ? ELSE replied_at END,
+      earlier_replies=CASE WHEN reply IS NULL THEN ? ELSE earlier_replies END
       WHERE scope=? AND goal=? AND revision=? AND assignment=? AND (chat IS NULL OR chat=?)
       AND NOT EXISTS (SELECT 1 FROM runtime_undelivered_assignment_link l WHERE l.scope=a.scope AND l.goal=a.goal AND l.revision=a.revision AND l.assignment=a.assignment)`)
-      .run(chat,reply,repliedAt,...key(a),chat);
+      .run(chat,reply,repliedAt,earlier ? JSON.stringify(earlier) : null,...key(a),chat);
     if (!updated.changes) return;
     const stored=get(a);
     await nameChat(stored).catch(()=>{});
@@ -1237,7 +1247,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         if (mail?.conflict) return {state:"conflict",reason:"Different outcomes for the same handoff. Review the original replies before proceeding."};
         if (mail) {
           if (!fresh()) return {state:"stale"};
-          const stored=await rememberChat(a,chat,mail.body,mail.at);
+          const stored=await rememberChat(a,chat,mail.body,mail.at,mail.earlier);
           return stored ? response(stored,chat,stored.reply) : {state:"unknown"};
         }
         const trace=await readAssignmentTrace(row,chat);
