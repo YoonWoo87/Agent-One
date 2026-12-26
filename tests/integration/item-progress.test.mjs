@@ -844,6 +844,32 @@ test("An owner choice can offer its own options, and only for scope or owner_act
   assert.deepEqual(check.item.question.decisions[0].replies.map(reply=>reply.label),["됨","안 됨"]);
 });
 
+test("A question the owner already answered on another Item comes back with that answer before it is posted",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  const db=f.openDatabase();
+  const {scope}=db.prepare("SELECT scope FROM runtime_decision_digest").get();
+  const saved=(item,kind,question,answer)=>db.prepare("INSERT INTO runtime_owner_answer VALUES(?,?,?,?,?,?,?,?,?,?)")
+    .run(scope,item,1,question,1,77,kind,"e1",answer,Date.UTC(2026,11,20));
+  saved("item_other","owner_action","휴대폰에서 알림이 오는지 봐 주실 수 있나요?","네가 직접 확인해");
+  saved("item_cost","cost","지도 API 유료 구독을 시작할까요?","승인");
+  db.close();
+  const ask={...noWake,approvalKind:"owner_action",approvalQuestion:"휴대폰에서 알림이 오는지 봐 주실래요?"};
+  const back=await f.call("advance_item",ask);
+  assert.equal(back.reason,"precedent_review");
+  assert.deepEqual(back.precedents.map(({itemNumber,answer})=>[itemNumber,answer]),[[77,"네가 직접 확인해"]]);
+  assert.equal(f.writes.length,0);
+  assert.equal((await f.call("owner_answers",{query:"휴대폰 알림 확인"})).answers[0].itemNumber,77);
+  // 까닭을 적으면 올라가고, 비용처럼 매번 승인이 필요한 종류는 지난 답과 관계없이 묻는다.
+  assert.equal((await f.call("advance_item",{...ask,approvalReview:"이번에는 소유자 휴대폰에만 있는 설정을 봐야 함"})).state,"needs_you");
+  const g=fixture(t);
+  g.item.status="planned";
+  const other=g.openDatabase();
+  other.prepare("INSERT INTO runtime_owner_answer VALUES(?,?,?,?,?,?,?,?,?,?)").run(scope,"item_cost",1,"지도 API 유료 구독을 시작할까요?",1,78,"cost","e1","승인",1);
+  other.close();
+  assert.equal((await g.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion:"지도 API 유료 구독을 시작할까요?"})).state,"needs_you");
+});
+
 test("A scope question can offer the goal revision confirmation line as a choice despite its length",async t => {
   const f=fixture(t);
   const goal={goalId:"scope-choice",revision:1,objective:"Save a draft",requiredTestIds:["save"]};
