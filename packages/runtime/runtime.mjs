@@ -605,6 +605,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="record_decision") return items.recordOwnDecision(input);
       if (action==="finish_track") return items.finishTrack(input);
       if (action==="issue_board") return issueBoard.board(input);
+      if (action==="owner_answers") return {answers:items.searchAnswers(input.query)};
       if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
@@ -884,6 +885,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
     await items.sampleTime().catch(() => console.error("Item time could not be recorded"));
+    await items.collectAnswers().catch(() => console.error("Owner answers could not be read"));
     await capacity.reconcile().catch(() => console.error("Assignment capacity waits could not be read"));
     await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));

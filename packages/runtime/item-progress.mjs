@@ -6,6 +6,7 @@ import { sendLocal } from "./receive-github-review.mjs";
 import { approvingText, findOwnerApproval, readAround } from "./owner-approval.mjs";
 import { openReleaseBundle } from "./release-bundle.mjs";
 import { overNames, timeOver } from "./time-allotment.mjs";
+import { openOwnerAnswers } from "./owner-answers.mjs";
 import { openItemTime } from "./item-time.mjs";
 import { openFinishTrack, reviewRoles, saidByOwner } from "./finish-track.mjs";
 import { deploymentAdapters } from "./nas-deployment.mjs";
@@ -215,6 +216,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   });
   const releases=openReleaseBundle({db,scope,transaction});
   const tracks=openFinishTrack({db,scope});
+  const ownerAnswers=openOwnerAnswers({db,scope,call,kinds:askKinds});
   const askedQuestions=db.prepare("SELECT question,review FROM runtime_item_question WHERE scope=? AND item=? ORDER BY rowid");
   const getBlock = db.prepare("SELECT version,details FROM runtime_item_block WHERE scope=? AND item=?");
   const clearBlock = db.prepare("DELETE FROM runtime_item_block WHERE scope=? AND item=? AND version<=?");
@@ -2259,6 +2261,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (asked.length && (!approvalReview || asked.some(({review})=>review && compact(review)===compact(approvalReview))))
         return {...rejected(item,"approval_review_required"),previousQuestions:asked.map(({question})=>question),
           detail:"The owner already answered questions on this Item. Read those answers. If one covers this step, proceed. Otherwise state in approvalReview why none covers it, and put every remaining decision in this one question and its prerequisite."};
+      // 지난 답이 새 일의 승인이 될 수 없는 종류(비용, 삭제, 외부 발송, 권한, 운영 스크립트)는 늘 새로 묻는다.
+      // 범위 변경 확인 값이 붙은 질문도 그 값에 대한 승인이 있어야 하므로 다시 묻는다.
+      const precedents=["scope","owner_action"].includes(approvalKind) && !approvalReview && !askOptions?.some(revisionConfirmation) ? ownerAnswers.sameAsked(approvalQuestion,approvalKind,item.uid) : [];
+      if (precedents.length) return {...rejected(item,"precedent_review"),precedents,
+        next:"소유자가 다른 Item에서 비슷한 질문에 이미 답했습니다. 그 답이 여기에도 맞으면 묻지 말고 그대로 정해 record_decision에 어느 Item의 답을 따랐는지 적으세요. 맞지 않으면 까닭을 approvalReview에 적어 다시 부르세요."};
     }
     const {activeWorkers,unknown}=await observeDispatches(item);
     if (remediation !== undefined) {
@@ -2647,6 +2654,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {sampleTime:itemTime.sample,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.search,sampleTime:itemTime.sample,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }
