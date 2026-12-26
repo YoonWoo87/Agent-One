@@ -208,8 +208,10 @@ for (const [kind,age,expected] of [["old",30*60_000,1],["just arrived",60_000,0]
       await execute("register_chat_goal",{...goal,chatId:fixture.origin});
       const review=fixture.job(goal,"ui_ux_pm","uncollected-review");
       await execute("assign_role",review);
-      fixture.reply(review.assignmentId,{},undefined,"ready",Date.now()-age);
-      if (kind==="conflicting") fixture.reply(review.assignmentId,{},undefined,"blocked",Date.now()-age);
+      // 시각이 같아야 충돌이다. 따로 재면 1ms 차이로 나중 회신이 선택돼 시험이 가끔 실패한다.
+      const at=Date.now()-age;
+      fixture.reply(review.assignmentId,{},undefined,"ready",at);
+      if (kind==="conflicting") fixture.reply(review.assignmentId,{},undefined,"blocked",at);
       // 확인은 비서 대화가 아닌 호스트에서 돈다. 다시 시작해도 두 번 알리지 않는다.
       for (let i=0;i<2;i++) {
         const host=fixture.open();
@@ -246,7 +248,7 @@ for (const [kind,role,times,state] of [
     const base=Date.now()-600_000;
     // 메일함은 최신 회신이 앞에 오는 순서를 보장하지 않으므로 나중 회신을 뒤에 둔다.
     const [first]=["needs_owner","ready"].map((disposition,i)=>
-      fixture.reply("two-replies",{},undefined,disposition,times[i] && base+times[i]));
+      fixture.reply("two-replies",{notes:"가".repeat(68_000)},undefined,disposition,times[i] && base+times[i]));
     const collected=await execute("collect_role",work);
     if (state==="conflict") return assert.equal(collected.state,"conflict");
     assert.equal(collected.state,"replied");
@@ -254,7 +256,9 @@ for (const [kind,role,times,state] of [
     assert.equal(collected.outputReview.state,"present");
     // 앞 회신은 결과로 쓰지 않아도 있었다는 사실, 상태, 메일 ID를 알린다. 메일함에서 밀려난 뒤 다시 읽어도 남는다.
     assert.deepEqual(collected.earlierReplies,[{messageId:first,receivedAt:new Date(base+times[0]).toISOString(),disposition:"needs_owner"}]);
-    assert.match(collected.earlierRepliesNext,/needs_owner/u);
+    // 회신이 크면 대화에는 결과의 앞 2KB만 보인다(2026-12-26 여행 237의 68KB 회신). 그 안에 앞선 회신과 할 일이 모두 있어야 한다.
+    const shown=Buffer.from(JSON.stringify(collected)).subarray(0,2048).toString();
+    for (const part of [first,"needs_owner",collected.earlierRepliesNext]) assert.ok(shown.includes(part),part);
     fixture.mail.splice(0);
     assert.deepEqual((await execute("collect_role",work)).earlierReplies,collected.earlierReplies);
   } finally {
