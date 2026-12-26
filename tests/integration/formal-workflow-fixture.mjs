@@ -129,11 +129,11 @@ export function createFormalWorkflowFixture(directory,projectId) {
     }
   };
   function handoff(assignmentId) { return handoffs.find(h=>h.spec.assignment===assignmentId); }
-  function reply(assignmentId,fields={},from,disposition="ready",at) {
+  function reply(assignmentId,fields={},from,disposition="ready",at,beside={}) {
     const sent=handoff(assignmentId);
     const requiredOutputs={...Object.fromEntries(sent.spec.profile.lock.requiredOutputs.map(key=>[key,"Observed in the synthetic project"])),...fields};
     mail.push({id:"msg_formal"+mail.length,type:"status",run_id:run,from_handle:"orca_session_id:"+(from??sent.id),to_handle:"run:"+run,
-      thread_id:sent.messageId,created_at:at && new Date(at).toISOString(),payload:{requestId:sent.messageId,botAnswer:{}},body:JSON.stringify({disposition,requiredOutputs})});
+      thread_id:sent.messageId,created_at:at && new Date(at).toISOString(),payload:{requestId:sent.messageId,botAnswer:{}},body:JSON.stringify({disposition,requiredOutputs,...beside})});
     return mail.at(-1).id;
   }
   function job(goal,role,assignmentId=role) {

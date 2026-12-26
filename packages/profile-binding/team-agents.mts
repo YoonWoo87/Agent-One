@@ -78,7 +78,7 @@ export const teams:Record<string,Member[]>={
   ],
 };
 
-const answer="마지막 답은 한국어로 10줄 이내로 쓴다. 결과, 근거 파일 경로, 확인하지 못한 점을 적고 긴 로그나 원문은 붙이지 않는다. 받은 범위를 벗어난 일이 필요하면 하지 말고 이유를 적는다. 키, 토큰, 인증 파일은 읽거나 출력하지 않는다.";
+const answer="마지막 답은 한국어로 10줄 이내로 쓴다. 결과, 근거 파일 경로, 확인하지 못한 점을 적고 긴 로그나 원문은 붙이지 않는다. 받은 지시가 틀렸다고 보면 이견과 근거를 한 줄을 더한다. 받은 범위를 벗어난 일이 필요하면 하지 말고 이유를 적는다. 키, 토큰, 인증 파일은 읽거나 출력하지 않는다.";
 // 팀원 대화의 저장된 문맥은 5분 동안 요청이 없으면 사라져 다음 요청에서 전체를 다시 쓴다(2026-12-22 측정: 팀원 사용량의 약 13%).
 const waiting="명령 하나를 3분 넘게 기다리지 않는다. 더 걸리는 시험이나 빌드는 백그라운드로 실행해 출력을 파일에 남기고, 한 번에 3분 안쪽으로 나눠 끝났는지 확인한다. 실행한 명령이 끝난 결과를 확인하기 전에는 마지막 답을 쓰지 않는다. 몇 분 넘게 걸리거나 메모리를 1GB 넘게 쓸 계산은 명령 첫 줄에 `# agent-one:heavy`를 적어 PC 전체에서 차례로 돌게 한다.";
 // 팀원 작업 시간의 78%가 시험과 명령 대기였다(2026-12-25 측정). 전체 시험은 지시받았을 때만 돌린다.
@@ -100,7 +100,7 @@ export function teamRule(role:string) {
     `or a question the 선임연구원 could not settle. Use ${chief} (수석연구원) only for a critical assignment or one judgment the `+
     "책임연구원 could not settle, and state why in the handoff. The assignment tier names the grade to start with: light 연구원, "+
     "standard 선임연구원, deep 책임연구원, critical 수석연구원. An instruction to finish the work in this chat means no extra Orca worker; subagents stay in this chat. "+
-    "In the handoff, list each member you used with its grade, the model line of its file under .claude/agents, and what it returned, or why none fit. "+
+    "In the handoff, list each member you used with its grade, the model line of its file under .claude/agents, and what it returned, or why none fit. If a member returns 이견과 근거, check it, and put what holds in objection. "+
     "답변, 진행 안내, 인계는 팀원 결과가 영어여도 한국어로 쓴다.";
 }
 

@@ -9,6 +9,7 @@ import { formatRoleSubject, formatSessionName, readProjectBrief } from "./projec
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
 import { handoffFile, handoffRule, workspaceRule, operationRule, releaseRule, itemRule, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { wakeChat } from "./work-capacity.mjs";
+import { voiceRule } from "./issue-board.mjs";
 import { teamRule } from "../profile-binding/team-agents.mts";
 import { againReviewRule, changedSinceReview, firstReviewRule } from "./review-scope.mjs";
 import { allotTime, timeRule } from "./time-allotment.mjs";
@@ -573,7 +574,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const handoff=formalPmRoles.includes(a.role) ? {handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
-      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,
+      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,
       ...(timeAllotted && {timeAllotted,timeRule}),
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
       ...(a.role==="ot" && {reviewRule:sinceReview ? againReviewRule : firstReviewRule}),...(sinceReview && {changedSinceReview:sinceReview}),
