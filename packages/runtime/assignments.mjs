@@ -505,6 +505,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const successor=a.role==="ot" && linkedOt.get(scope,a.goalId,a.revision,candidateSha256)?.successor;
     if (successor && (!a.supersedes || !await beforeAssignmentSend?.(a,{requireRepair:true})))
       throw Error("Use the authorized Item repair for the linked blocked OT");
+    // 후보에 실패한 독립 시험이 적혀 있으면 같은 후보로는 합격할 수 없다. 검수를 돌린 뒤가 아니라 보내기 전에 알린다.
+    const failedHere=a.role==="ot" && !successor && candidateSha256 && db.prepare(`SELECT DISTINCT json_extract(e.value,'$.testId') AS testId
+      FROM core_evidence e JOIN core_candidate c ON c.sequence=e.candidate WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=?
+      AND json_extract(e.value,'$.verdict')='FAIL' AND json_extract(e.value,'$.testId') GLOB 'ot:*'`)
+      .all(producer.ownerId,producer.projectId,a.goalId,a.revision,candidateSha256);
+    if (failedHere?.length) throw Error("This candidate already failed "+failedHere.map(({testId})=>testId).join(", ")+
+      ", so it cannot pass a retest. Register the corrected files, including changed tools and documents, with replace_candidate and then assign the review");
     const candidate={ownerId:producer.ownerId,goalId:a.goalId,revision:a.revision,candidateSha256};
     const identity={ownerId:producer.ownerId,roleId:a.role,botId:b.botId};
     const lock=await prepareRoleRun(ports.profiles,producer,{candidate,identity,
