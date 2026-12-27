@@ -133,3 +133,11 @@ test("the secretary builds screen choices first and decides doubtful questions b
   assert.match(text,/질문을 올려도 Item을 세우지 않는다/u);
   assert.doesNotMatch(text,/애매하면 묻는 쪽/u);
 });
+
+// 닫기 거절 조건은 코드(closeBlockedBy)와 같아야 한다. 회신 없는 옛 배정 기록은 닫기를 막지 않는다.
+test("secretary close rule matches what complete_existing_item refuses",()=>{
+  const text=readFileSync(join(import.meta.dirname,"..","..","profiles","roles","secretary","SOUL.template.md"),"utf8");
+  assert.doesNotMatch(text,/끝나지 않은 배정이 있으면 닫지 않는다/u);
+  assert.match(text,/담당이 지금 일하고 있거나 아직 읽지 않은 회신이 있으면 닫지 않는다/u);
+  assert.match(text,/회신 없이 남은 배정 기록은 닫기를 막지 않고/u);
+});
