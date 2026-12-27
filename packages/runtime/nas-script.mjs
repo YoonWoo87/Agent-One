@@ -283,7 +283,11 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
 
     const label=`Agent-One Item ${item.number} ${purpose.trim()}`;
     let result=await runCopy(runner,basename(scriptPath),bytes,label,timeout);
-    if (plan) result=await settleOwn(plan,result,(script,step)=>runCopy(runner,script.name,script.bytes,`${label} (${step})`,timeout));
+    // 확인·되돌리기도 각각 오래 걸릴 수 있어 단계마다 실행 중 표시의 시각을 새로 적는다. 마지막 단계 뒤 runWindow가 지나면 더 막지 않는다.
+    if (plan) result=await settleOwn(plan,result,(script,step)=>{
+      db.prepare("UPDATE runtime_nas_script_run SET started_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").run(now(),...key);
+      return runCopy(runner,script.name,script.bytes,`${label} (${step})`,timeout);
+    });
     db.prepare("UPDATE runtime_nas_script_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?")
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
     // 실행은 이미 끝났으므로 요약 기록이 실패해도 결과는 그대로 돌려준다.

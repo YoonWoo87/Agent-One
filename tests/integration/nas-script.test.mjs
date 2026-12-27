@@ -608,3 +608,16 @@ test("going back to an older deployed commit stays possible with the owner's app
   const ran=await f.openShared().execute({itemNumber:153,expectedVersion:9,project:"travel",scriptPath:f.templateFile,scriptSha256:hash,approvalEventId:"e23",purpose:"이전 판 복귀",timeout:600});
   assert.equal(ran.state,"completed");
 });
+
+test("each step of a secretary-decided run renews the running mark, so a long rollback still holds the NAS",async t=>{
+  const f=ownFixture(t);
+  let clock=1_000_000_000_000; const ages=[];
+  const nas=openNasScript({dir:f.dir,db:f.db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,now:()=>clock,
+    runScript:async(registered,{script:path})=>{
+      clock+=12*60_000;
+      ages.push(clock-f.db.prepare("SELECT started_at FROM runtime_nas_script_run").get().started_at);
+      return {state:"completed",exit_code:path.endsWith("check.py") ? 1 : 0};
+    }});
+  assert.equal((await nas.execute(f.input)).state,"rolled_back");
+  assert.deepEqual(ages,[12*60_000,12*60_000,12*60_000]);
+});
