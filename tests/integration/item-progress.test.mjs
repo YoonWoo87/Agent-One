@@ -21,7 +21,8 @@ const attempts = ["Official buying power and positions returned HTTP 200",
   "Official transactions returned their last page without an opening balance"];
 const noWake = {itemNumber,expectedVersion:8,wakeId:"",nextActions:[],attempts,
   missing:"Settled cash at the reference time remains unproven",
-  prerequisite:"An authorized record of the opening settled balance"};
+  prerequisite:"An authorized record of the opening settled balance",
+  waitResult:{result:"closed",what:"필요한 결과"},remainingWork:[{work:"결과를 대조한다",needsResult:true}],ownerSteps:["다음 단계 승인"]};
 
 function ownerConfirmation(item,owner,request=noWake) {
   return JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,owner,missing:request.missing,prerequisite:request.prerequisite});
@@ -787,6 +788,18 @@ test("A second owner question on one Item needs a reason why the earlier answers
   answered();
   assert.equal((await ask("Restart the service?",review)).reason,"approval_review_required");
   assert.equal(f.writes.length,2);
+});
+
+// 2026-12-27 Item 270·279: 설치 승인을 받은 뒤 로그인과 값 입력을 카드로 또 물었다.
+test("The first owner question lists everything the Item will need from the owner",async t => {
+  const f=fixture(t);
+  f.item.status="planned";
+  const ask=ownerSteps=>f.call("advance_item",{...noWake,approvalKind:"permission",approvalQuestion:"새 NAS에 설치할까요?",ownerSteps});
+  assert.equal((await ask(undefined)).reason,"owner_steps_required");
+  assert.equal((await ask([])).reason,"owner_steps_required");
+  assert.deepEqual(f.writes,[]);
+  assert.equal((await ask(["설치 승인","GitHub 휴대폰 확인","비밀값 입력 창"])).state,"needs_you");
+  assert.match(f.writes[0].body,/끝날 때까지 소유자께 필요한 것 전부\n- 설치 승인\n- GitHub 휴대폰 확인\n- 비밀값 입력 창/u);
 });
 
 test("A lost owner decision write is confirmed by its two native events without replay",async t => {
@@ -3026,6 +3039,60 @@ test("item_progress shows where the Item's time went, using the assignment, slot
   assert.deepEqual([waiting.state,waiting.detail],["item","212"]);
 });
 
+// 2026-12-27 여행 Item 180·253·258·276·286이 배포 Item 270이 닫히기를 기다리며 줄을 섰다. 26번 깨웠지만 같은 대기가 다시 걸렸다.
+test("An Item cannot wait while it has work of its own, for a release Item to close, for a result that exists or for a free slot",async t => {
+  const f=fixture(t);
+  const other={...structuredClone(f.item),uid:"synthetic-release-item",number:270,links:[]};
+  f.items.push(other);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  const wait=(result,remainingWork=[{work:"새 서버에서 확인",needsResult:true}])=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:270,
+    waitResult:{result,what:"새 NAS에서 1.37 서버가 켜짐"},remainingWork});
+  const sql=(text,...values)=>{ using db=f.openDatabase(); return db.prepare(text).run(...values); };
+  const scope=JSON.stringify(["owner","project","library"]);
+  assert.equal((await f.call("advance_item",{...noWake,waitForItem:270,waitResult:undefined})).reason,"wait_result_required");
+  assert.equal((await wait("deployed",[])).reason,"wait_result_required");
+  // 258: 승인 카드 문장과 스크립트는 배포 전에도 만들 수 있었다.
+  const mixed=await wait("deployed",[{work:"승인 카드 문장 고치기",needsResult:false},{work:"게시 스크립트 만들기",needsResult:false},{work:"휴대폰에서 적용 확인",needsResult:true}]);
+  assert.deepEqual([mixed.reason,mixed.startNow],["independent_work_first",["승인 카드 문장 고치기","게시 스크립트 만들기"]]);
+  sql("INSERT INTO runtime_release_bundle(scope,item,item_number,project,state) VALUES(?,?,270,'여행','locked')",scope,other.uid);
+  // 180·253: 배포 Item은 닫히기를 기다리지 않는다.
+  assert.equal((await wait("closed")).reason,"wait_for_release_result");
+  assert.equal((await wait("code")).reason,"wait_for_release_result");
+  assert.deepEqual(f.writes,[]);
+  assert.equal((await wait("deployed")).state,"waiting");
+  assert.match(f.item.wait.text,/^Agent-One \[item:270:synthetic-release-item\] Item 270의 배포가 운영에 켜지면 재개 · 새 NAS에서/u);
+  assert.deepEqual((await f.call("item_progress",{itemNumber:270})).waitedBy.map(row=>[row.itemNumber,row.what]),[[itemNumber,"새 NAS에서 1.37 서버가 켜짐"]]);
+
+  // 270의 첫 설치는 배포 접수를 거치지 않고 스크립트로 끝났다. 도는 중이거나 방금 끝났으면 다음 단계가 남은 것으로 본다.
+  const run=(id,state,minutes,exit=0)=>sql(`INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,result,started_at,finished_at)
+    VALUES(?,'travel',?,'e1',?,270,'설치',?,?,?,?)`,scope,other.uid,id,state,state==="running" ? null : JSON.stringify({state,exit_code:exit}),Date.now()-minutes*60_000,state==="running" ? null : Date.now()-minutes*60_000);
+  const woken=()=>f.deliveries.filter(delivery=>delivery.text.includes("waited_item_deployed")).length;
+  const settle=async () => { f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  f.turn="done";
+  f.item.wait.at=Date.now()-6*60*60_000;
+  run("a","completed",60);
+  run("b","running",5);
+  await settle();
+  assert.equal(woken(),0);
+  sql("DELETE FROM runtime_nas_script_run WHERE script_sha256='b'");
+  run("c","completed",5);
+  await settle();
+  assert.equal(woken(),0);
+  sql("UPDATE runtime_nas_script_run SET finished_at=finished_at-1800000,started_at=started_at-1800000 WHERE script_sha256='c'");
+  await settle(); await settle();
+  assert.equal(woken(),1);
+  f.turn="working";
+  assert.equal((await f.call("item_progress",{itemNumber})).state,"in_progress");
+  assert.equal((await f.call("item_progress",{itemNumber:270})).waitedBy,undefined);
+  // 결과가 이미 있으면 같은 대기를 다시 걸 수 없다.
+  assert.equal((await wait("deployed")).reason,"result_ready");
+
+  // 286: 자리를 기다리는 배정은 줄이 깨우므로 다른 Item을 기다리지 않는다.
+  await f.call("register_chat_goal",{goalId:"slot-goal",revision:1,objective:"Fix",requiredTestIds:["proof"],chatId,itemNumber});
+  sql("INSERT INTO runtime_capacity_wait(scope,goal,revision,assignment,chat,tier,role,requested_at,reason) VALUES(?,'slot-goal',1,'fix-1',?,'standard','software_pm',?,'items')",scope,chatId,Date.now());
+  assert.equal((await wait("redeployed")).reason,"slot_wait_is_automatic");
+});
+
 // 기다리던 Item이 닫히지 않았어도 배포됐거나 소유자의 답만 남으면, 필요한 결과가 이미 나왔을 수 있으므로 한 번 깨운다(2026-12-23 Item 180·225).
 for (const [reason,said,happen] of [
   ["waited_item_needs_owner",/Item 212에 소유자의 답만 남은 것/u,(f,other)=>{ other.status="needs_you"; other.question={eventId:"e20",decisions:[{question:"Does it work on the phone?"}]}; }],
@@ -3036,7 +3103,7 @@ for (const [reason,said,happen] of [
   const other={...structuredClone(f.item),uid:"synthetic-other-item",number:212};
   f.items.push(other);
   f.page=()=>({botId,items:structuredClone(f.items)});
-  const wait=()=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:212});
+  const wait=()=>f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:212,waitResult:{result:"redeployed",what:"다음 배포"}});
   const settle=async () => { f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
   const woken=reason=>f.deliveries.filter(delivery=>delivery.text.includes(reason));
   f.deploy=(item,request,at,state="deployed")=>{
@@ -3408,6 +3475,51 @@ test("A release Item closes only after it is locked and every fix has a producti
   assert.equal((await finish()).state,"completed");
 });
 
+// 배포가 하루 넘게 밀린 사이 끝난 수정이 다음 묶음으로만 가서 한 번 더 배포해야 했다(2026-12-27 Item 270·276).
+test("Fixes finished after the lock ship with a release that has not gone out or is redeployed, and its first live fix wakes waiting Items",async t => {
+  const f=await bundleFixture(t), later="e".repeat(40);
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  await f.manage("open",{project:"여행"});
+  await f.close();
+  assert.equal((await f.manage("lock",{candidate:f.commit,takeIn:[303]})).reason,"not_in_next_bundle");
+  assert.equal((await f.manage("lock",{candidate:f.commit})).state,"locked");
+  f.add(301); f.add(303,"in_progress"); f.add(304,"in_progress");
+  await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"});
+  await f.call("register_chat_goal",{goalId:"next-goal",revision:1,objective:"Next",requiredTestIds:["proof"],chatId,itemNumber:301});
+  f.report({commit:later,testsPassed:true,tests:"13 passed"});
+  f.sql("UPDATE runtime_assignment SET goal='next-goal' WHERE instr(reply,?)>0 RETURNING goal",later);
+  const load=number=>f.call("complete_existing_item",{itemNumber:number,expectedVersion:3,basis:"묶음 브랜치 시험 통과",release:{...f.release,releaseItem:301,commit:later}});
+  const loaded=await load(303);
+  assert.equal(loaded.state,"completed",JSON.stringify(loaded));
+  assert.match(loaded.next,/배포 Item 300[\s\S]*takeIn/u);
+  await load(304);
+  await f.call("release_bundle",{action:"ready",itemNumber:301});
+
+  const refused=await f.manage("lock",{candidate:later});
+  assert.deepEqual([refused.reason,refused.items,refused.releaseItem],["finished_fixes_waiting",[303,304],301]);
+  assert.equal((await f.manage("lock",{candidate:later,takeIn:[]})).state,"locked");
+  const bundles=()=>f.sql("SELECT item_number,bundle FROM runtime_release_entry ORDER BY item_number").map(row=>[row.item_number,row.bundle.slice(-3)]);
+  assert.deepEqual(bundles(),[[itemNumber,"300"],[303,"301"],[304,"301"]]);
+  assert.equal((await f.manage("lock",{candidate:later,takeIn:[303]})).release.candidate,later);
+  assert.deepEqual(bundles(),[[itemNumber,"300"],[303,"300"],[304,"301"]]);
+  assert.notEqual(f.sql("SELECT requested_at FROM runtime_release_bundle WHERE item_number=301")[0].requested_at,null);
+
+  // 일부를 운영에서 확인한 뒤 다시 배포할 때도 실을 수 있고, 확인을 적은 시각에 기다리던 Item이 깨어난다.
+  const waiting=f.add(302,"waiting");
+  waiting.wait={text:`Agent-One [item:300:${f.bundle.uid}] 끝나면 재개`,at:Date.now()-1000};
+  const woke=()=>f.deliveries.filter(delivery=>/waited_item_deployed/u.test(delivery.text)).length;
+  const pass=async()=>{ f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  await pass();
+  assert.equal(woke(),0);
+  const applied=number=>f.manage("record",{results:[{itemNumber:number,outcome:"applied",note:"운영에서 확인"}]});
+  assert.equal((await applied(itemNumber)).state,"recorded");
+  await pass(); await pass();
+  assert.equal(woke(),1);
+  assert.equal((await f.manage("lock",{candidate:later,takeIn:[304]})).state,"locked");
+  assert.equal(f.sql("SELECT requested_at FROM runtime_release_bundle WHERE item_number=301")[0].requested_at,null);
+  assert.deepEqual((await f.call("item_progress",{itemNumber:300})).release.items.map(entry=>[entry.itemNumber,entry.state]),[[itemNumber,"applied"],[303,"loaded"],[304,"loaded"]]);
+});
+
 test("The release Item's chat wakes a day after the first fix or right away when asked, and a waiting Item learns the fix is not live",async t => {
   const f=await bundleFixture(t);
   f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
@@ -3656,7 +3768,7 @@ test("A successful deployment of the awaited Item wakes an exhausted Item and co
   const other={...structuredClone(f.item),uid:"synthetic-other-item",number:212};
   f.items.push(other);
   f.page=()=>({botId,items:structuredClone(f.items.filter(item=>item.number===itemNumber))});
-  await f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:212});
+  await f.call("advance_item",{...noWake,expectedVersion:f.item.version,waitForItem:212,waitResult:{result:"deployed",what:"그 배포"}});
   {
     using db=f.openDatabase();
     db.prepare(`INSERT INTO runtime_nas_request(scope,project,item,item_uid,chat,bot,candidate,request_id,baseline,last_state,updated_at)
