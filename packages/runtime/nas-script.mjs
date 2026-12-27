@@ -371,7 +371,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     const rows=db.prepare("SELECT candidate, baseline<>'{}' AS sent FROM runtime_nas_request WHERE project=? AND last_state=? ORDER BY sent DESC, rowid DESC").all(project,success);
     const latest=rows[0].sent || rows.every(row=>row.candidate===rows[0].candidate) ? rows[0].candidate : null;
     if (latest!==candidate) return {state:"candidate_superseded",latestCandidate:latest,
-      next:"이 후보 뒤에 다른 후보가 배포에 성공했습니다. latestCandidate로 부르세요. 이전 판으로 되돌리려면 웹 배포로 그 판을 먼저 배포하거나 소유자에게 물으세요."};
+      next:"마지막으로 배포에 성공한 후보가 아닙니다. latestCandidate가 있으면 그 값으로 부르세요. 이 옛 판으로 되돌려야 하면 PM에게 템플릿에 이 커밋을 넣은 스크립트를 만들어 operationScripts로 받고, 소유자에게 승인받아 nas_script_run을 approvalEventId로 부르세요."};
     let runnerBytes;
     try { runnerBytes=readFileSync(runner.runner); } catch { return {state:"script_runner_not_registered"}; }
     if (digest(runnerBytes)!==runner.runnerSha256) return {state:"script_runner_changed"};

@@ -119,7 +119,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 1. PM은 프로젝트 저장소의 고정 위치에 템플릿을 둡니다. 배포한 40자 커밋이 들어갈 자리에 `{{AGENT_ONE_CANDIDATE}}`를 쓰고, 실패하면 스스로 이전 판으로 복귀하게 만듭니다. 회신의 `operationTemplates`로 작업 이름·경로·sha256·쓰기 여부·효과·되돌리기를 넘깁니다.
 2. 회신에 작업 이름, sha256, 효과, 자동 복귀(`없음`·`불가`·`none` 같은 값은 없는 것으로 봄)가 모두 있으면 비서는 묻지 않고 `ownDecision: true`로 `register_nas_operation`을 부릅니다. `owner_approval_required`가 오면 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 한 번 묻고, 소유자가 승인하면 그 답 이벤트로 `register_nas_operation`을 부릅니다. Agent-One은 요청 글에 작업 이름과 템플릿 sha256 전체가 있는지, 파일 해시와 자리표시가 맞는지 확인하고 템플릿 바이트를 원장(`runtime_nas_operation`)에 보관합니다.
-3. 이후 배포마다 비서는 묻지 않고 `nas_operation_run`을 부릅니다. Agent-One은 그 커밋이 같은 프로젝트에서 NAS 배포에 마지막으로 성공한 후보(접수 순서 기준)인지 확인하고(옛 후보는 `candidate_superseded`), 보관한 템플릿에 커밋을 넣은 사본을 등록 실행기로 실행합니다. 같은 Item·작업·템플릿·커밋은 한 번만 실행합니다. 위와 같이 쓰기 전에 거절된 실행은 모두 3번까지 다시 할 수 있습니다. NAS가 바쁘면 차례 줄에 서고 비면 대화를 깨웁니다.
+3. 이후 배포마다 비서는 묻지 않고 `nas_operation_run`을 부릅니다. Agent-One은 그 커밋이 같은 프로젝트에서 NAS 배포에 마지막으로 성공한 후보(접수 순서 기준)인지 확인하고(옛 후보는 `candidate_superseded`. 옛 판으로 되돌려야 하면 템플릿에 그 커밋을 넣은 스크립트를 소유자 승인 뒤 `nas_script_run`으로 실행합니다. 같은 Item에서 그 커밋을 `nas_deploy_submit`으로 다시 접수하면 기존 성공 기록만 돌아옵니다), 보관한 템플릿에 커밋을 넣은 사본을 등록 실행기로 실행합니다. 같은 Item·작업·템플릿·커밋은 한 번만 실행합니다. 위와 같이 쓰기 전에 거절된 실행은 모두 3번까지 다시 할 수 있습니다. NAS가 바쁘면 차례 줄에 서고 비면 대화를 깨웁니다.
 4. 템플릿을 고치면 새 판을 같은 조건으로 다시 등록합니다. 소유자가 승인해 등록한 템플릿은 `ownDecision`으로 바꾸지 못하고 새 판도 소유자 승인이 필요합니다. `nas_operation_list`로 등록된 작업을 볼 수 있습니다.
 
 루트 승인, 이미지 서명, 운영 기동·복귀, 실제 NAS 문의의 권한은 원래 프로젝트에 유지합니다. 소스별 최종 응답은 원래 대화로 전달되며 운영 활성 SHA와 헬스를 기존 경로로 대조해야 운영 반영을 완료 처리합니다. Agent-One 본체 서명 설치는 본체 게시 절차를 사용합니다.

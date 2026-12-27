@@ -593,3 +593,18 @@ test("with only imported history, different successful candidates leave the late
   const result=await f.openShared().runOperation(f.run);
   assert.deepEqual([result.state,result.latestCandidate,f.opRuns.length],["candidate_superseded",null,0]);
 });
+
+test("going back to an older deployed commit stays possible with the owner's approval",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now());
+  const refused=await f.openShared().runOperation(f.run);
+  assert.match(refused.next,/nas_script_run[^]*approvalEventId/u);
+  // 안내대로 옛 커밋을 넣은 스크립트를 소유자가 승인하면 실행된다.
+  const rendered=template.toString("utf8").replaceAll(candidatePlaceholder,deployed), hash=sha(Buffer.from(rendered));
+  writeFileSync(f.templateFile,rendered);
+  f.events.push({id:"e22",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},data:{text:`이전 판 복귀 sha256 ${hash}`}},
+    {id:"e23",kind:"commented",actor:{kind:"owner"},data:{text:"승인",answers:"e22"}});
+  const ran=await f.openShared().execute({itemNumber:153,expectedVersion:9,project:"travel",scriptPath:f.templateFile,scriptSha256:hash,approvalEventId:"e23",purpose:"이전 판 복귀",timeout:600});
+  assert.equal(ran.state,"completed");
+});
