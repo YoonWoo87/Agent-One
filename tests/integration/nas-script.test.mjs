@@ -788,15 +788,15 @@ function carriedFixture(t,source,{outcomes={},entry={}}={}) {
   };
   return {...f,revise};
 }
-const approvedSource="def run(argv):\n  subprocess.run(argv)\ndef clean(path):\n  os.remove(path)\nOLD='/volume1/travel/a'\nMAP={'old':'/tmp/x'}\nLIST=['/tmp/y']\nresult={}\nclean(OLD)\nclean(MAP['old'])\nfor item in LIST:\n  clean(item)\nWAIT=10\nTARGET='/volume1/travel/old'\nrun('docker stop web')\nos.remove(TARGET)\nsql('''DELETE FROM sessions\nWHERE app='travel';''')\n";
+const approvedSource="def run(argv):\n  subprocess.run(argv,timeout=30)\ndef clean(path):\n  os.remove(path)\nOLD='/volume1/travel/a'\nMAP={'old':'/tmp/x'}\nLIST=['/tmp/y']\nresult={}\nclean(OLD)\nclean(MAP['old'])\nfor item in LIST:\n  clean(item)\nWAIT=10\nTARGET='/volume1/travel/old'\nrun('docker stop web')\nos.remove(TARGET)\nsql('''DELETE FROM sessions\nWHERE app='travel';''')\n";
 
 test("a corrected script keeps the owner's approval while its deletions and their targets stay the same",async t=>{
   const f=carriedFixture(t,approvedSource);
-  const result=await f.revise(approvedSource.replace("WAIT=10","WAIT=20\nresult['old']=True\nrun(['docker','start','web'])"));
+  const result=await f.revise(approvedSource.replace("WAIT=10","WAIT=20\nresult['production_unchanged']=True\nrun(['docker','start','web'])").replace("timeout=30","timeout=60"));
   assert.deepEqual([result.state,result.approvalEventId,result.carriedFrom],["completed","e11",f.files.apply.sha256]);
   assert.deepEqual(f.runs,["fixed","check"]);
   // 같은 승인으로 두 번 적용하지 않는다.
-  assert.equal((await f.revise(approvedSource.replace("WAIT=10","WAIT=20\nresult['old']=True\nrun(['docker','start','web'])"))).state,"already_run");
+  assert.equal((await f.revise(approvedSource.replace("WAIT=10","WAIT=20\nresult['production_unchanged']=True\nrun(['docker','start','web'])").replace("timeout=30","timeout=60"))).state,"already_run");
 });
 
 test("a corrected script that fails is rolled back under the carried approval",async t=>{

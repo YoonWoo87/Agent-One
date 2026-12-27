@@ -56,9 +56,10 @@ function removesFiles(text) {
 }
 // 소유자가 승인한 삭제·권한 문장과, 그 대상을 정하는 줄(값을 넣는 줄, 함수 선언과 부르는 줄)을 더 나올 것이 없을 때까지 모은다.
 // 고친 판의 모음이 승인받은 판 안에 있어야 같은 범위다. 외부 발송이 있거나 셸 인자($1)로 대상을 받으면 undefined이고 다시 묻는다.
-// 실행기는 스크립트에 인자를 주지 않으므로 파이썬의 argv는 대상을 바꾸지 못한다.
+// 주석, 기다리는 시간(timeout), 바꾸지 않았다는 보고(production_unchanged)는 지우는 대상과 무관해 뺀다. 실행기는 스크립트에 인자를 주지 않으므로 파이썬의 argv는 대상을 바꾸지 못한다.
 function ownerParts(source) {
-  const text=source.replace(/\\\r?\n/gu," ").replace(/\r/gu,"").replace(/^[ \t]*#.*$/gmu,""), parts=new Set(), names=new Set();
+  const text=source.replace(/\\\r?\n/gu," ").replace(/\r/gu,"").replace(/^[ \t]*(?:#.*|\w+\[["']production_unchanged["']\][ \t]*=.*)$/gmu,"")
+    .replace(/\btimeout[ \t]*=[ \t]*[^,)\n]*/gu,"timeout="), parts=new Set(), names=new Set();
   if (ownerOnly.find(([name])=>name==="외부 발송")[1].test(text)) return;
   const add=(from,end)=>{
     const part=text.slice(from && text.lastIndexOf("\n",from-1)+1,end<0 ? undefined : end).trim();
