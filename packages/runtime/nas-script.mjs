@@ -55,7 +55,8 @@ function removesFiles(text) {
   });
 }
 // 소유자가 승인한 삭제·권한 문장과, 그 대상을 정하는 줄(값을 넣는 줄, 함수 선언과 부르는 줄)을 더 나올 것이 없을 때까지 모은다.
-// 고친 판의 모음이 승인받은 판 안에 있어야 같은 범위다. 외부 발송이 있거나 대상이 명령 인자로 들어오면 undefined이고 다시 묻는다.
+// 고친 판의 모음이 승인받은 판 안에 있어야 같은 범위다. 외부 발송이 있거나 셸 인자($1)로 대상을 받으면 undefined이고 다시 묻는다.
+// 실행기는 스크립트에 인자를 주지 않으므로 파이썬의 argv는 대상을 바꾸지 못한다.
 function ownerParts(source) {
   const text=source.replace(/\\\r?\n/gu," ").replace(/\r/gu,"").replace(/^[ \t]*#.*$/gmu,""), parts=new Set(), names=new Set();
   if (ownerOnly.find(([name])=>name==="외부 발송")[1].test(text)) return;
@@ -84,7 +85,7 @@ function ownerParts(source) {
       for (const call of text.matchAll(new RegExp(`\\b${called}\\b`,"gu"))) add(call.index,lineEnd(call.index));
     }
   }
-  return [...parts].some(part=>/\$[\d@*]|\$\{[\d@*]|\bargv\b|\bargparse\b/u.test(part)) ? undefined : parts;
+  return [...parts].some(part=>/\$[\d@*]|\$\{[\d@*]/u.test(part)) ? undefined : parts;
 }
 // 읽기만 한다고 회신했는데 이 표시가 있으면 쓰는 스크립트로 보고 되돌리기를 요구한다.
 const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;

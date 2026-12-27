@@ -788,7 +788,7 @@ function carriedFixture(t,source,{outcomes={},entry={}}={}) {
   };
   return {...f,revise};
 }
-const approvedSource="def clean(path):\n  os.remove(path)\nOLD='/volume1/travel/a'\nclean(OLD)\nWAIT=10\nTARGET='/volume1/travel/old'\nrun('docker stop web')\nos.remove(TARGET)\nsql('''DELETE FROM sessions\nWHERE app='travel';''')\n";
+const approvedSource="def run(argv):\n  subprocess.run(argv)\ndef clean(path):\n  os.remove(path)\nOLD='/volume1/travel/a'\nclean(OLD)\nWAIT=10\nTARGET='/volume1/travel/old'\nrun('docker stop web')\nos.remove(TARGET)\nsql('''DELETE FROM sessions\nWHERE app='travel';''')\n";
 
 test("a corrected script keeps the owner's approval while its deletions and their targets stay the same",async t=>{
   const f=carriedFixture(t,approvedSource);
@@ -814,6 +814,7 @@ for (const [name,body,extra] of [
   ["another call of the function that deletes",approvedSource+"clean('/volume1/travel/db')\n"],
   ["another value for that call",approvedSource.replace("clean(OLD)","clean(NEXT)")],
   ["a target from the command line",approvedSource.replace("OLD='/volume1/travel/a'","OLD=sys.argv[1]")],
+  ["a target passed to a shell function",approvedSource+"sh('clean() { rm -f $1; }')\n"],
   ["no rollback",approvedSource+"# fixed\n",{rollbackScript:undefined}],
 ]) test("a corrected script needs the owner again for "+name,async t=>{
   const f=carriedFixture(t,approvedSource);
