@@ -156,3 +156,19 @@ test("the real process list of this OS is readable and includes this test",()=>{
   assert.match(own.command,/heavy-command-gate\.test\.mjs/u);
   assert.ok(own.memory>10*1024**2);
 });
+
+test("after a long wait, idle processes counted only by size stop blocking a roomy PC",async()=>{
+  const idle=pid=>({pid,parent:0,name:"node.exe",command:"node server.mjs",memory:2*GB});
+  const suite=pid=>({pid,parent:0,name:"node.exe",command:"node --test",memory:GB});
+  const limits={roomyCpu:0.6,roomyMemory:4*GB,waitMs:500,pollMs:10,holdMs:0,togetherMs:0,seenMs:90_000,patienceMs:100};
+  const run=async(processes,{memory=8*GB,waitMs=500}={})=>{
+    using db=new DatabaseSync(":memory:");
+    let clock=1000, total=0;
+    return await waitForTurn({db,key:"a",limits:{...limits,waitMs},now:()=>clock,sleep:async ms=>{clock+=ms;},list:()=>processes,
+      cpu:()=>({idle:total+=100,total}),memory:()=>memory});
+  };
+  assert.equal(await run([idle(1),idle(2)]),undefined);
+  assert.ok(await run([idle(1),idle(2)],{waitMs:50}),"only after the patience time");
+  assert.ok(await run([idle(1),idle(2)],{memory:GB}),"not on a busy PC");
+  assert.ok(await run([suite(1),suite(2)]),"running suites still block");
+});

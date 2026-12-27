@@ -63,13 +63,13 @@ export const isDeployCommand = command => typeof command === "string" && /#\s*ag
 const deployLead = 2 ** 42;
 
 // 이미 도는 무거운 작업을 센다. 시작 명령을 놓쳤거나 봇 밖에서 시작한 큰 계산은 메모리 크기로 알아본다.
-export function heavyProcesses(processes) {
+export function heavyProcesses(processes, {bySize = true} = {}) {
   const runs = ({name, command = "", memory}) => {
     if (!/^(?:node|python[\d.]*|java|cargo|rustc|ruby)(?:\.exe)?$/iu.test(name)) return false;
     const text = command.replace(/["']/gu, "");
     // Gradle과 Kotlin의 상주 프로세스는 일하지 않아도 메모리를 잡고 있다.
     if (/GradleDaemon|KotlinCompileDaemon|kotlin-compiler-embeddable/u.test(text)) return false;
-    if (memory >= heavyMemory) return true;
+    if (bySize && memory >= heavyMemory) return true;
     if (/gradle-wrapper\.jar|GradleWrapperMain|gradle-launcher/u.test(text)) return true;
     if (/[\\/]typescript[\\/](?:bin[\\/]tsc|lib[\\/]_?tsc\.js)(?:\s|$)/u.test(text)) return true;
     if (/[\\/]vite(?:\.js)?\s+build\b|[\\/]next(?:\.js)?\s+build\b/u.test(text)) return true;
@@ -123,7 +123,8 @@ export async function waitForTurn({db, key, owner = key, deploy = false, limits 
   const started = now();
   const queued = deploy ? started - deployLead : started;
   db.prepare("DELETE FROM heavy_wait WHERE seen_at<?").run(started - limits.patienceMs);
-  db.prepare("INSERT INTO heavy_wait VALUES(?,?,?) ON CONFLICT DO UPDATE SET seen_at=excluded.seen_at").run(key, queued, started);
+  const {requested_at:first} = db.prepare(`INSERT INTO heavy_wait VALUES(?,?,?)
+    ON CONFLICT DO UPDATE SET seen_at=excluded.seen_at RETURNING requested_at`).get(key, queued, started);
   // 같은 대화가 다음 명령을 청하면 앞 명령은 끝났거나 이미 프로세스 목록에 보인다. 함께 보낸 명령끼리는 자리를 지킨다.
   db.prepare("DELETE FROM heavy_hold WHERE owner=? AND held_at<?").run(owner, started - limits.togetherMs);
   let before = cpu();
@@ -136,6 +137,10 @@ export async function waitForTurn({db, key, owner = key, deploy = false, limits 
     const after = cpu();
     const used = after.total > before.total ? 1 - (after.idle - before.idle) / (after.total - before.total) : 1;
     before = after;
+    const roomy = used < limits.roomyCpu && memory() >= limits.roomyMemory;
+    // 일하지 않고 메모리만 잡은 프로세스가 자리를 계속 막지 않게, 오래 기다린 명령은 PC에 여유가 있으면 크기로만 센 것을 뺀다.
+    const late = roomy && running >= 2 && now() - first - (deploy ? deployLead : 0) >= limits.patienceMs;
+    const working = late ? heavyProcesses(list(), {bySize:false}).length : running;
     const at = now();
     db.exec("BEGIN IMMEDIATE");
     let admitted = false, ahead, occupied;
@@ -146,8 +151,8 @@ export async function waitForTurn({db, key, owner = key, deploy = false, limits 
         ON CONFLICT DO UPDATE SET seen_at=excluded.seen_at RETURNING requested_at`).get(key, queued, at);
       ahead = db.prepare("SELECT count(*) AS n FROM heavy_wait WHERE key<>? AND seen_at>=? AND (requested_at<? OR requested_at=? AND key<?)")
         .get(key, at - limits.seenMs, requested, requested, key).n;
-      const roomy = used < limits.roomyCpu && memory() >= limits.roomyMemory;
-      admitted = ahead === 0 && (occupied === 0 || occupied === 1 && (roomy || at - requested - (deploy ? deployLead : 0) >= limits.patienceMs));
+      admitted = ahead === 0 && (occupied === 0 || occupied === 1 && (roomy || at - requested - (deploy ? deployLead : 0) >= limits.patienceMs)
+        || late && occupied - running + working <= 1);
       if (admitted) {
         db.prepare("DELETE FROM heavy_wait WHERE key=?").run(key);
         db.prepare("INSERT INTO heavy_hold VALUES(?,?,?) ON CONFLICT DO UPDATE SET held_at=excluded.held_at").run(key, owner, at);
