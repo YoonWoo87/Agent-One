@@ -54,17 +54,18 @@ function removesFiles(text) {
     return !paths.length || !paths.every(temporaryPath);
   });
 }
-// 소유자가 승인한 삭제·권한 문장과 거기에 쓰인 값의 줄을 모은다. 고친 판의 모음이 승인받은 판 안에 있어야 같은 범위다.
-// 외부 발송이 있거나 대상이 함수·명령 인자로 들어와 글자로 대조할 수 없으면 undefined다. 그때는 다시 묻는다.
+// 소유자가 승인한 삭제·권한 문장과, 그 대상을 정하는 줄(값을 넣는 줄, 함수 선언과 부르는 줄)을 더 나올 것이 없을 때까지 모은다.
+// 고친 판의 모음이 승인받은 판 안에 있어야 같은 범위다. 외부 발송이 있거나 대상이 명령 인자로 들어오면 undefined이고 다시 묻는다.
 function ownerParts(source) {
-  const text=source.replace(/\\\r?\n/gu," ").replace(/\r/gu,""), parts=new Set(), names=new Set();
+  const text=source.replace(/\\\r?\n/gu," ").replace(/\r/gu,"").replace(/^[ \t]*#.*$/gmu,""), parts=new Set(), names=new Set();
   if (ownerOnly.find(([name])=>name==="외부 발송")[1].test(text)) return;
   const add=(from,end)=>{
-    const part=text.slice(text.lastIndexOf("\n",from)+1,end<0 ? undefined : end).trim();
-    if (parts.has(part)) return;
+    const part=text.slice(text.lastIndexOf("\n",from-1)+1,end<0 ? undefined : end).trim();
+    if (!part || parts.has(part)) return;
     parts.add(part);
     for (const [word] of part.matchAll(/[A-Za-z_]\w*/gu)) names.add(word);
   };
+  const lineEnd=at=>text.indexOf("\n",at);
   const patterns=[...ownerOnly.map(([,pattern])=>new RegExp(pattern.source,"giu")),removals];
   for (const {0:found,index} of patterns.flatMap(pattern=>[...text.matchAll(pattern)])) {
     // SQL 문장은 조건이 다음 줄에 이어지므로 세미콜론이나 빈 줄까지 본다.
@@ -72,15 +73,18 @@ function ownerParts(source) {
     add(index,length<0 ? -1 : index+length);
   }
   if (!parts.size) return;
-  for (const {index} of text.matchAll(/^.*(?:\bcd[ \t]|\bchdir\(|\bpsql\b|\bconnect\().*$/gmu)) add(index,text.indexOf("\n",index));
+  for (const {index} of text.matchAll(/^.*(?:\bcd[ \t]|\bchdir\(|\bpsql\b|\bconnect\().*$/gmu)) add(index,lineEnd(index));
+  // 값이 여러 줄이면 빈 줄까지 본다.
+  const block=at=>{ const length=text.slice(at).search(/\n[ \t]*\n/u); return length<0 ? -1 : at+length; };
   for (const name of names) {
-    if (new RegExp(`\\bdef\\s+\\w+\\([^)]*\\b${name}\\b`,"u").test(text)) return;
-    // 값이 여러 줄이면 빈 줄까지 본다.
-    const block=at=>{ const length=text.slice(at).search(/\n[ \t]*\n/u); return length<0 ? -1 : at+length; };
-    for (const {0:found,index} of text.matchAll(new RegExp(`^.*\\b${name}\\b[ \\t]*(?:[:+]?=(?!=)|in\\b).*$`,"gmu")))
-      add(index,/[([{]\s*$/u.test(found) ? block(index) : index+found.length);
+    for (const {0:found,index} of text.matchAll(new RegExp(`^.*\\b${name}\\b[^=\\n]*(?:[:+]?=(?!=)|\\bin\\b).*$`,"gmu")))
+      add(index,/[([{]\s*$/u.test(found) ? block(index) : lineEnd(index));
+    for (const {1:called,index} of text.matchAll(new RegExp(`\\bdef[ \\t]+(\\w+)\\([^)]*\\b${name}\\b[^)]*\\)`,"gu"))) {
+      add(index,lineEnd(index));
+      for (const call of text.matchAll(new RegExp(`\\b${called}\\b`,"gu"))) add(call.index,lineEnd(call.index));
+    }
   }
-  return [...parts].some(part=>/\$[\d@*]|\$\{[\d@*]/u.test(part)) ? undefined : parts;
+  return [...parts].some(part=>/\$[\d@*]|\$\{[\d@*]|\bargv\b|\bargparse\b/u.test(part)) ? undefined : parts;
 }
 // 읽기만 한다고 회신했는데 이 표시가 있으면 쓰는 스크립트로 보고 되돌리기를 요구한다.
 const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;
