@@ -1,7 +1,7 @@
 // 봇이 회신에 적은 이의와 제안, 소유자의 불만 한마디를 안건으로 모으고 비서의 답과 함께 하루 요약에 싣는다.
 const day = 24 * 60 * 60_000;
 // 안건이 답 없이 쌓이지 않게 최근 것만 다룬다.
-const kept = 14 * day, perReply = 3, perDigest = 5;
+const kept = 14 * day, perReply = 3, perDigest = 40;
 const flat = (value, size) => typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, size).toWellFormed() : "";
 const parsed = (value) => { try { return JSON.parse(value); } catch { return undefined; } };
 const kinds = { objection: "이의", proposal: "제안", owner: "소유자의 말" };
