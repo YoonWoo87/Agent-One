@@ -94,7 +94,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 1. 비서는 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 묻고, `prerequisite`에 스크립트마다 sha256 64자 전체, 효과, 되돌리는 방법을 적습니다.
 2. 소유자가 승인으로 답하면 비서는 그 답 이벤트 ID를 `approvalEventId`로 넘겨 `nas_script_run`을 부릅니다.
-3. Agent-One은 답이 소유자의 승인이고 그 질문 글에 sha256이 있는지, 파일 해시와 `scriptRunner.runnerSha256`이 맞는지 확인합니다. 확인한 바이트의 사본을 실행하고, 같은 승인·같은 스크립트는 아래 규칙에 맞을 때만 다시 실행합니다. 같은 NAS에 열린 웹 배포 요청이 있으면 실행하지 않습니다.
+3. Agent-One은 답이 소유자의 승인이고 그 질문 글에 sha256이 있는지, 파일 해시와 `scriptRunner.runnerSha256`이 맞는지 확인합니다. 확인한 바이트의 사본을 실행하고, 같은 승인·같은 스크립트는 아래 규칙에 맞을 때만 다시 실행합니다. 같은 NAS에 열린 웹 배포 요청이 있으면 실행하지 않습니다. 반대로 관리 스크립트나 등록 운영이 실행 중이면(최대 13분) 웹 배포 접수도 `nas_busy`로 기다립니다.
 
 #### 같은 스크립트를 다시 실행하는 규칙
 

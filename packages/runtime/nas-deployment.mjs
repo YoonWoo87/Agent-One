@@ -20,6 +20,8 @@ const local = ["--environment","local","--json"];
 const submittingWindow = 15*60_000;
 const staleRunningWindow = 2*60*60_000;
 const queueTurnWindow = 30*60_000;
+// 관리 스크립트 실행 기록이 running이어도 이 시간이 지나면 끊긴 것으로 본다(nas-script.mjs의 runWindow와 같은 값).
+const scriptRunWindow = 13*60_000;
 const queueForgetWindow = 24*60*60_000;
 export const trialSource="travel-signed-admin";
 const trialOperation="travel-item129-test-controller";
@@ -304,10 +306,19 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       const submitting=row.last_state===null && (row.updated_at ?? 0)>at-submittingWindow;
       if (running || submitting) return row;
     }
+    // 같은 NAS에서 실행 중인 관리 스크립트(nas_script_run, nas_operation_run)와도 겹치지 않는다.
+    for (const table of ["runtime_nas_script_run","runtime_nas_operation_run"]) {
+      let rows=[];
+      try { rows=db.prepare(`SELECT project,item FROM ${table} WHERE state='running' AND started_at>?`).all(at-scriptRunWindow); }
+      catch { /* 스크립트 기록 표가 아직 없으면 실행 중인 것이 없다. */ }
+      const script=rows.find(row=>nasOf(config,row.project)===nasOf(config,route.project));
+      if (script) return {...script,script:true};
+    }
   }
   // Refreshes another request's state through its own registered route before trusting a stored one.
   async function busyElsewhere(config,route,item) {
     for (let row=storedBusy(config,route,item), seen=new Set(); row && !seen.has(row.rowid); row=storedBusy(config,route,item)) {
+      if (row.script) return row;
       seen.add(row.rowid);
       const other=Object.hasOwn(config,row.project) && config[row.project];
       if (!other || !isAbsolute(other.readerRoot ?? "")) return row;
