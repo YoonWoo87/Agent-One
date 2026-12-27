@@ -101,7 +101,7 @@ test("assignments that reuse one chat each get only their own part of it", async
   assign("old", "software_pm", chat(1), null, "09:00");
   const meter = openUsageMeter({ db, scope: "s", files: () => transcriptFiles(home, now) });
   await meter.measure(now);
-  const rows = Object.fromEntries(db.prepare("SELECT assignment,output,worked_ms FROM runtime_assignment_usage").all()
+  const rows = Object.fromEntries(db.prepare("SELECT assignment,output,worked_ms FROM runtime_assignment_usage JOIN runtime_assignment_worked USING(scope,goal,revision,assignment)").all()
     .map((row) => [row.assignment, [row.output, row.worked_ms / 60_000]]));
   assert.deepEqual(rows, { original: [100, 5], rework: [12, 6], check: [30, 0] });
   const summary = meter.summary("g1", 1);
@@ -199,4 +199,42 @@ test("only the project folder name decides whether a Claude folder belongs to an
   mkdirSync(other, { recursive: true });
   writeFileSync(join(other, "b.jsonl"), "");
   assert.deepEqual(transcriptFiles(home, now), []);
+});
+
+const usageColumns = (db) => db.prepare("SELECT name FROM pragma_table_info('runtime_assignment_usage')").all().map((column) => column.name);
+
+test("after this version opens the database, the previous release can still open and write it", async () => {
+  const { home, claudeDir, db, assign } = fixture();
+  const now = Date.parse("2026-12-12T12:00:00Z");
+  writeFileSync(join(claudeDir, "a.jsonl"), reply(chat(1)) + claudeTurn("m1", "2026-12-12T10:05:00.000Z", { input_tokens: 1, output_tokens: 7 }));
+  for (const file of transcriptFiles(home, now)) utimesSync(file.path, now / 1000, now / 1000);
+  assign("pm", "software_pm", chat(1));
+  const meter = openUsageMeter({ db, scope: "s", files: () => transcriptFiles(home, now) });
+  await meter.measure(now);
+  assert.equal(usageColumns(db).length, 14);
+  // 이전 출시(v1.1.46)의 openUsageMeter가 쓰는 저장문. 열 이름 없이 14개를 넣는다.
+  const save = db.prepare(`INSERT INTO runtime_assignment_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(scope,goal,revision,assignment) DO UPDATE SET provider=excluded.provider,input=excluded.input,output=excluded.output,
+      cache_read=excluded.cache_read,cache_write=excluded.cache_write,started_at=excluded.started_at,ended_at=excluded.ended_at,
+      measured_at=excluded.measured_at`);
+  save.run("s", "g1", 1, "pm", "software_pm", "claude", 100, 200, 0, 0, time("10:00"), time("11:30"), now, now + 1);
+  // 이전 판이 대화 전체로 다시 적은 행은 일한 시간을 잰 값으로 치지 않는다.
+  const again = openUsageMeter({ db, scope: "s", files: () => [] }).summary("g1", 1);
+  assert.deepEqual([again.measured, again.unmeasured, again.output], [0, 1, 0]);
+});
+
+test("a database that already has 16 columns returns to 14 and keeps the measured time and members", () => {
+  const { db, assign } = fixture();
+  assign("pm", "software_pm", chat(1));
+  openUsageMeter({ db, scope: "s", files: () => [] });
+  if (!usageColumns(db).includes("worked_ms")) db.exec("ALTER TABLE runtime_assignment_usage ADD COLUMN worked_ms INTEGER; ALTER TABLE runtime_assignment_usage ADD COLUMN members TEXT");
+  const members = JSON.stringify({ "dev-builder": { runs: 1, workedMs: 60_000, input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } });
+  db.prepare("INSERT INTO runtime_assignment_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run("s", "g1", 1, "pm", "software_pm", "claude", 10, 20, 30, 40, time("10:00"), time("11:30"), 1, 2, 120_000, members);
+  for (let opened = 0; opened < 2; opened++) {
+    const summary = openUsageMeter({ db, scope: "s", files: () => [] }).summary("g1", 1);
+    assert.equal(usageColumns(db).length, 14);
+    assert.deepEqual([summary.measured, summary.output, summary.minutes], [1, 20, 2]);
+    assert.deepEqual(summary.byMember, { "dev-builder": { runs: 1, input: 1, output: 2, cacheRead: 3, cacheWrite: 4, minutes: 1 } });
+  }
 });

@@ -140,12 +140,20 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     provider TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, started_at INTEGER, ended_at INTEGER,
     first_measured_at INTEGER NOT NULL, measured_at INTEGER NOT NULL,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;`);
-  // worked_ms가 비어 있는 행은 대화 전체를 배정마다 적던 예전 측정이거나 재지 못한 배정이다. 합계에 넣지 않는다.
-  // 비서와 호스트가 동시에 열어도 한 번만 더하도록 쓰기 잠금을 잡고 확인한다.
+  // 일한 시간과 팀원 몫은 별도 표에 둔다. 이전 판은 위 표에 열 이름 없이 14개를 넣으므로 열을 늘리면 복귀한 판이 시작하지 못한다.
+  // worked_ms가 없는 행은 대화 전체를 배정마다 적던 예전 측정이거나 재지 못한 배정이다. 합계에 넣지 않는다.
+  // measured_at이 다르면 복귀한 이전 판이 그 행을 다시 적은 것이므로 함께 쓰지 않는다.
+  // 열을 늘렸던 dev 판의 DB는 값을 옮기고 14열로 되돌린다. 비서와 호스트가 동시에 열어도 한 번만 하도록 쓰기 잠금을 잡고 확인한다.
   db.exec("BEGIN IMMEDIATE");
   try {
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment_usage') WHERE name='worked_ms'").get())
-      db.exec("ALTER TABLE runtime_assignment_usage ADD COLUMN worked_ms INTEGER; ALTER TABLE runtime_assignment_usage ADD COLUMN members TEXT");
+    db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment_worked(
+      scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
+      measured_at INTEGER NOT NULL, worked_ms INTEGER, members TEXT,
+      PRIMARY KEY(scope,goal,revision,assignment)) STRICT;`);
+    if (db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment_usage') WHERE name='worked_ms'").get())
+      db.exec(`INSERT OR REPLACE INTO runtime_assignment_worked(scope,goal,revision,assignment,measured_at,worked_ms,members)
+          SELECT scope,goal,revision,assignment,measured_at,worked_ms,members FROM runtime_assignment_usage WHERE worked_ms IS NOT NULL;
+        ALTER TABLE runtime_assignment_usage DROP COLUMN worked_ms; ALTER TABLE runtime_assignment_usage DROP COLUMN members`);
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
   // 아직 한 번도 재지 않은 배정을 먼저 고른다. 최근 배정을 다시 재느라 오래된 배정이 48시간 밀리지 않게 한다.
@@ -154,10 +162,12 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     WHERE a.scope=? AND a.chat IS NOT NULL AND a.sending_at IS NOT NULL AND a.replied_at IS NOT NULL AND (u.first_measured_at IS NULL OR ?-u.first_measured_at<?)
     ORDER BY u.first_measured_at IS NOT NULL, a.rowid DESC LIMIT ?`);
   const save = db.prepare(`INSERT INTO runtime_assignment_usage(scope,goal,revision,assignment,role,provider,input,output,cache_read,cache_write,
-      started_at,ended_at,first_measured_at,measured_at,worked_ms,members) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      started_at,ended_at,first_measured_at,measured_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(scope,goal,revision,assignment) DO UPDATE SET provider=excluded.provider,input=excluded.input,output=excluded.output,
       cache_read=excluded.cache_read,cache_write=excluded.cache_write,started_at=excluded.started_at,ended_at=excluded.ended_at,
-      measured_at=excluded.measured_at,worked_ms=excluded.worked_ms,members=excluded.members`);
+      measured_at=excluded.measured_at`);
+  const saveWorked = db.prepare(`INSERT OR REPLACE INTO runtime_assignment_worked(scope,goal,revision,assignment,measured_at,worked_ms,members)
+    VALUES(?,?,?,?,?,?,?)`);
   let nextPass = 0;
   // 바뀌지 않은 파일은 다시 읽지 않는다.
   const cache = new Map();
@@ -213,17 +223,25 @@ export function openUsageMeter({ db, scope, files = () => transcriptFiles(), int
     for (const row of rows) {
       const found = measureOne(byChat.get(row.chat) ?? [], row.sending_at, row.replied_at);
       if (found) measured++;
-      save.run(scope, row.goal, row.revision, row.assignment, row.role, found?.provider ?? null, found?.usage.input ?? null, found?.usage.output ?? null,
-        found?.usage.cacheRead ?? null, found?.usage.cacheWrite ?? null, row.sending_at, row.replied_at,
-        row.first_measured_at ?? now, now, found?.worked ?? null, found ? JSON.stringify(found.members) : null);
+      // 두 표는 함께 남거나 함께 버려진다.
+      db.exec("SAVEPOINT usage_row");
+      try {
+        save.run(scope, row.goal, row.revision, row.assignment, row.role, found?.provider ?? null, found?.usage.input ?? null, found?.usage.output ?? null,
+          found?.usage.cacheRead ?? null, found?.usage.cacheWrite ?? null, row.sending_at, row.replied_at,
+          row.first_measured_at ?? now, now);
+        saveWorked.run(scope, row.goal, row.revision, row.assignment, now, found?.worked ?? null, found ? JSON.stringify(found.members) : null);
+        db.exec("RELEASE usage_row");
+      } catch (error) { db.exec("ROLLBACK TO usage_row; RELEASE usage_row"); throw error; }
     }
     return { state: "measured", measured, unmeasured: rows.length - measured };
   }
 
   // 목표 판본별 합계. 측정하지 못한 배정은 0이 아니라 따로 센다.
   function summary(goal, revision) {
-    const rows = db.prepare(`SELECT a.role, u.input, u.output, u.cache_read, u.cache_write, u.worked_ms, u.members
+    const rows = db.prepare(`SELECT a.role, u.input, u.output, u.cache_read, u.cache_write, w.worked_ms, w.members
       FROM runtime_assignment a LEFT JOIN runtime_assignment_usage u USING(scope,goal,revision,assignment)
+      LEFT JOIN runtime_assignment_worked w ON w.scope=u.scope AND w.goal=u.goal AND w.revision=u.revision AND w.assignment=u.assignment
+        AND w.measured_at=u.measured_at
       WHERE a.scope=? AND a.goal=? AND a.revision=? AND a.chat IS NOT NULL`).all(scope, goal, revision);
     const minutes = (ms) => Math.round(ms / 60_000);
     const total = { measured: 0, unmeasured: 0, ...none(), workedMs: 0 }, byRole = {}, byMember = {};
