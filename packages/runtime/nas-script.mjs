@@ -64,7 +64,8 @@ function ownerParts(source) {
     const part=text.slice(text.lastIndexOf("\n",from-1)+1,end<0 ? undefined : end).trim();
     if (!part || parts.has(part)) return;
     parts.add(part);
-    for (const [word] of part.matchAll(/[A-Za-z_]\w*/gu)) names.add(word);
+    // 값이 끼어들 자리가 없는 글자열과 객체의 속성 이름은 대상을 정하는 이름이 아니다.
+    for (const [word] of part.replace(/(?<![fF])(["'])[^"'${\n]*\1/gu,"''").matchAll(/(?<!\.)\b[A-Za-z_]\w*/gu)) names.add(word);
   };
   const lineEnd=at=>text.indexOf("\n",at);
   const patterns=[...ownerOnly.map(([,pattern])=>new RegExp(pattern.source,"giu")),removals];
@@ -78,7 +79,7 @@ function ownerParts(source) {
   // 값이 여러 줄이면 빈 줄까지 본다.
   const block=at=>{ const length=text.slice(at).search(/\n[ \t]*\n/u); return length<0 ? -1 : at+length; };
   for (const name of names) {
-    for (const {0:found,index} of text.matchAll(new RegExp(`^.*\\b${name}\\b[^=\\n]*(?:[:+]?=(?!=)|\\bin\\b).*$`,"gmu")))
+    for (const {0:found,index} of text.matchAll(new RegExp(`^(?:[^=(\\n]*\\b${name}\\b[^=(\\n]*=(?!=)|.*\\bfor\\b[^=\\n]*\\b${name}\\b[^=\\n]*\\bin\\b|.*\\b${name}\\.\\w+\\(|.*\\bas[ \\t]+${name}\\b).*$`,"gmu")))
       add(index,/[([{]\s*$/u.test(found) ? block(index) : lineEnd(index));
     for (const {1:called,index} of text.matchAll(new RegExp(`\\bdef[ \\t]+(\\w+)\\([^)]*\\b${name}\\b[^)]*\\)`,"gu"))) {
       add(index,lineEnd(index));

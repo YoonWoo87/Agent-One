@@ -788,15 +788,15 @@ function carriedFixture(t,source,{outcomes={},entry={}}={}) {
   };
   return {...f,revise};
 }
-const approvedSource="def run(argv):\n  subprocess.run(argv)\ndef clean(path):\n  os.remove(path)\nOLD='/volume1/travel/a'\nclean(OLD)\nWAIT=10\nTARGET='/volume1/travel/old'\nrun('docker stop web')\nos.remove(TARGET)\nsql('''DELETE FROM sessions\nWHERE app='travel';''')\n";
+const approvedSource="def run(argv):\n  subprocess.run(argv)\ndef clean(path):\n  os.remove(path)\nOLD='/volume1/travel/a'\nMAP={'old':'/tmp/x'}\nLIST=['/tmp/y']\nresult={}\nclean(OLD)\nclean(MAP['old'])\nfor item in LIST:\n  clean(item)\nWAIT=10\nTARGET='/volume1/travel/old'\nrun('docker stop web')\nos.remove(TARGET)\nsql('''DELETE FROM sessions\nWHERE app='travel';''')\n";
 
 test("a corrected script keeps the owner's approval while its deletions and their targets stay the same",async t=>{
   const f=carriedFixture(t,approvedSource);
-  const result=await f.revise(approvedSource.replace("WAIT=10","WAIT=20"));
+  const result=await f.revise(approvedSource.replace("WAIT=10","WAIT=20\nresult['old']=True\nrun(['docker','start','web'])"));
   assert.deepEqual([result.state,result.approvalEventId,result.carriedFrom],["completed","e11",f.files.apply.sha256]);
   assert.deepEqual(f.runs,["fixed","check"]);
   // 같은 승인으로 두 번 적용하지 않는다.
-  assert.equal((await f.revise(approvedSource.replace("WAIT=10","WAIT=20"))).state,"already_run");
+  assert.equal((await f.revise(approvedSource.replace("WAIT=10","WAIT=20\nresult['old']=True\nrun(['docker','start','web'])"))).state,"already_run");
 });
 
 test("a corrected script that fails is rolled back under the carried approval",async t=>{
@@ -814,6 +814,8 @@ for (const [name,body,extra] of [
   ["another call of the function that deletes",approvedSource+"clean('/volume1/travel/db')\n"],
   ["another value for that call",approvedSource.replace("clean(OLD)","clean(NEXT)")],
   ["a target from the command line",approvedSource.replace("OLD='/volume1/travel/a'","OLD=sys.argv[1]")],
+  ["another item in the list that is deleted",approvedSource.replace("clean(OLD)","clean(OLD)\nLIST.append('/volume1/travel/db')")],
+  ["another value in the map that is deleted",approvedSource.replace("clean(OLD)","clean(OLD)\nMAP['old']='/volume1/travel/db'")],
   ["a target passed to a shell function",approvedSource+"sh('clean() { rm -f $1; }')\n"],
   ["no rollback",approvedSource+"# fixed\n",{rollbackScript:undefined}],
 ]) test("a corrected script needs the owner again for "+name,async t=>{
