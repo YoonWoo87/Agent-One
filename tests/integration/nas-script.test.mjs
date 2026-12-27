@@ -636,3 +636,17 @@ test("a template registers without the owner only when its recovery text plainly
     "상태 확인 실패 시 이전 이미지로 되돌림","자동 롤백","이전 접속문을 복원합니다","restores the previous container on failure","rolls back to the previous image"])
     assert.equal(await register(rollback),"registered",rollback);
 });
+
+test("line continuations and quoted, redirected or commented /tmp cleanups are read correctly",async t=>{
+  const ask=["find /data -name x \\\n  -delete","rm -f \\\n /srv/b","rm -f /tmp/a \\\n /srv/b","rm \\\n -rf /srv/a","# note \\\nrm -f /srv/b",
+    "rm -f /tmp/a; rm -f /data/b","trap 'rm -f /data/a' EXIT","trap 'rm -f /tmp/a; rm -f /data/b' EXIT","trap 'rm -f /tmp/a '\"$D\" EXIT",
+    "rm -f /tmp/a /data/b # clean","rm -f /tmp/../data/a 2> /dev/null","rm -f /tmp/a > /data/b","rm -f /tmp/a 2>/dev/null /data/b","run(\"rm -f /tmp/a \"+path)"];
+  const pass=["trap 'rm -f /tmp/a' EXIT","trap \"rm -f /tmp/a\" EXIT INT TERM","rm -f /tmp/a 2> /dev/null","rm -f /tmp/a >/dev/null 2>&1","rm -f /tmp/a # clean",
+    "rm -f /tmp/a \\\n /tmp/b","find /tmp/build -name x \\\n -delete"];
+  const f=ownFixture(t);
+  for (const [sources,expected] of [[ask,["데이터 삭제"]],[pass,undefined]]) for (const source of sources) {
+    const path=join(f.dir,"probe.py"); writeFileSync(path,source);
+    const found=f.nas.ownerScripts(JSON.stringify({requiredOutputs:{operationScripts:[{path,sha256:sha(Buffer.from(source))}]}}));
+    assert.deepEqual(found[0]?.reasons,expected,source);
+  }
+});
