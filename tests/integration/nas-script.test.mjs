@@ -194,8 +194,8 @@ function operationFixture(t) {
   const f=fixture(t);
   const shared=new DatabaseSync(":memory:");
   t.after(()=>shared.close());
-  shared.exec("CREATE TABLE runtime_nas_request (project TEXT, item INTEGER, candidate TEXT, last_state TEXT, updated_at INTEGER)");
-  shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',224,?,'deployed',?)").run(deployed,Date.now()-3_600_000);
+  shared.exec("CREATE TABLE runtime_nas_request (project TEXT, item INTEGER, candidate TEXT, last_state TEXT, updated_at INTEGER, baseline TEXT NOT NULL DEFAULT '{\"main\":1}')");
+  shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',224,?,'deployed',?)").run(deployed,Date.now()-3_600_000);
   const templateFile=join(f.dir,"app_server_swap.py");
   writeFileSync(templateFile,template);
   f.events.push(
@@ -234,7 +234,7 @@ test("an operation runs only for a commit whose web deployment succeeded, and wa
   const f=operationFixture(t);
   await f.openShared().registerOperation(f.registration);
   assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"candidate_not_deployed");
-  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',225,?,'running',?)").run(notDeployed,Date.now());
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'running',?)").run(notDeployed,Date.now());
   const line=[];
   const queue={queueScript:(config,project,item,s)=>{ line.push(["join",s]); return 1; },leaveScriptQueue:(project,uid,s)=>line.push(["leave",s])};
   const open=()=>openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,queue,
@@ -534,11 +534,11 @@ test("the secretary's own decision does not overwrite a template the owner appro
 test("a registered operation runs only the latest successfully deployed commit",async t=>{
   const f=operationFixture(t);
   await f.openShared().registerOperation(f.registration);
-  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now()-60_000);
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now()-60_000);
   const old=await f.openShared().runOperation(f.run);
   assert.deepEqual([old.state,old.latestCandidate,f.opRuns.length],["candidate_superseded",notDeployed,0]);
   // 더 새 배포가 실패해 NAS가 이전 판으로 돌아온 경우에는 마지막 성공 후보를 그대로 쓴다.
-  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',226,?,'failed',?)").run("c".repeat(40),Date.now());
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',226,?,'failed',?)").run("c".repeat(40),Date.now());
   assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"completed");
 });
 
@@ -571,4 +571,25 @@ test("file deletions need the owner unless every literal target is under /tmp",a
     const found=f.nas.ownerScripts(JSON.stringify({requiredOutputs:{operationScripts:[{path,sha256:sha(Buffer.from(source))}]}}));
     assert.deepEqual(found[0]?.reasons,expected,source);
   }
+});
+
+test("looking an older deployment up late does not make it the latest again",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now()-60_000);
+  // 옛 배포의 상태를 늦게 확인하고, 과거 기록도 뒤늦게 가져온다.
+  f.shared.prepare("UPDATE runtime_nas_request SET updated_at=? WHERE item=224").run(Date.now());
+  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',200,?,'deployed',?,'{}')").run("d".repeat(40),Date.now());
+  assert.equal((await f.openShared().runOperation(f.run)).latestCandidate,notDeployed);
+  assert.equal((await f.openShared().runOperation({...f.run,candidate:"d".repeat(40)})).state,"candidate_superseded");
+  assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"completed");
+});
+
+test("with only imported history, different successful candidates leave the latest unknown",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  f.shared.prepare("UPDATE runtime_nas_request SET baseline='{}'").run();
+  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',200,?,'deployed',?,'{}')").run("d".repeat(40),Date.now());
+  const result=await f.openShared().runOperation(f.run);
+  assert.deepEqual([result.state,result.latestCandidate,f.opRuns.length],["candidate_superseded",null,0]);
 });

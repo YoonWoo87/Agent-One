@@ -626,7 +626,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         }
         if (resend) {
           // byCandidate는 rowid를 돌려주지 않으므로 고유 키(request_id 포함)로 지정한다. 갱신된 행이 하나가 아니면 다시 보내지 않는다.
-          const claimed=db.prepare("UPDATE runtime_nas_request SET last_state=NULL, baseline=?, updated_at=? WHERE scope=? AND project=? AND request_id=? AND last_state='absent' AND nas_request_id IS NULL")
+          const claimed=db.prepare("UPDATE runtime_nas_request SET rowid=(SELECT max(rowid)+1 FROM runtime_nas_request), last_state=NULL, baseline=?, updated_at=? WHERE scope=? AND project=? AND request_id=? AND last_state='absent' AND nas_request_id IS NULL")
             .run(JSON.stringify(current),now(),scope,route.project,resending);
           if (claimed.changes===1) existing=undefined;
         } else {

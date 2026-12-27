@@ -366,7 +366,10 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     catch { deployed=undefined; }
     if (!deployed) return {state:"candidate_not_deployed",next:"이 후보는 이 프로젝트의 NAS 배포 성공 기록이 없습니다. 웹 배포가 성공한 뒤 부르세요."};
     // 마지막으로 성공한 배포의 후보만 넣는다. 옛 후보를 넣으면 운영이 조용히 이전 판으로 돌아간다.
-    const latest=db.prepare("SELECT candidate FROM runtime_nas_request WHERE project=? AND last_state=? ORDER BY updated_at DESC, rowid DESC LIMIT 1").get(project,success).candidate;
+    // "마지막"은 접수 순서로 정한다. 상태를 조회한 시각이나 뒤늦게 가져온 과거 기록(baseline '{}')은 순서를 바꾸지 않는다.
+    // 과거 기록뿐이면 앞뒤를 알 수 없으므로 성공한 후보가 하나일 때만 인정한다.
+    const rows=db.prepare("SELECT candidate, baseline<>'{}' AS sent FROM runtime_nas_request WHERE project=? AND last_state=? ORDER BY sent DESC, rowid DESC").all(project,success);
+    const latest=rows[0].sent || rows.every(row=>row.candidate===rows[0].candidate) ? rows[0].candidate : null;
     if (latest!==candidate) return {state:"candidate_superseded",latestCandidate:latest,
       next:"이 후보 뒤에 다른 후보가 배포에 성공했습니다. latestCandidate로 부르세요. 이전 판으로 되돌리려면 웹 배포로 그 판을 먼저 배포하거나 소유자에게 물으세요."};
     let runnerBytes;
