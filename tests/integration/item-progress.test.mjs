@@ -476,6 +476,23 @@ for (const link of ["at-registration","later","none"]) test("An ending turn keep
   assert.equal(f.writes.length,0);
 });
 
+// PM 본인의 말은 끝났어도 팀원이 일하는 동안 Orca는 그 대화를 working으로 보여 준다(Item 279). 팀원까지 끝났으면 맡긴 기록이 있어도 종료다.
+for (const [name,state,expected] of [["its helper still works","working","waiting"],["everything ended","done","blocked_no_wake"]])
+test("Collecting a finished PM turn without a reply: "+name,async t => {
+  const f=fixture(t), goalId="helper-reply", revision=1, a={goalId,revision,assignmentId:"build-1"};
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build",requiredTestIds:["proof"],chatId,itemNumber});
+  await f.call("assign_role",{...a,role:"software_pm",skill:"tdd",criteria:["proof"],instructions:"Build"});
+  const handoff=f.handoff(), text="수정 담당의 결과를 기다립니다.";
+  f.trace=[{role:"user",text:handoff.subject+"\n"+handoff.body},{kind:"tool",name:"Agent",state:"completed"},
+    {kind:"message",role:"assistant",text}];
+  f.turn="done";
+  f.chatStates={[workerChat]:state};
+  f.chatDetails={[workerChat]:{updatedAt:Date.now()-60_000}};
+  const result=await f.call("collect_role",a);
+  assert.equal(result.state,expected);
+  assert.equal(result.lastMessage,expected==="waiting" ? undefined : text);
+});
+
 // 하위 팀원에게 맡기고 차례를 끝낸 PM은 Orca에 done으로 보이지만 일하는 중이다(Item 228).
 for (const [name,updatedAt,tool,working] of [["recently delegated",()=>Date.now()-60_000,"SendMessage",true],
   ["delegated long ago",()=>Date.now()-2*60*60_000,"SendMessage",false],["did not delegate",()=>Date.now()-60_000,"Bash",false]])
