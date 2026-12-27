@@ -26,3 +26,15 @@ test("an approval cut out of a negated, conditional or asking sentence is refuse
   assert.equal(said("전부 승인할 테니 묻지 말고 결과까지 내라는 건 아니야.","묻지 말고 결과까지"),false);
   assert.equal(said("모두 승인. 그리고 모두 승인하지는 않아.","모두 승인"),false);
 });
+
+test("a reluctant or postponed answer is refused",()=>{
+  for (const text of ["모두 승인은 어렵다","모두 승인은 어려워","모두 승인은 곤란해","모두 승인은 나중에","모두 승인하기 싫어","모두 승인해도 되려나",
+    "모두 승인은 힘들어","안 물어봐도 되는 건 아니니 모두 승인은 아니야"]) assert.equal(said(text,"모두 승인"),false,text);
+});
+
+test("telling it not to stop or not to ask is still an approval",()=>{
+  for (const [text,words] of [
+    ["전부 승인할 테니 중간에 멈추지 말고 끝내","전부 승인할 테니 중간에 멈추지 말고 끝내"],
+    ["안 물어봐도 되니까 모두 승인","안 물어봐도 되니까 모두 승인"],
+  ]) assert.equal(said(text,words),true,text);
+});
