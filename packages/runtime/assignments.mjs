@@ -1187,6 +1187,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return rows.sort((a,b)=>b.rowid-a.rowid).slice(0,limit)
       .map(row=>({goalId:row.goal,revision:row.revision,assignmentId:row.assignment}));
   }
+  // 담당 본인의 말이 끝나도 팀원이 일하는 동안 Orca는 그 대화를 working으로 보여 준다.
+  const chatWorking=(view,chat)=>Boolean(view?.ok && view.result?.orcaSessionId===chat && Array.isArray(view.result.places) &&
+    view.result.places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working"));
   // PM이 하위 팀원에게 일을 맡기고 차례를 끝내면 Orca는 done으로만 알려 준다. 맡긴 기록이 있고 마지막 활동이 1시간 안이면 일하는 중으로 본다(2026-12-22 Item 228).
   async function awaitsHelper(chat,places) {
     if (!places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="done" && Date.now()-place.updatedAt<60*60_000)) return false;
@@ -1208,7 +1211,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       // Orca가 그런 대화가 없다고 답한 것은 모르는 것이 아니라 일하는 담당이 없는 것이다.
       if (view?.ok===false && /_not_found$/u.test(view.error?.code ?? "")) return "idle";
       if (!view?.ok || view.result?.orcaSessionId!==chat || !Array.isArray(view.result.places)) return "unknown";
-      if (view.result.places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working")) return "active";
+      if (chatWorking(view,chat)) return "active";
       if (await awaitsHelper(chat,view.result.places)) return "active";
       // 빌드·검사를 기다리며 자기 대화에 깨움 예약을 걸어 둔 담당 봇도 작업 중이다.
       const wakes=await call(["automations","list","--json"]);
@@ -1270,9 +1273,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           const stored=await rememberChat(a,chat,reply);
           if (!stored) return {state:"unknown"};
           if (stored.reply!==null) return response(stored,chat,stored.reply);
-          if (trace.done) return {state:"blocked_no_wake",chat,
+          if (trace.done && !chatWorking(await call(["agent","show","orca_session_id:"+chat,"--environment","local","--json"]).catch(()=>undefined),chat))
+            return {state:"blocked_no_wake",chat,
             reason:"The assigned chat ended without a verified role response.",
-            ...(typeof trace.answer==="string" && trace.answer ? {lastMessage:trace.answer} : {})};
+              ...(typeof trace.answer==="string" && trace.answer ? {lastMessage:trace.answer} : {})};
           return {state:"waiting",chat};
         }
         if (sessionNameOf(row) && (row.chat || await outgoingHandoff(row,chat)) && fresh())
