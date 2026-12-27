@@ -1451,7 +1451,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
   }
   // 비서 대화에서 직접 보낸 배정의 회신은 그 대화로 바로 간다. 비서가 놓치면 아무도 다시 보지 않으므로, 도착했는데 수집되지 않은 회신을 찾아 알린다.
-  const uncollected=db.prepare(`SELECT a.*,o.bot AS secretary,o.chat AS origin FROM runtime_assignment a
+  const uncollected=db.prepare(`SELECT a.*,a.rowid AS position,o.bot AS secretary,o.chat AS origin FROM runtime_assignment a
     JOIN runtime_origin o USING(scope,goal,revision)
     WHERE a.scope=? AND a.sending=1 AND a.reply IS NULL AND substr(a.sender,1,16)='orca_session_id:'
     AND NOT EXISTS (SELECT 1 FROM runtime_uncollected_reply w WHERE w.scope=a.scope AND w.goal=a.goal AND w.revision=a.revision
@@ -1459,12 +1459,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     AND NOT EXISTS (SELECT 1 FROM runtime_assignment newer WHERE newer.scope=a.scope AND newer.goal=a.goal
       AND newer.revision=a.revision AND newer.supersedes=a.assignment)
     AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=? AND newer.project=?
-      AND newer.goal=a.goal AND newer.revision>a.revision) ORDER BY a.rowid DESC LIMIT 8`);
-  let nextUncollected=0;
+      AND newer.goal=a.goal AND newer.revision>a.revision) AND a.rowid<? ORDER BY a.rowid DESC LIMIT 8`);
+  // 한 번에 8건씩 확인하고 다음 확인은 그보다 오래된 배정부터 본다. 끝까지 보면 최신부터 다시 시작한다.
+  let nextUncollected=0, uncollectedBelow=Number.MAX_SAFE_INTEGER;
   async function wakeUncollected(now=Date.now()) {
     if (now<nextUncollected) return;
     nextUncollected=now+uncollectedAfter;
-    for (const row of uncollected.all(scope,producer.ownerId,producer.projectId)) {
+    const rows=uncollected.all(scope,producer.ownerId,producer.projectId,uncollectedBelow);
+    uncollectedBelow=rows.length===8 ? rows.at(-1).position : Number.MAX_SAFE_INTEGER;
+    for (const row of rows) {
       try {
         if (row.secretary!==binding("secretary").botId) continue;
         const chat=await findChat(row), reply=chat && await mailboxReply(row,chat);
