@@ -773,3 +773,84 @@ test("an owner-approved check may repeat while it reports running; any other scr
     assert.equal(runs,expected===1 ? 1 : expected+1,name);
   }
 });
+
+// 2026-12-27 소유자 요청: 같은 목적과 범위 안에서 고친 스크립트는 다시 묻지 않는다.
+function carriedFixture(t,source,{outcomes={},entry={}}={}) {
+  const f=ownFixture(t,{source,outcomes,entry}), {apply}=f.files;
+  f.events[0].data.text=`승인이 필요한 범위 — apply.py sha256 ${apply.sha256}`;
+  assert.equal(f.nas.reviewAsk(f.events[0].data.text),undefined);
+  const revise=(body,extra={})=>{
+    const path=join(f.dir,"fixed.py"), hash=sha(Buffer.from(body));
+    writeFileSync(path,body);
+    const reported={path,sha256:hash,writes:true,rollbackScript:f.files.rollback,checkScript:f.files.check,...extra};
+    f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({disposition:"ready",requiredOutputs:{operationScripts:[reported]}}));
+    return f.nas.execute({...f.input,ownDecision:undefined,approvalEventId:"e11",scriptPath:path,scriptSha256:hash});
+  };
+  return {...f,revise};
+}
+const approvedSource="WAIT=10\nTARGET='/volume1/travel/old'\nrun('docker stop web')\nos.remove(TARGET)\nsql('''DELETE FROM sessions\nWHERE app='travel';''')\n";
+
+test("a corrected script keeps the owner's approval while its deletions and their targets stay the same",async t=>{
+  const f=carriedFixture(t,approvedSource);
+  const result=await f.revise(approvedSource.replace("WAIT=10","WAIT=20"));
+  assert.deepEqual([result.state,result.approvalEventId,result.carriedFrom],["completed","e11",f.files.apply.sha256]);
+  assert.deepEqual(f.runs,["fixed","check"]);
+  // 같은 승인으로 두 번 적용하지 않는다.
+  assert.equal((await f.revise(approvedSource.replace("WAIT=10","WAIT=20"))).state,"already_run");
+});
+
+test("a corrected script that fails is rolled back under the carried approval",async t=>{
+  const f=carriedFixture(t,approvedSource,{outcomes:{check:{exit_code:1}}});
+  assert.equal((await f.revise(approvedSource.replace("WAIT=10","WAIT=20"))).state,"rolled_back");
+  assert.deepEqual(f.runs,["fixed","check","rollback"]);
+});
+
+for (const [name,body,extra] of [
+  ["another deletion",approvedSource+"os.remove('/volume1/travel/photos')\n"],
+  ["another target in the same variable",approvedSource.replace("/travel/old","/travel/db")],
+  ["a wider condition on the next line",approvedSource.replace("WHERE app='travel'","WHERE true")],
+  ["a permission change",approvedSource+"sql('ALTER ROLE app SUPERUSER')\n"],
+  ["sending outside",approvedSource+"import smtplib\n"],
+  ["a target passed as an argument",approvedSource+"def clean(TARGET):\n  os.remove(TARGET)\n"],
+  ["no rollback",approvedSource+"# fixed\n",{rollbackScript:undefined}],
+]) test("a corrected script needs the owner again for "+name,async t=>{
+  const f=carriedFixture(t,approvedSource);
+  assert.equal((await f.revise(body,extra)).state,extra ? "rollback_not_ready" : "approval_not_found");
+  assert.deepEqual(f.runs,[]);
+});
+
+test("an approval is not carried once the approved script was applied, was withdrawn or belongs to an unseen script",async t=>{
+  const fixed=approvedSource.replace("WAIT=10","WAIT=20");
+  const applied=carriedFixture(t,approvedSource);
+  assert.equal((await applied.nas.execute({...applied.input,ownDecision:undefined,approvalEventId:"e11"})).state,"completed");
+  assert.equal((await applied.revise(fixed)).state,"approval_not_found");
+  const withdrawn=carriedFixture(t,approvedSource);
+  withdrawn.events.push({id:"e12",kind:"commented",actor:{kind:"owner"},data:{text:"보류"}});
+  assert.equal((await withdrawn.revise(fixed)).state,"approval_not_found");
+  const unseen=carriedFixture(t,approvedSource);
+  unseen.db.exec("DELETE FROM runtime_nas_script_asked");
+  assert.equal((await unseen.revise(fixed)).state,"approval_not_found");
+});
+
+test("a question whose scripts are all the secretary's to decide is not put to the owner",async t=>{
+  const own=ownFixture(t), {apply,rollback,check}=own.files;
+  const text=`apply ${apply.sha256} / check ${check.sha256} / rollback ${rollback.sha256}`;
+  assert.equal(own.nas.reviewAsk(text).reason,"decide_yourself");
+  // 회신에 없는 스크립트나 삭제가 섞이면 그대로 묻는다.
+  assert.equal(own.nas.reviewAsk(text+" "+"0".repeat(64)),undefined);
+  assert.equal(own.nas.reviewAsk("해시가 없는 질문"),undefined);
+  const deletes=ownFixture(t,{source:"DELETE FROM trips;"});
+  assert.equal(deletes.nas.reviewAsk(deletes.files.apply.sha256),undefined);
+});
+
+test("runs recorded before this version keep their approval and running state",async t=>{
+  const f=ownFixture(t), {apply}=f.files;
+  const record=(approval,hash,state,result)=>f.db.prepare(`INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,result,started_at,finished_at)
+    VALUES('scope','travel','item-153',?,?,153,'DB 복원',?,?,?,?)`).run(approval,hash,state,JSON.stringify(result),Date.now()-3_600_000,Date.now()-3_500_000);
+  record("secretary",apply.sha256,"still_running",{state:"still_running",applied:{state:"completed",exit_code:0}});
+  record("e11",scriptSha,"completed",{state:"completed",exit_code:0});
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.deepEqual(f.runs,["check"]);
+  const approved=await f.nas.execute({...f.input,ownDecision:undefined,approvalEventId:"e11",scriptPath:f.scriptFile,scriptSha256:scriptSha});
+  assert.equal(approved.state,"already_run");
+});

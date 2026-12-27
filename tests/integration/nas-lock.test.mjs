@@ -63,7 +63,11 @@ function fixture(t, {v3Nas,travelRejects,travelCandidates=[travelCandidate]}={})
   const v2 = {itemNumber:126,expectedVersion:3,project:"v2",candidate:v2Candidate};
   const v3 = {itemNumber:127,expectedVersion:5,project:"v3",candidate:v3Candidate};
   const travel = {itemNumber:129,expectedVersion:2,project:"travel",candidate:travelCandidate};
-  return {state,open,v2,v3,travel,db};
+  const reply=(assignment,value)=>{
+    db.exec("CREATE TABLE IF NOT EXISTS runtime_assignment (scope TEXT,assignment TEXT,reply TEXT)");
+    db.prepare("INSERT INTO runtime_assignment VALUES('scope',?,?)").run(assignment,JSON.stringify(value));
+  };
+  return {state,open,v2,v3,travel,db,reply};
 }
 
 test("a second project waits while the NAS builds, and its chat is woken once the first request settles",async t=>{
@@ -366,6 +370,27 @@ test("an owner approval naming the candidate and the last failure opens one more
   const fourth=await travel.submit({...f.travel,retryOf:third.requestId,approvalEventId:"e6"});
   assert.equal(fourth.state,"circuit_breaker_open");
   assert.match(fourth.next,new RegExp(third.requestId,"u"));
+  assert.equal(f.state.travelIds.length,3);
+});
+
+// 2026-12-26 Item 237: 원인을 고친 같은 배포의 재시도를 새벽 3시에 다시 물어 약 8시간 멈췄다.
+test("a PM reply that fixed the cause opens one more submission without asking the owner",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const fail=result=>Object.assign(f.state.requests.get(result.requestId),{status:"failed"});
+  const first=await travel.submit(f.travel);
+  fail(first);
+  const second=await travel.submit({...f.travel,retryOf:first.requestId});
+  fail(second);
+  const retry={...f.travel,retryOf:second.requestId};
+  f.reply("other",{disposition:"ready",cause:"고침",candidate:travelCandidate,failedRequest:first.requestId});
+  f.reply("unfinished",{disposition:"blocked",candidate:travelCandidate,failedRequest:second.requestId});
+  f.reply("fixed",{disposition:"ready",cause:"고침",candidate:travelCandidate,failedRequest:second.requestId});
+  for (const fixAssignmentId of ["missing","other","unfinished"]) assert.equal((await travel.submit({...retry,fixAssignmentId})).state,"circuit_breaker_open");
+  const third=await travel.submit({...retry,fixAssignmentId:"fixed"});
+  assert.equal(third.state,"running");
+  fail(third);
+  assert.equal((await travel.submit({...f.travel,retryOf:third.requestId,fixAssignmentId:"fixed"})).state,"circuit_breaker_open");
   assert.equal(f.state.travelIds.length,3);
 });
 

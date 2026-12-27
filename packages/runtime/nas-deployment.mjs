@@ -465,13 +465,22 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     return undefined;
   }
 
-  // 되풀이된 실패로 막힌 접수는 원인을 고친 뒤 소유자가 승인하면 한 번 연다. 승인 요청 글에 후보와 마지막 실패 요청 ID가
-  // 있어야 하므로, 다시 실패하면 마지막 ID가 바뀌어 같은 승인으로는 열리지 않는다.
+  // 되풀이된 실패로 막힌 접수는 원인을 고쳤다는 PM 회신이나 소유자 승인으로 한 번 연다. 같은 목적의 재시도는 소유자에게 다시 묻지 않는다(2026-12-27). 그 회신이나 승인 요청 글에 후보와 마지막 실패 요청 ID가
+  // 있어야 하므로, 다시 실패하면 마지막 ID가 바뀌어 같은 근거로는 열리지 않는다.
   const breaker=guard=>({state:"circuit_breaker_open",...guard,
-    next:"같은 실패가 되풀이돼 접수를 막았습니다. 새 Item으로 우회하지 마세요. 원인을 고치고 확인한 뒤 advance_item의 approvalQuestion(approvalKind operation)으로 한 번 묻고, "+
-      "prerequisite에 접수할 후보 커밋 40자 전체와 마지막 실패 요청 ID "+guard.requestIds.at(-1)+", 고친 원인을 적으세요. 승인 답의 이벤트 ID를 approvalEventId로 넣어 접수하면 한 번 접수합니다."});
+    next:"같은 실패가 되풀이돼 접수를 막았습니다. 새 Item으로 우회하지 마세요. 소유자에게 묻지 않습니다. PM에게 원인을 고치고 확인하게 한 뒤, "+
+      "회신에 접수할 후보 커밋 40자 전체와 마지막 실패 요청 ID "+guard.requestIds.at(-1)+", 고친 원인을 적게 하세요. 그 배정 ID를 fixAssignmentId로 넣어 접수하면 한 번 접수합니다."});
   async function releasedFailure(item,input,guard) {
-    if (guard?.state!=="circuit_breaker_open" || input.approvalEventId===undefined) return undefined;
+    if (guard?.state!=="circuit_breaker_open") return undefined;
+    if (input.fixAssignmentId!==undefined) {
+      const failure=guard.requestIds.at(-1);
+      try {
+        const row=db.prepare("SELECT reply FROM runtime_assignment WHERE scope=? AND assignment=? AND reply IS NOT NULL AND instr(reply,?)>0 AND instr(reply,?)>0")
+          .get(scope,input.fixAssignmentId,input.candidate,failure);
+        return row && JSON.parse(row.reply).disposition==="ready" ? failure : undefined;
+      } catch { return undefined; }
+    }
+    if (input.approvalEventId===undefined) return undefined;
     const show=async(number,after)=>{
       const response=await orca(["bot","item","show",String(number),...(after ? ["--after",after] : []),...local]);
       if (!response?.ok || response.result?.item?.number!==number) throw Error("Orca Item is unreadable");
