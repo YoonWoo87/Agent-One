@@ -18,6 +18,14 @@ export const candidatePlaceholder="{{AGENT_ONE_CANDIDATE}}";
 const operationName=/^[a-z0-9][a-z0-9-]{0,39}$/u, commit=/^[a-f0-9]{40}$/u;
 // 같은 NAS에서 접수 중이거나 진행 중인 웹 배포가 있으면 실행하지 않는다(nas-deployment.mjs와 같은 기준).
 const submittingWindow=15*60_000, runningWindow=2*60*60_000;
+// 자동 복귀 칸은 되돌린다고 긍정형으로 끝맺었을 때만 복귀 방법으로 친다. 생략·부정·수동·미정·빈 표시는 소유자에게 묻게 한다.
+const recoveryStated=/(?:복귀|복원|롤백|되돌림|되돌린다|되돌립니다|되돌아간다|되돌아갑니다|되돌려\s*놓(?:는다|습니다|음))(?:한다|합니다|함|된다|됩니다|됨|시킨다|시킵니다|시킴)?[.!]?$|\b(?:restores?|reverts?|recovers?|rolls? ?back)\s+(?:to\s+)?(?:the\s+)?(?:previous|prior|old|last)\b/iu;
+const recoveryDenied=[
+  /(?:복귀|되돌|복원|롤백)[^.;\n]*?(?:않|없|못|불가|수동|미(?:지원|구현|정|제공)|필요|예정|어렵|어려|안\s*(?:함|됨|한|된|해|합|됩|하|되))/u,
+  /(?:안|못)\s*(?:복귀|되돌|복원|롤백)|수동|직접|생략|미작성/u,
+  /\b(?:no|not|never|cannot|without|none|manual(?:ly)?|unavailable|todo|tbd)\b|n't\b|\bn\/a\b/iu,
+];
+const recovers=text=>recoveryStated.test(text.trim()) && !recoveryDenied.some(pattern=>pattern.test(text));
 const absoluteExecutable=path=>typeof path==="string" && isAbsolute(path) && (process.platform!=="win32" || parse(path).root.length>1);
 
 // 비서가 정할 수 없는 일. 맞으면 되돌리기 스크립트가 있어도 소유자에게 묻는다(2026-12-22 사용자 결정).
@@ -26,6 +34,26 @@ const ownerOnly=[
   ["계정 권한 변경",/\b(?:create|alter|drop)\s+(?:role|user)\b|\bsuperuser\b|\bbypassrls\b|\b(?:useradd|usermod|userdel|passwd)\b|\bauthorized_keys\b/iu],
   ["외부 발송",/\bsmtp(?:lib)?\b|\bsendmail\b|\bsendgrid\b|\bmailgun\b|api\.telegram\.org|hooks\.slack\.com/iu],
 ];
+// 파일을 지우는 명령. 대상이 모두 /tmp 아래로 글자 그대로 적힌 임시 파일 정리만 뺀다. 변수는 무엇인지 몰라 묻는다.
+const removals=/(?<![-\w])rm[ \t]+(?:-[\w-]+[ \t]+)*(?:-[a-z]*f[a-z]*|--force)(?![\w-])([^\n;&|]*)|\bfind[ \t]+([^\n;|]*?)[ \t]-delete\b|\bos\.(?:remove|unlink)[ \t]*\(([^)\n]*)\)/giu;
+const temporaryPath=word=>/^(["']?)\/tmp\/[^"'$`\\]+\1$/u.test(word) && !word.includes("..");
+// 삭제 명령 뒤에서 대상이 아닌 것(버리는 출력, trap의 닫는 따옴표와 신호 이름)을 뗀다.
+function targetsOnly(args,before) {
+  const quote=/\btrap[ \t]+(["'])$/u.exec(before)?.[1];
+  const rest=quote ? args.replace(new RegExp(`${quote}(?:[ \\t]+(?:EXIT|INT|TERM|HUP|ERR|QUIT|\\d+))+[ \\t]*(?=$|#)`,"u"),"") : args;
+  return rest.replace(/(?:\d?>>?[ \t]*\/dev\/null(?![^\s#])|\d?>&\d|\d?>[ \t]*$)/gu," ");
+}
+function removesFiles(text) {
+  return [...text.matchAll(removals)].some(({0:matched,1:rmArguments,2:findArguments,3:pyArgument,index})=>{
+    // 다음 줄로 이은 명령은 이어 붙인 쪽에서 판단한다.
+    if (/\\\r?$/u.test(rmArguments ?? "") && text[index+matched.length]==="\n") return false;
+    const all=(rmArguments===undefined ? findArguments ?? pyArgument : targetsOnly(rmArguments,text.slice(0,index))).trim().split(/[ \t]+/u);
+    const comment=all.findIndex(word=>word.startsWith("#")), words=comment<0 ? all : all.slice(0,comment);
+    const paths=findArguments!==undefined ? words.slice(0,words.findIndex(word=>word.startsWith("-"))>>>0)
+      : words.filter(word=>word && !word.startsWith("-") && !/^\d?>/u.test(word));
+    return !paths.length || !paths.every(temporaryPath);
+  });
+}
 // 읽기만 한다고 회신했는데 이 표시가 있으면 쓰는 스크립트로 보고 되돌리기를 요구한다.
 const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;
 // 같은 값으로 다시 실행할 수 있는지는 끝난 상태의 이름이 아니라 운영에 남은 영향 하나로 정한다. 승인 방식과 등록 여부에 상관없이 같다.
@@ -175,7 +203,10 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     }
   }
   function ownerNeeded(bytes) {
-    const reasons=ownerOnly.filter(([,pattern])=>pattern.test(bytes.toString("utf8"))).map(([name])=>name);
+    const text=bytes.toString("utf8");
+    // 줄 끝 \로 이은 명령은 이어 붙여서도 본다. 주석 끝의 \는 잇지 않으므로 원문도 함께 본다.
+    const forms=[text,text.replace(/\\\r?\n/gu," ")];
+    const reasons=ownerOnly.filter(([name,pattern])=>forms.some(form=>pattern.test(form) || name==="데이터 삭제" && removesFiles(form))).map(([name])=>name);
     return reasons.length ? {state:"owner_approval_required",reasons,
       next:"비서가 정할 수 없는 작업입니다. advance_item의 approvalQuestion(approvalKind operation)으로 소유자에게 물으세요."} : undefined;
   }
@@ -247,6 +278,11 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       const done=stored();
       const again=done && rerun(done,readOnly,now(),own ? "PM에게 새 스크립트를 받으세요." : "새 스크립트를 받거나 소유자에게 새로 승인받으세요.");
       if (again && !again.allowed) { db.exec("COMMIT"); return again.stopped; }
+      // 비서가 정한 실행은 Item을 바꿔도 새로 세지 않는다. 이미 적용했거나 결과를 모르는 스크립트는 다시 실행하지 않는다.
+      if (own) for (const row of db.prepare("SELECT * FROM runtime_nas_script_run WHERE scope=? AND project=? AND script_sha256=?").all(scope,project,scriptSha256)) {
+        const other=rerun(row,readOnly,now(),"PM에게 새 스크립트를 받거나 소유자에게 승인받으세요.");
+        if (!other.allowed) { db.exec("COMMIT"); return {...other.stopped,item:row.item}; }
+      }
       const busy=nasBusy(config,project);
       if (busy) {
         // NAS 차례 줄에 서서, 비면 Agent-One이 이 대화를 깨운다. 승인은 쓰지 않았으므로 같은 승인으로 다시 부를 수 있다.
@@ -264,7 +300,13 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
 
     const label=`Agent-One Item ${item.number} ${purpose.trim()}`;
     let result=await runCopy(runner,basename(scriptPath),bytes,label,timeout);
-    if (plan) result=await settleOwn(plan,result,(script,step)=>runCopy(runner,script.name,script.bytes,`${label} (${step})`,timeout));
+    // 확인·되돌리기도 각각 오래 걸릴 수 있어 단계마다 실행 중 표시의 시각을 새로 적는다. 마지막 단계 뒤 runWindow가 지나면 더 막지 않는다.
+    if (plan) result=await settleOwn(plan,result,(script,step)=>{
+      // 시각 기록에 실패해도 확인·되돌리기는 반드시 실행한다.
+      try { db.prepare("UPDATE runtime_nas_script_run SET started_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").run(now(),...key); }
+      catch { /* 표시가 오래돼 웹 배포가 일찍 풀릴 수 있을 뿐이다. */ }
+      return runCopy(runner,script.name,script.bytes,`${label} (${step})`,timeout);
+    });
     db.prepare("UPDATE runtime_nas_script_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?")
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
     // 실행은 이미 끝났으므로 요약 기록이 실패해도 결과는 그대로 돌려준다.
@@ -296,8 +338,11 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
         !own && !eventId.test(approvalEventId ?? "") || typeof writes!=="boolean") throw Error("Invalid NAS operation registration");
     const {stop,item}=await context(itemNumber,undefined,project);
     if (stop) return stop;
-    const current=db.prepare("SELECT template_sha256 FROM runtime_nas_operation WHERE scope=? AND project=? AND operation=?").get(scope,project,operation);
+    const current=db.prepare("SELECT template_sha256,approval FROM runtime_nas_operation WHERE scope=? AND project=? AND operation=?").get(scope,project,operation);
     if (current?.template_sha256===templateSha256) return {state:"already_registered",operation,templateSha256};
+    // 소유자가 승인해 등록한 템플릿은 소유자의 승인으로만 바꾼다.
+    if (own && current && current.approval!=="secretary") return {state:"owner_approval_required",reasons:["소유자가 승인한 템플릿 교체"],
+      next:"advance_item의 approvalQuestion(approvalKind operation)으로 작업 이름과 새 템플릿 sha256을 적어 물은 뒤 approvalEventId로 다시 등록하세요."};
     let bytes;
     try { bytes=readFileSync(templatePath); } catch { return {state:"template_unreadable"}; }
     if (bytes.length>maxScript) return {state:"script_too_large"};
@@ -309,7 +354,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       const refused=ownerNeeded(bytes);
       if (refused) return refused;
       const reported=reportedOperation(templateSha256);
-      if (reported?.operation!==operation || !["effect","rollback"].every(name=>typeof reported[name]==="string" && reported[name].trim()))
+      if (reported?.operation!==operation || !["effect","rollback"].every(name=>typeof reported[name]==="string" && reported[name].trim()) || !recovers(reported.rollback))
         return {state:"operation_not_reported",next:"PM 회신의 operationTemplates에 이 작업 이름과 sha256, 효과, 실패 시 자동 복귀가 있어야 합니다. PM에게 보완을 맡기거나 소유자에게 물으세요."};
     }
     // 등록 승인은 사람의 답이다. 비서의 요청 글에 작업 이름과 템플릿 sha256 전체가 있어야 한다.
@@ -343,6 +388,15 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     try { deployed=success && db.prepare("SELECT 1 FROM runtime_nas_request WHERE project=? AND candidate=? AND last_state=? LIMIT 1").get(project,candidate,success); }
     catch { deployed=undefined; }
     if (!deployed) return {state:"candidate_not_deployed",next:"이 후보는 이 프로젝트의 NAS 배포 성공 기록이 없습니다. 웹 배포가 성공한 뒤 부르세요."};
+    // 마지막으로 성공한 배포의 후보만 넣는다. 옛 후보를 넣으면 운영이 조용히 이전 판으로 돌아간다.
+    // "마지막"은 접수 순서로 정한다. 상태를 조회한 시각이나 뒤늦게 가져온 과거 기록(baseline '{}')은 순서를 바꾸지 않는다.
+    // 마지막 접수 성공 뒤에 다른 후보의 과거 기록을 가져왔거나 과거 기록뿐이면 앞뒤를 알 수 없어 최신을 정하지 않는다.
+    const rows=db.prepare("SELECT rowid AS position, candidate, baseline<>'{}' AS sent FROM runtime_nas_request WHERE project=? AND last_state=? ORDER BY sent DESC, rowid DESC").all(project,success);
+    const [first]=rows;
+    const unordered=rows.some(row=>row.candidate!==first.candidate && (!first.sent || !row.sent && row.position>first.position));
+    const latest=unordered ? null : first.candidate;
+    if (latest!==candidate) return {state:"candidate_superseded",latestCandidate:latest,
+      next:"마지막으로 배포에 성공한 후보가 아닙니다. latestCandidate가 있으면 그 값으로 부르세요. 이 옛 판으로 되돌려야 하면 PM에게 템플릿에 이 커밋을 넣은 스크립트를 만들어 operationScripts로 받고, 소유자에게 승인받아 nas_script_run을 approvalEventId로 부르세요."};
     let runnerBytes;
     try { runnerBytes=readFileSync(runner.runner); } catch { return {state:"script_runner_not_registered"}; }
     if (digest(runnerBytes)!==runner.runnerSha256) return {state:"script_runner_changed"};

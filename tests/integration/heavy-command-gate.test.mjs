@@ -7,7 +7,7 @@ import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {heavyProcesses, isDeployCommand, isHeavyCommand, listProcesses, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
+import {commandOf, heavyProcesses, isDeployCommand, isHeavyCommand, listProcesses, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
 
 const source=fileURLToPath(new URL("../../packages/runtime/heavy-command-gate.mjs",import.meta.url));
 const GB=1024**3;
@@ -155,4 +155,29 @@ test("the real process list of this OS is readable and includes this test",()=>{
   assert.match(own.name,/^node/u);
   assert.match(own.command,/heavy-command-gate\.test\.mjs/u);
   assert.ok(own.memory>10*1024**2);
+});
+
+test("after a long wait, idle processes counted only by size stop blocking a roomy PC",async()=>{
+  const idle=pid=>({pid,parent:0,name:"node.exe",command:"node server.mjs",memory:2*GB});
+  const suite=pid=>({pid,parent:0,name:"node.exe",command:"node --test",memory:GB});
+  const limits={roomyCpu:0.6,roomyMemory:4*GB,waitMs:500,pollMs:10,holdMs:0,togetherMs:0,seenMs:90_000,patienceMs:100};
+  const run=async(processes,{memory=8*GB,waitMs=500}={})=>{
+    using db=new DatabaseSync(":memory:");
+    let clock=1000, total=0;
+    return await waitForTurn({db,key:"a",limits:{...limits,waitMs},now:()=>clock,sleep:async ms=>{clock+=ms;},list:()=>processes,
+      cpu:()=>({idle:total+=100,total}),memory:()=>memory});
+  };
+  assert.equal(await run([idle(1),idle(2)]),undefined);
+  assert.ok(await run([idle(1),idle(2)],{waitMs:50}),"only after the patience time");
+  assert.ok(await run([idle(1),idle(2)],{memory:GB}),"not on a busy PC");
+  assert.ok(await run([suite(1),suite(2)]),"running suites still block");
+});
+
+test("a Codex patch is not judged as a shell command",()=>{
+  const patch="*** Begin Patch\n*** Update File: README.md\n@@\n npm run build\n*** End Patch";
+  for(const tool_name of ["apply_patch","functions.apply_patch"]) assert.equal(commandOf({tool_name,tool_input:{command:patch}}),undefined);
+  for(const tool_name of ["Bash","shell","exec_command",undefined])
+    assert.equal(commandOf({tool_name,tool_input:{command:"npm run build"}}),"npm run build");
+  assert.equal(commandOf({tool_name:"exec_command",tool_input:{cmd:"npm test"}}),"npm test");
+  assert.equal(commandOf({toolCall:{name:"run_command",args:{CommandLine:"npm test"}}}),"npm test");
 });

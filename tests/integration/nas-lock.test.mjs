@@ -425,3 +425,18 @@ test("a retry rejected on this PC keeps its own request ID and never reuses the 
   assert.equal(accepted.requestId,rejected.requestId);
   assert.equal((await travel.submit({...f.travel,candidate:v2Next,retryOf:first.requestId})).state,"request_not_registered");
 });
+
+test("a resent submission counts as the newest submission",async t=>{
+  const f=fixture(t);
+  const v2=f.open("chat-v2");
+  const realSet=f.state.requests.set.bind(f.state.requests);
+  f.state.requests.set=()=>f.state.requests;
+  assert.equal((await v2.submit(f.v2)).state,"absent");
+  f.state.requests.set=realSet;
+  // 그 사이에 다른 후보가 배포에 성공했다.
+  f.db.prepare("INSERT INTO runtime_nas_request(scope,project,item,item_uid,chat,bot,candidate,request_id,baseline,last_state) VALUES('scope','v2',300,'other','c','b',?,?,'{}','succeeded')")
+    .run("f".repeat(40),"f".repeat(32));
+  f.state.clock+=16*60_000;
+  assert.equal((await v2.submit(f.v2)).state,"building");
+  assert.equal(f.db.prepare("SELECT item FROM runtime_nas_request ORDER BY rowid DESC LIMIT 1").get().item,126);
+});

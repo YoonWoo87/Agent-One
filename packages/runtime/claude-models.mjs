@@ -84,7 +84,7 @@ export async function followLatest({run,orca,botsRoot,dataDir,setOption=setChatO
     const entry={bot:bot.name,...(bot.launch?.model ? {from:bot.launch.model} : {})};
     try {
       const chats=JSON.parse(run(orca,["bot","chats","--bot",bot.id,"--json"])).result.chats;
-      const claude=records(chats.map(chat=>chat.id)).filter(chat=>chat.provider==="claude" && family(chat.options?.model));
+      const claude=records(chats.map(chat=>chat.id)).filter(chat=>chat.provider==="claude" && chat.options);
       const pinned=PINNED.test(bot.launch?.model ?? "");
       if (!pinned && !claude.some(chat=>PINNED.test(chat.options.model))) continue;
       models??=JSON.parse(run(orca,["agent","models","--agent","claude","--json"])).result?.models ?? [];
@@ -92,9 +92,15 @@ export async function followLatest({run,orca,botsRoot,dataDir,setOption=setChatO
       if ([alias,...claude.map(chat=>family(chat.options.model))].some(name=>name && !models.some(model=>model.id===name))) {
         kept.push({...entry,reason:"alias_not_listed"}); continue;
       }
-      const wanted=new Map(claude.map(chat=>[chat.id,{model:family(chat.options.model),effort:chat.options.effort}]));
+      // 계열을 읽지 못하는 표기(opus[1m], default 등)는 원래 값을 그대로 지킨다.
+      const wanted=new Map(claude.map(chat=>[chat.id,{model:family(chat.options.model) ?? chat.options.model,effort:chat.options.effort}]));
       const count=await align(wanted), effort=bot.launch?.options?.effort;
       if (alias) {
+        // 그런 값은 위에서 바꿔 보지 않았으므로, 되돌려 쓸 수 있는지 같은 값을 먼저 써 본다.
+        for (const chat of claude.filter(chat=>chat.options.model!==undefined && !family(chat.options.model))) {
+          try { await setOption({chat:chat.id,fence:chat.lease?.runtimeFence,key:"model",value:chat.options.model,orca,run}); }
+          catch (error) { throw new Error(`chat ${chat.id} model=${chat.options.model}: ${error.message}`); }
+        }
         const reply=JSON.parse(run(orca,["bot","set","--bot",bot.id,"--model",alias,...(effort ? ["--effort",effort] : []),"--json"]));
         if (reply.ok!==true) throw new Error(reply.error?.message ?? "orca bot set was refused");
         await align(wanted);

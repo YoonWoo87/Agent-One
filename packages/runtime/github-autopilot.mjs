@@ -426,8 +426,16 @@ export function prepareRelease(action,{git,gh,node,run,dir,side="windows"}) {
   inRepo(["-c",`user.name=${login}`,"-c",`user.email=${login}@users.noreply.github.com`,"commit","--quiet","-m",
     `v${action.version} 변경 기록 확정\n\nAgent-One 자동 출시가 만든 커밋입니다.`]);
   inRepo(["push","--quiet","-u","origin",branch]);
+  // 최근 병합 목록(30개)에는 묶음 전체가 보이지 않으므로 dev 묶음의 PR 번호는 git 기록에서도 읽는다. 일반 병합과 squash 병합 제목을 본다.
+  let included=action.changes;
+  if (from===DEV) {
+    inRepo(["fetch","--quiet","origin","main"]);
+    const subjects=String(inRepo(["log","--format=%s",`origin/main..origin/${DEV}`])||"").split(/\r?\n/u);
+    const found=subjects.map(line=>line.match(/^Merge pull request #(\d+) |\(#(\d+)\)$/u)).filter(Boolean).map(match=>Number(match[1]||match[2]));
+    included=[...new Set([...action.changes,...found])].sort((a,b)=>a-b);
+  }
   const body=[`Agent-One 자동 출시가 만든 v${action.version} 변경 기록입니다.`,"",
-    `포함한 PR: ${action.changes.map(n=>"#"+n).join(", ")}`,
+    `포함한 PR: ${included.map(n=>"#"+n).join(", ")}`,
     from===DEV ? "dev에 쌓인 변경을 main으로 묶어 내는 출시입니다. 독립 검수는 이 PR의 전체 변경을 봅니다." : "main에 바로 들어간 급한 수정을 내는 출시입니다.",
     action.urgent.length ? `release:now 요청: ${action.urgent.map(n=>"#"+n).join(", ")}` : from===DEV ? "주 1회 묶음 출시입니다." : "","",
     "검수와 양 OS 검사가 통과하면 Agent-One이 병합합니다. 병합 커밋으로 Windows와 Mac이 각자 자기 판을 확인하고 서명해 게시합니다. 서로 게시를 요청하지 않습니다."].join("\n");

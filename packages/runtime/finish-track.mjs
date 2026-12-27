@@ -5,11 +5,30 @@ const flat = (value) => String(value ?? "").replace(/\s+/gu, " ").trim();
 const goAhead = /묻지\s*(?:말|않)|물어보지\s*(?:말|않)|(?:모두|전부|다|미리)\s*승인|무조건.*(?:결과|끝|완료)|(?:결과|끝|완료).*무조건|알아서\s*끝까지/u;
 // 봇이 보낸 메일과 Agent-One의 안내도 대화에는 사용자 글로 보인다. 소유자의 말로 치지 않는다.
 const machine = /orca_session_id:|orca orchestration|Agent-One이 |"assignment"\s*:/u;
+// 인용구만 떼어 보면 "모두 승인하지는 않아"도 승인이 되므로, 인용구가 걸친 문장 전체가 부정·조건·질문이 아니어야 한다. 애매하면 묻는 쪽이 안전하다.
+const noAsking = /(?:묻지|물어\s*보지)\s*(?:말고|말아\s*(?:줘|주세요)?|마(?:세요|라)?(?![가-힣])|않고|않아도\s*(?:돼|된다|됨|좋아))/gu;
+// 멈추지 말라거나 안 물어봐도 된다는 말은 부정형이지만 승인하는 쪽이다.
+const keepGoing = /(?:멈추지|중단하지)\s*(?:말고|마(?:세요|라)?(?![가-힣]))|(?<![가-힣])안\s*물어\s*봐도\s*(?:돼|된다|됨|되니(?:까)?|좋아|괜찮아)/gu;
+const doubt = [
+  /않|아니|없|말고|말아|말라|마라|마세요|마십|마시|말자|금지|보류|취소|중지|멈춰|아직|기다려|확인\s*받|(?<![가-힣])(?:안(?=\s|돼|되|된|됨|해|한|할|함|하)|못)|지(?:는|도)?\s*마(?:요)?(?![가-힣])/u,
+  /(?<![화정측반장표전국당])면(?:은|만)?(?=\s|[,.!~]|$)|경우|때(?:에)?만|어야|야만|한해/u,
+  /어렵|어려[워운울움]|곤란|힘들|힘든|싫|나중|다음에|글쎄|불가|거절|고민|생각\s*(?:해\s*(?:볼|보)|중)|려나/u,
+  /[?？]|(?:까|까요|나요|가요|는지|ㄹ래|을래|할래)\s*[.!~…]*$/u,
+  /\b(?:not|no|never|if|unless|whether|until|stop)\b|n['’]t\b/iu,
+];
+function plain(text, quote) {
+  const sentences = [...text.matchAll(/.*?(?:[.!?。？！…]+(?=\s|$)|$)/gu)].filter((match) => match[0]);
+  for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) {
+    const spoken = sentences.filter((match) => match.index < at + quote.length && match.index + match[0].length > at).map((match) => match[0].trim());
+    if (spoken.some((sentence) => doubt.some((pattern) => pattern.test(sentence.replace(noAsking, " ").replace(keepGoing, " ").trim())))) return false;
+  }
+  return text.includes(quote);
+}
 export const reviewRoles = ["audit_pm", "ot"];
 
 export function saidByOwner(entries, words) {
   const quote = flat(words);
-  return goAhead.test(quote) && entries.some((entry) => entry?.role === "user" && typeof entry.text === "string" && !machine.test(entry.text) && flat(entry.text).includes(quote));
+  return goAhead.test(quote) && entries.some((entry) => entry?.role === "user" && typeof entry.text === "string" && !machine.test(entry.text) && plain(flat(entry.text), quote));
 }
 
 export function openFinishTrack({ db, scope }) {

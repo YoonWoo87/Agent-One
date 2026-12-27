@@ -194,8 +194,8 @@ function operationFixture(t) {
   const f=fixture(t);
   const shared=new DatabaseSync(":memory:");
   t.after(()=>shared.close());
-  shared.exec("CREATE TABLE runtime_nas_request (project TEXT, item INTEGER, candidate TEXT, last_state TEXT, updated_at INTEGER)");
-  shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',224,?,'deployed',?)").run(deployed,Date.now()-3_600_000);
+  shared.exec("CREATE TABLE runtime_nas_request (project TEXT, item INTEGER, candidate TEXT, last_state TEXT, updated_at INTEGER, baseline TEXT NOT NULL DEFAULT '{\"main\":1}')");
+  shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',224,?,'deployed',?)").run(deployed,Date.now()-3_600_000);
   const templateFile=join(f.dir,"app_server_swap.py");
   writeFileSync(templateFile,template);
   f.events.push(
@@ -234,7 +234,7 @@ test("an operation runs only for a commit whose web deployment succeeded, and wa
   const f=operationFixture(t);
   await f.openShared().registerOperation(f.registration);
   assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"candidate_not_deployed");
-  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',225,?,'running',?)").run(notDeployed,Date.now());
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'running',?)").run(notDeployed,Date.now());
   const line=[];
   const queue={queueScript:(config,project,item,s)=>{ line.push(["join",s]); return 1; },leaveScriptQueue:(project,uid,s)=>line.push(["leave",s])};
   const open=()=>openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,queue,
@@ -242,7 +242,7 @@ test("an operation runs only for a commit whose web deployment succeeded, and wa
   const held=await open().runOperation(f.run);
   assert.equal(held.state,"nas_busy");
   assert.match(held.next,/nas_operation_run/u);
-  f.shared.prepare("UPDATE runtime_nas_request SET last_state='deployed' WHERE item=225").run();
+  f.shared.prepare("UPDATE runtime_nas_request SET last_state='failed' WHERE item=225").run();
   const done=await open().runOperation(f.run);
   assert.equal(done.state,"completed");
   assert.equal(line[0][1],done.renderedSha256);
@@ -502,4 +502,167 @@ test("an interrupted run never overlaps, and only a read-only one may start agai
 // 등록 실행기는 서명 최대 20초와 전송 제한(스크립트 제한+40초)을 쓴다. Agent-One이 먼저 끊으면 요청 ID와 결과를 잃는다.
 test("Agent-One outwaits the registered runner's own limits, with room for a slow PC",()=>{
   for (const timeout of [1,60,600]) assert.ok(runnerDeadline(timeout)>=(20+timeout+40+30)*1000);
+});
+
+test("the secretary cannot register a template whose reported recovery says there is none",async t=>{
+  for (const rollback of ["없음","없음."," 없습니다","없음 (수동 복구)","자동 복귀 없음","복귀 불가","해당 없음","불가능","미정","none","None","N/A","no","-"]) {
+    const f=ownFixture(t), path=join(f.dir,"swap.py"), body=`swap ${candidatePlaceholder}`, hash=sha(Buffer.from(body));
+    writeFileSync(path,body);
+    f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationTemplates:[{operation:"worker-swap",sha256:hash,effect:"작업기 교체",rollback}]}}));
+    const result=await f.nas.registerOperation({itemNumber:153,project:"travel",operation:"worker-swap",templatePath:path,templateSha256:hash,ownDecision:true,writes:true});
+    assert.equal(result.state,"operation_not_reported",rollback);
+  }
+});
+
+test("the secretary's own decision does not overwrite a template the owner approved",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  const next=Buffer.from("IMAGE='travel:{{AGENT_ONE_CANDIDATE}}'\nprint('swap v2', IMAGE)\n");
+  writeFileSync(f.templateFile,next);
+  f.shared.exec("CREATE TABLE runtime_assignment (scope TEXT, reply TEXT)");
+  f.shared.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationTemplates:[
+    {operation:"app-server-swap",sha256:sha(next),effect:"앱 서버 교체",rollback:"이전 컨테이너로 복귀"}]}}));
+  const {approvalEventId,...own}={...f.registration,templateSha256:sha(next),ownDecision:true};
+  assert.equal((await f.openShared().registerOperation(own)).state,"owner_approval_required");
+  assert.equal((await f.openShared().listOperations("travel")).operations[0].templateSha256,templateSha);
+  // 소유자가 새 판을 승인하면 바꾼다.
+  f.events.push({id:"e22",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},data:{text:`app-server-swap 새 판 sha256 ${sha(next)}`}},
+    {id:"e23",kind:"commented",actor:{kind:"owner"},data:{text:"승인",answers:"e22"}});
+  assert.equal((await f.openShared().registerOperation({...f.registration,templateSha256:sha(next),approvalEventId:"e23"})).state,"registered");
+});
+
+test("a registered operation runs only the latest successfully deployed commit",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now()-60_000);
+  const old=await f.openShared().runOperation(f.run);
+  assert.deepEqual([old.state,old.latestCandidate,f.opRuns.length],["candidate_superseded",notDeployed,0]);
+  // 더 새 배포가 실패해 NAS가 이전 판으로 돌아온 경우에는 마지막 성공 후보를 그대로 쓴다.
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',226,?,'failed',?)").run("c".repeat(40),Date.now());
+  assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"completed");
+});
+
+test("a script the secretary already applied does not run again from another Item",async t=>{
+  const f=ownFixture(t);
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  f.item.uid="item-154"; f.item.number=154;
+  const again=await f.nas.execute({...f.input,itemNumber:154});
+  assert.deepEqual([again.state,again.effect,again.item],["already_run","applied",153]);
+  assert.deepEqual(f.runs,["apply","check"]);
+});
+
+test("another Item may still run a script that only reads or that was rolled back",async t=>{
+  for (const options of [{source:"SELECT 4;",entry:{writes:false,rollbackScript:undefined,checkScript:undefined}},{outcomes:{apply:{exit_code:1}}}]) {
+    const f=ownFixture(t,options);
+    const first=(await f.nas.execute(f.input)).state;
+    f.item.uid="item-154"; f.item.number=154;
+    assert.equal((await f.nas.execute({...f.input,itemNumber:154})).state,first);
+  }
+});
+
+test("file deletions need the owner unless every literal target is under /tmp",async t=>{
+  const ask=["rm -f /srv/travel/data.db","rm -f \"$DATA\"","rm --force /srv/a","rm -v -f /tmp/a /srv/b","rm -f /tmp/../srv/a",
+    "find /srv/uploads -type f -delete","os.remove(path)","os.unlink('/srv/a')"];
+  const pass=["rm -f /tmp/swap.lock","rm -f -- /tmp/a /tmp/b 2>/dev/null","rm -f '/tmp/a'; echo done","find /tmp/build -name '*.log' -delete",
+    "os.remove('/tmp/swap.lock')","docker run --rm -f x","print('find the delete button')"];
+  const f=ownFixture(t);
+  for (const [sources,expected] of [[ask,["데이터 삭제"]],[pass,undefined]]) for (const source of sources) {
+    const path=join(f.dir,"probe.py"); writeFileSync(path,source);
+    const found=f.nas.ownerScripts(JSON.stringify({requiredOutputs:{operationScripts:[{path,sha256:sha(Buffer.from(source))}]}}));
+    assert.deepEqual(found[0]?.reasons,expected,source);
+  }
+});
+
+test("looking an older deployment up late does not make it the latest again",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now()-60_000);
+  // 옛 배포의 상태를 늦게 확인해도 접수 순서는 그대로다.
+  f.shared.prepare("UPDATE runtime_nas_request SET updated_at=? WHERE item=224").run(Date.now());
+  assert.equal((await f.openShared().runOperation(f.run)).latestCandidate,notDeployed);
+  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',200,?,'deployed',?,'{}')").run("d".repeat(40),Date.now());
+  // 접수 뒤에 가져온 과거 기록은 밖에서 나중에 배포한 것일 수 있어 어느 쪽이 최신인지 모른다.
+  for (const candidate of [notDeployed,"d".repeat(40)]) {
+    const unknown=await f.openShared().runOperation({...f.run,candidate});
+    assert.deepEqual([unknown.state,unknown.latestCandidate],["candidate_superseded",null]);
+    assert.match(unknown.next,/approvalEventId/u);
+  }
+  // 다음 접수가 성공하면 다시 정해진다.
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',226,?,'deployed',?)").run("e".repeat(40),Date.now());
+  assert.equal((await f.openShared().runOperation({...f.run,candidate:"e".repeat(40)})).state,"completed");
+});
+
+test("with only imported history, different successful candidates leave the latest unknown",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  f.shared.prepare("UPDATE runtime_nas_request SET baseline='{}'").run();
+  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',200,?,'deployed',?,'{}')").run("d".repeat(40),Date.now());
+  const result=await f.openShared().runOperation(f.run);
+  assert.deepEqual([result.state,result.latestCandidate,f.opRuns.length],["candidate_superseded",null,0]);
+});
+
+test("going back to an older deployed commit stays possible with the owner's approval",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now());
+  const refused=await f.openShared().runOperation(f.run);
+  assert.match(refused.next,/nas_script_run[^]*approvalEventId/u);
+  // 안내대로 옛 커밋을 넣은 스크립트를 소유자가 승인하면 실행된다.
+  const rendered=template.toString("utf8").replaceAll(candidatePlaceholder,deployed), hash=sha(Buffer.from(rendered));
+  writeFileSync(f.templateFile,rendered);
+  f.events.push({id:"e22",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},data:{text:`이전 판 복귀 sha256 ${hash}`}},
+    {id:"e23",kind:"commented",actor:{kind:"owner"},data:{text:"승인",answers:"e22"}});
+  const ran=await f.openShared().execute({itemNumber:153,expectedVersion:9,project:"travel",scriptPath:f.templateFile,scriptSha256:hash,approvalEventId:"e23",purpose:"이전 판 복귀",timeout:600});
+  assert.equal(ran.state,"completed");
+});
+
+test("each step of a secretary-decided run renews the running mark, so a long rollback still holds the NAS",async t=>{
+  const f=ownFixture(t);
+  let clock=1_000_000_000_000; const ages=[];
+  const nas=openNasScript({dir:f.dir,db:f.db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,now:()=>clock,
+    runScript:async(registered,{script:path})=>{
+      clock+=12*60_000;
+      ages.push(clock-f.db.prepare("SELECT started_at FROM runtime_nas_script_run").get().started_at);
+      return {state:"completed",exit_code:path.endsWith("check.py") ? 1 : 0};
+    }});
+  assert.equal((await nas.execute(f.input)).state,"rolled_back");
+  assert.deepEqual(ages,[12*60_000,12*60_000,12*60_000]);
+});
+
+test("a template registers without the owner only when its recovery text plainly says it restores",async t=>{
+  const register=async rollback=>{
+    const f=ownFixture(t), path=join(f.dir,"swap.py"), body=`swap ${candidatePlaceholder}`, hash=sha(Buffer.from(body));
+    writeFileSync(path,body);
+    f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationTemplates:[{operation:"worker-swap",sha256:hash,effect:"작업기 교체",rollback}]}}));
+    return (await f.nas.registerOperation({itemNumber:153,project:"travel",operation:"worker-swap",templatePath:path,templateSha256:hash,ownDecision:true,writes:true})).state;
+  };
+  for (const rollback of ["복귀하지 않음","안 함","no rollback","No automatic rollback","not available","rollback is not available","복귀는 수동","자동 복귀 안 됨",
+    "되돌리기 없음","복원 불가","롤백 생략","롤백 대상 아님","복귀 TBD","복귀 스크립트 미작성","실패하면 복귀 안 만듦","자동 복귀: -","복귀; 없음","rollback is TBD",
+    "생략한 롤백","restore previous TBD","롤백 미지원","이전 판으로 복귀하지 못함","사람이 직접 되돌림","without rollback","does not restore","복귀 필요","안 되돌림","스크립트 참고"])
+    assert.equal(await register(rollback),"operation_not_reported",rollback);
+  for (const rollback of ["실패하면 이전 컨테이너로 복귀","이전 컨테이너로 복귀","실패하면 이전 판으로 스스로 복귀한다","새 컨테이너가 뜨지 않으면 이전 컨테이너로 복귀",
+    "상태 확인 실패 시 이전 이미지로 되돌림","자동 롤백","이전 접속문을 복원합니다","restores the previous container on failure","rolls back to the previous image"])
+    assert.equal(await register(rollback),"registered",rollback);
+});
+
+test("line continuations and quoted, redirected or commented /tmp cleanups are read correctly",async t=>{
+  const ask=["find /data -name x \\\n  -delete","rm -f \\\n /srv/b","rm -f /tmp/a \\\n /srv/b","rm \\\n -rf /srv/a","# note \\\nrm -f /srv/b",
+    "rm -f /tmp/a; rm -f /data/b","trap 'rm -f /data/a' EXIT","trap 'rm -f /tmp/a; rm -f /data/b' EXIT","trap 'rm -f /tmp/a '\"$D\" EXIT",
+    "rm -f /tmp/a /data/b # clean","rm -f /tmp/../data/a 2> /dev/null","rm -f /tmp/a > /data/b","rm -f /tmp/a 2>/dev/null /data/b","run(\"rm -f /tmp/a \"+path)",
+    "rm -f /volume1/data \\","rm -rf /volume1/data \\","rm -f /volume1/data \\\n"];
+  const pass=["trap 'rm -f /tmp/a' EXIT","trap \"rm -f /tmp/a\" EXIT INT TERM","rm -f /tmp/a 2> /dev/null","rm -f /tmp/a >/dev/null 2>&1","rm -f /tmp/a # clean",
+    "rm -f /tmp/a \\\n /tmp/b","find /tmp/build -name x \\\n -delete"];
+  const f=ownFixture(t);
+  for (const [sources,expected] of [[ask,["데이터 삭제"]],[pass,undefined]]) for (const source of sources) {
+    const path=join(f.dir,"probe.py"); writeFileSync(path,source);
+    const found=f.nas.ownerScripts(JSON.stringify({requiredOutputs:{operationScripts:[{path,sha256:sha(Buffer.from(source))}]}}));
+    assert.deepEqual(found[0]?.reasons,expected,source);
+  }
+});
+
+test("a failure to renew the running mark never stops the check or the rollback",async t=>{
+  const f=ownFixture(t,{outcomes:{check:{exit_code:1}}});
+  f.db.exec("CREATE TRIGGER locked BEFORE UPDATE OF started_at ON runtime_nas_script_run BEGIN SELECT RAISE(ABORT,'database is locked'); END");
+  assert.equal((await f.nas.execute(f.input)).state,"rolled_back");
+  assert.deepEqual(f.runs,["apply","check","rollback"]);
 });

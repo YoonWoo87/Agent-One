@@ -7,6 +7,7 @@ import {join, resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
 import {openNasDeployment,parseDeploymentReply,runDeploymentCommand} from "../../packages/runtime/nas-deployment.mjs";
+import {openNasScript} from "../../packages/runtime/nas-script.mjs";
 
 const candidate = "a".repeat(40), current = "b".repeat(40), rid = "1".repeat(32);
 const input = {itemNumber:126,expectedVersion:7,project:"v2",candidate};
@@ -20,7 +21,7 @@ function fixture(t) {
     itemUid:item.uid,main:current,active:current,localReport:dir.path+"/checks.json",checkout:resolve("candidate")}}};
   const write = (config={v2:route}) => writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify(config));
   write();
-  const state={item,route,write,calls:[],lost:false,baseline:current};
+  const state={db,item,route,write,calls:[],lost:false,baseline:current};
   function open(session="chat-v2"){
     return openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:session,makeId:()=>rid,
       orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
@@ -321,4 +322,22 @@ test("a registered PC build is sent with its hash, and a changed or missing file
   writeFileSync(path,"build");
   assert.equal((await dep.submit(ask)).state,"pending");
   assert.deepEqual(sent,[{path,sha256}]);
+});
+
+test("a web deployment waits while a NAS script runs on the same NAS",async t=>{
+  const f=fixture(t);
+  const deployment=f.open();
+  openNasScript({db:f.db});
+  const scripts=["INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,started_at) VALUES('scope','v2','other','e1','s',180,'p','running',?)",
+    "INSERT INTO runtime_nas_operation_run(scope,project,operation,template_sha256,candidate,item_uid,item,state,started_at) VALUES('scope','v2','swap','t','c','other',180,'running',?)"];
+  for (const insert of scripts) {
+    f.db.prepare(insert).run(Date.now());
+    const held=await deployment.submit(input);
+    assert.deepEqual([held.state,held.blockingItem],["nas_busy",180]);
+    f.db.exec("UPDATE runtime_nas_script_run SET state='completed'; UPDATE runtime_nas_operation_run SET state='completed'");
+  }
+  // 기록이 남은 채 끊긴 실행은 13분 뒤에는 막지 않는다.
+  f.db.prepare("UPDATE runtime_nas_script_run SET state='running',started_at=?").run(Date.now()-14*60_000);
+  assert.equal(f.calls.filter(x=>x.action==="submit").length,0);
+  assert.equal((await deployment.submit(input)).requestId,rid);
 });
