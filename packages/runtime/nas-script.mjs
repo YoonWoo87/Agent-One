@@ -61,7 +61,7 @@ function ownerParts(source) {
   const text=source.replace(/\\\r?\n/gu," ").replace(/\r/gu,"").replace(/^[ \t]*#.*$/gmu,""), parts=new Set(), names=new Set();
   if (ownerOnly.find(([name])=>name==="외부 발송")[1].test(text)) return;
   const add=(from,end)=>{
-    const part=text.slice(text.lastIndexOf("\n",from-1)+1,end<0 ? undefined : end).trim();
+    const part=text.slice(from && text.lastIndexOf("\n",from-1)+1,end<0 ? undefined : end).trim();
     if (!part || parts.has(part)) return;
     parts.add(part);
     // 값이 끼어들 자리가 없는 글자열과 객체의 속성 이름은 대상을 정하는 이름이 아니다.
@@ -78,10 +78,19 @@ function ownerParts(source) {
   for (const {index} of text.matchAll(/^.*(?:\bcd[ \t]|\bchdir\(|\bpsql\b|\bconnect\().*$/gmu)) add(index,lineEnd(index));
   // 값이 여러 줄이면 빈 줄까지 본다.
   const block=at=>{ const length=text.slice(at).search(/\n[ \t]*\n/u); return length<0 ? -1 : at+length; };
+  // 줄마다 값이 바뀌는 이름을 한 번만 뽑아 둔다. 대입의 왼쪽, for의 변수, with·import의 as, 메서드를 부른 객체다.
+  const sets=new Map(), words=part=>part.match(/[A-Za-z_]\w*/gu) ?? [];
+  let at=0;
+  for (const row of text.split("\n")) {
+    const left=/^([^=(]*)(?<![!<>])=(?!=)/u.exec(row)?.[1] ?? "", loop=/\bfor\s+([^=]*?)\s+in\b/u.exec(row)?.[1] ?? "";
+    for (const name of new Set([...words(left),...words(loop),...[...row.matchAll(/\bas[ \t]+(\w+)|\b(\w+)\.\w+\(/gu)].map(match=>match[1] ?? match[2])]))
+      (sets.get(name) ?? sets.set(name,[]).get(name)).push([at,/[([{]\s*$/u.test(row)]);
+    at+=row.length+1;
+  }
+  const functions=[...text.matchAll(/\bdef[ \t]+(\w+)\(([^)]*)\)/gu)].map(({1:called,2:args,index})=>({called,args:words(args),index}));
   for (const name of names) {
-    for (const {0:found,index} of text.matchAll(new RegExp(`^(?:[^=(\\n]*\\b${name}\\b[^=(\\n]*=(?!=)|.*\\bfor\\b[^=\\n]*\\b${name}\\b[^=\\n]*\\bin\\b|.*\\b${name}\\.\\w+\\(|.*\\bas[ \\t]+${name}\\b).*$`,"gmu")))
-      add(index,/[([{]\s*$/u.test(found) ? block(index) : lineEnd(index));
-    for (const {1:called,index} of text.matchAll(new RegExp(`\\bdef[ \\t]+(\\w+)\\([^)]*\\b${name}\\b[^)]*\\)`,"gu"))) {
+    for (const [index,open] of sets.get(name) ?? []) add(index,open ? block(index) : lineEnd(index));
+    for (const {called,index} of functions.filter(({args})=>args.includes(name))) {
       add(index,lineEnd(index));
       for (const call of text.matchAll(new RegExp(`\\b${called}\\b`,"gu"))) add(call.index,lineEnd(call.index));
     }
