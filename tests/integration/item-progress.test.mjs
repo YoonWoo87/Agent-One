@@ -3408,6 +3408,51 @@ test("A release Item closes only after it is locked and every fix has a producti
   assert.equal((await finish()).state,"completed");
 });
 
+// 배포가 하루 넘게 밀린 사이 끝난 수정이 다음 묶음으로만 가서 한 번 더 배포해야 했다(2026-12-27 Item 270·276).
+test("Fixes finished after the lock ship with a release that has not gone out or is redeployed, and its first live fix wakes waiting Items",async t => {
+  const f=await bundleFixture(t), later="e".repeat(40);
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  await f.manage("open",{project:"여행"});
+  await f.close();
+  assert.equal((await f.manage("lock",{candidate:f.commit,takeIn:[303]})).reason,"not_in_next_bundle");
+  assert.equal((await f.manage("lock",{candidate:f.commit})).state,"locked");
+  f.add(301); f.add(303,"in_progress"); f.add(304,"in_progress");
+  await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"});
+  await f.call("register_chat_goal",{goalId:"next-goal",revision:1,objective:"Next",requiredTestIds:["proof"],chatId,itemNumber:301});
+  f.report({commit:later,testsPassed:true,tests:"13 passed"});
+  f.sql("UPDATE runtime_assignment SET goal='next-goal' WHERE instr(reply,?)>0 RETURNING goal",later);
+  const load=number=>f.call("complete_existing_item",{itemNumber:number,expectedVersion:3,basis:"묶음 브랜치 시험 통과",release:{...f.release,releaseItem:301,commit:later}});
+  const loaded=await load(303);
+  assert.equal(loaded.state,"completed",JSON.stringify(loaded));
+  assert.match(loaded.next,/배포 Item 300[\s\S]*takeIn/u);
+  await load(304);
+  await f.call("release_bundle",{action:"ready",itemNumber:301});
+
+  const refused=await f.manage("lock",{candidate:later});
+  assert.deepEqual([refused.reason,refused.items,refused.releaseItem],["finished_fixes_waiting",[303,304],301]);
+  assert.equal((await f.manage("lock",{candidate:later,takeIn:[]})).state,"locked");
+  const bundles=()=>f.sql("SELECT item_number,bundle FROM runtime_release_entry ORDER BY item_number").map(row=>[row.item_number,row.bundle.slice(-3)]);
+  assert.deepEqual(bundles(),[[itemNumber,"300"],[303,"301"],[304,"301"]]);
+  assert.equal((await f.manage("lock",{candidate:later,takeIn:[303]})).release.candidate,later);
+  assert.deepEqual(bundles(),[[itemNumber,"300"],[303,"300"],[304,"301"]]);
+  assert.notEqual(f.sql("SELECT requested_at FROM runtime_release_bundle WHERE item_number=301")[0].requested_at,null);
+
+  // 일부를 운영에서 확인한 뒤 다시 배포할 때도 실을 수 있고, 확인을 적은 시각에 기다리던 Item이 깨어난다.
+  const waiting=f.add(302,"waiting");
+  waiting.wait={text:`Agent-One [item:300:${f.bundle.uid}] 끝나면 재개`,at:Date.now()-1000};
+  const woke=()=>f.deliveries.filter(delivery=>/waited_item_deployed/u.test(delivery.text)).length;
+  const pass=async()=>{ f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  await pass();
+  assert.equal(woke(),0);
+  const applied=number=>f.manage("record",{results:[{itemNumber:number,outcome:"applied",note:"운영에서 확인"}]});
+  assert.equal((await applied(itemNumber)).state,"recorded");
+  await pass(); await pass();
+  assert.equal(woke(),1);
+  assert.equal((await f.manage("lock",{candidate:later,takeIn:[304]})).state,"locked");
+  assert.equal(f.sql("SELECT requested_at FROM runtime_release_bundle WHERE item_number=301")[0].requested_at,null);
+  assert.deepEqual((await f.call("item_progress",{itemNumber:300})).release.items.map(entry=>[entry.itemNumber,entry.state]),[[itemNumber,"applied"],[303,"loaded"],[304,"loaded"]]);
+});
+
 test("The release Item's chat wakes a day after the first fix or right away when asked, and a waiting Item learns the fix is not live",async t => {
   const f=await bundleFixture(t);
   f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
