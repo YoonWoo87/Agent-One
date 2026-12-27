@@ -21,7 +21,7 @@ function fixture(t) {
     itemUid:item.uid,main:current,active:current,localReport:dir.path+"/checks.json",checkout:resolve("candidate")}}};
   const write = (config={v2:route}) => writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify(config));
   write();
-  const state={item,route,write,calls:[],lost:false,baseline:current};
+  const state={db,item,route,write,calls:[],lost:false,baseline:current};
   function open(session="chat-v2"){
     return openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:session,makeId:()=>rid,
       orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
