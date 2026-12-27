@@ -348,6 +348,10 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     try { deployed=success && db.prepare("SELECT 1 FROM runtime_nas_request WHERE project=? AND candidate=? AND last_state=? LIMIT 1").get(project,candidate,success); }
     catch { deployed=undefined; }
     if (!deployed) return {state:"candidate_not_deployed",next:"이 후보는 이 프로젝트의 NAS 배포 성공 기록이 없습니다. 웹 배포가 성공한 뒤 부르세요."};
+    // 마지막으로 성공한 배포의 후보만 넣는다. 옛 후보를 넣으면 운영이 조용히 이전 판으로 돌아간다.
+    const latest=db.prepare("SELECT candidate FROM runtime_nas_request WHERE project=? AND last_state=? ORDER BY updated_at DESC, rowid DESC LIMIT 1").get(project,success).candidate;
+    if (latest!==candidate) return {state:"candidate_superseded",latestCandidate:latest,
+      next:"이 후보 뒤에 다른 후보가 배포에 성공했습니다. latestCandidate로 부르세요. 이전 판으로 되돌리려면 웹 배포로 그 판을 먼저 배포하거나 소유자에게 물으세요."};
     let runnerBytes;
     try { runnerBytes=readFileSync(runner.runner); } catch { return {state:"script_runner_not_registered"}; }
     if (digest(runnerBytes)!==runner.runnerSha256) return {state:"script_runner_changed"};

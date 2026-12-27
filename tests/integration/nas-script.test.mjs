@@ -242,7 +242,7 @@ test("an operation runs only for a commit whose web deployment succeeded, and wa
   const held=await open().runOperation(f.run);
   assert.equal(held.state,"nas_busy");
   assert.match(held.next,/nas_operation_run/u);
-  f.shared.prepare("UPDATE runtime_nas_request SET last_state='deployed' WHERE item=225").run();
+  f.shared.prepare("UPDATE runtime_nas_request SET last_state='failed' WHERE item=225").run();
   const done=await open().runOperation(f.run);
   assert.equal(done.state,"completed");
   assert.equal(line[0][1],done.renderedSha256);
@@ -529,4 +529,15 @@ test("the secretary's own decision does not overwrite a template the owner appro
   f.events.push({id:"e22",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},data:{text:`app-server-swap 새 판 sha256 ${sha(next)}`}},
     {id:"e23",kind:"commented",actor:{kind:"owner"},data:{text:"승인",answers:"e22"}});
   assert.equal((await f.openShared().registerOperation({...f.registration,templateSha256:sha(next),approvalEventId:"e23"})).state,"registered");
+});
+
+test("a registered operation runs only the latest successfully deployed commit",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now()-60_000);
+  const old=await f.openShared().runOperation(f.run);
+  assert.deepEqual([old.state,old.latestCandidate,f.opRuns.length],["candidate_superseded",notDeployed,0]);
+  // 더 새 배포가 실패해 NAS가 이전 판으로 돌아온 경우에는 마지막 성공 후보를 그대로 쓴다.
+  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',226,?,'failed',?)").run("c".repeat(40),Date.now());
+  assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"completed");
 });
