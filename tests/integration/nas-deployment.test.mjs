@@ -6,7 +6,7 @@ import {mkdtempDisposableSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
-import {openNasDeployment,parseDeploymentReply,runDeploymentCommand} from "../../packages/runtime/nas-deployment.mjs";
+import {openNasDeployment,parseDeploymentReply,runDeploymentCommand,submitArguments} from "../../packages/runtime/nas-deployment.mjs";
 import {openNasScript} from "../../packages/runtime/nas-script.mjs";
 
 const candidate = "a".repeat(40), current = "b".repeat(40), rid = "1".repeat(32);
@@ -322,6 +322,46 @@ test("a registered PC build is sent with its hash, and a changed or missing file
   writeFileSync(path,"build");
   assert.equal((await dep.submit(ask)).state,"pending");
   assert.deepEqual(sent,[{path,sha256}]);
+});
+
+test("every project can send a PC-built image file with its hash, and a wrong file never reaches the NAS",async t=>{
+  for (const project of ["travel","v2","v3"]) {
+    using dir=mkdtempDisposableSync(join(tmpdir(),"nas-image-"));
+    using db=new DatabaseSync(":memory:");
+    const path=join(dir.path,"images.tar"), sha256=createHash("sha256").update("image").digest("hex");
+    const item={uid:"item",number:126,version:7,status:"working",chat:{id:"chat"},owner:{botId:"bot"},assignee:{botId:"bot"}};
+    const proof={itemUid:item.uid,main:current,active:current,localReport:join(dir.path,"checks.json"),bundle:join(dir.path,"c.bundle"),
+      checkout:dir.path,image:{path,sha256}};
+    writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({[project]:{bot:"bot",readerRoot:dir.path,python:process.execPath,
+      anchoredSubmit:true,fixedRequestId:true,approved:{[candidate]:proof}}}));
+    const sent=[];
+    const dep=openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:"chat",makeId:()=>rid,
+      orca:async()=>({ok:true,result:{item}}),command:async(_route,action,params)=>{
+        if(action==="baseline") return {main:current,active:current,main_sha:current,active_release:current};
+        if(action==="submit") sent.push(params.image);
+        return {kind:"travel-delivery",nonce:rid,request_id:rid,sha:candidate,state:"queued",status:"queued"};
+      }});
+    const ask={project,itemNumber:126,expectedVersion:7,candidate};
+    const missing=await dep.submit(ask);
+    assert.deepEqual([missing.state,missing.file],["artifact_mismatch","image"],project);
+    writeFileSync(path,"changed");
+    assert.equal((await dep.submit(ask)).state,"artifact_mismatch",project);
+    assert.equal(sent.length,0);
+    writeFileSync(path,"image");
+    assert.equal((await dep.submit(ask)).state,"queued",project);
+    assert.deepEqual(sent,[{path,sha256}]);
+  }
+});
+
+test("the submit command carries the image path and hash only when one is registered",()=>{
+  const base={requestId:rid,candidate,main:current,active:current,localReport:"r.json",bundle:"c.bundle"};
+  const image={path:"images.tar",sha256:"d".repeat(64)}, sent=["--image",image.path,"--image-sha256",image.sha256];
+  for (const project of ["travel","v2","v3"]) {
+    assert.equal(submitArguments({project},base).includes("--image"),false);
+    assert.deepEqual(submitArguments({project},{...base,image}).slice(-4),sent);
+  }
+  assert.deepEqual(submitArguments({project:"travel"},{...base,artifact:{path:"web.tar.gz",sha256:"e".repeat(64)},image}).slice(-8),
+    ["--artifact","web.tar.gz","--artifact-sha256","e".repeat(64),...sent]);
 });
 
 test("a web deployment waits while a NAS script runs on the same NAS",async t=>{

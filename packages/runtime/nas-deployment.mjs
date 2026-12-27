@@ -1,8 +1,10 @@
 // 기존 프로젝트별 NAS 직접 배포 명령과 원본 요청 검증을 제공한다.
 import {execFile} from "node:child_process";
 import {createHash,createPublicKey,randomUUID,verify} from "node:crypto";
+import {createReadStream} from "node:fs";
 import {readFile} from "node:fs/promises";
 import {isAbsolute, join, parse} from "node:path";
+import {pipeline} from "node:stream/promises";
 import {promisify} from "node:util";
 
 import {readTrialTurns} from "./trial-turns.mjs";
@@ -18,6 +20,8 @@ const routeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const local = ["--environment","local","--json"];
 // One NAS takes one deployment at a time, whichever project or Item sends it.
 const submittingWindow = 15*60_000;
+// 이미지 파일은 1GB를 넘을 수 있어 보내는 시간을 더 준다. 끊긴 접수로 보는 시간(submittingWindow)보다는 짧아야 한다.
+const imageSubmitTimeout = 14*60_000;
 const staleRunningWindow = 2*60*60_000;
 const queueTurnWindow = 30*60_000;
 // 관리 스크립트 실행 기록이 running이어도 이 시간이 지나면 끊긴 것으로 본다(nas-script.mjs의 runWindow와 같은 값).
@@ -221,6 +225,15 @@ export function presendRejection(project, error) {
   return redactConnection(line ?? "exit "+error.exitCode).slice(0,300).toWellFormed();
 }
 
+export function submitArguments({project}, input) {
+  const args = ["submit","--sha",input.candidate,"--request",input.requestId,"--local-report",input.localReport,
+    "--expect-main",input.main,"--expect-active",input.active];
+  if (project === "travel") args.push("--bundle",input.bundle);
+  if (project === "travel" && input.artifact) args.push("--artifact",input.artifact.path,"--artifact-sha256",input.artifact.sha256);
+  if (input.image) args.push("--image",input.image.path,"--image-sha256",input.image.sha256);
+  return args;
+}
+
 export async function runDeploymentCommand(route, action, input={}) {
   const adapter = adapterFor(route.project);
   if (!adapter || !isAbsolute(route.readerRoot)) throw Error("Invalid deployment adapter binding");
@@ -239,18 +252,17 @@ export async function runDeploymentCommand(route, action, input={}) {
   if (action === "status") return cliOutput(python,[...command,"status","--request",input.requestId],readerRoot,45000);
   if (action !== "submit" || !matchesPattern(shaPattern,input.candidate)) throw Error("Unsupported deployment action");
   if (![input.main,input.active].every(value => matchesPattern(shaPattern,value))) throw Error("Both expected NAS baseline SHAs are required");
-  const args = [...command,"submit","--sha",input.candidate,"--request",input.requestId,"--local-report",input.localReport,
-    "--expect-main",input.main,"--expect-active",input.active];
-  if (route.project === "travel") args.push("--bundle",input.bundle);
-  if (route.project === "travel" && input.artifact) args.push("--artifact",input.artifact.path,"--artifact-sha256",input.artifact.sha256);
+  const args = [...command,...submitArguments(route,input)];
   if (!isAbsolute(input.checkout ?? "")) throw Error("An exact registered candidate checkout is required");
   return cliOutput(python,["-I","-B","-c",trustedCli,adapter.module,readerRoot,...args.slice(safe.length+2)],
-    input.checkout,360000);
+    input.checkout,input.image ? imageSubmitTimeout : 360000);
 }
 
 async function artifactMatches(artifact) {
   if (!isAbsolute(artifact?.path ?? "") || !matchesPattern(sha256Pattern,artifact.sha256)) return false;
-  try { return digest(await readFile(artifact.path))===artifact.sha256; }
+  // 이미지 파일은 1GB를 넘을 수 있으므로 메모리에 한꺼번에 올리지 않는다.
+  const hash=createHash("sha256");
+  try { await pipeline(createReadStream(artifact.path),hash); return hash.digest("hex")===artifact.sha256; }
   catch { return false; }
 }
 
@@ -586,6 +598,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (proof.artifact !== undefined && (route.project !== "travel" || !await artifactMatches(proof.artifact)))
       return {state:"artifact_mismatch",candidate:input.candidate,
         next:"등록한 PC 빌드 결과물이 없거나 해시가 다릅니다. 같은 커밋을 PC에서 다시 빌드하고 새 경로와 SHA-256을 등록한 뒤 접수하세요."};
+    if (proof.image !== undefined && !await artifactMatches(proof.image))
+      return {state:"artifact_mismatch",file:"image",candidate:input.candidate,
+        next:"등록한 PC 이미지 파일이 없거나 해시가 다릅니다. 이미지를 PC에서 다시 파일로 저장하고 새 경로와 SHA-256을 등록한 뒤 접수하세요."};
     // Only a registered candidate takes a place in line. Its turn is used up by this attempt, whatever its result.
     const config = await registration();
     const busy = await busyElsewhere(config,route,item);
@@ -649,7 +664,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     if (existing) return inspect(route,row);
     try {
-      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,artifact:proof.artifact,checkout:proof.checkout,...current});
+      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,artifact:proof.artifact,image:proof.image,checkout:proof.checkout,...current});
       const official = raw?.request_id;
       if (route.project === "v3" && official !== requestId && matchesPattern(requestPattern,official) && raw.sha === input.candidate) {
         parseDeploymentReply({...route,requestId:official,candidate:input.candidate},raw);
