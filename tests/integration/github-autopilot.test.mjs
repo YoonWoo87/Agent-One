@@ -796,3 +796,16 @@ test("a connection that failed before the request was sent is tried again, and n
   assert.throws(()=>attempt(failing(1,"TLS handshake timeout"),"orca"));
   assert.equal(calls,1);
 });
+
+// 최근 병합 목록은 30개뿐이므로 dev 묶음의 PR 목록은 git 기록에서 채운다.
+test("a dev release lists every PR merged into dev, not only the recent ones",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"autopilot-"));
+  const calls=[];
+  const run=(file,args)=>{ calls.push([file,...args]);
+    if (args.includes("log")) return "Merge pull request #12 from a/old\nsquashed change (#15)\nplain commit\nMerge pull request #40 from a/new\n";
+    return file==="gh" && args[1]==="create" ? "https://github.com/YoonWoo87/Agent-One/pull/90\n" : ""; };
+  prepareRelease({version:"1.1.30",from:"dev",changes:[40],urgent:[]},{git:"git",gh:"gh",node:"node",run,dir});
+  const create=calls.find(c=>c[0]==="gh" && c[2]==="create");
+  assert.match(create[create.indexOf("--body")+1],/^포함한 PR: #12, #15, #40$/mu);
+  assert.ok(calls.some(c=>c.includes("origin/main..origin/dev")));
+});
