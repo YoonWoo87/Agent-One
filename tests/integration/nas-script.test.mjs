@@ -513,3 +513,20 @@ test("the secretary cannot register a template whose reported recovery says ther
     assert.equal(result.state,"operation_not_reported",rollback);
   }
 });
+
+test("the secretary's own decision does not overwrite a template the owner approved",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  const next=Buffer.from("IMAGE='travel:{{AGENT_ONE_CANDIDATE}}'\nprint('swap v2', IMAGE)\n");
+  writeFileSync(f.templateFile,next);
+  f.shared.exec("CREATE TABLE runtime_assignment (scope TEXT, reply TEXT)");
+  f.shared.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationTemplates:[
+    {operation:"app-server-swap",sha256:sha(next),effect:"앱 서버 교체",rollback:"이전 컨테이너로 복귀"}]}}));
+  const {approvalEventId,...own}={...f.registration,templateSha256:sha(next),ownDecision:true};
+  assert.equal((await f.openShared().registerOperation(own)).state,"owner_approval_required");
+  assert.equal((await f.openShared().listOperations("travel")).operations[0].templateSha256,templateSha);
+  // 소유자가 새 판을 승인하면 바꾼다.
+  f.events.push({id:"e22",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},data:{text:`app-server-swap 새 판 sha256 ${sha(next)}`}},
+    {id:"e23",kind:"commented",actor:{kind:"owner"},data:{text:"승인",answers:"e22"}});
+  assert.equal((await f.openShared().registerOperation({...f.registration,templateSha256:sha(next),approvalEventId:"e23"})).state,"registered");
+});

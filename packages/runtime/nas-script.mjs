@@ -298,8 +298,11 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
         !own && !eventId.test(approvalEventId ?? "") || typeof writes!=="boolean") throw Error("Invalid NAS operation registration");
     const {stop,item}=await context(itemNumber,undefined,project);
     if (stop) return stop;
-    const current=db.prepare("SELECT template_sha256 FROM runtime_nas_operation WHERE scope=? AND project=? AND operation=?").get(scope,project,operation);
+    const current=db.prepare("SELECT template_sha256,approval FROM runtime_nas_operation WHERE scope=? AND project=? AND operation=?").get(scope,project,operation);
     if (current?.template_sha256===templateSha256) return {state:"already_registered",operation,templateSha256};
+    // 소유자가 승인해 등록한 템플릿은 소유자의 승인으로만 바꾼다.
+    if (own && current && current.approval!=="secretary") return {state:"owner_approval_required",reasons:["소유자가 승인한 템플릿 교체"],
+      next:"advance_item의 approvalQuestion(approvalKind operation)으로 작업 이름과 새 템플릿 sha256을 적어 물은 뒤 approvalEventId로 다시 등록하세요."};
     let bytes;
     try { bytes=readFileSync(templatePath); } catch { return {state:"template_unreadable"}; }
     if (bytes.length>maxScript) return {state:"script_too_large"};
