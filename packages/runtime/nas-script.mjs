@@ -18,6 +18,8 @@ export const candidatePlaceholder="{{AGENT_ONE_CANDIDATE}}";
 const operationName=/^[a-z0-9][a-z0-9-]{0,39}$/u, commit=/^[a-f0-9]{40}$/u;
 // 같은 NAS에서 접수 중이거나 진행 중인 웹 배포가 있으면 실행하지 않는다(nas-deployment.mjs와 같은 기준).
 const submittingWindow=15*60_000, runningWindow=2*60*60_000;
+// 자동 복귀 칸에 복귀 방법이 없다고 적은 값은 복귀 방법으로 치지 않는다.
+const noRecovery=/^(?:(?:자동\s*)?(?:복귀|되돌리기|롤백|rollback)(?:\s*방법)?\s*(?:은|는|:)?\s*)?(?:(?:없(?:음|다|습니다|어요)|불가(?:능(?:함)?)?|해당\s*(?:사항\s*)?없음|필요\s*없음|불필요|미정|none|null|nil|n\/a)(?=$|[\s.,;()[\]—-])|(?:no|na|x|-+)\.?$)/iu;
 const absoluteExecutable=path=>typeof path==="string" && isAbsolute(path) && (process.platform!=="win32" || parse(path).root.length>1);
 
 // 비서가 정할 수 없는 일. 맞으면 되돌리기 스크립트가 있어도 소유자에게 묻는다(2026-12-22 사용자 결정).
@@ -309,7 +311,7 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       const refused=ownerNeeded(bytes);
       if (refused) return refused;
       const reported=reportedOperation(templateSha256);
-      if (reported?.operation!==operation || !["effect","rollback"].every(name=>typeof reported[name]==="string" && reported[name].trim()))
+      if (reported?.operation!==operation || !["effect","rollback"].every(name=>typeof reported[name]==="string" && reported[name].trim()) || noRecovery.test(reported.rollback.trim()))
         return {state:"operation_not_reported",next:"PM 회신의 operationTemplates에 이 작업 이름과 sha256, 효과, 실패 시 자동 복귀가 있어야 합니다. PM에게 보완을 맡기거나 소유자에게 물으세요."};
     }
     // 등록 승인은 사람의 답이다. 비서의 요청 글에 작업 이름과 템플릿 sha256 전체가 있어야 한다.

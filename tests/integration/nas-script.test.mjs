@@ -503,3 +503,13 @@ test("an interrupted run never overlaps, and only a read-only one may start agai
 test("Agent-One outwaits the registered runner's own limits, with room for a slow PC",()=>{
   for (const timeout of [1,60,600]) assert.ok(runnerDeadline(timeout)>=(20+timeout+40+30)*1000);
 });
+
+test("the secretary cannot register a template whose reported recovery says there is none",async t=>{
+  for (const rollback of ["없음","없음."," 없습니다","없음 (수동 복구)","자동 복귀 없음","복귀 불가","해당 없음","불가능","미정","none","None","N/A","no","-"]) {
+    const f=ownFixture(t), path=join(f.dir,"swap.py"), body=`swap ${candidatePlaceholder}`, hash=sha(Buffer.from(body));
+    writeFileSync(path,body);
+    f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationTemplates:[{operation:"worker-swap",sha256:hash,effect:"작업기 교체",rollback}]}}));
+    const result=await f.nas.registerOperation({itemNumber:153,project:"travel",operation:"worker-swap",templatePath:path,templateSha256:hash,ownDecision:true,writes:true});
+    assert.equal(result.state,"operation_not_reported",rollback);
+  }
+});
