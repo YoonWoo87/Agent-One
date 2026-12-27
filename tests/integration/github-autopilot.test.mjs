@@ -161,6 +161,10 @@ test("the release follows its PR through merge, publish and retry after a failur
   assert.equal(decideRelease(snap(),{...state,release},{side:"windows",now:NOW})[0].type,"release_abandon");
   const failed={stage:"failed",version:"1.1.22",commit:"e".repeat(40),pr:31,main:"m".repeat(40)};
   assert.deepEqual(decideRelease(snap(),{...state,release:failed},{side:"windows",now:NOW}),[]);
+  // main이 그대로여도 한 시간 뒤에 한 번 다시 시도하고, 또 실패하면 건너뛰어 다음 출시가 막히지 않는다.
+  assert.deepEqual(decideRelease(snap(),{...state,release:{...failed,at:NOW-10*60_000}},{side:"windows",now:NOW}),[]);
+  assert.equal(decideRelease(snap(),{...state,release:{...failed,at:NOW-61*60_000}},{side:"windows",now:NOW})[0].retry,true);
+  assert.equal(decideRelease(snap(),{...state,release:{...failed,at:NOW-61*60_000,retried:true}},{side:"windows",now:NOW})[0].type,"release_skip");
   // 같은 번호는 원래 커밋으로만 다시 시도하고, 두 번째 실패 뒤에는 건너뛴다.
   const retry=decideRelease(snap({main:"f".repeat(40)}),{...state,release:failed},{side:"windows",now:NOW})[0];
   assert.equal(retry.commit,"e".repeat(40));
