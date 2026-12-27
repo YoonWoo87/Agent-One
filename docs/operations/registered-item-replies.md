@@ -86,7 +86,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 
 - 스크립트 sha256이 PM 회신의 `operationScripts`에 있습니다.
 - 같은 항목에 `rollbackScript`와 `checkScript`가 있고 파일 해시가 맞습니다. `writes`가 `false`인 읽기 스크립트에는 둘이 필요하지 않습니다.
-- 데이터 삭제, 계정 권한 변경, 외부 발송으로 보이는 명령이 없습니다. 있으면 `owner_approval_required`를 돌려줍니다. 이 확인은 글자 대조라 모든 경우를 잡지 못하므로, 비서 지침도 같은 일을 소유자에게 묻게 합니다.
+- 데이터 삭제, 계정 권한 변경, 외부 발송으로 보이는 명령이 없습니다. `rm -f`, `find -delete`, `os.remove`·`os.unlink`도 삭제로 보며, 대상이 모두 `/tmp/` 아래 경로로 글자 그대로 적힌 임시 파일 정리만 뺍니다(변수 대상은 묻습니다). 있으면 `owner_approval_required`를 돌려줍니다. 이 확인은 글자 대조라 모든 경우를 잡지 못하므로, 비서 지침도 같은 일을 소유자에게 묻게 합니다.
 
 적용이나 적용 뒤 확인이 실패하면 `rollbackScript`를 실행하고 `rolled_back`을 돌려줍니다. 적용됐는지 알 수 없으면(`apply_unconfirmed`) 되돌리지 않습니다. 스크립트가 운영을 바꾸지 않고 멈췄으면 되돌릴 것이 없으므로 `rollbackScript`를 실행하지 않습니다. 결과는 하루 요약에 실립니다.
 

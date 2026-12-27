@@ -559,3 +559,16 @@ test("another Item may still run a script that only reads or that was rolled bac
     assert.equal((await f.nas.execute({...f.input,itemNumber:154})).state,first);
   }
 });
+
+test("file deletions need the owner unless every literal target is under /tmp",async t=>{
+  const ask=["rm -f /srv/travel/data.db","rm -f \"$DATA\"","rm --force /srv/a","rm -v -f /tmp/a /srv/b","rm -f /tmp/../srv/a",
+    "find /srv/uploads -type f -delete","os.remove(path)","os.unlink('/srv/a')"];
+  const pass=["rm -f /tmp/swap.lock","rm -f -- /tmp/a /tmp/b 2>/dev/null","rm -f '/tmp/a'; echo done","find /tmp/build -name '*.log' -delete",
+    "os.remove('/tmp/swap.lock')","docker run --rm -f x","print('find the delete button')"];
+  const f=ownFixture(t);
+  for (const [sources,expected] of [[ask,["데이터 삭제"]],[pass,undefined]]) for (const source of sources) {
+    const path=join(f.dir,"probe.py"); writeFileSync(path,source);
+    const found=f.nas.ownerScripts(JSON.stringify({requiredOutputs:{operationScripts:[{path,sha256:sha(Buffer.from(source))}]}}));
+    assert.deepEqual(found[0]?.reasons,expected,source);
+  }
+});

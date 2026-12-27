@@ -28,6 +28,17 @@ const ownerOnly=[
   ["계정 권한 변경",/\b(?:create|alter|drop)\s+(?:role|user)\b|\bsuperuser\b|\bbypassrls\b|\b(?:useradd|usermod|userdel|passwd)\b|\bauthorized_keys\b/iu],
   ["외부 발송",/\bsmtp(?:lib)?\b|\bsendmail\b|\bsendgrid\b|\bmailgun\b|api\.telegram\.org|hooks\.slack\.com/iu],
 ];
+// 파일을 지우는 명령. 대상이 모두 /tmp 아래로 글자 그대로 적힌 임시 파일 정리만 뺀다. 변수는 무엇인지 몰라 묻는다.
+const removals=/(?<![-\w])rm[ \t]+(?:-[\w-]+[ \t]+)*(?:-[a-z]*f[a-z]*|--force)(?![\w-])([^\n;&|]*)|\bfind[ \t]+([^\n;|]*?)[ \t]-delete\b|\bos\.(?:remove|unlink)[ \t]*\(([^)\n]*)\)/giu;
+const temporaryPath=word=>/^(["']?)\/tmp\/[^"'$`]+\1$/u.test(word) && !word.includes("..");
+function removesFiles(text) {
+  return [...text.matchAll(removals)].some(([,rmArguments,findArguments,pyArgument])=>{
+    const words=(rmArguments ?? findArguments ?? pyArgument).trim().split(/[ \t]+/u);
+    const paths=findArguments!==undefined ? words.slice(0,words.findIndex(word=>word.startsWith("-"))>>>0)
+      : words.filter(word=>word && !word.startsWith("-") && !/^\d?>/u.test(word));
+    return !paths.length || !paths.every(temporaryPath);
+  });
+}
 // 읽기만 한다고 회신했는데 이 표시가 있으면 쓰는 스크립트로 보고 되돌리기를 요구한다.
 const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;
 // 같은 값으로 다시 실행할 수 있는지는 끝난 상태의 이름이 아니라 운영에 남은 영향 하나로 정한다. 승인 방식과 등록 여부에 상관없이 같다.
@@ -177,7 +188,8 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     }
   }
   function ownerNeeded(bytes) {
-    const reasons=ownerOnly.filter(([,pattern])=>pattern.test(bytes.toString("utf8"))).map(([name])=>name);
+    const text=bytes.toString("utf8");
+    const reasons=ownerOnly.filter(([name,pattern])=>pattern.test(text) || name==="데이터 삭제" && removesFiles(text)).map(([name])=>name);
     return reasons.length ? {state:"owner_approval_required",reasons,
       next:"비서가 정할 수 없는 작업입니다. advance_item의 approvalQuestion(approvalKind operation)으로 소유자에게 물으세요."} : undefined;
   }
