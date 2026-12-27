@@ -249,6 +249,11 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       const done=stored();
       const again=done && rerun(done,readOnly,now(),own ? "PM에게 새 스크립트를 받으세요." : "새 스크립트를 받거나 소유자에게 새로 승인받으세요.");
       if (again && !again.allowed) { db.exec("COMMIT"); return again.stopped; }
+      // 비서가 정한 실행은 Item을 바꿔도 새로 세지 않는다. 이미 적용했거나 결과를 모르는 스크립트는 다시 실행하지 않는다.
+      if (own) for (const row of db.prepare("SELECT * FROM runtime_nas_script_run WHERE scope=? AND project=? AND script_sha256=?").all(scope,project,scriptSha256)) {
+        const other=rerun(row,readOnly,now(),"PM에게 새 스크립트를 받거나 소유자에게 승인받으세요.");
+        if (!other.allowed) { db.exec("COMMIT"); return {...other.stopped,item:row.item}; }
+      }
       const busy=nasBusy(config,project);
       if (busy) {
         // NAS 차례 줄에 서서, 비면 Agent-One이 이 대화를 깨운다. 승인은 쓰지 않았으므로 같은 승인으로 다시 부를 수 있다.

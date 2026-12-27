@@ -541,3 +541,21 @@ test("a registered operation runs only the latest successfully deployed commit",
   f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',226,?,'failed',?)").run("c".repeat(40),Date.now());
   assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"completed");
 });
+
+test("a script the secretary already applied does not run again from another Item",async t=>{
+  const f=ownFixture(t);
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  f.item.uid="item-154"; f.item.number=154;
+  const again=await f.nas.execute({...f.input,itemNumber:154});
+  assert.deepEqual([again.state,again.effect,again.item],["already_run","applied",153]);
+  assert.deepEqual(f.runs,["apply","check"]);
+});
+
+test("another Item may still run a script that only reads or that was rolled back",async t=>{
+  for (const options of [{source:"SELECT 4;",entry:{writes:false,rollbackScript:undefined,checkScript:undefined}},{outcomes:{apply:{exit_code:1}}}]) {
+    const f=ownFixture(t,options);
+    const first=(await f.nas.execute(f.input)).state;
+    f.item.uid="item-154"; f.item.number=154;
+    assert.equal((await f.nas.execute({...f.input,itemNumber:154})).state,first);
+  }
+});
