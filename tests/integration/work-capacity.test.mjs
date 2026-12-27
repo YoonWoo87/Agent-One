@@ -423,3 +423,22 @@ test("a new Item waits while three started Items are being worked on, but their 
   assert.deepEqual(f.state.sent,["d1"]);
   assert.equal(await f.admit("d","d1"),undefined);
 });
+
+// 2026-12-27 Item 286: 비서가 일하는 중이라 23:36의 자리 알림이 23:52에야 전달됐고, 그 사이 자리가 찼다.
+test("an announced assignment is listed for its own chat until it is sent again or the notice lapses",async t=>{
+  const f=fixture(t,{total:1, deep:1});
+  f.assign("a1","pm-1");
+  f.state.working=["pm-1"];
+  assert.equal((await f.capacity.admit(f.request("a2"))).state,"capacity_full");
+  assert.deepEqual(f.capacity.announced("secretary"),[]);
+  f.state.working=[];
+  await f.capacity.reconcile();
+  assert.deepEqual(f.capacity.announced("secretary"),[{goalId:"g",revision:1,assignmentId:"a2"}]);
+  assert.deepEqual(f.capacity.announced("other-secretary"),[]);
+  f.state.clock+=30*60_000+1;
+  assert.deepEqual(f.capacity.announced("secretary"),[]);
+  await f.capacity.reconcile();
+  assert.equal(f.capacity.announced("secretary").length,1);
+  assert.equal(await f.capacity.admit(f.request("a2")),undefined);
+  assert.deepEqual(f.capacity.announced("secretary"),[]);
+});
