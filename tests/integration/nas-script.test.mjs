@@ -666,3 +666,110 @@ test("a failure to renew the running mark never stops the check or the rollback"
   assert.equal((await f.nas.execute(f.input)).state,"rolled_back");
   assert.deepEqual(f.runs,["apply","check","rollback"]);
 });
+
+// V2·V3를 여행과 함께 등록하면 세 비서가 같은 봇을 쓰므로 봇 ID만으로는 프로젝트가 갈리지 않는다.
+test("a chat runs scripts only for the project it is registered for",async t=>{
+  const f=fixture(t), runner=JSON.parse(readFileSync(join(f.dir,"nas-deployment.json"),"utf8")).travel.scriptRunner;
+  const register=projects=>writeFileSync(join(f.dir,"nas-deployment.json"),JSON.stringify(Object.fromEntries(Object.entries(projects)
+    .map(([name,chats])=>[name,{bot:"biseo",readerRoot:f.dir,scriptRunner:{...runner,...(chats ? {chats} : {})}}]))));
+  const state=async project=>(await f.open().execute({...f.input,project})).state;
+  // 이 대화는 여행 대화다. 소유자가 승인한 스크립트라도 다른 프로젝트 이름으로는 실행하지 않는다.
+  register({travel:["chat-travel"],v2:["chat-v2"]});
+  assert.equal(await state("v2"),"chat_not_registered");
+  // 대화를 적지 않은 프로젝트라도 다른 프로젝트에 등록된 대화는 받지 않는다.
+  register({travel:["chat-travel"],v3:undefined});
+  assert.equal(await state("v3"),"chat_not_registered");
+  // 잘못 적은 값은 제한 없음으로 읽지 않는다.
+  register({travel:"chat-travel"});
+  assert.equal(await state("travel"),"chat_not_registered");
+  register({travel:["chat-travel"]});
+  assert.equal(await state("v4"),"script_runner_not_registered");
+  assert.equal(f.runs.length,0);
+  assert.equal(await state("travel"),"completed");
+  assert.equal(f.runs.length,1);
+});
+
+test("the registered chat also bounds registered operations",async t=>{
+  const f=operationFixture(t), path=join(f.dir,"nas-deployment.json"), config=JSON.parse(readFileSync(path,"utf8"));
+  config.travel.scriptRunner.chats=["chat-other"];
+  writeFileSync(path,JSON.stringify(config));
+  assert.equal((await f.openShared().registerOperation(f.registration)).state,"chat_not_registered");
+  assert.equal((await f.openShared().runOperation(f.run)).state,"chat_not_registered");
+});
+
+test("the secretary decides only on scripts a PM reported to the project's own chat",async t=>{
+  for (const [sender,expected] of [["orca_session_id:chat-v3","operation_not_reported"],["orca_session_id:chat-travel","completed"]]) {
+    const f=ownFixture(t), path=join(f.dir,"nas-deployment.json"), config=JSON.parse(readFileSync(path,"utf8"));
+    config.travel.scriptRunner.chats=["chat-travel"];
+    writeFileSync(path,JSON.stringify(config));
+    f.db.exec("ALTER TABLE runtime_assignment ADD COLUMN sender TEXT");
+    f.db.prepare("UPDATE runtime_assignment SET sender=?").run(sender);
+    assert.equal((await f.nas.execute(f.input)).state,expected);
+  }
+});
+
+// NAS에서 따로 도는 긴 단계(이미지 빌드, DB 복원)는 시작만 하고 끝나며, 확인은 도는 동안 종료 코드 3과 running을 낸다(V3 a40·a50, V2 30·40).
+const going={exit_code:3,output:'{"state":"running","step":"a50"}'};
+test("a long step still running on the NAS is checked again, not rolled back or applied twice",async t=>{
+  const outcomes={apply:{output:'{"state":"running"}'},check:going}, f=ownFixture(t,{outcomes});
+  for (let call=0;call<5;call++) assert.equal((await f.nas.execute(f.input)).state,"still_running");
+  assert.deepEqual(f.runs,["apply",...Array(5).fill("check")]);
+  assert.match(f.decisions[0].text,/아직 진행 중/u);
+  assert.equal(f.decisions.length,1);
+  // 확인하다 연결이 끊긴 것은 단계가 실패했다는 뜻이 아니다.
+  outcomes.check={state:"transport_timeout"};
+  assert.equal((await f.nas.execute(f.input)).state,"still_running");
+  outcomes.check={exit_code:0};
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.equal((await f.nas.execute(f.input)).effect,"applied");
+  assert.equal(f.runs.filter(run=>run==="apply").length,1);
+  assert.ok(!f.runs.includes("rollback"));
+});
+
+test("a long step that ends in failure is rolled back, and the wait does not use up its runs",async t=>{
+  const outcomes={check:going}, f=ownFixture(t,{outcomes});
+  for (let call=0;call<4;call++) await f.nas.execute(f.input);
+  outcomes.check={exit_code:1,output:'{"state":"failed"}'};
+  assert.equal((await f.nas.execute(f.input)).state,"rolled_back");
+  outcomes.check={exit_code:0};
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.equal(f.runs.filter(run=>run==="apply").length,2);
+});
+
+test("another Item does not take over or repeat a step that is still running",async t=>{
+  const f=ownFixture(t,{outcomes:{check:going}});
+  await f.nas.execute(f.input);
+  f.item.uid="item-154"; f.item.number=154;
+  const other=await f.nas.execute({...f.input,itemNumber:154});
+  assert.equal(other.state,"already_run");
+  assert.equal(other.item,153);
+  assert.deepEqual(f.runs,["apply","check"]);
+});
+
+test("an owner-approved check may repeat while it reports running; any other script may not",async t=>{
+  const cases=[
+    ["PM이 적은 확인 스크립트",sha=>({path:"C:/a.py",sha256:"0".repeat(64),writes:true,checkScript:{path:"C:/c.py",sha256:sha}}),5],
+    ["읽기로 적은 스크립트",sha=>({path:"C:/c.py",sha256:sha,writes:false}),5],
+    ["쓰는 스크립트",sha=>({path:"C:/c.py",sha256:sha,writes:true}),1],
+    ["되돌리기 스크립트",sha=>({path:"C:/a.py",sha256:"0".repeat(64),rollbackScript:{path:"C:/c.py",sha256:sha}}),1],
+    ["회신에 없는 스크립트",()=>({}),1],
+  ];
+  for (const [name,entry,expected] of cases) {
+    const f=fixture(t), db=new DatabaseSync(":memory:"); let runs=0;
+    t.after(()=>db.close());
+    // 되돌리기·적용과 코드를 함께 담은 확인 파일은 쓰는 명령이 보여 읽기 스크립트로 인정되지 않는다.
+    const source=Buffer.from("docker('volume','rm'); sh('docker run x')\n"); writeFileSync(f.scriptFile,source);
+    f.events[0].data.text=f.events[0].data.text.replace(scriptSha,sha(source));
+    db.exec("CREATE TABLE runtime_assignment (scope TEXT, reply TEXT)");
+    db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationScripts:[entry(sha(source))]}}));
+    let outcome={state:"completed",...going};
+    const nas=openNasScript({dir:f.dir,db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>{ runs++; return outcome; }});
+    const input={...f.input,scriptSha256:sha(source)};
+    for (let call=0;call<5;call++) await nas.execute(input);
+    assert.equal(runs,expected,name);
+    // 끝난 뒤에는 원래 규칙대로 되풀이하지 않는다.
+    outcome={state:"completed",exit_code:0,output:'{"state":"ok"}'};
+    await nas.execute(input); await nas.execute(input);
+    assert.equal(runs,expected===1 ? 1 : expected+1,name);
+  }
+});

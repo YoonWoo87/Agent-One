@@ -64,7 +64,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 | `fixedRequestId` | V3의 고정 요청 ID 지원을 확인한 뒤 true로 전환 |
 | `approved` | 정확 후보 SHA별 `itemUid`, `main`, `active`, `checkout`, `localReport` 및 여행의 `bundle` 경로. 여행은 PC에서 빌드한 결과물을 `artifact`(`path` 절대 경로, `sha256`)로 더할 수 있음 |
 | `history` | 기존 정확 NAS 요청 ID별 원래 `itemUid`, `candidate`. 조회에 사용 |
-| `scriptRunner` | 선택 항목. `nas_script_run`이 쓰는 NAS 관리 실행기. `python`(절대 경로), `runner`(pc-nas-admin.py 절대 경로), `runnerSha256` |
+| `scriptRunner` | 선택 항목. `nas_script_run`이 쓰는 NAS 관리 실행기. `python`(절대 경로), `runner`(pc-nas-admin.py 절대 경로), `runnerSha256`, `chats`(이 프로젝트의 스크립트를 실행할 비서 대화 ID 목록) |
 
 읽기 전용 전환에서는 `approved`를 생략하고 `anchoredSubmit`을 false로 둡니다. 배포 코드는 `readerRoot`의 검토된 도구에서 불러오며 작업 폴더인 `checkout`에서 정확 후보 Git 객체를 준비합니다. 도구의 관리자 설정은 담당자가 관리하고, 비서나 후보 소스에는 수정 권한을 주지 않습니다.
 
@@ -112,6 +112,18 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 바꾸지 않았다는 말은 스크립트가 스스로 알린 값이며, Agent-One이 NAS를 따로 대조하지는 않습니다. 비서가 정한 실행(`ownDecision`)은 같은 프로젝트의 다른 Item이 남긴 기록에도 이 표를 적용합니다. 실행 중인 스크립트는 읽기 스크립트여도 겹쳐 실행하지 않습니다. Agent-One은 등록 실행기의 제한(서명 최대 20초, 스크립트 제한 시간+전송 40초)이 먼저 끝나도록 스크립트 제한 시간보다 120초 늦게 끊습니다.
 
 `scriptRunner`가 없으면 `script_runner_not_registered`를 돌려주고 아무것도 실행하지 않습니다.
+
+#### 여러 프로젝트를 함께 등록할 때
+
+프로젝트 비서들은 같은 봇을 쓰므로 `bot`만으로는 프로젝트가 갈리지 않습니다. 둘 이상의 프로젝트에 `scriptRunner`를 등록하면 모두 `chats`에 그 프로젝트의 비서 대화 ID를 적습니다. 목록에 없는 대화나 다른 프로젝트에 적힌 대화가 부르면 `chat_not_registered`를 돌려주고 실행하지 않습니다. 비서가 정한 실행은 그 대화들이 받은 PM 회신만 근거로 삼습니다. 비서 대화를 새로 바꾸면 관리자가 목록도 고칩니다.
+
+#### NAS에서 따로 도는 긴 단계
+
+실행기는 한 스크립트를 600초까지만 돌립니다. 더 긴 단계(이미지 빌드, DB 복원)는 스크립트가 NAS에서 따로 돌게 시작만 하고 0으로 끝냅니다. 확인 스크립트는 도는 동안 0이 아닌 코드와 마지막 줄 `{"state":"running"}`으로 끝나야 합니다.
+
+- 비서가 정한 실행은 이때 되돌리지 않고 `still_running`을 돌려줍니다. 같은 값으로 다시 부르면 적용은 건너뛰고 확인만 하며, 끝난 것이 확인되면 완료하고 실패가 확인되면 되돌립니다.
+- 소유자가 승인한 확인 스크립트는 PM 회신에 `checkScript`나 `writes` `false`로 적혀 있으면, 도는 중이라고 알리는 동안 같은 승인으로 횟수 제한 없이 다시 실행합니다. 끝나면 위 표를 따릅니다.
+- 따로 도는 단계는 웹 배포나 다른 스크립트를 막지 않으므로, 무거운 단계는 비서가 겹치지 않는 시각을 정합니다.
 
 ### 등록 운영 절차(배포마다 되풀이하는 운영)
 
