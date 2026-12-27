@@ -55,11 +55,11 @@ export function previousWork(row:Row) {
     disposition:fields?.disposition ?? "no_reply",handoff:typeof card==="string" ? clip(card,6000) : null};
 }
 
-// 같은 프로젝트에서 최근에 회신한 배정과 그 대화. 같은 목표의 일을 먼저 싣고, 독립 검수 대화에는 묻지 않게 뺀다.
-export function earlierWork(db:DatabaseSync,scope:string,goal:string,projectRef:string|undefined) {
+// 같은 프로젝트에서 최근에 회신한 배정과 그 대화. 같은 목표의 일을 먼저 싣고, 독립 검수 대화와, 이어받기로 이미 아는 같은 목표의 자기 일은 뺀다.
+export function earlierWork(db:DatabaseSync,scope:string,goal:string,projectRef:string|undefined,role:string) {
   const rows=db.prepare(`SELECT max(rowid),assignment,role,bot,chat,json_extract(body,'$.instructions') AS instructions FROM runtime_assignment
-    WHERE scope=? AND (goal=? OR json_extract(body,'$.projectRef')=?) AND role<>'ot' AND chat IS NOT NULL AND reply IS NOT NULL
-    GROUP BY chat ORDER BY goal=? DESC,max(rowid) DESC LIMIT 5`).all(scope,goal,projectRef ?? null,goal) as Record<string,string>[];
+    WHERE scope=? AND (goal=? OR json_extract(body,'$.projectRef')=?) AND role<>'ot' AND NOT (goal=? AND role=?) AND chat IS NOT NULL AND reply IS NOT NULL
+    GROUP BY chat ORDER BY goal=? DESC,max(rowid) DESC LIMIT 5`).all(scope,goal,projectRef ?? null,goal,role,goal) as Record<string,string>[];
   return rows.map(({assignment,role,bot,chat,instructions})=>({assignmentId:assignment,role,about:clip((instructions ?? "").replace(/\s+/gu," ").trim(),120),
     to:"orca_session_id:"+chat,bot,handoffFile:handoffFile(assignment)}));
 }

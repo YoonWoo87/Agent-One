@@ -578,7 +578,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
     const team=teamRule(a.role), timeAllotted=allotTime(db,scope,a);
-    const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectRef) : [];
+    const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectRef,a.role) : [];
     const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier,askRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
@@ -1300,7 +1300,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const projectRef=projectRefFor(goalId);
     return forGoal(goalId,revision).filter(row=>row.sending && /^task_[a-z0-9]+$/i.test(row.native_task ?? "")
       && bindings.some(binding=>binding.roleId===row.role && binding.ownerId===producer.ownerId && binding.botId===row.bot)
-      && (!projectRef || JSON.parse(row.body).projectRef===projectRef)
+      && (!projectRef || (JSON.parse(row.body).projectRef ?? projectRef)===projectRef)
       && currentAssignment(row,goal));
   }
   function verifiedReply(row) {

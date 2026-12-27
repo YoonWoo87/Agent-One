@@ -711,21 +711,22 @@ export function openRuntime(config, directory, dependencies = {}) {
       const origin={botId:bot,chatId};
       // Item 묶기는 검사만 먼저 하고, 등록이 성공한 뒤에 쓴다. 실패한 호출이 링크를 남기면 다른 대화의 목표가 이 Item에 묶인다.
       let writeLink;
-      if (input.itemNumber!==undefined) {
+      if (input.projectRef!==undefined && !validArchiveReference(input.projectRef)) throw Error("Invalid projectRef");
+      if (input.itemNumber!==undefined || input.projectRef!==undefined) {
         const latest=latestGoal(goalId);
         const first=latest && originFor(goalId,latest.revision);
         if (first && (first.botId!==bot || first.chatId!==chatId)) throw Error("Origin changed");
-        writeLink=await items.checkGoalLink({itemNumber:input.itemNumber,goalId,origin});
+        if (input.itemNumber!==undefined) writeLink=await items.checkGoalLink({itemNumber:input.itemNumber,goalId,origin});
         // 이미 등록한 같은 판본에 Item만 나중에 묶는 경우다.
         const prior=originFor(goalId,revision);
         if (latest?.revision===revision && prior?.botId===bot && prior.chatId===chatId) {
-          writeLink();
-          return {goalId,revision,state:"linked",chatId,itemNumber:input.itemNumber};
+          writeLink?.();
+          return {goalId,revision,state:"linked",chatId,...(input.itemNumber!==undefined && {itemNumber:input.itemNumber}),...items.noteProject(goalId,input.projectRef)};
         }
       }
       const registered=await registerChatBaseline({goalId,revision,objective,requiredTestIds},origin,input.approvalEventId);
       writeLink?.();
-      return input.itemNumber===undefined ? registered : {...registered,itemNumber:input.itemNumber};
+      return {...registered,...(input.itemNumber!==undefined && {itemNumber:input.itemNumber}),...items.noteProject(goalId,input.projectRef)};
     }
     if (action==="register_goal" && role==="producer") return registerGoal(input);
     if (action==="goal_status" && role==="producer") {

@@ -182,6 +182,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     PRIMARY KEY(scope,goal)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_goal_link (
     scope TEXT NOT NULL, goal TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(scope,goal)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_goal_project (
+    scope TEXT NOT NULL, goal TEXT NOT NULL, project_ref TEXT NOT NULL, PRIMARY KEY(scope,goal)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_existing_item_completion (
     item TEXT PRIMARY KEY NOT NULL, scope TEXT NOT NULL, bot TEXT NOT NULL, chat TEXT NOT NULL,
     version INTEGER NOT NULL, closing TEXT NOT NULL, receipt TEXT) STRICT;
@@ -374,7 +376,21 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   const boundGoals = item => goalBindings.all(scope,item.uid).sort(compareGoalIds);
   const formalPMFor = goalId => goalItem.get(scope,goalId)?.pmRole;
-  const formalProjectFor = goalId => goalItem.get(scope,goalId)?.projectRef;
+  // 정식 Item으로 묶지 않은 목표의 프로젝트는 등록할 때 적은 이름을 쓴다.
+  const formalProjectFor = goalId => goalItem.get(scope,goalId)?.projectRef ??
+    db.prepare("SELECT project_ref AS projectRef FROM runtime_goal_project WHERE scope=? AND goal=?").get(scope,goalId)?.projectRef;
+  const knownProjects = () => db.prepare(`SELECT project_ref AS name FROM (SELECT project_ref,rowid AS at,1 AS late FROM runtime_goal_project WHERE scope=?
+    UNION ALL SELECT project_ref,rowid,0 FROM runtime_formal_item_goal WHERE scope=?) GROUP BY project_ref ORDER BY max(late) DESC,max(at) DESC LIMIT 15`).all(scope,scope).map(({name})=>name);
+  // 띄어쓰기나 대소문자만 다른 이름이 다른 프로젝트로 갈라지지 않게 이미 쓴 이름을 따른다. 한 번 정한 목표의 프로젝트는 바꾸지 않는다.
+  function noteProject(goalId,projectRef) {
+    const saved=formalProjectFor(goalId);
+    if (saved) return {projectRef:saved};
+    if (projectRef===undefined) return {projectNext:"이 목표의 프로젝트가 없어 담당 PM이 앞선 일과 그 프로젝트의 진행현황을 보지 못합니다. 배정하기 전에 같은 판본으로 register_chat_goal을 projectRef와 함께 한 번 더 부르세요.",knownProjects:knownProjects()};
+    const plain=name=>name.normalize("NFC").replace(/\s+/gu,"").toLowerCase();
+    const name=knownProjects().find(known=>plain(known)===plain(projectRef)) ?? projectRef;
+    db.prepare("INSERT INTO runtime_goal_project VALUES(?,?,?)").run(scope,goalId,name);
+    return {projectRef:name};
+  }
   // 원본 대화를 쓸 수 없어 소유자 닫기 승인 뒤 이 대화로 옮긴 Item은, Orca가 아직 원본 대화를 가리켜도 같은 대화 경로로 본다.
   const transferredHere = item => {
     const moved=item?.uid && chatTransfer.get(item.uid,scope);
@@ -2655,5 +2671,5 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
   return {collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.search,sampleTime:itemTime.sample,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
-    requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
+    requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,noteProject,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }
