@@ -118,7 +118,7 @@ node <설치판>/packages/runtime/registered-item-replies.mjs <단일-경로-JSO
 앱 서버 교체처럼 배포마다 되풀이하는 운영은 스크립트를 매번 새로 쓰면 해시가 바뀌어 소유자 승인을 매번 다시 받게 됩니다(2026-12-20 점검: 같은 교체 승인 8번). 그래서 고정 템플릿을 한 번 등록해 씁니다.
 
 1. PM은 프로젝트 저장소의 고정 위치에 템플릿을 둡니다. 배포한 40자 커밋이 들어갈 자리에 `{{AGENT_ONE_CANDIDATE}}`를 쓰고, 실패하면 스스로 이전 판으로 복귀하게 만듭니다. 회신의 `operationTemplates`로 작업 이름·경로·sha256·쓰기 여부·효과·되돌리기를 넘깁니다.
-2. 회신에 작업 이름, sha256, 효과, 자동 복귀(`없음`·`불가`·`none` 같은 값은 없는 것으로 봄)가 모두 있으면 비서는 묻지 않고 `ownDecision: true`로 `register_nas_operation`을 부릅니다. `owner_approval_required`가 오면 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 한 번 묻고, 소유자가 승인하면 그 답 이벤트로 `register_nas_operation`을 부릅니다. Agent-One은 요청 글에 작업 이름과 템플릿 sha256 전체가 있는지, 파일 해시와 자리표시가 맞는지 확인하고 템플릿 바이트를 원장(`runtime_nas_operation`)에 보관합니다.
+2. 회신에 작업 이름, sha256, 효과, 자동 복귀(`실패하면 이전 판으로 복귀`처럼 되돌린다고 분명히 적어야 하며 부정·수동·미정이 섞이면 없는 것으로 봄)가 모두 있으면 비서는 묻지 않고 `ownDecision: true`로 `register_nas_operation`을 부릅니다. `owner_approval_required`가 오면 `advance_item`의 `approvalQuestion`(`approvalKind` `operation`)으로 한 번 묻고, 소유자가 승인하면 그 답 이벤트로 `register_nas_operation`을 부릅니다. Agent-One은 요청 글에 작업 이름과 템플릿 sha256 전체가 있는지, 파일 해시와 자리표시가 맞는지 확인하고 템플릿 바이트를 원장(`runtime_nas_operation`)에 보관합니다.
 3. 이후 배포마다 비서는 묻지 않고 `nas_operation_run`을 부릅니다. Agent-One은 그 커밋이 같은 프로젝트에서 NAS 배포에 마지막으로 성공한 후보(접수 순서 기준)인지 확인하고(옛 후보는 `candidate_superseded`. 옛 판으로 되돌려야 하면 템플릿에 그 커밋을 넣은 스크립트를 소유자 승인 뒤 `nas_script_run`으로 실행합니다. 같은 Item에서 그 커밋을 `nas_deploy_submit`으로 다시 접수하면 기존 성공 기록만 돌아옵니다), 보관한 템플릿에 커밋을 넣은 사본을 등록 실행기로 실행합니다. 같은 Item·작업·템플릿·커밋은 한 번만 실행합니다. 위와 같이 쓰기 전에 거절된 실행은 모두 3번까지 다시 할 수 있습니다. NAS가 바쁘면 차례 줄에 서고 비면 대화를 깨웁니다.
 4. 템플릿을 고치면 새 판을 같은 조건으로 다시 등록합니다. 소유자가 승인해 등록한 템플릿은 `ownDecision`으로 바꾸지 못하고 새 판도 소유자 승인이 필요합니다. `nas_operation_list`로 등록된 작업을 볼 수 있습니다.
 

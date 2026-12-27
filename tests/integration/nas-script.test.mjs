@@ -621,3 +621,18 @@ test("each step of a secretary-decided run renews the running mark, so a long ro
   assert.equal((await nas.execute(f.input)).state,"rolled_back");
   assert.deepEqual(ages,[12*60_000,12*60_000,12*60_000]);
 });
+
+test("a template registers without the owner only when its recovery text plainly says it restores",async t=>{
+  const register=async rollback=>{
+    const f=ownFixture(t), path=join(f.dir,"swap.py"), body=`swap ${candidatePlaceholder}`, hash=sha(Buffer.from(body));
+    writeFileSync(path,body);
+    f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationTemplates:[{operation:"worker-swap",sha256:hash,effect:"작업기 교체",rollback}]}}));
+    return (await f.nas.registerOperation({itemNumber:153,project:"travel",operation:"worker-swap",templatePath:path,templateSha256:hash,ownDecision:true,writes:true})).state;
+  };
+  for (const rollback of ["복귀하지 않음","안 함","no rollback","No automatic rollback","not available","rollback is not available","복귀는 수동","자동 복귀 안 됨",
+    "되돌리기 없음","복원 불가","롤백 미지원","이전 판으로 복귀하지 못함","사람이 직접 되돌림","without rollback","does not restore","복귀 필요","안 되돌림","스크립트 참고"])
+    assert.equal(await register(rollback),"operation_not_reported",rollback);
+  for (const rollback of ["실패하면 이전 컨테이너로 복귀","이전 컨테이너로 복귀","실패하면 이전 판으로 스스로 복귀한다","새 컨테이너가 뜨지 않으면 이전 컨테이너로 복귀",
+    "상태 확인 실패 시 이전 이미지로 되돌림","자동 롤백","이전 접속문을 복원합니다","restores the previous container on failure","rolls back to the previous image"])
+    assert.equal(await register(rollback),"registered",rollback);
+});
