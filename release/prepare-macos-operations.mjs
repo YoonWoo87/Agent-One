@@ -237,6 +237,23 @@ async function prepare() {
       }
     }
   }
+  // 시험과 빌드를 돌리는 담당 봇은 무거운 명령을 PC 전체에서 차례로 시작한다.
+  let heavyGate;
+  const gateScript = "packages/runtime/heavy-command-gate.mjs";
+  if (roleHomes && has(gateScript)) {
+    heavyGate = [];
+    for (const role of ["software_pm", "ui_ux_pm", "audit_pm", "quant_pm", "ot"]) {
+      if (!roleHomes[role]) continue;
+      try {
+        const output = execFileSync(process.execPath, [join(staged, gateScript), "--install", roleHomes[role]], { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+        heavyGate.push({ role, ...JSON.parse(output.trim().split("\n").at(-1)) });
+      } catch (error) {
+        let reply;
+        try { reply = JSON.parse(String(error.stdout ?? "").trim().split("\n").at(-1)); } catch {}
+        heavyGate.push({ role, state: "unconfirmed", ...(reply ?? { reason: error.message }) });
+      }
+    }
+  }
   // 업그레이드로 새 판본을 고르면 비서의 "Agent-One 업데이트 소식" 대화에 바뀐 점 브리핑을 맡긴다. 실패해도 판본은 유지한다.
   let briefing;
   if (upgrade && previous !== digest && roleHomes?.secretary && has("packages/runtime/update-briefing.mjs")) {
@@ -251,7 +268,7 @@ async function prepare() {
       briefing = { state: "unconfirmed", reason: error.message };
     }
   }
-  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team,skills,hooks,briefing}));
+  console.log(JSON.stringify({selected:digest,previous,launchers:destination,viewerLaunchAgent:basename(plist),sessionPolicy,codexRecents,team,skills,hooks,heavyGate,briefing}));
 }
 
 function replaceLauncher(path, text, mode = 0o700) {

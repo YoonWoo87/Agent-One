@@ -48,11 +48,16 @@ function Invoke-Manager([string[]]$Arguments){
     $result | ConvertFrom-Json
 }
 function Invoke-Orca([string[]]$Arguments){
-    $output=& $OrcaPath @Arguments --environment local --json
-    if($LASTEXITCODE -ne 0){throw 'Orca rejected a local setup operation'}
-    $reply=$output | ConvertFrom-Json
-    if(!$reply.ok){throw 'Orca rejected a local setup operation'}
-    $reply.result
+    # 봇이 많이 일하면 Orca 응답이 늦어 실패할 수 있다. 바꾸는 것이 없는 조회만 두 번 더 시도한다.
+    $tries=if($Arguments -ccontains 'add' -or $Arguments -ccontains 'rm'){1}else{3}
+    for($try=1;;$try++){
+        $output=& $OrcaPath @Arguments --environment local --json
+        $code=$LASTEXITCODE
+        $reply=try {$output | ConvertFrom-Json} catch {$null}
+        if($code -eq 0 -and $reply.ok){return $reply.result}
+        if($try -ge $tries){throw ('Orca rejected a local setup operation ('+($Arguments[0..1] -join ' ')+'): '+$reply.error.message)}
+        Start-Sleep -Seconds 5
+    }
 }
 function Read-JsonFile([string]$Path){
     if($Path -ieq $ConfigPath){$null=Resolve-PrivateConfig $Path $Root}
@@ -497,6 +502,14 @@ $results=foreach($role in $names.Keys){
             if($own){$waitPolicy=$own.state}
         }
         if($waitPolicy -ne 'installed'){throw ('Agent-One secretary waiting policy could not be installed. '+($unprepared -join '; '))}
+    }
+
+    # 시험과 빌드를 돌리는 담당 봇은 무거운 명령을 PC 전체에서 차례로 시작한다. 실패해도 설치는 이어간다.
+    $gate=Join-Path $release 'packages/runtime/heavy-command-gate.mjs'
+    if($role -in @('software_pm','ui_ux_pm','audit_pm','quant_pm','ot') -and (Test-Path -LiteralPath $gate -PathType Leaf)){
+        foreach($entry in (& $NodePath $gate --install $botHome | ConvertFrom-Json).providers){
+            if($entry.state -cne 'installed'){$unprepared.Add($entry.provider+' heavy command gate: '+$entry.reason)}
+        }
     }
 
     # 팀원 파일은 비서 봇의 등급표를 쓰고, 소유자가 고친 파일은 유지한다.

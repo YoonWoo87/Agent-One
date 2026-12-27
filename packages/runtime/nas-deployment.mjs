@@ -6,6 +6,7 @@ import {isAbsolute, join, parse} from "node:path";
 import {promisify} from "node:util";
 
 import {readTrialTurns} from "./trial-turns.mjs";
+import {findOwnerApproval,readAround} from "./owner-approval.mjs";
 import {wakeChat} from "./work-capacity.mjs";
 
 const matchesPattern=(pattern,value)=>typeof value==="string" && pattern.test(value);
@@ -126,7 +127,10 @@ export const deploymentAdapters = Object.freeze({
     terminal:["succeeded","failed","rolled_back","recovery_required","needs_rebase"]}),
   travel:Object.freeze({source:"travel-local-direct", module:"operations.pc_delivery.local_direct_cli", success:"deployed",
     pending:["pending","running"],
-    terminal:["deployed","prepared","needs_rebase","failed","recovery_required"]}),
+    terminal:["deployed","prepared","needs_rebase","failed","recovery_required"],
+    // 여행 NAS는 이전 판 복귀를 확인했을 때만 failed로 끝내고, 그 뒤 같은 커밋의 새 요청을 받는다. 복귀를 확인하지 못하면 recovery_required다.
+    // V2와 V3 NAS는 같은 커밋이면 원래 요청을 돌려주므로 다시 접수할 수 없다.
+    retryable:["failed"]}),
 });
 
 function adapterFor(project) {
@@ -236,9 +240,16 @@ export async function runDeploymentCommand(route, action, input={}) {
   const args = [...command,"submit","--sha",input.candidate,"--request",input.requestId,"--local-report",input.localReport,
     "--expect-main",input.main,"--expect-active",input.active];
   if (route.project === "travel") args.push("--bundle",input.bundle);
+  if (route.project === "travel" && input.artifact) args.push("--artifact",input.artifact.path,"--artifact-sha256",input.artifact.sha256);
   if (!isAbsolute(input.checkout ?? "")) throw Error("An exact registered candidate checkout is required");
   return cliOutput(python,["-I","-B","-c",trustedCli,adapter.module,readerRoot,...args.slice(safe.length+2)],
     input.checkout,360000);
+}
+
+async function artifactMatches(artifact) {
+  if (!isAbsolute(artifact?.path ?? "") || !matchesPattern(sha256Pattern,artifact.sha256)) return false;
+  try { return digest(await readFile(artifact.path))===artifact.sha256; }
+  catch { return false; }
 }
 
 export function openNasDeployment({dir, db, scope, orca, nativeSession, command=runDeploymentCommand,
@@ -271,6 +282,14 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_rejected (
     scope TEXT NOT NULL, project TEXT NOT NULL, item_uid TEXT NOT NULL, candidate TEXT NOT NULL, request_id TEXT NOT NULL,
     PRIMARY KEY(scope,project,item_uid,candidate)) STRICT`);
+  // 실패하고 이전 판으로 돌아온 뒤 같은 후보로 다시 접수해 자리를 내준 요청.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_superseded (
+    scope TEXT NOT NULL, project TEXT NOT NULL, item_uid TEXT NOT NULL, candidate TEXT NOT NULL, request_id TEXT NOT NULL,
+    nas_request_id TEXT, last_state TEXT NOT NULL, last_reason TEXT,
+    PRIMARY KEY(scope,project,request_id)) STRICT`);
+  const supersededRows = db.prepare("SELECT * FROM runtime_nas_superseded WHERE scope=? AND project=? AND item_uid=? ORDER BY rowid");
+  const supersededBy = (project,itemUid,requestId) => supersededRows.all(scope,project,itemUid)
+    .find(old=>[old.request_id,old.nas_request_id].includes(requestId));
   const rejectedId = db.prepare("SELECT request_id FROM runtime_nas_rejected WHERE scope=? AND project=? AND item_uid=? AND candidate=?");
   const markSubmitting = db.prepare("UPDATE runtime_nas_request SET updated_at=? WHERE scope=? AND project=? AND request_id=? AND last_state IS NULL");
   const nasOf = (config,project) => typeof config[project]?.nas === "string" && config[project].nas ? config[project].nas : "nas";
@@ -323,6 +342,17 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     const own=db.prepare("SELECT rowid,queued_at FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").get(route.project,item.uid,candidate);
     return db.prepare("SELECT count(*) AS n FROM runtime_nas_queue WHERE nas=? AND (queued_at<? OR queued_at=? AND rowid<?)")
       .get(nas,own.queued_at,own.queued_at,own.rowid).n+1;
+  }
+  // 해시 고정 관리 스크립트(nas_script_run)도 NAS가 바쁘면 같은 줄에 선다. 후보 자리에는 "script:<sha256>"을 둔다.
+  const scriptSlot=scriptSha256=>"script:"+scriptSha256;
+  function queueScript(config,project,item,scriptSha256) { return enqueue(config,{project},item,scriptSlot(scriptSha256)); }
+  function leaveScriptQueue(project,itemUid,scriptSha256) {
+    db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").run(project,itemUid,scriptSlot(scriptSha256));
+  }
+  // NAS 차례를 기다리는 Item은 막힘이 아니다. 차례를 두 번 넘기지 않은 줄만 센다.
+  function queuedFor(item) {
+    return db.prepare("SELECT project,candidate,queued_at FROM runtime_nas_queue WHERE item_uid=? AND queued_at>=? AND wakes<2 ORDER BY queued_at LIMIT 1")
+      .get(item.uid,now()-queueForgetWindow);
   }
   const busyState=(row,position)=>({state:"nas_busy",blockingProject:row.project,blockingItem:row.item,
     blockingRequestId:row.nas_request_id ?? row.request_id,position,
@@ -405,7 +435,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
           ...(row.last_reason ? {reason:row.last_reason} : {})};
     }
     const streaks = new Map();
-    for (const row of updatedRows) {
+    for (const row of [...supersededRows.all(scope,route.project,item.uid),...updatedRows]) {
       if (row.last_state === adapter?.success) {
         streaks.clear();
         continue;
@@ -418,10 +448,36 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     }
     for (const [repeatedReason, requestIds] of streaks.entries()) {
       if (requestIds.length >= failureLimit) {
-        return {state: "circuit_breaker_open", repeatedReason, failureCount: requestIds.length, requestIds};
+        return breaker({repeatedReason, failureCount: requestIds.length, requestIds});
       }
     }
     return undefined;
+  }
+
+  // 되풀이된 실패로 막힌 접수는 원인을 고친 뒤 소유자가 승인하면 한 번 연다. 승인 요청 글에 후보와 마지막 실패 요청 ID가
+  // 있어야 하므로, 다시 실패하면 마지막 ID가 바뀌어 같은 승인으로는 열리지 않는다.
+  const breaker=guard=>({state:"circuit_breaker_open",...guard,
+    next:"같은 실패가 되풀이돼 접수를 막았습니다. 새 Item으로 우회하지 마세요. 원인을 고치고 확인한 뒤 advance_item의 approvalQuestion(approvalKind operation)으로 한 번 묻고, "+
+      "prerequisite에 접수할 후보 커밋 40자 전체와 마지막 실패 요청 ID "+guard.requestIds.at(-1)+", 고친 원인을 적으세요. 승인 답의 이벤트 ID를 approvalEventId로 넣어 접수하면 한 번 접수합니다."});
+  async function releasedFailure(item,input,guard) {
+    if (guard?.state!=="circuit_breaker_open" || input.approvalEventId===undefined) return undefined;
+    const show=async(number,after)=>{
+      const response=await orca(["bot","item","show",String(number),...(after ? ["--after",after] : []),...local]);
+      if (!response?.ok || response.result?.item?.number!==number) throw Error("Orca Item is unreadable");
+      return response.result;
+    };
+    const failure=guard.requestIds.at(-1);
+    const around=await readAround(show,item.number,input.approvalEventId).catch(()=>undefined);
+    return around && findOwnerApproval({events:around.events,approvalEventId:input.approvalEventId,botId:item.owner.botId,
+      mustInclude:[input.candidate,failure]}).approved ? failure : undefined;
+  }
+
+  // 이유를 모르는 실패도 같은 후보로 끝없이 다시 접수하지 않게 횟수로 막는다.
+  function retryGuard(route,item,row) {
+    const requestIds=[...supersededRows.all(scope,route.project,item.uid).filter(old=>old.candidate===row.candidate),row]
+      .map(old=>old.nas_request_id ?? old.request_id);
+    if (requestIds.length>=failureLimit)
+      return breaker({repeatedReason:row.last_reason ?? "same_candidate_failed",failureCount:requestIds.length,requestIds});
   }
 
   async function evaluateGuards(route,item,resending) {
@@ -429,6 +485,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     for (const [id,history] of Object.entries(route.history ?? {})) {
       if (history?.itemUid!==item.uid) continue;
       if (!requestPattern.test(id) || !matchesPattern(shaPattern,history.candidate)) throw Error("Invalid registered deployment history");
+      if (supersededBy(route.project,item.uid,id)?.candidate===history.candidate) continue;
       const known=byId.get(scope,route.project,item.uid,id,id);
       if (!known) insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,history.candidate,id,"{}");
       const row=known ?? byCandidate.get(scope,route.project,item.uid,history.candidate);
@@ -466,18 +523,36 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (!["in_progress","working"].includes(item.status) || !matchesPattern(shaPattern,input.candidate))
       throw Error("An active Item and an exact candidate are required");
     let row = byCandidate.get(scope,route.project,item.uid,input.candidate);
-    let resending;
+    let resending, retrying, released;
+    // 소유자가 승인한 실패까지만 연다. 그 뒤에 또 실패했으면 막힌 채로 둔다.
+    const held=guard=>guard?.state==="circuit_breaker_open" && guard.requestIds.at(-1)===released ? undefined : guard;
+    if (input.retryOf!==undefined && !matchesPattern(requestPattern,input.retryOf)) throw Error("Invalid NAS request ID");
+    if (input.retryOf!==undefined && !row && supersededBy(route.project,item.uid,input.retryOf)?.candidate!==input.candidate)
+      return {state:"request_not_registered"};
     if (row) {
       if (!matches(row,item)) throw Error("Existing request belongs to a different deployment binding");
       const seen=await inspect(route,row);
-      // 제출 호출이 끝나지 않은 채 끊겨 NAS가 이 요청을 받지 못한 경우(absent)다. 기다린 뒤에도 없으면 같은 요청 ID로 다시 보낸다.
-      // 같은 ID라 NAS가 이미 받았더라도 두 번째 배포가 되지 않는다.
-      if (seen.state!=="absent" || row.nas_request_id || (row.updated_at ?? 0)>now()-submittingWindow) return seen;
-      resending=row.request_id;
+      if (adapterFor(route.project).retryable?.includes(seen.state)) {
+        row=byCandidate.get(scope,route.project,item.uid,input.candidate);
+        const blocked=retryGuard(route,item,row);
+        // retryOf가 지금 기록된 실패 요청일 때만 새로 접수한다. 같은 호출이 반복되거나 겹쳐도 한 번만 배포된다.
+        if (![row.request_id,row.nas_request_id].includes(input.retryOf)) return blocked ? seen : {...seen,
+          next:"배포가 실패했고 이전 판으로 돌아온 것이 확인됐습니다. 실패 원인을 해소한 뒤 같은 후보에 retryOf로 이 requestId를 넣어 다시 접수하세요. 새 커밋은 필요 없습니다."};
+        released=await releasedFailure(item,input,blocked);
+        if (held(blocked)) return blocked;
+        retrying=row.request_id;
+      } else {
+        // 제출 호출이 끝나지 않은 채 끊겨 NAS가 이 요청을 받지 못한 경우(absent)다. 기다린 뒤에도 없으면 같은 요청 ID로 다시 보낸다.
+        // 같은 ID라 NAS가 이미 받았더라도 두 번째 배포가 되지 않는다.
+        if (seen.state!=="absent" || row.nas_request_id || (row.updated_at ?? 0)>now()-submittingWindow) return seen;
+        resending=row.request_id;
+      }
     }
     if (item.question?.decisions?.length) return {state:"decision_pending",version:item.version};
     const guard = await evaluateGuards(route, item, resending);
-    if (guard) {
+    released ??= await releasedFailure(item,input,guard);
+    if (held(guard)) {
+      if (retrying) return guard;
       row=byCandidate.get(scope,route.project,item.uid,input.candidate);
       if (row && matches(row,item)) return inspect(route,row);
       return guard;
@@ -487,6 +562,10 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (!proof || proof.itemUid !== item.uid || !isAbsolute(proof.localReport ?? "") || !isAbsolute(proof.checkout ?? "") ||
         (route.project === "travel" && !isAbsolute(proof.bundle ?? "")) ||
         (route.project === "v3" && route.fixedRequestId !== true)) return {state:"candidate_not_registered"};
+    // PC에서 빌드한 결과물이 등록돼 있으면 NAS는 빌드하지 않고 받은 것을 쓴다. 등록한 뒤 바뀐 파일은 줄을 세우지도 보내지도 않는다.
+    if (proof.artifact !== undefined && (route.project !== "travel" || !await artifactMatches(proof.artifact)))
+      return {state:"artifact_mismatch",candidate:input.candidate,
+        next:"등록한 PC 빌드 결과물이 없거나 해시가 다릅니다. 같은 커밋을 PC에서 다시 빌드하고 새 경로와 SHA-256을 등록한 뒤 접수하세요."};
     // Only a registered candidate takes a place in line. Its turn is used up by this attempt, whatever its result.
     const config = await registration();
     const busy = await busyElsewhere(config,route,item);
@@ -498,12 +577,16 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       .get(route.project,item.uid,input.candidate)?.queued_at;
     db.prepare("DELETE FROM runtime_nas_queue WHERE project=? AND item_uid=? AND candidate=?").run(route.project,item.uid,input.candidate);
     const current = await baseline(route);
-    if (proof.main !== current.main || proof.active !== current.active) return {state:"baseline_changed",...current};
+    // 실패한 배포는 NAS main을 이 후보까지 옮긴 뒤 멈췄을 수 있다. 운영 판은 승인한 기준과 같아야 한다.
+    const mainMatches = proof.main === current.main || (current.main === input.candidate &&
+      (retrying || supersededRows.all(scope,route.project,item.uid).some(old=>old.candidate===input.candidate)));
+    if (!mainMatches || proof.active !== current.active) return {state:"baseline_changed",...current};
     const latest = await binding(input);
     if (latest.reason || latest.item.uid !== item.uid || latest.item.version !== item.version || latest.item.status !== item.status ||
         JSON.stringify(latest.route) !== JSON.stringify(route)) return {state:"item_changed",version:latest.item.version};
     if (latest.item.question?.decisions?.length) return {state:"decision_pending",version:latest.item.version};
-    const requestId = resending ?? rejectedId.get(scope,route.project,item.uid,input.candidate)?.request_id ?? makeId();
+    // 다시 접수는 항상 새 ID를 쓴다. 실패한 요청의 ID를 쓰면 NAS가 옛 결과를 돌려준다.
+    const requestId = resending ?? (retrying && makeId()) ?? rejectedId.get(scope,route.project,item.uid,input.candidate)?.request_id ?? makeId();
     // Recheck and reserve under a database write lock, including across runtime processes.
     let existing;
     db.exec("BEGIN IMMEDIATE");
@@ -512,8 +595,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       if (existing && !matches(existing,item)) throw Error("Existing request belongs to a different deployment binding");
       const resend=resending!==undefined && existing?.request_id===resending && existing.last_state==="absent" && !existing.nas_request_id &&
         (existing.updated_at ?? 0)<=now()-submittingWindow;
-      if (!existing || resend) {
-        const currentGuard=storedGuard(route,item,resend ? resending : undefined);
+      const retry=retrying!==undefined && existing?.request_id===retrying && adapterFor(route.project).retryable.includes(existing.last_state);
+      if (!existing || resend || retry) {
+        const currentGuard=held(retry && retryGuard(route,item,existing)) || held(storedGuard(route,item,resend ? resending : undefined));
         if (currentGuard) { db.exec("COMMIT"); return currentGuard; }
         // Another chat may have reserved the NAS while this one read the baseline.
         const busy=storedBusy(config,route,item);
@@ -521,6 +605,13 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
           const position=enqueue(config,route,item,input.candidate,queuedAt);
           db.exec("COMMIT");
           return busyState(busy,position);
+        }
+        if (retry) {
+          db.prepare("INSERT INTO runtime_nas_superseded(scope,project,item_uid,candidate,request_id,nas_request_id,last_state,last_reason) VALUES(?,?,?,?,?,?,?,?)")
+            .run(scope,route.project,item.uid,input.candidate,existing.request_id,existing.nas_request_id,existing.last_state,existing.last_reason);
+          db.prepare("DELETE FROM runtime_nas_request WHERE scope=? AND project=? AND request_id=?").run(scope,route.project,existing.request_id);
+          db.prepare("DELETE FROM runtime_nas_rejected WHERE scope=? AND project=? AND item_uid=? AND candidate=?").run(scope,route.project,item.uid,input.candidate);
+          existing=undefined;
         }
         if (resend) {
           // byCandidate는 rowid를 돌려주지 않으므로 고유 키(request_id 포함)로 지정한다. 갱신된 행이 하나가 아니면 다시 보내지 않는다.
@@ -538,7 +629,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     if (existing) return inspect(route,row);
     try {
-      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,checkout:proof.checkout,...current});
+      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,artifact:proof.artifact,checkout:proof.checkout,...current});
       const official = raw?.request_id;
       if (route.project === "v3" && official !== requestId && matchesPattern(requestPattern,official) && raw.sha === input.candidate) {
         parseDeploymentReply({...route,requestId:official,candidate:input.candidate},raw);
@@ -603,6 +694,12 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (reason) return {state:reason};
     const row = byId.get(scope,route.project,item.uid,input.requestId,input.requestId);
     if (matches(row,item)) return inspect(route,row);
+    const old = supersededBy(route.project,item.uid,input.requestId);
+    if (old) {
+      const latest = byCandidate.get(scope,route.project,item.uid,old.candidate);
+      return {state:old.last_state,terminal:true,...(old.last_reason ? {reason:old.last_reason} : {}),requestId:input.requestId,
+        originalClientRequestId:old.request_id,candidate:old.candidate,...(latest ? {retriedAs:latest.nas_request_id ?? latest.request_id} : {})};
+    }
     const history = route.history && Object.hasOwn(route.history,input.requestId) && route.history[input.requestId];
     if (history?.itemUid !== item.uid || !matchesPattern(shaPattern,history?.candidate)) return {state:"request_not_registered"};
     insert.run(scope,route.project,item.number,item.uid,item.chat.id,item.owner.botId,history.candidate,input.requestId,"{}");
@@ -679,7 +776,11 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       }
       handled.add(row.nas);
       if (await busyElsewhere(config,{project:row.project},{uid:row.item_uid})) continue;
-      const text=["Agent-One: NAS가 비었습니다. 이 Item의 배포 차례입니다.",
+      const script=row.candidate.startsWith("script:") ? row.candidate.slice(7) : undefined;
+      const text=script ? ["Agent-One: NAS가 비었습니다. 이 Item의 관리 스크립트 차례입니다.",
+        `프로젝트 ${row.project}, Item ${row.item}, 스크립트 sha256 ${script}.`,
+        "nas_busy로 멈췄던 nas_script_run(같은 승인 이벤트) 또는 nas_operation_run(같은 값)을 한 번만 다시 부르세요. 이 알림은 새 승인이 아닙니다."].join("\n") :
+        ["Agent-One: NAS가 비었습니다. 이 Item의 배포 차례입니다.",
         `프로젝트 ${row.project}, Item ${row.item}, 후보 ${row.candidate}.`,
         "nas_deploy_preflight로 기준을 다시 읽고 nas_deploy_submit을 한 번만 보내세요. 이 알림은 새 승인이 아닙니다."].join("\n");
       const claim=()=>db.prepare("UPDATE runtime_nas_queue SET woken_at=?, wakes=wakes+1 WHERE project=? AND item_uid=? AND candidate=? AND woken_at IS ?")
@@ -688,7 +789,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       catch { /* The waiter is woken again after its turn window. */ }
     }
   }
-  return {preflight,submit,status,replyRoutes,observeWait,trialRoutes,trialStatus,reconcileQueue};
+  return {preflight,submit,status,replyRoutes,observeWait,trialRoutes,trialStatus,reconcileQueue,queueScript,leaveScriptQueue,queuedFor};
 }
 
 function initTrialOriginals(db) {

@@ -25,7 +25,8 @@ export const DEV_RELEASE_WAIT=7*24*3600_000;
 export const URGENT_RETRY=30*60_000;
 // 병합이 실패한 같은 커밋을 다시 시도하기까지 기다리는 시간.
 export const MERGE_RETRY=15*60_000;
-// 예약 작업은 5분마다 돈다. 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 직전 확인에서 한 일이 있거나 보내지 못한 알림이 있으면 5분마다 읽는다.
+// 예약 작업은 5분마다 돈다. 할 일이 없으면 20분마다만 GitHub를 읽고, 출시 중이거나 직전 확인에서 한 일이 있거나 보내지 못한 알림이 있거나
+// 초안이 아닌 열린 PR이 있으면 5분마다 읽는다.
 export const CHECK_EVERY=20*60_000;
 // 취소된 검사를 다시 돌리는 횟수와 간격.
 export const RERUN_LIMIT=3, RERUN_GAP=30*60*1000;
@@ -611,12 +612,29 @@ export function carriedApprovals(snapshot,{git,run,dir}) {
   return carried;
 }
 
+// PC가 바쁘면 GitHub 연결을 맺다가 끊긴다. 요청이 보내지기 전의 실패만 골라 두 번 더 시도하므로 댓글이나 병합이 겹치지 않는다.
+const NOT_SENT=/TLS handshake timeout|dial tcp|no such host/iu;
+export function retryConnect(run,gh,sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms)) {
+  return (file,args,options)=>{
+    for (let attempt=1;;attempt++) {
+      try { return run(file,args,options); }
+      catch (error) {
+        if (file!==gh || attempt===3 || !NOT_SENT.test(String(error.stderr||error.message))) throw error;
+        sleep(5000);
+      }
+    }
+  };
+}
+
+const hasWaitingPull=({gh,run})=>Number(run(gh,["api",`repos/${REPO}/pulls?state=open&per_page=100`,"--jq","map(select(.draft|not))|length"]))>0;
+
 // 한 번 확인한다. 실행 파일과 명령 실행기는 밖에서 받는다.
 export function tick(ctx) {
   const {statePath,side,now=Date.now(),run,gh}=ctx;
   let state=readState(statePath,now);
   const busy=["pr","publish"].includes(state.release?.stage) || state.queue.length>0 || state.active===true;
-  if (!busy && Number.isFinite(state.lastRun) && now-state.lastRun<CHECK_EVERY) return {skipped:true};
+  // 검사나 병합을 기다리는 PR이 있는지는 가벼운 조회 한 번으로 본다. 없을 때만 이번 확인을 건너뛴다.
+  if (!busy && Number.isFinite(state.lastRun) && now-state.lastRun<CHECK_EVERY && !hasWaitingPull({gh,run})) return {skipped:true};
   const failures={...(state.jobFailures||{})};
   const snapshot=readSnapshot({gh,run,failures});
   state.jobFailures=failures;
@@ -663,7 +681,7 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url))===realpathSy
   const [botId,openerId]=String(bots||"").split(",").map(id=>/^[0-9a-f-]{36}$/u.test(id) ? id : null);
   try {
     if (!statePath || !["windows","mac"].includes(side) || !gh || !orca || !git) throw new Error("Usage: github-autopilot.mjs <state> <windows|mac> <gh> <orca> <bot id> <git> [repo]");
-    const run=(file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:10*60_000,maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"],...options});
+    const run=retryConnect((file,args,options={})=>execFileSync(file,args,{encoding:"utf8",timeout:10*60_000,maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"],...options}),gh);
     const here=dirname(fileURLToPath(import.meta.url));
     const publish=action=>{
       const settings=JSON.parse(readFileSync(join(dirname(statePath),"settings.json"),"utf8").replace(/^﻿/u,""));

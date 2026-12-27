@@ -103,6 +103,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     const firstOt=JSON.parse(handoffs.at(-1).body);
     assert.deepEqual(firstOt.otEvaluation.target,{goalId:goal.goalId,revision:goal.revision,candidateSha256:a.candidate.candidateSha256});
     assert.deepEqual(firstOt.otEvaluation.testIds,[]);
+    assert.equal(firstOt.changedSinceReview,undefined);
+    assert.match(firstOt.reviewRule,/every defect/);
     assert.match(firstOt.returnFormat,/evidence\.testId=ot:reopen and evidence\.id=observation-reopen-1/);
     otAssignment="test-first";
     await evidence(evaluator,a.candidate,"ot:reopen","FAIL");
@@ -127,6 +129,13 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.deepEqual(replacementOt.otEvaluation.target,{goalId:goal.goalId,revision:goal.revision,candidateSha256:b.candidate.candidateSha256});
     assert.deepEqual(replacementOt.otEvaluation.testIds,["ot:reopen"]);
     assert.equal(replacementOt.otEvaluation.toolServer,"agent-one-ot");
+    // 다시 검수할 때는 지난 검수 뒤 바뀐 파일만 알린다. 지난 판정은 독립 판단을 위해 넣지 않는다.
+    const {added,changed,removed,unchangedFiles,...since}=replacementOt.changedSinceReview;
+    assert.deepEqual(since,{reviewedCandidateSha256:a.candidate.candidateSha256});
+    assert.equal(added.length+removed.length,0);
+    assert.ok(changed.length>0);
+    assert.equal(changed.length+unchangedFiles,replacementOt.otManifest.files.length);
+    assert.match(replacementOt.reviewRule,/verdict still covers the whole candidate/);
     assert.match(replacementOt.returnFormat,/read-only inspect.*missing or different edition.*signed evaluator launcher.*read-only check/);
     assert.match(replacementOt.returnFormat,/Do not retry a rejected evidence or verdict write/);
     assert.match(replacementOt.returnFormat,/evidence\.testId.*evidence\.id.*ot\.evidenceIds/);

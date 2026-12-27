@@ -21,6 +21,8 @@ test("every team member has its tier's model, a turn limit and no way to start m
     assert.match(text,new RegExp(`\nmodel: ${{light:"haiku",standard:"sonnet",deep:"opus",critical:"fable"}[member.tier]}\n`));
     assert.match(text,/\nmaxTurns: \d+\ntools: (?:Read|Grep|Glob|Bash|Edit|Write|, )+\n---\n/);
     assert.equal(/Edit|Write/.test(member.tools),Boolean(member.writes));
+    // 명령을 실행하는 팀원만 저장된 문맥이 사라지기 전에 나눠 기다리게 한다.
+    assert.equal(text.includes("명령 하나를 3분 넘게 기다리지 않는다"),member.tools.includes("Bash"));
   }
   assert.deepEqual(renderTeam("ot",readTiers()),[]);
 });
@@ -109,9 +111,25 @@ test("the secretary does not ask the owner to change a model or provider when it
   assert.doesNotMatch(text,/확인된 완료 근거|인계 카드와 함께 옮겨|gpt-|claude-/u);
 });
 
-test("the secretary keeps one deployable feature bundle per Item and moves the rest to new Items",()=>{
+test("the secretary gathers small fixes into one Item, runs large features side by side, hands finished fixes to the release bundle and moves the rest to new Items",()=>{
   const text=readFileSync(join(import.meta.dirname,"..","..","profiles","roles","secretary","SOUL.template.md"),"utf8");
-  assert.match(text,/Item 하나는 따로 배포할 수 있는 기능 묶음 하나다/u);
-  assert.match(text,/진행 중에 새로 생긴 일은 기존 Item에 얹지 않고 새 Item으로 만든다/u);
+  assert.match(text,/작은 수정이 여럿이면 요청이 따로 왔어도 Item 하나에 고칠 것을 번호 목록으로 모으고/u);
+  assert.match(text,/"검증 끝, 다음 배포에 포함"이라고 보고하고 운영에 반영됐다고 말하지 않는다/u);
+  assert.match(text,/개발 PM 배정 하나에 원인 확인, 수정, 시험, 묶음 브랜치 병합까지 모두 맡긴다/u);
+  assert.match(text,/다른 Item의 배포나 묶음 잠금은 시작 조건이 아니다/u);
   assert.match(text,/`item_progress` 결과에 `split`이 있으면/u);
+});
+
+test("members who build run only the tests of what they changed, and audit members keep the scope they were given",()=>{
+  for (const [role,file] of [["software_pm","dev-builder.md"],["ui_ux_pm","ui-builder.md"],["quant_pm","quant-modeler.md"]])
+    assert.match(renderTeam(role,readTiers()).find(({path})=>path.endsWith(file))!.text,/실패한 시험만 다시 돌려 고치고[\s\S]*전체 시험은 지시에 있을 때만/u);
+  for (const {text} of renderTeam("audit_pm",readTiers())) assert.doesNotMatch(text,/전체 시험은 지시에 있을 때만/u);
+});
+
+test("the secretary builds screen choices first and decides doubtful questions by whether they can be undone",()=>{
+  const text=readFileSync(join(import.meta.dirname,"..","..","profiles","roles","secretary","SOUL.template.md"),"utf8");
+  assert.match(text,/화면 배치·문구·색·동작과 제품 결정도 묻지 않는다/u);
+  assert.match(text,/물을지 애매하면 되돌릴 수 있는지로 가른다/u);
+  assert.match(text,/질문을 올려도 Item을 세우지 않는다/u);
+  assert.doesNotMatch(text,/애매하면 묻는 쪽/u);
 });

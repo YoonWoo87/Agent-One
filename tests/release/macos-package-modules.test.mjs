@@ -22,3 +22,7 @@ test("every runtime module a bundled runtime module imports is bundled and accep
   }
   assert.deepEqual(missing,[]);
 });
+
+test("every runtime module listed for the Mac package is accepted by the installer",()=>{
+  assert.deepEqual(listed.filter(path=>!payloadPath.test(path)),[]);
+});

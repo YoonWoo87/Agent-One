@@ -3,7 +3,7 @@ import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
 import { openNasDeployment } from "./nas-deployment.mjs";
 import { openNasScript } from "./nas-script.mjs";
-import { openWorkCapacity } from "./work-capacity.mjs";
+import { openWorkCapacity, readPc } from "./work-capacity.mjs";
 import { activeDrain } from "./update-drain.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
 import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
@@ -12,6 +12,7 @@ import { openItemArchive } from "./item-archive.mjs";
 import { openUsageMeter } from "./usage-meter.mjs";
 import { openLibraryCuration } from "./library-curation.mjs";
 import { openDecisionDigest } from "./decision-digest.mjs";
+import { openIssueBoard } from "./issue-board.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
 import { archiveFilesMatch, archiveReceiptMatches, buildArchiveManifest, sha256, validArchiveReference } from "../../contracts/archive-v1.mts";
@@ -46,7 +47,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   if (!/^run_[a-z0-9]+$/i.test(config.report?.runId ?? "") || !/^term_[a-z0-9_-]+$/i.test(config.report?.senderHandle ?? "")
     || (!dependencies.callOrca && !(typeof config.orcaExecutable === "string" && isAbsolute(config.orcaExecutable))))
     throw new Error("Invalid Orca report route or executable");
-  const { archive, environment, publicOriginal = (url) => url } = dependencies;
+  const { archive, environment, publicOriginal = (url) => url, libraryPaused = () => false } = dependencies;
   const originalLink = (locator) => publicOriginal(sourceUrl(origin, locator));
   if (environment !== "macos-native" && environment !== "windows-native") throw new Error("Unknown operational environment");
   if (!archive || archive.sink.ownerId !== ownerId) throw new Error("NAS binding unavailable");
@@ -78,7 +79,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const nativeSession = dependencies.callOrca ? dependencies.nativeSession : process.env.ORCA_AGENT_SESSION_ID?.trim();
   const nasDeployment = openNasDeployment({dir:directory,db,scope,orca:callOrca,nativeSession,
     trialStatus:dependencies.readProtectedTrial,send:dependencies.sendWake});
-  const nasScript = openNasScript({dir:directory,db,scope,orca:callOrca,nativeSession,
+  const nasScript = openNasScript({dir:directory,db,scope,orca:callOrca,nativeSession,queue:nasDeployment,recordDecision:decision=>decisionDigest.record(decision),
     ...(dependencies.runNasScript ? {runScript:dependencies.runNasScript} : {})});
   const terminalHandle = dependencies.callOrca ? dependencies.terminalHandle : process.env.ORCA_TERMINAL_HANDLE?.trim();
   const briefDirectory = config.projectBriefDirectory ?? directory;
@@ -89,17 +90,30 @@ export function openRuntime(config, directory, dependencies = {}) {
   const writeProgress = progress => updateProjectProgress(briefDirectory,ownerId,projectId,
     {...progress,projectRef:items.formalProjectFor(progress.goalId)});
   const experiences = new ExperienceLedger(path,ledger);
-  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,
+  const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,sendWake:dependencies.sendWake,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
     nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
-  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending});
+  const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending,
+    releasing:(goalScope,goalId)=>items.releasingGoal(goalScope,goalId), itemOf:(goalScope,goalId)=>items.itemOfGoal(goalScope,goalId), pc:dependencies.readPc ?? readPc});
   // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
-  const admitAssignment = input => capacity.admit({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
-    tier:input.tier,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
+  const admission = input => ({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
+    tier:input.tier,role:input.role,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
+  const admitAssignment = input => capacity.admit(admission(input));
+  // 배정을 기록한 뒤의 실패는 같은 배정 ID의 회수가 이어받는다. 기록하기 전에 Orca 응답이 끊긴 배정만 다시 보내게 한다.
+  const sendAssignment = async (input,evidence) => {
+    const result=await assignments.assign(input,evidence).catch(error => {
+      if (error?.message!=="Orca request timed out" || assignments.recorded(input)) throw error;
+      return capacity.resendLater(admission(input));
+    });
+    await items.noteAssignmentSent(input.goalId,result);
+    return result;
+  };
+  const issueBoard = openIssueBoard({db,scope});
   // 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약한다.
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
+    timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
@@ -109,6 +123,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     // 목표가 새 판본으로 바뀐 뒤에는 예전 판본이 기다리던 자리가 이 Item을 붙잡지 않게 최신 판본만 본다.
     capacityWaits:(goals,chat)=>capacity.waitingFor({scope,goals:goals.filter(({goal,revision})=>latestGoal(goal)?.revision===revision),chat}),
     observeProtectedWait:nasDeployment.observeWait,
+    nasQueued:nasDeployment.queuedFor,
     canContinueRepair:assignments.canContinue,linkUndelivered:assignments.linkUndelivered,linkedBlockedOt:assignments.linkedBlockedOt,
     recoverSettledHandoff:assignments.recoverSettledHandoff,
     resumeStoppedTask:assignments.resumeStoppedTask,
@@ -318,12 +333,12 @@ export function openRuntime(config, directory, dependencies = {}) {
   // 중간·종료 보관은 기본으로 켠다. 소유자가 설정에 false를 적은 경우만 끈다.
   const checkpointCapture = config.checkpointCapture !== false;
   const itemArchive = openItemArchive({db, scope, call:callOrca, capture:input=>checkpoints.capture(input),
-    enabled:()=>checkpointCapture,secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
+    enabled:()=>checkpointCapture && !libraryPaused(),secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   // 배정 대화의 실제 토큰·시간을 공급자 기록 파일에서 읽는다. 모델을 부르지 않는다.
   const usageMeter = openUsageMeter({db, scope, ...(dependencies.callOrca && {files:dependencies.transcriptFiles ?? (()=>[])})});
   // 공식 수락이 드물어도 닫힌 Item과 체크포인트가 위키에 들어가도록 하루 한 번 도서관봇에게 정리를 맡긴다.
   const libraryCuration = openLibraryCuration({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
-    enabled:()=>checkpointCapture && Boolean(librarian && archive.wiki),
+    enabled:()=>checkpointCapture && !libraryPaused() && Boolean(librarian && archive.wiki),
     librarianBot:()=>{ try { const wiki=assignments.binding("wiki"); return Object.keys(wiki.skills ?? {}).includes("library-wiki") ? wiki.botId : undefined; } catch { return undefined; } }});
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
@@ -588,14 +603,22 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="advance_item") return items.advance(input);
       if (action==="item_progress") return items.status(input);
       if (action==="record_decision") return items.recordOwnDecision(input);
+      if (action==="finish_track") return items.finishTrack(input);
+      if (action==="issue_board") return issueBoard.board(input);
+      if (action==="owner_answers") return {answers:items.searchAnswers(input.query)};
+      if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
       if (action==="nas_deploy_status") return nasDeployment.status(input);
       if (action==="nas_script_run") return nasScript.execute(input);
+      if (action==="register_nas_operation") return nasScript.registerOperation(input);
+      if (action==="nas_operation_run") return nasScript.runOperation(input);
+      if (action==="nas_operation_list") return nasScript.listOperations(input.project);
       if (action==="resume_item_wait") return items.resume(input);
       if (action==="bind_formal_item") return items.bindFormal(input);
       if (action==="complete_formal_item") return items.completeFormal(input);
       if (action==="complete_existing_item") return items.completeExisting(input);
+      if (action==="release_bundle") return items.releaseBundle(input);
       if (action==="transfer_item_chat") return items.transferChat(input);
       if (action==="list_stuck_item_chats") return items.listStuckChats();
     }
@@ -634,13 +657,13 @@ export function openRuntime(config, directory, dependencies = {}) {
       });
     }
     if (["assign_role","reassign_role","assign_rework"].includes(action) && role==="producer") {
-      const held=await admitAssignment(input);
+      const held=items.trackHold(input.goalId,input.role) ?? await admitAssignment(input);
       if (held) return held;
     }
-    if (action==="assign_role" && role==="producer") return assignments.assign({...input,defect:undefined,supersedes:undefined});
+    if (action==="assign_role" && role==="producer") return sendAssignment({...input,defect:undefined,supersedes:undefined});
     if (action==="reassign_role" && role==="producer") {
       if (!validArchiveReference(input.supersedes)) throw Error("Specify the blocked assignment");
-      return assignments.assign({...input,defect:undefined});
+      return sendAssignment({...input,defect:undefined});
     }
     if (action==="assign_rework" && role==="producer") {
       const {goalId,revision,candidateSha256,evidenceId}=input;
@@ -649,13 +672,16 @@ export function openRuntime(config, directory, dependencies = {}) {
         .get(ownerId,projectId,goalId,revision,candidateSha256,evidenceId);
       const evidence=failed && JSON.parse(failed.value);
       if (evidence?.verdict!=="FAIL") throw Error("Rework requires a recorded failure");
-      return assignments.assign({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}},evidence);
+      return sendAssignment({...input,defect:{candidate:candidateSha256,evidenceId,testId:evidence.testId,sourceRef:evidence.sourceRef}},evidence);
     }
     if (action==="link_followup" && role==="producer") return assignments.linkFollowup(input);
     if (["wait_role","collect_role"].includes(action) && role==="producer") {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
       if (!assignments.isHistoricalStalePm(input)) await items.noteRepairCollected(input,result);
-      return result;
+      const ownerScripts=result.reply ? nasScript.ownerScripts(result.reply) : [];
+      if (result.reply) Object.assign(result,issueBoard.raisedBy(input.assignmentId));
+      return ownerScripts.length ? {...result,ownerScripts,
+        ownerScriptsNext:"이 스크립트들은 소유자 승인이 필요합니다. 배포 승인을 물을 때 prerequisite에 함께 적어 한 번에 물으세요."} : result;
     }
     if (action==="list_experiences" && role==="producer") {
       const {botId}=assignments.binding(input.role);
@@ -842,6 +868,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     // These checks wake chats. They wait until the pending update is installed, then run again on the next tick.
     if (updatePending()) return;
     await assignments.reconcileWakes();
+    await assignments.wakeUncollected().catch(() => console.error("Uncollected assignment replies could not be read"));
     // Observe already reserved chat reports on the existing viewer host, including after a restart.
     const waiting=db.prepare(`SELECT c.goal AS goalId,c.revision,c.hash AS candidateSha256,o.chat AS chatId
       FROM core_report_outbox r JOIN core_candidate c ON c.sequence=r.candidate
@@ -857,15 +884,18 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (report?.delivery==="verified") recordFinishProgress(candidate);
     }
     await items.reconcile().catch(() => console.error("Item recovery queue could not be read"));
+    await items.sampleTime().catch(() => console.error("Item time could not be recorded"));
+    await items.collectAnswers().catch(() => console.error("Owner answers could not be read"));
     await capacity.reconcile().catch(() => console.error("Assignment capacity waits could not be read"));
     await nasDeployment.reconcileQueue().catch(() => console.error("NAS deployment queue could not be read"));
     await reconcileRegisteredReplies().catch(() => console.error("Registered Item reply routes could not be read"));
     await itemArchive.sweep().catch(() => console.error("Closed Items could not be archived"));
+    if (checkpointCapture && !libraryPaused()) await checkpoints.resend().catch(() => console.error("Waiting checkpoints could not be archived"));
     await usageMeter.measure().catch(() => console.error("Assignment token usage could not be read"));
     await libraryCuration.tick().catch(() => console.error("Library wiki curation could not be requested"));
     await decisionDigest.tick().catch(() => console.error("The secretary's decision digest could not be sent"));
   }
-  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
+  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), recordLoad:capacity.recordLoad, reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       const revoked = transaction(() => {

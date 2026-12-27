@@ -1,0 +1,78 @@
+// 봇이 회신에 적은 이의와 제안, 소유자의 불만 한마디를 안건으로 모으고 비서의 답과 함께 하루 요약에 싣는다.
+const day = 24 * 60 * 60_000;
+// 안건이 답 없이 쌓이지 않게 최근 것만 다룬다.
+const kept = 14 * day, perReply = 3, perDigest = 5;
+const flat = (value, size) => typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, size).toWellFormed() : "";
+const parsed = (value) => { try { return JSON.parse(value); } catch { return undefined; } };
+const kinds = { objection: "이의", proposal: "제안", owner: "소유자의 말" };
+const verdicts = { accept: "받아들임", reject: "받아들이지 않음" };
+
+export const voiceRule = "You may disagree. If from your expertise the instructions are wrong or lead away from the goal, put objection:{what,evidence} beside requiredOutputs, one Korean sentence each, once. evidence names a file, record or test, not an opinion. " +
+  "It does not stop the work: still do what can be undone, and use blocked only when following the instruction would cause harm that cannot be undone. " +
+  "Put proposals:[...] there too, up to three Korean sentences on what the instructions lacked or what in this way of working cost time and how to fix it. " +
+  "Leave both out when there is nothing real to say. Never put credentials or private data in them.";
+
+export function openIssueBoard({ db, scope }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_issue(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL,
+    role TEXT, text TEXT NOT NULL, evidence TEXT, at INTEGER NOT NULL, verdict TEXT, reason TEXT, answered_at INTEGER, owner_said TEXT,
+    UNIQUE(scope,kind,source,text)) STRICT`);
+  const insert = db.prepare("INSERT INTO runtime_issue(scope,kind,source,role,text,evidence,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
+  const recent = db.prepare("SELECT * FROM runtime_issue WHERE scope=? AND at>? ORDER BY id");
+  const open = (row) => row.kind !== "proposal" && row.verdict === null;
+  const view = (row) => ({ id: row.id, kind: kinds[row.kind], from: row.kind === "owner" ? "소유자" : `${row.role} · ${row.source}`, text: row.text,
+    ...(row.evidence ? { evidence: row.evidence } : {}), ...(row.verdict ? { answer: verdicts[row.verdict], reason: row.reason } : {}), ...(row.owner_said ? { ownerSaid: row.owner_said } : {}) });
+
+  // 회신은 여러 길로 저장되므로 저장하는 곳마다 부르지 않고 원장에서 읽는다. 같은 안건은 한 번만 남는다.
+  function scan(now = Date.now()) {
+    const rows = db.prepare(`SELECT assignment,role,reply,replied_at FROM runtime_assignment
+      WHERE scope=? AND replied_at>? AND (reply LIKE '%"objection"%' OR reply LIKE '%"proposals"%')`).all(scope, now - kept);
+    for (const { assignment, role, reply, replied_at } of rows) {
+      const said = parsed(reply);
+      const what = flat(said?.objection?.what, 500), evidence = flat(said?.objection?.evidence, 500);
+      // 근거가 없는 이의는 제안으로 남긴다.
+      if (what) insert.run(scope, evidence ? "objection" : "proposal", assignment, role, what, evidence || null, replied_at);
+      for (const text of Array.isArray(said?.proposals) ? said.proposals.slice(0, perReply) : [])
+        if (flat(text, 300)) insert.run(scope, "proposal", assignment, role, flat(text, 300), null, replied_at);
+    }
+  }
+
+  // 회신을 모은 비서에게 그 배정의 답하지 않은 이의를 바로 보여 준다.
+  function raisedBy(assignment) {
+    scan();
+    const rows = recent.all(scope, Date.now() - kept).filter((row) => row.source === assignment && open(row));
+    return rows.length ? { objections: rows.map(view),
+      objectionsNext: "담당이 지시에 이의를 냈습니다. 근거를 직접 확인하고 이번 차례에 issue_board의 answer로 답하세요. 맞으면 accept로 받아들여 지시를 고치고, 아니면 reject에 근거를 적으세요. 소유자의 하루 요약에 양쪽이 나란히 실립니다. 일은 멈추지 않습니다." } : {};
+  }
+
+  function board({ add, answer }) {
+    if (add !== undefined) {
+      if (!flat(add, 500)) throw Error("add needs the owner's words, one to 500 characters");
+      insert.run(scope, "owner", "owner", null, flat(add, 500), null, Date.now());
+    }
+    if (answer !== undefined) {
+      const { id, verdict, reason, ownerSaid } = answer ?? {};
+      if (!Object.hasOwn(verdicts, verdict ?? "") || !flat(reason, 500)) throw Error("answer needs id, verdict (accept or reject) and reason");
+      if (!db.prepare("UPDATE runtime_issue SET verdict=?,reason=?,answered_at=?,owner_said=coalesce(?,owner_said) WHERE scope=? AND id=? AND (owner_said IS NULL OR ? IS NOT NULL)")
+        .run(verdict, flat(reason, 500), Date.now(), flat(ownerSaid, 500) || null, scope, id, flat(ownerSaid, 500) || null).changes)
+        return { state: "issue_not_found_or_decided_by_owner", ...list() };
+    }
+    return { state: "listed", ...list() };
+  }
+  function list() {
+    scan();
+    const rows = recent.all(scope, Date.now() - kept);
+    return { open: rows.filter(open).map(view), proposals: rows.filter((row) => row.kind === "proposal" && !row.verdict).slice(-20).map(view) };
+  }
+
+  // 지난 요약 뒤 새로 올라왔거나 답이 달린 안건. 답하지 않은 이의는 답할 때까지 매번 싣는다.
+  function report(since, now = Date.now()) {
+    scan(now);
+    const rows = recent.all(scope, now - kept).filter((row) => open(row) || row.at > since || row.answered_at > since);
+    const line = (row) => `${kinds[row.kind]} ${row.id}${row.role ? ` · ${row.role}` : ""} · ${row.text}` + (row.evidence ? ` (근거: ${row.evidence})` : "") +
+      (row.owner_said ? ` · 소유자 결정: ${row.owner_said}` : row.verdict ? ` · 비서: ${verdicts[row.verdict]}, ${row.reason}` : row.kind === "proposal" ? "" : " · 비서가 아직 답하지 않음");
+    const issues = rows.filter((row) => row.kind !== "proposal"), proposals = rows.filter((row) => row.kind === "proposal");
+    return [...issues.slice(0, perDigest), ...proposals.slice(0, perDigest)].map(line)
+      .concat(issues.length > perDigest || proposals.length > perDigest ? [`그 밖에 이의 ${Math.max(0, issues.length - perDigest)}건, 제안 ${Math.max(0, proposals.length - perDigest)}건`] : []);
+  }
+  return { scan, raisedBy, board, report };
+}

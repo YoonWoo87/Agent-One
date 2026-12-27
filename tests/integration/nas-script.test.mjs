@@ -6,7 +6,7 @@ import {mkdtempDisposableSync,readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
-import {openNasScript} from "../../packages/runtime/nas-script.mjs";
+import {candidatePlaceholder,openNasScript,runnerDeadline} from "../../packages/runtime/nas-script.mjs";
 
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const script=Buffer.from("print('swap app server')\n"), scriptSha=sha(script);
@@ -111,6 +111,30 @@ test("an open web deployment on the same NAS holds the script",async t=>{
   assert.equal(result.blockingItem,180);
 });
 
+test("a script held by a busy NAS joins the NAS line, and the same approval runs it once the NAS is free",async t=>{
+  const f=fixture(t);
+  const shared=new DatabaseSync(":memory:");
+  t.after(()=>shared.close());
+  shared.exec("CREATE TABLE runtime_nas_request (project TEXT, item INTEGER, last_state TEXT, updated_at INTEGER)");
+  shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',180,'running',?)").run(Date.now());
+  const line=[];
+  const queue={queueScript:(config,project,item,sha)=>{ line.push(["join",project,item.uid,sha]); return 1; },
+    leaveScriptQueue:(project,uid,sha)=>line.push(["leave",project,uid,sha])};
+  const runs=[];
+  const open=()=>openNasScript({dir:f.dir,db:shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,queue,
+    runScript:async(registered,parameters)=>{ runs.push(parameters); return {state:"completed",exit_code:0}; }});
+  const held=await open().execute(f.input);
+  assert.equal(held.state,"nas_busy");
+  assert.equal(held.position,1);
+  assert.match(held.next,/같은 승인/u);
+  assert.deepEqual(line,[["join","travel","item-153",f.input.scriptSha256]]);
+  shared.prepare("UPDATE runtime_nas_request SET last_state='succeeded'").run();
+  const done=await open().execute(f.input);
+  assert.equal(done.state,"completed");
+  assert.equal(runs.length,1);
+  assert.deepEqual(line.at(-1),["leave","travel","item-153",f.input.scriptSha256]);
+});
+
 // Item 180(2026-12-19)의 실제 기록 모양: 비서가 댓글로 sha256을 적어 승인을 청했고, 소유자는 Item 댓글로 "승인"이라고만 답했다.
 test("an owner's plain 승인 comment to the secretary's written request admits the script (Item 180 replay)",async t=>{
   const f=fixture(t);
@@ -160,4 +184,322 @@ test("a multi-question card answer approves only through an approving choice",as
   assert.equal((await f.open().execute({...f.input,approvalEventId:"e31"})).state,"approval_not_found");
   f.events[1]=answer("운영 스크립트를 실행할까요? → 진행\n스크롤은 이번에 줄일까요? → 다음에 줄이기");
   assert.equal((await f.open().execute({...f.input,approvalEventId:"e31"})).state,"completed");
+});
+
+// 2026-12-20 점검: 앱 서버 교체 스크립트를 배포마다 새로 써 승인을 8번 다시 물었다. 템플릿을 한 번 등록하면 배포마다 묻지 않는다.
+const template=Buffer.from("IMAGE='travel:{{AGENT_ONE_CANDIDATE}}'\nprint('swap', IMAGE)\n"), templateSha=sha(template);
+const deployed="5892dd527c1b48aba63ff209c6ed28ce9b969f56", notDeployed="98b7cb77".padEnd(40,"0");
+
+function operationFixture(t) {
+  const f=fixture(t);
+  const shared=new DatabaseSync(":memory:");
+  t.after(()=>shared.close());
+  shared.exec("CREATE TABLE runtime_nas_request (project TEXT, item INTEGER, candidate TEXT, last_state TEXT, updated_at INTEGER)");
+  shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',224,?,'deployed',?)").run(deployed,Date.now()-3_600_000);
+  const templateFile=join(f.dir,"app_server_swap.py");
+  writeFileSync(templateFile,template);
+  f.events.push(
+    {id:"e20",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},
+      data:{text:`등록할 운영 절차 — app-server-swap, 템플릿 sha256 ${templateSha}, 실패 시 자동 복귀`}},
+    {id:"e21",kind:"commented",actor:{kind:"owner"},data:{text:"승인",answers:"e20"}});
+  const runs=[];
+  f.openShared=()=>openNasScript({dir:f.dir,db:shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,
+    runScript:async(registered,parameters)=>{ runs.push({...parameters,bytes:readFileSync(parameters.script,"utf8")}); return {state:"completed",exit_code:0}; }});
+  f.shared=shared; f.opRuns=runs; f.templateFile=templateFile;
+  f.registration={itemNumber:153,project:"travel",operation:"app-server-swap",templatePath:templateFile,templateSha256:templateSha,approvalEventId:"e21",writes:true};
+  f.run={itemNumber:153,expectedVersion:9,project:"travel",operation:"app-server-swap",candidate:deployed,timeout:600};
+  return f;
+}
+
+test("a registered operation template runs for a deployed commit without asking again, once per commit",async t=>{
+  const f=operationFixture(t);
+  assert.equal((await f.openShared().runOperation(f.run)).state,"operation_not_registered");
+  const registered=await f.openShared().registerOperation(f.registration);
+  assert.equal(registered.state,"registered");
+  // 등록 뒤 원본 파일이 바뀌어도 원장에 보관한 바이트를 쓴다.
+  writeFileSync(f.templateFile,"print('changed')\n");
+  const result=await f.openShared().runOperation(f.run);
+  assert.equal(result.state,"completed");
+  assert.equal(result.writes,true);
+  assert.equal(f.opRuns.length,1);
+  assert.equal(f.opRuns[0].bytes,`IMAGE='travel:${deployed}'\nprint('swap', IMAGE)\n`);
+  assert.match(f.opRuns[0].purpose,/app-server-swap 5892dd52/u);
+  assert.equal((await f.openShared().runOperation(f.run)).state,"already_run");
+  assert.equal(f.opRuns.length,1);
+  assert.deepEqual((await f.openShared().listOperations("travel")).operations.map(o=>[o.operation,o.templateSha256,o.writes]),
+    [["app-server-swap",templateSha,true]]);
+});
+
+test("an operation runs only for a commit whose web deployment succeeded, and waits in the NAS line while busy",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"candidate_not_deployed");
+  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',225,?,'running',?)").run(notDeployed,Date.now());
+  const line=[];
+  const queue={queueScript:(config,project,item,s)=>{ line.push(["join",s]); return 1; },leaveScriptQueue:(project,uid,s)=>line.push(["leave",s])};
+  const open=()=>openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,queue,
+    runScript:async()=>({state:"completed"})});
+  const held=await open().runOperation(f.run);
+  assert.equal(held.state,"nas_busy");
+  assert.match(held.next,/nas_operation_run/u);
+  f.shared.prepare("UPDATE runtime_nas_request SET last_state='deployed' WHERE item=225").run();
+  const done=await open().runOperation(f.run);
+  assert.equal(done.state,"completed");
+  assert.equal(line[0][1],done.renderedSha256);
+  assert.deepEqual(line.at(-1),["leave",done.renderedSha256]);
+});
+
+test("registration needs the owner's approval of a request naming the operation and full template hash, and a candidate placeholder",async t=>{
+  const f=operationFixture(t);
+  f.events.push({id:"e22",kind:"commented",actor:{kind:"bot",botId:"biseo",chatId:"chat-travel"},data:{text:`템플릿 sha256 ${templateSha}`}},
+    {id:"e23",kind:"commented",actor:{kind:"owner"},data:{text:"승인",answers:"e22"}},
+    {id:"e24",kind:"commented",actor:{kind:"owner"},data:{text:"보류",answers:"e20"}});
+  assert.equal((await f.openShared().registerOperation({...f.registration,approvalEventId:"e23"})).state,"approval_not_found");
+  assert.equal((await f.openShared().registerOperation({...f.registration,approvalEventId:"e24"})).state,"approval_not_found");
+  const fixed=Buffer.from("print('swap travel:5892dd52')\n");
+  writeFileSync(f.templateFile,fixed);
+  assert.equal((await f.openShared().registerOperation({...f.registration,templateSha256:sha(fixed)})).state,"template_without_candidate");
+  assert.equal((await f.openShared().runOperation(f.run)).state,"operation_not_registered");
+  assert.equal(f.opRuns.length,0);
+});
+
+test("a new template version needs a new approval, and the same version is not registered twice",async t=>{
+  const f=operationFixture(t);
+  assert.equal((await f.openShared().registerOperation(f.registration)).state,"registered");
+  assert.equal((await f.openShared().registerOperation(f.registration)).state,"already_registered");
+  const next=Buffer.from("IMAGE='travel:{{AGENT_ONE_CANDIDATE}}'\nprint('swap v2', IMAGE)\n");
+  writeFileSync(f.templateFile,next);
+  // 앞 승인(e21)은 앞 판의 sha256만 담았으므로 새 판을 등록하지 못한다.
+  assert.equal((await f.openShared().registerOperation({...f.registration,templateSha256:sha(next)})).state,"approval_not_found");
+  assert.equal((await f.openShared().listOperations("travel")).operations[0].templateSha256,templateSha);
+});
+
+// 되돌릴 수 있는 운영 작업은 비서가 정해 실행한다(2026-12-22 소유자 결정).
+function ownFixture(t,{source="GRANT SELECT ON a TO app;",entry={},outcomes={}}={}) {
+  const f=fixture(t), db=new DatabaseSync(":memory:"), files={}, decisions=[], runs=[];
+  t.after(()=>db.close());
+  for (const [name,body] of Object.entries({apply:source,rollback:"REVOKE SELECT ON a FROM app;",check:"SELECT 1;"})) {
+    const path=join(f.dir,name+".py");
+    writeFileSync(path,body); files[name]={path,sha256:sha(Buffer.from(body))};
+  }
+  const reported={...files.apply,writes:true,rollbackScript:files.rollback,checkScript:files.check,...entry};
+  db.exec("CREATE TABLE runtime_assignment (scope TEXT, reply TEXT)");
+  db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({disposition:"ready",requiredOutputs:{operationScripts:[reported]}}));
+  const nas=openNasScript({dir:f.dir,db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,recordDecision:row=>decisions.push(row),
+    runScript:async(registered,{script:path})=>{
+      const name=path.split(/[\\/]/u).at(-1).replace(".py","");
+      runs.push(name);
+      return {state:"completed",exit_code:0,...outcomes[name]};
+    }});
+  const input={itemNumber:153,expectedVersion:9,project:"travel",scriptPath:files.apply.path,scriptSha256:files.apply.sha256,
+    ownDecision:true,purpose:"표 권한 추가",timeout:60};
+  return {...f,db,nas,runs,decisions,files,input};
+}
+
+test("the secretary runs a reported reversible script without the owner, checks it and records the decision",async t=>{
+  const f=ownFixture(t);
+  const result=await f.nas.execute(f.input);
+  assert.equal(result.state,"completed");
+  assert.equal(result.decidedBy,"secretary");
+  assert.deepEqual(f.runs,["apply","check"]);
+  assert.match(f.decisions[0].text,/표 권한 추가 \(결과: 성공\)/u);
+  assert.equal((await f.nas.execute(f.input)).state,"already_run");
+  assert.deepEqual(f.runs,["apply","check"]);
+  await assert.rejects(f.nas.execute({...f.input,approvalEventId:"e11"}),/either/u);
+});
+
+for (const [name,outcomes,state,runs] of [
+  ["the apply step fails",{apply:{exit_code:1}},"rolled_back",["apply","rollback"]],
+  ["the check fails",{check:{exit_code:1}},"rolled_back",["apply","check","rollback"]],
+  ["the rollback fails too",{check:{exit_code:1},rollback:{exit_code:1}},"rollback_failed",["apply","check","rollback"]],
+  ["the apply result is unknown",{apply:{state:"unknown",exit_code:null}},"apply_unconfirmed",["apply"]],
+]) test("a secretary-decided script ends safely when "+name,async t=>{
+  const f=ownFixture(t,{outcomes});
+  assert.equal((await f.nas.execute(f.input)).state,state);
+  assert.deepEqual(f.runs,runs);
+});
+
+test("collecting a reply names every script that needs the owner, so they are asked at once",async t=>{
+  const f=ownFixture(t,{source:"DELETE FROM trips;"});
+  const reply=scripts=>JSON.stringify({requiredOutputs:{operationScripts:scripts}});
+  const {apply,rollback}=f.files;
+  assert.deepEqual(f.nas.ownerScripts(reply([apply,rollback])),[{name:"apply.py",sha256:apply.sha256,reasons:["데이터 삭제"]}]);
+  assert.deepEqual(f.nas.ownerScripts(reply([rollback,{...apply,sha256:"0".repeat(64)},null])),[]);
+  assert.deepEqual(f.nas.ownerScripts("회신 원문"),[]);
+});
+
+test("the secretary cannot decide unreported, irreversible or owner-only scripts",async t=>{
+  for (const [options,state] of [
+    [{entry:{sha256:"0".repeat(64)}},"operation_not_reported"],
+    [{entry:{rollbackScript:undefined}},"rollback_not_ready"],
+    [{entry:{checkScript:{path:"/missing.py",sha256:"1".repeat(64)}}},"rollback_not_ready"],
+    [{entry:{writes:false,rollbackScript:undefined}},"rollback_not_ready"],
+    [{source:"DELETE FROM trips;"},"owner_approval_required"],
+    [{source:"ALTER ROLE app SUPERUSER;"},"owner_approval_required"],
+    [{source:"import smtplib"},"owner_approval_required"],
+  ]) {
+    const f=ownFixture(t,options);
+    assert.equal((await f.nas.execute(f.input)).state,state,JSON.stringify(options));
+    assert.deepEqual(f.runs,[]);
+  }
+  const read=ownFixture(t,{source:"SELECT count(*) FROM trips;",entry:{writes:false,rollbackScript:undefined,checkScript:undefined}});
+  assert.equal((await read.nas.execute(read.input)).state,"completed");
+  assert.deepEqual(read.runs,["apply"]);
+});
+
+test("the secretary registers a reported template that restores itself, and no other",async t=>{
+  const f=ownFixture(t), path=join(f.dir,"swap.py"), body=`swap ${candidatePlaceholder}`, hash=sha(Buffer.from(body));
+  writeFileSync(path,body);
+  const input={itemNumber:153,project:"travel",operation:"worker-swap",templatePath:path,templateSha256:hash,ownDecision:true,writes:true};
+  assert.equal((await f.nas.registerOperation(input)).state,"operation_not_reported");
+  const report=entry=>f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationTemplates:[entry]}}));
+  report({operation:"worker-swap",path,sha256:hash,writes:true,effect:"작업기 교체",rollback:""});
+  assert.equal((await f.nas.registerOperation(input)).state,"operation_not_reported");
+  report({operation:"worker-swap",path,sha256:hash,writes:true,effect:"작업기 교체",rollback:"실패하면 이전 컨테이너로 복귀"});
+  assert.equal((await f.nas.registerOperation(input)).state,"registered");
+  assert.equal(f.nas.listOperations("travel").operations[0].approval,"secretary");
+});
+
+// Item 225 재현: 수신기가 준비되지 않아 아무것도 바꾸지 않고 거절된 정산을, 수신기를 고친 뒤 그대로 다시 실행한다.
+test("a script that was rolled back runs again with the same values once its condition is met",async t=>{
+  const outcomes={apply:{exit_code:1,output:'{"reason":"receiver_not_ready"}'}};
+  const f=ownFixture(t,{outcomes});
+  assert.equal((await f.nas.execute(f.input)).state,"rolled_back");
+  outcomes.apply={};
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.deepEqual(f.runs,["apply","rollback","apply","check"]);
+  assert.equal((await f.nas.execute(f.input)).state,"already_run");
+});
+
+test("the same rolled-back script stops after three runs, and an unconfirmed or half-restored one never repeats",async t=>{
+  const f=ownFixture(t,{outcomes:{apply:{exit_code:1}}});
+  for (let run=0;run<3;run++) assert.equal((await f.nas.execute(f.input)).state,"rolled_back");
+  const stopped=await f.nas.execute(f.input);
+  assert.deepEqual([stopped.state,stopped.runState,stopped.attempts],["already_run","rolled_back",3]);
+  for (const outcomes of [{apply:{state:"unknown",exit_code:null}},{check:{exit_code:1},rollback:{exit_code:1}}]) {
+    const other=ownFixture(t,{outcomes});
+    await other.nas.execute(other.input);
+    assert.equal((await other.nas.execute(other.input)).state,"already_run");
+  }
+});
+
+test("a reported read-only script can be read again",async t=>{
+  const f=ownFixture(t,{source:"SELECT 2;",entry:{writes:false,rollbackScript:undefined,checkScript:undefined}});
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.equal((await f.nas.execute(f.input)).state,"completed");
+  assert.deepEqual(f.runs,["apply","apply"]);
+});
+
+// Item 225 재현: 승인받은 게이트웨이 시작이 공용 잠금 때문에 쓰기 전에 거절되자 소유자에게 같은 승인을 다시 물었다.
+test("an approved script that refused before writing runs again under the same approval, up to three times",async t=>{
+  const refused={state:"completed",exit_code:1,output:'읽는 중\n{"stage":"precheck","state":"refused","reason":"publisher_lock_held"}\n'};
+  const open=outcomes=>{
+    const f=fixture(t), db=new DatabaseSync(":memory:"); let runs=0;
+    t.after(()=>db.close());
+    const nas=openNasScript({dir:f.dir,db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>outcomes[Math.min(runs++,outcomes.length-1)]});
+    return {...f,run:()=>nas.execute(f.input),runs:()=>runs};
+  };
+  const recovered=open([refused,{state:"completed",exit_code:0,output:'{"state":"applied"}'}]);
+  assert.match((await recovered.run()).next,/다시 묻지 않습니다/u);
+  assert.equal((await recovered.run()).exit_code,0);
+  assert.equal((await recovered.run()).state,"already_run");
+  const stuck=open([refused]);
+  for (let i=0;i<3;i++) await stuck.run();
+  const stopped=await stuck.run();
+  assert.deepEqual([stopped.state,stopped.attempts,stuck.runs()],["already_run",3,3]);
+  // 바꾸지 않았다는 말이 없거나 결과를 모르면 새 승인이 필요하다.
+  for (const outcome of [{state:"completed",exit_code:1,output:'{"stage":"start","state":"failed"}'},{state:"completed",exit_code:1,output:"Traceback"},
+    {state:"runner_failed",reason:"timeout"},{state:"completed",exit_code:0,output:'{"state":"refused"}'}]) {
+    const other=open([outcome]);
+    await other.run();
+    assert.equal((await other.run()).state,"already_run");
+  }
+});
+
+test("a registered operation that refused before writing runs again for the same commit",async t=>{
+  const f=operationFixture(t);
+  await f.openShared().registerOperation(f.registration);
+  const outcomes=[{state:"completed",exit_code:1,output:'{"state":"refused","reason":"publisher_lock_held"}'},{state:"completed",exit_code:0}];
+  const nas=openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>outcomes.shift()});
+  assert.equal((await nas.runOperation(f.run)).exit_code,1);
+  assert.equal((await nas.runOperation(f.run)).exit_code,0);
+  assert.equal((await nas.runOperation(f.run)).state,"already_run");
+});
+
+// 같은 값으로 다시 실행하는 규칙. 끝난 상태를 모두 적어 두고, 승인 방식과 등록 여부에 상관없이 같은 답이 나오는지 본다.
+const ended=(exit_code,last)=>({state:"completed",exit_code,...(last===undefined ? {} : {output:"진행 기록\n"+(typeof last==="string" ? last : JSON.stringify(last))+"\n"})});
+const endings=[
+  // [이름, 실행 결과, 운영에 남은 영향, 모두 실행할 수 있는 횟수]
+  ["쓰기 전 거절",ended(1,{state:"refused",reason:"publisher_lock_held"}),"unchanged",3],
+  // Item 225 재현: 사본 연습의 마지막 확인만 제한 시간을 넘겼고 운영은 그대로였다.
+  ["운영을 바꾸지 않은 사본 연습 실패",ended(1,{state:"failed_helper_alive",mode:"rehearse",production_unchanged:true}),"unchanged",3],
+  ["운영을 바꾸지 않은 사본 연습 성공",ended(0,{state:"rehearsed",production_unchanged:true}),"unchanged",3],
+  ["적용 성공",ended(0,{state:"applied"}),"applied",1],
+  ["출력 없는 성공",ended(0),"applied",1],
+  ["0으로 끝난 refused",ended(0,{state:"refused"}),"applied",1],
+  ["운영이 바뀐 실패",ended(1,{state:"failed",production_unchanged:false}),"unknown",1],
+  ["운영이 바뀌었다는 refused",ended(1,{state:"refused",production_unchanged:false}),"unknown",1],
+  ["true가 아닌 값",ended(1,{state:"failed",production_unchanged:"true"}),"unknown",1],
+  ["말없는 실패",ended(1,{state:"failed"}),"unknown",1],
+  ["예외로 끝남",ended(1,"Traceback"),"unknown",1],
+  ["마지막 줄이 아닌 말",ended(1,'{"production_unchanged":true}\nTraceback'),"unknown",1],
+  ["종료 코드 없음",{...ended(null,{production_unchanged:true})},"unknown",1],
+  ["실행기 실패",{state:"runner_failed",reason:"timeout"},"unknown",1],
+  ["전송 시간 초과",{state:"transport_timeout"},"unknown",1],
+  ["전송 오류",{state:"transport_error",exit_code:1,output:'{"production_unchanged":true}'},"unknown",1],
+  ["모르는 상태",{state:"something_new",exit_code:0},"unknown",1],
+];
+
+test("whether a NAS run may repeat depends only on what it left in production, for every way it can end",async t=>{
+  for (const [name,outcome,effect,limit] of endings) {
+    const f=fixture(t), db=new DatabaseSync(":memory:"); let runs=0;
+    t.after(()=>db.close());
+    const nas=openNasScript({dir:f.dir,db,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>{ runs++; return outcome; }});
+    let last;
+    for (let call=0;call<5;call++) last=await nas.execute(f.input);
+    assert.deepEqual([last.state,last.effect,runs],["already_run",effect,limit],"approved: "+name);
+  }
+  for (const [name,outcome,effect,limit] of endings) {
+    const f=operationFixture(t); let runs=0;
+    await f.openShared().registerOperation(f.registration);
+    const nas=openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,runScript:async()=>{ runs++; return outcome; }});
+    let last;
+    for (let call=0;call<5;call++) last=await nas.runOperation(f.run);
+    assert.deepEqual([last.state,last.effect,runs],["already_run",effect,limit],"operation: "+name);
+  }
+});
+
+test("a secretary-decided run follows the same rule, and one that changed nothing is not rolled back",async t=>{
+  // 적용 결과가 모르는 실패면 되돌리고, 되돌린 것이 확인되면 다시 실행할 수 있다.
+  for (const [name,outcome,effect] of endings) {
+    const f=ownFixture(t,{outcomes:{apply:{exit_code:undefined,...outcome}}});
+    const undone=effect==="unknown" && outcome.state==="completed", stopped=effect==="unchanged" && outcome.exit_code!==0;
+    let last;
+    for (let call=0;call<5;call++) last=await f.nas.execute(f.input);
+    assert.deepEqual([last.state,last.effect],["already_run",undone ? "undone" : effect],name);
+    assert.equal(f.runs.filter(run=>run==="apply").length,undone || effect==="unchanged" ? 3 : 1,name);
+    assert.equal(f.runs.filter(run=>run==="rollback").length,undone ? 3 : 0,name);
+    if (stopped) assert.match(f.decisions[0].text,/바꾸지 않고 멈춤/u,name);
+  }
+  // 되돌리기까지 실패하면 운영 상태를 모르므로 막는다.
+  const half=ownFixture(t,{outcomes:{apply:{exit_code:1},rollback:{exit_code:1}}});
+  assert.equal((await half.nas.execute(half.input)).state,"rollback_failed");
+  assert.equal((await half.nas.execute(half.input)).effect,"unknown");
+});
+
+test("an interrupted run never overlaps, and only a read-only one may start again later",async t=>{
+  for (const [writes,later] of [[true,"already_run"],[false,"completed"]]) {
+    const f=ownFixture(t,writes ? {} : {source:"SELECT 3;",entry:{writes:false,rollbackScript:undefined,checkScript:undefined}});
+    await f.nas.execute(f.input);
+    const interrupt=started=>f.db.prepare("UPDATE runtime_nas_script_run SET state='running',result=NULL,finished_at=NULL,started_at=?").run(started);
+    interrupt(Date.now());
+    assert.equal((await f.nas.execute(f.input)).state,"already_run");
+    interrupt(Date.now()-3_600_000);
+    assert.equal((await f.nas.execute(f.input)).state,later);
+  }
+});
+
+// 등록 실행기는 서명 최대 20초와 전송 제한(스크립트 제한+40초)을 쓴다. Agent-One이 먼저 끊으면 요청 ID와 결과를 잃는다.
+test("Agent-One outwaits the registered runner's own limits, with room for a slow PC",()=>{
+  for (const timeout of [1,60,600]) assert.ok(runnerDeadline(timeout)>=(20+timeout+40+30)*1000);
 });

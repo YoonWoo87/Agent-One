@@ -5,6 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
+import {mailTime} from "../../packages/runtime/assignments.mjs";
 import {createFormalWorkflowFixture} from "./formal-workflow-fixture.mjs";
 
 async function open(t) {
@@ -40,6 +41,43 @@ test("a reply that reached the mailbox counts without collect_role",async t=>{
   assert.equal(first.replied,1);
   assert.equal(fixture.tasks[0].status,"completed");
   assert.equal(fixture.handoffAttempts.length,1);
+});
+
+test("an assignment records when it was sent and when its reply reached the mailbox",async t=>{
+  const {fixture,call,job,at,query}=await open(t);
+  const before=Date.now();
+  await call("assign_role",job("first"));
+  const times=()=>({...query("SELECT sending_at,replied_at FROM runtime_assignment WHERE assignment='first'")[0]});
+  assert.equal(times().replied_at,null);
+  // 비서가 늦게 수집해도 메일이 도착한 시각을 적는다.
+  const arrived=before+90_000;
+  fixture.reply("first",{},undefined,"ready",arrived);
+  await call("collect_role",at("first"));
+  await call("collect_role",at("first"));
+  assert.ok(times().sending_at>=before);
+  assert.equal(times().replied_at,arrived);
+});
+
+test("a mail time without a time zone is read as UTC on any PC",()=>{
+  const utc=Date.UTC(2026,11,25,16,41,17);
+  for (const written of ["2026-12-25 16:41:17","2026-12-25T16:41:17","2026-12-25T16:41:17.000Z","2026-12-26T01:41:17+09:00"]) assert.equal(mailTime(written),utc);
+  assert.ok(Number.isNaN(mailTime(undefined)));
+});
+
+test("an assignment states the time earlier ones took, once there are enough of them",async t=>{
+  const {fixture,call,job,at,sql,query}=await open(t);
+  await call("assign_role",job("first"));
+  assert.equal(fixture.handoff("first").spec.timeAllotted,undefined);
+  fixture.reply("first");
+  await call("collect_role",at("first"));
+  const columns=query("PRAGMA table_info(runtime_assignment)").map(({name})=>name).filter(name=>name!=="assignment");
+  for (const id of ["e1","e2","e3","e4"])
+    sql(`INSERT INTO runtime_assignment(assignment,${columns}) SELECT ?,${columns} FROM runtime_assignment WHERE assignment='first'`,id);
+  sql("UPDATE runtime_assignment SET sending_at=1000,replied_at=1000+rowid*600000");
+  await call("assign_role",job("second",{separateChat:true}));
+  const {timeAllotted,timeRule}=fixture.handoff("second").spec;
+  assert.deepEqual(timeAllotted,{typicalMinutes:30,limitMinutes:40,samples:5});
+  assert.match(timeRule,/never skip or narrow a test/);
 });
 
 test("finish collects arrived replies and names what is still open",async t=>{
@@ -165,6 +203,7 @@ test("a closed chat continues in a new chat with the specialist's handoff",async
   assert.match(first.spec.workspaceRule,/\.worktrees\/<name>[\s\S]*\.agent-one\/<assignment>\/[\s\S]*C:\\wt/u);
   // PM 대화는 운영 쓰기를 실행하지 않고 스크립트와 sha256을 회신한다(2026-12-19 Item 153).
   assert.match(first.spec.operationRule,/Never run writes to the NAS[\s\S]*operationScripts[\s\S]*sha256/u);
+  assert.match(first.spec.operationRule,/operationTemplates[\s\S]*\{\{AGENT_ONE_CANDIDATE\}\}/u);
   assert.match(first.spec.itemRule,/Do not open a new Item[\s\S]*mark it done/u);
   assert.equal(first.spec.previousWork,undefined);
   fixture.reply("first");
@@ -287,4 +326,61 @@ test("the tier is recorded and deep work states its question",async t=>{
   assert.equal(fixture.handoff("critical").spec.tierBasis,"deep");
   assert.deepEqual((await call("goal_status",{goalId:goal.goalId})).assignments.map(({assignment,tier})=>[assignment,tier]),
     [["critical","critical"],["deep","deep"],["plain","standard"]]);
+});
+
+// 비서 대화가 보내는 도중 끊기면 sending만 남아 다시 보내지도, 교체하지도, 닫지도 못했다(2026-12-23 Item 250).
+async function interrupted(t) {
+  const opened=await open(t);
+  // 업무 제목이 있어야 배정마다 다른 이름이 붙어 다른 배정의 전달과 구분된다.
+  const cut=opened.job("cut",{taskTitle:"Release the feature"});
+  opened.fixture.interruptHandoff();
+  assert.equal((await opened.call("assign_role",cut)).state,"unknown");
+  const settle=()=>opened.sql("UPDATE runtime_assignment SET sending_at=sending_at-60000 WHERE assignment='cut'");
+  return {...opened,settle,cut};
+}
+
+test("보내다 끊긴 배정은 전달된 적이 없을 때 같은 ID로 다시 보낸다",async t=>{
+  const {fixture,call,cut,at,settle}=await interrupted(t);
+  assert.equal((await call("assign_role",cut)).state,"unknown","A send that may still be running must not repeat");
+  assert.equal(fixture.handoffAttempts.length,1);
+  settle();
+  assert.match((await call("collect_role",at("cut"))).reason,/link_followup/u);
+  assert.equal(fixture.handoffAttempts.length,1,"collect_role must not send again");
+  assert.equal((await call("assign_role",cut)).state,"sent");
+  assert.equal(fixture.handoffAttempts.length,2);
+  assert.equal(fixture.tasks.length,1);
+});
+
+test("보내다 끊긴 배정은 새 배정으로 교체할 수 있다",async t=>{
+  const {call,job,status,settle,fixture}=await interrupted(t);
+  settle();
+  assert.equal((await call("reassign_role",job("next",{supersedes:"cut"}))).state,"sent");
+  fixture.reply("next");
+  assert.deepEqual(await status(),[]);
+});
+
+test("보내다 끊긴 배정은 같은 일을 끝낸 뒤 배정에 연결해 닫는다",async t=>{
+  const {fixture,call,job,status,link,settle,query}=await interrupted(t);
+  settle();
+  await call("assign_role",job("other",{separateChat:true,taskTitle:"Release the feature"}));
+  await assert.rejects(link("cut","other"),/finished result from the successor/);
+  assert.equal(query("SELECT sending FROM runtime_assignment WHERE assignment='cut'")[0].sending,1,"A refused link must leave the assignment as it was");
+  fixture.reply("other");
+  await call("collect_role",{goalId:"release",revision:1,assignmentId:"other"});
+  assert.equal((await link("cut","other")).state,"linked");
+  assert.deepEqual(await status(),[]);
+});
+
+test("영수증만 잃고 전달된 배정과 메일을 다 읽지 못한 배정은 다시 보내지 않는다",async t=>{
+  const {fixture,call,job,sql}=await open(t);
+  fixture.loseNextHandoff();
+  await call("assign_role",job("delivered"));
+  sql("UPDATE runtime_assignment SET chat=NULL,message=NULL,sending_at=0");
+  await call("assign_role",job("delivered"));
+  assert.equal(fixture.handoffAttempts.length,1);
+  const cut=await interrupted(t);
+  cut.settle();
+  cut.fixture.onHistoryRead(()=>({hasMore:true}));
+  assert.equal((await cut.call("assign_role",cut.cut)).state,"unknown");
+  assert.equal(cut.fixture.handoffAttempts.length,1);
 });

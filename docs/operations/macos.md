@@ -101,6 +101,10 @@ node "$INSTALL/releases/$(cat "$INSTALL/selected")/platform/macos/auto-update.mj
 
 열린 Item 점검: 자동 업데이트가 돌 때마다 [`item-health.mjs`](../../packages/runtime/item-health.mjs)가 Agent-One 봇들의 열린 Item을 모델 없이 규칙으로 점검한다(1시간에 한 번). 완료 조건인 Agent-One PR이 병합·닫힘, 다른 Item이 이어받음, Agent-One 업데이트로 막힌 단계를 다시 시도할 때, 확인 예약 반복(5·10·20개째), 진행 중인데 돌고 있는 작업 없이 2시간 조용함, 예약 없는 대기 6시간, 진행 중 하루 넘음, 예정 Item 일주일(비서가 아닌 봇은 하루)이면 그 Item의 대화(닫혔으면 Home Chat)에 한 번 알린다. 담당 봇이 카드 대신 댓글로 소유자에게 물었고(승인 요청, 여쭙니다 등) 그 뒤 소유자 답이나 봇의 다른 글이 없으면, 기록이 바뀐 Item의 최근 기록만 읽어 찾아내 같은 내용을 질문 카드로 올리라고 가장 먼저 알린다. 댓글 질문은 확인 필요로 잡히지 않아 소유자 목록에서 '대기'로 숨기 때문이다. 하루 넘게 소유자 답을 기다리는 Item과 열린 Item 없이 하루 넘게 조용한 대화(다른 봇이 열어 "봇 이름: " 제목이 붙은 배정 대화는 제외)는 하루 한 번 비서 Home Chat에 묶어 보낸다. 같은 Item·대화는 한 번만 올리고 대화는 10개까지만 적는다. 한 대화로 보내기가 실패해도 이미 보낸 대화에는 다시 보내지 않는다. 시간 값은 파일 맨 위 `LIMITS`에 있다. 상태는 `item-health.json`, 결과는 `item-health-result.json`(Windows)이나 자동 업데이트 결과의 `items`(Mac)에 남는다.
 
+최신 Claude 모델: 자동 업데이트가 돌 때 [`claude-models.mjs`](../../packages/runtime/claude-models.mjs)가 6시간에 한 번, 일하는 대화가 없을 때만 `claude update`를 실행한다. Orca의 모델 목록은 설치된 Claude Code가 정하므로 옛 Claude Code에는 새 모델이 나타나지 않는다. 그다음 Orca 봇 설정에 `claude-sonnet-5-5`처럼 버전이 박힌 Agent-One 봇을 공식 `orca bot set`으로 별칭(`sonnet` 등)으로 바꾼다. 별칭은 대화를 시작하거나 이어받을 때마다 그 계열의 최신 모델이 된다. 대화마다 쓰던 계열과 추론 강도는 유지한다. Opus 5.5로 하던 대화는 최신 Opus로, Sonnet 5.5로 하던 대화는 최신 Sonnet으로 간다. `orca bot set`은 그 봇의 모든 대화를 기본값으로 바꾸므로, 대화별 값은 Orca 앱의 모델 선택기와 같은 로컬 요청(`agentSession.setOption`)으로 맞춘다. 이 요청은 CLI에 없는 Orca 내부 기능이라, 거절되면 `orca bot set`을 실행하지 않고 결과의 `kept`에 이유를 적는다. 봇 모델은 Orca 저장소를 읽기 전용으로 열어 확인하며, 읽을 수 없으면 아무것도 바꾸지 않는다. 끄려면 업데이트 `settings.json`에 `"claudeUpdate": "off"`를 넣는다. 상태는 `updater/claude-models.json`, 결과는 자동 업데이트 결과의 `claude`에 남는다.
+
+한도 조기 초기화: 자동 업데이트가 돌 때마다 [`limit-resume.mjs`](../../packages/runtime/limit-resume.mjs)가 Claude 5시간·주간 한도로 멈춘 열린 Agent-One 봇 대화를 찾는다. Orca는 한도가 예정보다 일찍 풀려도 처음 받은 초기화 시각까지 대화와 봇끼리 보낸 메일을 붙잡아 둔다. 멈춘 뒤에 Orca가 새로 읽은 사용량이 100% 아래로 내려갔으면 `orca agent send`로 멈춘 지점부터 이어서 하라고 보낸다. Orca는 창이 앞에 있을 때만 사용량을 새로 읽으므로, 그 기록으로 알 수 없으면 Claude Code로 Haiku에 짧은 요청을 하나 보내 한도가 풀렸는지 확인한다. 이 확인은 멈춘 대화가 있을 때만 하고 기본 계정만 지원한다. 멈출 때마다 대화당 한 번만 보내고(같은 대화는 1시간 간격), 그 시각이 지난 대화는 Orca에 맡긴다. 상태는 `limit-resume.json`, 결과는 `result.json`의 `limitResume`에 남는다.
+
 ### GitHub 자동 처리와 Mac 전용판 게시
 
 자동 업데이트가 한 번 돌면 `com.agent-one.autopilot.…` 로그인 항목도 만든다. 이 항목은 5분마다(할 일이 없으면 20분마다만 GitHub를 읽는다) 지금 고른 판본의 `github-autopilot.mjs`를 `mac`으로 실행해 PR 병합, 이슈 전달, Mac 전용판 게시를 한다. 상태는 `updater/autopilot.json`, 기록은 `updater/autopilot.log`에 남는다. 끄려면 `updater/settings.json`에 `"autopilot": "off"`를 넣는다. 작업 저장소 경로를 비서에게 알리려면 `agentOneRepo`를 넣는다.
@@ -156,11 +160,11 @@ tailscale serve --https=10443 http://127.0.0.1:18443
 
 ## 목표 접수와 역할 배정
 
-PM이 보조 작업을 분리할 필요가 있을 때 새 Orca 워커는 설치 준비에서 생성된 named-worker로 시작합니다. 프로젝트·업무·역할을 문자열 세 개로 주고 -- 뒤에 기존 worker-start 인자를 전달합니다.
+PM이 보조 작업을 분리할 필요가 있을 때 새 Orca 워커는 설치 준비에서 생성된 named-worker로 시작합니다. 프로젝트·업무·역할을 문자열 세 개로 주고 -- 뒤에 기존 worker-start 인자를 전달합니다. 새 작업 공간(`new-child`, `new-top-level`)을 요청했을 때 같은 업무의 공간이 있으면 `existing_workspace`, 목록을 확인하지 못하면 `workspace_unverified`, 같은 업무의 시작이 진행 중이면 `workspace_start_in_progress`로 거절합니다. 독립 검수·다른 후보·동시 편집에 별도 공간이 필요하면 worker-start 인자에 `--separate <이유>`를 줍니다. `--workspaces [--repo <selector>]`는 아무것도 바꾸지 않고 작업트리별 정리 후보와 남겨 둘 이유를 보여줍니다.
 
 같은 업무의 수정이나 재확인은 원래 배정 ID를 후속에 연결합니다. 같은 역할과 기존 채팅을 사용할 수 있으면 그곳에서 이어지며 후속 배정에는 별도의 메시지 영수증이 남습니다. 권한이나 작업트리를 분리해야 할 때는 별도 채팅을 지정합니다. 독립 검토는 후보가 바뀌면 새 채팅에서 진행합니다. 새 채팅에는 프로젝트, 업무, 역할이 표시됩니다.
 
-앞선 대화가 닫혔거나 봇의 공급자가 바뀌었으면 후속 배정은 새 채팅을 열고 앞선 배정의 지시, 처리 결과와 인계 카드를 함께 보냅니다. 전달되지 않은 배정과 회신 없이 끝난 배정은 `reassign_role`의 `supersedes`로 교체합니다. `goal_status`의 `unfinished`는 남은 배정의 이유와 다음 조치를 보여줍니다. 뒤에 끝난 배정이 앞선 일을 이미 마쳤으면 `link_followup`으로 연결합니다.
+앞선 대화가 닫혔거나 봇의 공급자가 바뀌었으면 후속 배정은 새 채팅을 열고 앞선 배정의 지시, 처리 결과와 인계 카드를 함께 보냅니다. 전달되지 않은 배정과 회신 없이 끝난 배정은 `reassign_role`의 `supersedes`로 교체합니다. 보내는 도중 끊긴 배정은 1분 뒤 같은 배정 ID로 `assign_role`을 다시 부릅니다. Orca 메일과 담당 대화에 전달된 기록이 없을 때만 다시 보냅니다. `goal_status`의 `unfinished`는 남은 배정의 이유와 다음 조치를 보여줍니다. 뒤에 끝난 배정이 앞선 일을 이미 마쳤으면 `link_followup`으로 연결합니다.
 
 비서와 PM의 하위 에이전트 파일은 설치판의 `packages/profile-binding/team-agents.mts`로 만듭니다. 봇마다 작업 폴더의 절대 경로와 역할 ID(`secretary`, `software_pm`, `ui_ux_pm`, `quant_pm`)를 지정합니다. 비서 봇의 등급표를 쓰려면 `--tiers=<guides/providers.json의 절대 경로>`를 앞에 넣습니다. 직접 고친 파일은 유지하고 `preserved`로 표시합니다. macOS에서는 아직 실제로 실행하지 않았습니다.
 
@@ -170,7 +174,7 @@ node "$INSTALL/releases/$TRUSTED_MANIFEST_SHA256/packages/profile-binding/team-a
 
 개인 config.json의 `roleProfiles`는 소유자가 승인한 native 봇 ID와 역할의 배열이다. 각 항목에 ownerId, roleId, botId, displayName, provider, model, effort, memoryRef, projectRevision, permissionRef와 skills를 둔다. skills는 스킬 이름을 키로 하고 승인된 원전의 로컬 절대 경로 path와 SHA-256 sha256을 값으로 둔다. 모델·effort 필드는 요청 설정이다. 실제 적용값은 native 증거에서 확인한다. 개인 원전과 바인딩은 로컬에 보관한다. 기존 제출·검색만 쓰는 설치는 roleProfiles 없이 동작한다.
 
-사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 정식 업무가 아닌 Item은 `itemNumber`를 함께 넘기면 그 목표를 이 Item에 묶어 PM이 일하는 동안 막힘으로 표시하지 않는다. 목표의 원래 대화가 이 대화일 때만 묶이고, 등록이 실패하면 묶이지 않는다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
+사용자 대화를 시작한 비서는 register_chat_goal에 자신의 원래 대화 ID를 전달한다. 정식 업무가 아닌 Item은 `itemNumber`를 함께 넘기면 그 목표를 이 Item에 묶어 PM이 일하는 동안 비서를 다시 깨우지 않는다. 목표의 원래 대화가 이 대화일 때만 묶이고, 등록이 실패하면 묶이지 않는다. 운영 Run 수신함을 쓰는 작업은 register_goal을 사용한다. goal_status에서 기준선, 후보, 배정, 실패 증거, 보고 영수증을 재조회한다. assign_role은 같은 배정 ID로 재시도한다. unknown이면 collect_role로 원래 Task와 대화를 대조한다. 확인할 수 없는 배정은 보류한다. 연구 봇의 요청·결과는 수동으로 전달한다.
 
 인증된 Orca 비서 채팅에서 실행하면 그 채팅의 Run으로 배정합니다. 채팅에서 등록한 목표의 공식 보고는 원래 비서 대화로 연결합니다. `finish`가 `report.chatReply`를 반환하면 비서가 그 문구를 그대로 답합니다. 기존 뷰어가 읽기 전용으로 완전한 비서 응답 한 건을 확인하면 영수증을 기록합니다. 같은 후보로 `finish`를 다시 호출해도 영수증을 확인할 수 있습니다.
 
@@ -182,7 +186,9 @@ FAIL 증거의 ID와 이를 낸 후보, 원래 배정 ID를 assign_rework에 지
 
 비서는 사용자 대화를 목표에 먼저 연결한다. 터미널 코디네이터의 전용 Run은 기존 뷰어 호스트가 정식 회신을 읽기 전용으로 대조하고 원래 대화에 Orca handoff를 전달한다. 호스트를 다시 시작하면 미결 회신을 재확인한다. 비서가 자기 대화의 Run을 소유한 경우에는 Orca가 원래 회신을 그 대화로 전달한다. 비서는 `goal_status`와 `collect_role`로 원래 배정의 결과를 읽고 다음 조치를 결정한다. 채팅의 마지막 `NO_REPLY`와 수락 전의 작업 접수 알림은 납품 증거로 쓰지 않는다.
 
-대기 전환 검증이 포함된 설치판에서 비서는 원래 Item 대화의 `item_progress`와 `advance_item`을 사용한다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건 또는 검증된 보호 요청 회신을 사용한다. 사용자에게 보이는 UI 결정, 목표·범위 변경, 새 비용, 되돌리기 어려운 일처럼 소유자의 결정이 필요하면 원래 Item에 Needs you 질문을 올리고, 사용자가 답변하면 같은 대화가 재개된다. 현재 실행과 검증된 회신, 열린 질문이 모두 없으면 "Agent-One 막힘" 메모를 단 대기로 표시하고 차단 사유와 선행 조건을 Item 활동과 Agent-One 원장에 기록한다. 뷰어가 모델 없이 1시간마다 그 Item을 확인하고, 두 번 연속 그대로면 비서 대화를 깨워 다시 판단하게 한다. 비서는 진행할지 계속 기다릴지 스스로 정해 Item에 남기고, 로그인·자료 제공·결제처럼 소유자만 할 수 있는 조치가 필요할 때만 묻는다. 예정은 아직 시작하지 않은 일에만 쓴다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출한다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정한다.
+대기 전환 검증이 포함된 설치판에서 비서는 원래 Item 대화의 `item_progress`와 `advance_item`을 사용한다. 대기는 동일 Item에 연결되고 해당 비서 대화로 실행되는 Orca 일회성 사건 또는 검증된 보호 요청 회신을 사용한다. 목표·범위 변경, 새 비용, 되돌리기 어려운 일처럼 소유자의 결정이 필요하면 원래 Item에 Needs you 질문을 올리고, 사용자가 답변하면 같은 대화가 재개된다. 현재 실행과 검증된 회신, 열린 질문을 찾지 못해도 막힘으로 판정하지 않는다. Item은 진행 중으로 두고 다시 볼 시각을 원장에 적으며, 그때까지 일하는 담당이나 살아 있는 깨움이 보이지 않으면 뷰어 호스트가 비서 대화를 깨운다. 간격은 30분에서 시작해 깨워도 그대로면 두 배씩 늘고 4시간을 넘지 않는다. "Agent-One 막힘" 메모를 단 대기는 소유자가 확인한 외부 문제와 대화 실행 연속 실패에만 쓰고, 예전 판이 짐작으로 붙인 표시는 비서가 Item을 읽거나 차례를 끝낼 때 지운다. Item 닫기는 지금 일하는 것이 확인된 담당(`active_worker`)과 읽지 않은 회신(`reply_uncollected`)이 있을 때만 막고, 보내지 못했거나 회신 없이 끝난 배정 기록은 닫은 기록에 남긴다. 비서는 진행할지 계속 기다릴지 스스로 정해 Item에 남기고, 로그인·자료 제공·결제처럼 소유자만 할 수 있는 조치가 필요할 때만 묻는다. 예정은 아직 시작하지 않은 일에만 쓴다. 등록 사건이 도착하면 원래 대화에서 `resume_item_wait`를 호출한다. `item_changed`가 반환되면 최신 Item과 회신을 읽고 다시 판정한다.
+
+Orca는 봇 대화 안에서 보낸 Item 변경만 받는다. 그래서 뷰어 호스트의 확인은 Item을 바꾸지 않고 비서 대화를 깨운다. 기다리던 Item이 끝났거나 배포됐거나 소유자의 답만 남았거나 막혔던 담당이 다시 일하면, 비서가 `item_progress`로 Item을 읽거나 차례를 끝낼 때 진행 중으로 바뀐다. 한 대화의 복구 실행이 연속 4번 실패하면 호스트는 원장에만 기록하고, 같은 봇의 다른 비서 대화가 차례를 끝낼 때 Item에 막힘(`chat_turn_failed`)을 남긴다. 그 전에도 `list_stuck_item_chats`에 보이며 `transfer_item_chat`으로 옮길 수 있다. 원래 대화가 다시 실행되면 기록과 막힘을 지운다. 자동 복구는 실질 변화 없이 정상 종료한 차례가 3번이거나 실패가 5번 쌓이면 새 요청을 만들지 않고 `recovery_exhausted`로 남기며, 같은 봇의 비서 대화가 차례를 끝낼 때 진행 중 Item에 이유를 한 번 적는다. 소유자에게 묻거나 막힘으로 바꾸지 않는다. 담당 작업·작업 결과·등록 회신·배정 회신이 달라지거나 소유자 행동·예약 깨움 기록이 생기면 다시 세고, 봇의 일반 댓글은 세던 횟수를 지우지 않는다. 횟수는 Item 단위로 세므로 새 요청 ID로 진행을 다시 요청해도 이어지고, 기다리던 Item의 배포처럼 새 사건이 깨운 요청은 처음부터 센다. 오래 조용한 Item을 30분에서 4시간 간격으로 확인하는 것은 실패 상한 전까지 계속한다. 도착한 지 10분이 지난 미수집 회신은 비서에게 한 번 알린다. 배정이 `not_sent`(`orca_timeout`)로 끝나면 아무것도 보내지 않은 것이므로 같은 배정 ID로 다시 보낸다.
 
 비서·검수·위키·조사 봇의 워커 실행 제한을 등록하려면 확인된 설치판의 `packages/runtime/orca-wait-command-hook.mjs`에 `--install`과 각 봇 작업 폴더의 절대 경로를 전달해 Node로 실행한다. 비서의 턴 종료 검사도 등록하려면 비서 작업 폴더 인수 뒤에 검증한 판본 해시, 배포본의 관리 명령, 설치 루트, 개인 설정 파일을 차례로 지정한다. 예를 들어 배포 디렉터리에서 다음 명령을 실행한다.
 

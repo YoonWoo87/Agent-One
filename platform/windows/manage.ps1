@@ -86,8 +86,13 @@ function Verify-Runtime($Manifest){
     if($LASTEXITCODE -ne 0 -or $observedNode -ne $Manifest.handoff.nodeVersion.TrimStart('v')){throw 'Node candidate version differs'}
     # 봇 도구(MCP)를 켤 때마다 Orca를 한 번 더 띄우면 5초쯤 걸려 MCP 시작 제한(Codex 30초)을 잡아먹는다. 판 번호는 진단과 설치에서만 확인한다.
     if($Action -eq 'Operate'){return}
-    $observedOrca=((& $script:OrcaPath --version) -join '').Trim()
-    if($LASTEXITCODE -ne 0 -or $observedOrca -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$'){throw 'Unable to identify the installed Orca CLI'}
+    # 실행 파일에 적힌 판 번호를 읽는다. PC가 바쁘면 `orca --version`이 몇 분씩 끝나지 않아 설치 전체를 붙잡았다. 적혀 있지 않을 때만 실행해 묻는다.
+    $versionPattern='^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$'
+    $observedOrca="$((Get-Item -LiteralPath $script:OrcaPath).VersionInfo.ProductVersion)".Trim()
+    if($observedOrca -notmatch $versionPattern){
+        $observedOrca=((& $script:OrcaPath --version) -join '').Trim()
+        if($LASTEXITCODE -ne 0 -or $observedOrca -notmatch $versionPattern){throw 'Unable to identify the installed Orca CLI'}
+    }
     $script:observedOrcaVersion=$observedOrca
 }
 function Task-Name {

@@ -105,14 +105,15 @@ export function secretaryPolicy(input,home,now=Date.now()) {
     const directHelper=/^(?:orchestration\s+worker-start|agent\s+launch)(?:\s|$)/iu.test(native)
       || /^worktree\s+create\b/iu.test(native) && /(?:^|\s)--agent(?:=|\s)/iu.test(native)
       || /^orchestration\s+dispatch\b/iu.test(native) && /(?:^|\s)--inject(?:=|\s|$)/iu.test(native);
-    if(/(?:^|[\s/\\])named-worker(?:\.mjs)?(?:\s|$)/iu.test(segment)
+    // --workspaces는 읽기 전용 미리보기라 워커를 시작하지 않는다.
+    if(/(?:^|[\s/\\])named-worker(?:\.mjs)?(?!\s+--workspaces(?:\s|$))(?:\s|$)/iu.test(segment)
       || directHelper)
       return "정식 업무는 등록된 PM에게 assign_role로 맡기고 원래 배정의 회신을 확인하세요.";
     const item=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+bot\s+item\s+(done|set)\b(.*)/iu);
     if(item && (item[1].toLowerCase()==="done" || /(?:^|\s)--status(?:=|\s+)done(?:\s|$)/iu.test(item[2]))) {
       // 허용 목록에 없는 역할(비서, 알 수 없는 값, 읽지 못한 역할)은 모두 정식 완료 경로로 보낸다.
       if(home===undefined || !closerRoles.has(roleOf(home)))
-        return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 정식 업무가 아닌 Item은 완료 근거를 basis와 evidence에 넣어 complete_existing_item으로 닫으세요.";
+        return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 고친 것을 배포 묶음에 실을 때는 정식 Item도 complete_existing_item에 release를 넣어 닫습니다. 정식 업무가 아닌 Item은 완료 근거를 basis와 evidence에 넣어 complete_existing_item으로 닫으세요.";
       if(/(?:^|\s)--force(?:=|\s|$)/iu.test(item[2]))
         return "열린 PR·실행 중 워커·활성 대기가 연결된 Item은 --force로 닫지 않습니다. 연결된 일을 마치거나 정리한 뒤 닫고, 정리할 수 없으면 담당 PM이나 비서에게 회신으로 넘기세요.";
     }
@@ -138,9 +139,13 @@ const providers={
     matcher:"run_command|invoke_subagent",launch:windows?cmdCommand:shellCommand},
 };
 
-function install(workspace,stopArgs,provider) {
+// gate를 주면 이 파일 대신 그 훅 파일을 별도 항목으로 등록한다.
+function install(workspace,stopArgs,provider,gate) {
   if(!Object.hasOwn(providers,provider))throw Error("Agent-One hooks support codex, claude and antigravity");
-  const {folder,file,policy,section,matcher,launch}=providers[provider];
+  const {folder,file,launch,...own}=providers[provider];
+  const policy=gate?.policy ?? own.policy;
+  const section=own.section && (gate?.section ?? own.section);
+  const matcher=gate ? gate.matchers[provider] : own.matcher;
   if(!isAbsolute(workspace??"")||!lstatSync(workspace).isDirectory())throw Error("Use the real Agent-One secretary workspace path");
   const dir=join(workspace,folder);
   mkdirSync(dir,{recursive:true});
@@ -160,8 +165,8 @@ function install(workspace,stopArgs,provider) {
   const hooks=config[section??"hooks"]??={};
   if(!isObject(hooks))throw Error("Invalid hook settings");
   const currentPolicy=readLocal(policyPath);
-  const source=readFileSync(fileURLToPath(import.meta.url),"utf8");
-  if(currentPolicy!==null&&!currentPolicy.startsWith("// Agent-One 비서가 셸에서 직접 Orca 대기 상태를 쓰는 호출을 차단한다."))
+  const source=gate?.source ?? readFileSync(fileURLToPath(import.meta.url),"utf8");
+  if(currentPolicy!==null&&!currentPolicy.startsWith(gate ? source.split("\n",1)[0] : "// Agent-One 비서가 셸에서 직접 Orca 대기 상태를 쓰는 호출을 차단한다."))
     throw Error("A different file is installed at the Agent-One policy path");
   const atomic=(path,bytes)=>{
     const temporary=path+"."+randomUUID();
@@ -187,7 +192,7 @@ function install(workspace,stopArgs,provider) {
     else throw Error(`An Agent-One ${event} hook was registered with a different command`);
     changed=true;
   }
-  register("PreToolUse",[],5);
+  register("PreToolUse",[],gate?.timeout ?? 5);
   if(stopArgs.length) {
     validateStopArgs(stopArgs);
     register("Stop",["--turn-end",...stopArgs],60);
@@ -206,9 +211,9 @@ function validateStopArgs(args) {
 
 // --provider=all prepares every provider, so changing a bot's agent in Orca needs no new setup.
 // Settings that conflict for one provider do not stop the others.
-function installAll(workspace,stopArgs) {
+export function installAll(workspace,stopArgs,gate) {
   const results=Object.keys(providers).map(provider=>{
-    try { return install(workspace,stopArgs,provider); }
+    try { return install(workspace,stopArgs,provider,gate); }
     catch (error) { return {state:"conflict",provider,reason:error.message}; }
   });
   return {state:results.every(({state})=>state==="installed") ? "installed" : "conflict",providers:results};
@@ -217,7 +222,7 @@ function installAll(workspace,stopArgs) {
 if (import.meta.main && process.argv[2]==="--install") {
   const args=process.argv.slice(3);
   const provider=args[0]?.startsWith("--provider=") ? args.shift().slice("--provider=".length) : "codex";
-  const result=(provider==="all" ? installAll : install)(args[0],args.slice(1),provider);
+  const result=provider==="all" ? installAll(args[0],args.slice(1)) : install(args[0],args.slice(1),provider);
   console.log(JSON.stringify(result));
   if(result.state!=="installed")process.exitCode=1;
 } else if (import.meta.main) {
@@ -231,7 +236,10 @@ if (import.meta.main && process.argv[2]==="--install") {
       const argv=pwsh ? ["-NoProfile","-NonInteractive","-File",manager,"-Action","Operate","-Root",root,
         "-ConfigPath",config,"-NodePath",process.execPath,"-OrcaPath",orca,"-Mode","item-turn-end","-ManifestSha256",digest] :
         [manager,"run",root,config,"item-turn-end",digest];
-      const result=spawnSync(command,argv,{windowsHide:true,timeout:55000,stdio:["ignore","ignore","inherit"]});
+      // Claude Code는 아직 도는 배경 작업과 예약 깨움을 Stop 입력에 적는다. 둘 중 하나라도 있으면 이 대화는 저절로 이어진다.
+      const background=[input.background_tasks,input.session_crons].some(list=>Array.isArray(list) && list.length>0);
+      const result=spawnSync(command,argv,{windowsHide:true,timeout:55000,stdio:["ignore","ignore","inherit"],
+        env:{...process.env,AGENT_ONE_BACKGROUND_WORK:background ? "1" : "0"}});
       if(result.status!==0) process.exitCode=1;
     }
     const reason=secretaryPolicy(input,dirname(import.meta.dirname));

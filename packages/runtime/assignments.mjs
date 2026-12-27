@@ -7,12 +7,24 @@ import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
-import { handoffFile, handoffRule, workspaceRule, operationRule, itemRule, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
+import { handoffFile, handoffRule, workspaceRule, operationRule, releaseRule, itemRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
+import { wakeChat } from "./work-capacity.mjs";
+import { voiceRule } from "./issue-board.mjs";
 import { teamRule } from "../profile-binding/team-agents.mts";
+import { againReviewRule, changedSinceReview, firstReviewRule } from "./review-scope.mjs";
+import { allotTime, timeRule } from "./time-allotment.mjs";
+// 회신이 온 뒤 이만큼 지나도 수집되지 않으면 비서를 깨운다. 수집은 보통 1분 안에 끝난다. 오래된 회신은 이미 다른 방법으로 끝난 일일 수 있어 깨우지 않는다.
+const uncollectedAfter=10*60_000, uncollectedUntil=3*24*60*60_000;
 // 한 PM 대화가 이어서 맡는 배정 수. 넘으면 새 대화가 인계 카드로 이어받는다.
 export const assignmentsPerChat=5;
 
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
+
+// 하위 팀원에게 일을 맡기거나 이어 시키는 도구 이름(Claude, Codex, Gemini).
+const helperTool=/^(?:Agent|Task|SendMessage)$|(?:^|[._/])(?:spawn_agent|invoke_subagent)$/u;
+
+// Orca는 메일 시각을 시간대 표시 없는 UTC로 적는다. 그대로 읽으면 PC의 시간대만큼 어긋난다.
+export const mailTime=value=>Date.parse(/^\d{4}-\d\d-\d\d[ T][\d:.]+$/u.test(value ?? "") ? value.replace(" ","T")+"Z" : value);
 
 export function validateAssignmentInput(a) {
   const instructions=a.instructions;
@@ -27,7 +39,7 @@ export function validateAssignmentInput(a) {
 }
 
 export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, terminalHandle,
-  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction}) {
+  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -38,6 +50,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_assignment_wake (
     scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,receipt TEXT,
+    PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_uncollected_reply (
+    scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,tries INTEGER NOT NULL,accepted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(scope,goal,revision,assignment)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_undelivered_assignment_link (
     scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,successor TEXT,role TEXT,candidate TEXT,
@@ -51,6 +66,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   transaction(()=>{
     if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_stopped_repair_task') WHERE name='settling_at'").get())
       db.exec("ALTER TABLE runtime_stopped_repair_task ADD COLUMN settling_at INTEGER");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment') WHERE name='sending_at'").get())
+      db.exec("ALTER TABLE runtime_assignment ADD COLUMN sending_at INTEGER");
+    // 회신 메일이 도착한 시각이다. 이 열이 생기기 전에 회신한 배정은 비어 있다.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment') WHERE name='replied_at'").get())
+      db.exec("ALTER TABLE runtime_assignment ADD COLUMN replied_at INTEGER");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_assignment') WHERE name='earlier_replies'").get())
+      db.exec("ALTER TABLE runtime_assignment ADD COLUMN earlier_replies TEXT");
   });
   const bindings = config.roleProfiles ?? [];
   if (new Set(bindings.map(b=>b.botId)).size!==bindings.length) throw Error("Each native bot must have one role binding");
@@ -325,7 +347,27 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const previous=get({...a,assignmentId:a.supersedes});
     return previous && confirmedSuccessor(previous,await history(previous.run),previous.message);
   }
+  // 보내는 도중 대화가 끊기면 sending만 남아, 전달되지 않았는데도 일하는 중으로 보인다(2026-12-23 Item 250).
+  // Run의 메일 전체와 담당 봇의 대화에 이 배정이 없을 때만 보내지 않은 배정으로 본다. 확인하지 못하면 그대로 둔다.
+  async function lostBeforeDelivery(row) {
+    if (!row?.sending || row.role==="ot" || !row.native_task || row.message!==null || row.reply!==null ||
+        Date.now()-(row.sending_at ?? 0)<60_000) return false;
+    try {
+      const limit=5000;
+      // 본문을 뺀 목록이라 메일이 많은 Run도 읽기 한도를 넘지 않는다.
+      const inbox=await call(["orchestration","inbox","--environment","local","--run",row.run,"--limit",String(limit),"--json"]);
+      const mail=inbox?.ok && inbox.result?.messages;
+      if (!Array.isArray(mail) || mail.length>=limit || [inbox,inbox.result].some(page=>page.nextCursor || page.hasMore || page.truncated) ||
+          mail.some(m=>m.type==="handoff" && m.subject===row.title)) return false;
+      return !(await botChats(row)).some(chat=>matchingTitle(chat,row.title));
+    } catch { return false; }
+  }
+  const releaseLost=row=>db.prepare(`UPDATE runtime_assignment SET sending=0,sending_at=NULL,chat=NULL
+    WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=1 AND sending_at IS ? AND message IS NULL AND reply IS NULL`)
+    .run(scope,row.goal,row.revision,row.assignment,row.sending_at);
   async function predecessor(a) {
+    const sent=get({...a,assignmentId:a.supersedes});
+    if (await lostBeforeDelivery(sent)) releaseLost(sent);
     const prior=get({...a,assignmentId:a.supersedes});
     if (!prior || prior.assignment===a.assignmentId || linkedPrior.get(scope,prior.goal,prior.revision,prior.assignment) ||
         followups.successorOf(prior) || ((a.defect || prior.role==="ot") && prior.role!==a.role))
@@ -424,6 +466,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (old) {
       if (old.input!==input) throw Error("Assignment ID reused");
       if (evidence && !nativeSession) await verifyCoordinatorTerminal();
+      if (!recursed && await lostBeforeDelivery(old)) releaseLost(old);
       // 재귀로 들어온 호출(동시 예약에서 진 쪽, 재작업 확인)은 다른 호출이 아직 Task를 만드는 중일 수 있으므로 만들지 않는다.
       return collect(a,!recursed);
     }
@@ -489,7 +532,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const otEdition=a.role==="ot" && db.prepare(`SELECT request FROM runtime_editions
       WHERE scope=? AND goal=? AND revision=? AND receipt IS NOT NULL AND revoked=0`).get(scope,a.goalId,a.revision);
     const otManifest=otEdition ? JSON.parse(otEdition.request).manifest : undefined;
-    let otEvaluation;
+    let otEvaluation, sinceReview;
     if (otManifest?.candidateSha256===candidateSha256) {
       const failedOtTests=db.prepare(`SELECT DISTINCT json_extract(e.value,'$.testId') AS testId
         FROM core_evidence e JOIN core_candidate c ON c.sequence=e.candidate
@@ -502,6 +545,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         testIds:[...new Set([...registered.requiredTestIds.filter(id=>id.startsWith("ot:")),...failedOtTests])],
         toolServer:"agent-one-ot",
       };
+      sinceReview=changedSinceReview(db,scope,a,otManifest);
     }
     requireCurrentInput();
     const {runId,senderHandle}=await assignmentRoute(a);
@@ -526,12 +570,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         "Use blocked or needs_owner with a reason when no verdict could be registered because the correct endpoint or testing is unavailable.",
       ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
-    const team=teamRule(a.role);
-    const handoff=formalPmRoles.includes(a.role) ? {handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,...(team && {teamRule:team})} : {};
+    const team=teamRule(a.role), timeAllotted=allotTime(db,scope,a);
+    const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectRef) : [];
+    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier,askRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
-      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,
+      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,
+      ...(timeAllotted && {timeAllotted,timeRule}),
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
+      ...(a.role==="ot" && {reviewRule:sinceReview ? againReviewRule : firstReviewRule}),...(sinceReview && {changedSinceReview:sinceReview}),
       ...(otEvaluation && {otManifest,otEvaluation}),profile:JSON.parse(snapshot),returnFormat});
     requireCurrentInput();
     const createTask=["orchestration","task-create","--environment","local",...senderArgs(senderHandle),
@@ -676,7 +723,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const trace=mail ? undefined : await readAssignmentTrace(prior,chat);
     const reply=mail?.body ?? (trace?.done ? trace.answer : null);
     if (reply) {
-      const saved=await rememberChat({goalId:prior.goal,revision:prior.revision,assignmentId:prior.assignment},chat,reply);
+      const saved=await rememberChat({goalId:prior.goal,revision:prior.revision,assignmentId:prior.assignment},chat,reply,mail?.at,mail?.earlier);
       if (!saved || !(await response(saved,chat,saved.reply)).taskSettled) return {state:"unknown"};
       return {chat};
     }
@@ -845,7 +892,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       ? `AND NOT EXISTS (SELECT 1 FROM runtime_item_repair r WHERE r.scope=a.scope AND r.assignment=a.assignment
           AND json_extract(r.plan,'$.goalId')=a.goal AND json_extract(r.plan,'$.revision')=a.revision
           AND (r.superseded_by IS NOT NULL ${recovery ? "" : "OR json_extract(r.details,'$.assignmentFailure') IS NOT NULL"}))` : "";
-    const admission=db.prepare(`UPDATE runtime_assignment AS a SET native_task=?,chat=?,sending=1 WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
+    const admission=db.prepare(`UPDATE runtime_assignment AS a SET native_task=?,chat=?,sending=1,sending_at=? WHERE scope=? AND goal=? AND revision=? AND assignment=? AND sending=0
       AND NOT EXISTS (SELECT 1 FROM runtime_assignment n WHERE n.scope=a.scope AND n.goal=a.goal AND n.revision=a.revision AND n.supersedes=a.assignment)
       AND NOT EXISTS (SELECT 1 FROM runtime_undelivered_assignment_link l WHERE l.scope=a.scope AND l.goal=a.goal AND l.revision=a.revision AND l.assignment=a.assignment)
       AND ${recovery ? "" : "NOT "}EXISTS (SELECT 1 FROM runtime_stopped_repair_task t
@@ -853,7 +900,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         ${recovery ? "AND t.approval=? AND t.task=a.native_task AND t.run=a.run AND a.message IS NULL AND a.chat IS NULL AND a.reply IS NULL" : ""})
       ${repairGuard}`);
     const sent=transaction(()=>currentAssignment(row,baseline(a)) &&
-      admission.run(task,chat,...key(a),...(recovery ? [recovery.approval] : [])).changes);
+      admission.run(task,chat,Date.now(),...key(a),...(recovery ? [recovery.approval] : [])).changes);
     if (sent) {
       const receipt=await call(send,Buffer.from(row.body));
       if (receipt?.ok && /^msg_[a-z0-9]+$/i.test(receipt.result?.messageId)) {
@@ -936,6 +983,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
   }
   async function response(row, chat, reply) {
     const review=reviewReply(row,reply);
+    // 나중 회신을 결과로 받았으면 앞선 다른 회신이 있었다는 것도 함께 알린다. 큰 회신은 대화에 앞부분만 보이므로 결과의 맨 앞에 둔다.
+    const earlier=row.earlier_replies ? {earlierReplies:JSON.parse(row.earlier_replies),
+      earlierRepliesNext:"담당이 앞서 다른 내용으로 회신한 적이 있습니다. 결과는 나중 회신입니다. 앞선 회신의 원본을 Orca 메일에서 읽고, 물었던 것이나 막혔던 것이 나중 회신에서 풀렸는지 확인하세요. needs_owner였던 질문이 풀리지 않았으면 소유자에게 확인하세요."} : {};
     let taskSettled=Boolean(row.task_settled);
     const status=review.state==="present"?"completed":"blocked";
     const historical=historicalStalePm(row,review);
@@ -946,11 +996,11 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         if (historical) {
           // Native settlement may have succeeded before its local acknowledgement was saved.
           if (task?.status!=="completed" && task?.status!=="blocked") return {state:"unknown"};
-          return {state:"replied",chat,reply,outputReview:task.status==="completed"?{state:"present"}:review,taskSettled:true};
+          return {...earlier,state:"replied",chat,reply,outputReview:task.status==="completed"?{state:"present"}:review,taskSettled:true};
         }
         taskSettled=task?.status===status;
       } catch {
-        return historical ? {state:"unknown"} : {state:"replied",chat,reply,outputReview:review,taskSettled:false};
+        return historical ? {state:"unknown"} : {...earlier,state:"replied",chat,reply,outputReview:review,taskSettled:false};
       }
     }
     if (!taskSettled) {
@@ -964,7 +1014,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         }
       } catch { /* Reconcile this idempotent status update when the secretary resumes. */ }
     }
-    return {state:"replied",chat,reply,outputReview:review,taskSettled};
+    return {...earlier,state:"replied",chat,reply,outputReview:review,taskSettled};
   }
   async function botChats(row) {
     const list=await call(["bot","chats","--environment","local","--bot",row.bot,"--json"]);
@@ -1065,15 +1115,25 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       m=>isReplyFor(source,request,m));
     // Orca gives acknowledgements and results the same reply metadata. Only role output is actionable.
     const replies=roleAnswers(source,answers,request);
-    const distinct=new Set(replies.map(m=>m.body));
-    if (distinct.size>1) return {conflict:true};
-    if (distinct.size===1) return {body:replies[0].body};
+    if (!replies.length) return;
+    const at=Math.max(...replies.map(m=>mailTime(m.created_at)));
+    // 담당이 같은 지시에 다시 회신하면 나중 회신이 앞 회신을 고친 것이다. 독립 검수의 판정과 선후를 알 수 없는 회신은 고르지 않는다.
+    const latest=row.role==="ot" || Number.isNaN(at) ? replies : replies.filter(m=>mailTime(m.created_at)===at);
+    if (new Set(latest.map(m=>m.body)).size>1) return {conflict:true,at};
+    const {body}=latest[0];
+    const earlier=[...new Map(replies.filter(m=>m.body!==body).map(m=>[m.body,m])).values()]
+      .sort((x,y)=>mailTime(x.created_at)-mailTime(y.created_at))
+      .map(m=>({messageId:m.id,receivedAt:m.created_at,disposition:JSON.parse(m.body).disposition ?? null}));
+    return {body,at,...(earlier.length ? {earlier} : {})};
   }
-  async function rememberChat(a, chat, reply) {
-    const updated=db.prepare(`UPDATE runtime_assignment AS a SET chat=?,reply=coalesce(reply,?)
+  async function rememberChat(a, chat, reply, at, earlier) {
+    const repliedAt=typeof reply!=="string" ? null : Number.isFinite(at) ? at : Date.now();
+    const updated=db.prepare(`UPDATE runtime_assignment AS a SET chat=?,reply=coalesce(reply,?),
+      replied_at=CASE WHEN reply IS NULL THEN ? ELSE replied_at END,
+      earlier_replies=CASE WHEN reply IS NULL THEN ? ELSE earlier_replies END
       WHERE scope=? AND goal=? AND revision=? AND assignment=? AND (chat IS NULL OR chat=?)
       AND NOT EXISTS (SELECT 1 FROM runtime_undelivered_assignment_link l WHERE l.scope=a.scope AND l.goal=a.goal AND l.revision=a.revision AND l.assignment=a.assignment)`)
-      .run(chat,reply,...key(a),chat);
+      .run(chat,reply,repliedAt,earlier ? JSON.stringify(earlier) : null,...key(a),chat);
     if (!updated.changes) return;
     const stored=get(a);
     await nameChat(stored).catch(()=>{});
@@ -1120,6 +1180,12 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return rows.sort((a,b)=>b.rowid-a.rowid).slice(0,limit)
       .map(row=>({goalId:row.goal,revision:row.revision,assignmentId:row.assignment}));
   }
+  // PM이 하위 팀원에게 일을 맡기고 차례를 끝내면 Orca는 done으로만 알려 준다. 맡긴 기록이 있고 마지막 활동이 1시간 안이면 일하는 중으로 본다(2026-12-22 Item 228).
+  async function awaitsHelper(chat,places) {
+    if (!places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="done" && Date.now()-place.updatedAt<60*60_000)) return false;
+    const read=await call(["agent","read","--environment","local","orca_session_id:"+chat,"--limit","100","--json"]).catch(()=>undefined);
+    return Boolean(read?.ok && read.result?.entries?.some(entry=>entry.kind==="tool" && helperTool.test(entry.name ?? "")));
+  }
   // 담당 봇 대화가 실행 중이거나 회신이 도착했으면 그 배정은 아직 살아 있는 작업이다.
   async function observePending(a) {
     try {
@@ -1129,10 +1195,14 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       const chat=await findChat(row);
       if (!chat) return "idle";
       const reply=await mailboxReply(row,chat);
-      if (reply?.body || reply?.conflict) return "replied";
+      if (reply?.body) return "replied";
+      if (reply?.conflict) return "conflict";
       const view=await call(["agent","show","orca_session_id:"+chat,"--environment","local","--json"]);
+      // Orca가 그런 대화가 없다고 답한 것은 모르는 것이 아니라 일하는 담당이 없는 것이다.
+      if (view?.ok===false && /_not_found$/u.test(view.error?.code ?? "")) return "idle";
       if (!view?.ok || view.result?.orcaSessionId!==chat || !Array.isArray(view.result.places)) return "unknown";
       if (view.result.places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working")) return "active";
+      if (await awaitsHelper(chat,view.result.places)) return "active";
       // 빌드·검사를 기다리며 자기 대화에 깨움 예약을 걸어 둔 담당 봇도 작업 중이다.
       const wakes=await call(["automations","list","--json"]);
       if (!wakes?.ok || !Array.isArray(wakes.result?.automations)) return "unknown";
@@ -1142,7 +1212,8 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     } catch { return "unknown"; }
   }
   // 아직 아무것도 보내지 못한 배정이 왜 unknown인지 알려 준다. Orca Task가 없으면 같은 ID로 다시 부르면 된다.
-  const unsentUnknown=row=>row.native_task ? {state:"unknown"}
+  const unsentUnknown=row=>row.sending ? {state:"unknown",reason:"보내는 도중 끊겨 전달됐는지 확인하지 못했습니다. 1분 뒤 assign_role을 같은 배정 ID로 다시 부르세요. Orca 기록에 전달된 적이 없으면 다시 보냅니다. 다른 배정이 이미 이 일을 끝냈으면 다시 보내지 말고 link_followup으로 연결하세요."}
+    : row.native_task ? {state:"unknown"}
     : {state:"unknown",reason:"배정을 보내지 못했고 Orca Task도 확인되지 않았습니다. assign_role을 같은 배정 ID로 한 번 더 부르세요(collect_role은 Task를 만들지 않습니다). 그래도 같으면 reassign_role(supersedes)로 새 배정 ID를 보내세요."};
   async function collect(a,mayCreate) {
     baseline(a);
@@ -1181,7 +1252,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         if (mail?.conflict) return {state:"conflict",reason:"Different outcomes for the same handoff. Review the original replies before proceeding."};
         if (mail) {
           if (!fresh()) return {state:"stale"};
-          const stored=await rememberChat(a,chat,mail.body);
+          const stored=await rememberChat(a,chat,mail.body,mail.at,mail.earlier);
           return stored ? response(stored,chat,stored.reply) : {state:"unknown"};
         }
         const trace=await readAssignmentTrace(row,chat);
@@ -1281,7 +1352,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const a={goalId,revision,assignmentId};
     if (nativeSession ? originFor(goalId,revision)?.chatId!==nativeSession : !terminalHandle) throw Error("Use the registered secretary chat");
     const goal=baseline(a);
+    const sent=get(a), lost=await lostBeforeDelivery(sent);
     const result=transaction(()=>{
+      if (lost) releaseLost(sent);
       const prior=get(a), next=get({...a,assignmentId:successorId});
       if (prior && next && !currentAssignment(next,goal)) throw Error("The successor was replaced or belongs to an earlier candidate");
       if (prior && db.prepare("SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND supersedes=?")
@@ -1377,6 +1450,40 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       } catch { /* Later reconciliation looks up the original receipt after an uncertain send. */ }
     }
   }
-  return {assign,checkPurpose,collect,collectArrived,linkFollowup,wait,list,unfinished,unfinishedDetails,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
+  // 비서 대화에서 직접 보낸 배정의 회신은 그 대화로 바로 간다. 비서가 놓치면 아무도 다시 보지 않으므로, 도착했는데 수집되지 않은 회신을 찾아 알린다.
+  const uncollected=db.prepare(`SELECT a.*,o.bot AS secretary,o.chat AS origin FROM runtime_assignment a
+    JOIN runtime_origin o USING(scope,goal,revision)
+    WHERE a.scope=? AND a.sending=1 AND a.reply IS NULL AND substr(a.sender,1,16)='orca_session_id:'
+    AND NOT EXISTS (SELECT 1 FROM runtime_uncollected_reply w WHERE w.scope=a.scope AND w.goal=a.goal AND w.revision=a.revision
+      AND w.assignment=a.assignment AND (w.accepted=1 OR w.tries>=3))
+    AND NOT EXISTS (SELECT 1 FROM runtime_assignment newer WHERE newer.scope=a.scope AND newer.goal=a.goal
+      AND newer.revision=a.revision AND newer.supersedes=a.assignment)
+    AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=? AND newer.project=?
+      AND newer.goal=a.goal AND newer.revision>a.revision) ORDER BY a.rowid DESC LIMIT 8`);
+  let nextUncollected=0;
+  async function wakeUncollected(now=Date.now()) {
+    if (now<nextUncollected) return;
+    nextUncollected=now+uncollectedAfter;
+    for (const row of uncollected.all(scope,producer.ownerId,producer.projectId)) {
+      try {
+        if (row.secretary!==binding("secretary").botId) continue;
+        const chat=await findChat(row), reply=chat && await mailboxReply(row,chat);
+        if (!reply || !(reply.at<=now-uncollectedAfter && reply.at>=now-uncollectedUntil) ||
+            !currentAssignment(row,baseline({goalId:row.goal,revision:row.revision}))) continue;
+        const params=[scope,row.goal,row.revision,row.assignment];
+        // 여러 호스트가 동시에 보내지 않게 먼저 적는다. 그사이 비서가 수집했으면 보내지 않는다.
+        const begin=()=>db.prepare(`INSERT INTO runtime_uncollected_reply(scope,goal,revision,assignment,tries) SELECT ?,?,?,?,1 WHERE EXISTS(
+          SELECT 1 FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=? AND reply IS NULL)
+          ON CONFLICT DO UPDATE SET tries=tries+1 WHERE accepted=0 AND tries<3`).run(...params,...params).changes===1;
+        const text=[`Agent-One: 배정 ${row.assignment}(목표 ${row.goal} r${row.revision})의 회신이 ${new Date(reply.at).toISOString()}에 도착했지만 아직 수집되지 않았습니다.`,
+          reply.conflict ? "서로 다른 회신이 둘 이상입니다. collect_role로 확인하고 원본 회신을 비교해 어느 결과로 이어갈지 정하세요."
+            : "collect_role로 회신을 수집하고 이 목표를 이어가세요.",
+          "이 알림은 승인이나 완료 근거가 아닙니다."].join("\n");
+        if (await wakeChat({orca:call,send:sendWake},{chat:row.origin,text,begin}))
+          db.prepare("UPDATE runtime_uncollected_reply SET accepted=1 WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...params);
+      } catch { /* 읽지 못한 메일함은 다음 확인에서 다시 본다. */ }
+    }
+  }
+  return {recorded:a=>Boolean(get(a)),wakeUncollected,assign,checkPurpose,collect,collectArrived,linkFollowup,wait,list,unfinished,unfinishedDetails,pmProof,evaluatorAssignment,hasOtAssignment,otProof,binding,reconcileWakes,observeRepair,
     pendingAssignments,observePending,isHistoricalStalePm:a=>historicalStalePm(get(a)),canContinue,verifyCoordinatorTerminal,linkUndelivered,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask};
 }

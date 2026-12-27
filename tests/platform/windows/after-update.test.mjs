@@ -67,6 +67,14 @@ test("After-Update installs the release's updater, reports local-only scripts an
   run();
   assert.equal(readFileSync(join(updater, "Update-AgentOne.ps1"), "utf8"), "# 현재 판\n");
   assert.ok(read("drift-result.json").skipped);
+  // dev 채널이 설치한 판본이면 그 판본의 스크립트로 바꾼다. 채널을 끄면 바꾸지 않는다.
+  writeFileSync(join(updater, "dev-applied.json"), JSON.stringify({ tag: "dev-ddddddd", commit: "d".repeat(40) }));
+  run();
+  assert.ok(read("drift-result.json").skipped);
+  const settings = JSON.parse(readFileSync(join(updater, "settings.json"), "utf8"));
+  writeFileSync(join(updater, "settings.json"), JSON.stringify({ ...settings, channel: "dev" }));
+  run();
+  assert.deepEqual([read("drift-result.json").replaced].flat(), ["Update-AgentOne.ps1"]);
 });
 
 test("After-Update does not record a reconcile with pending skills as done and retries it on the next run", { skip: !windows }, () => {
@@ -97,6 +105,13 @@ Write-Output ('{"status":"'+$mode+'","roles":[{"role":"software_pm","unavailable
   // 아직 받지 못했으면 다음 실행에서 다시 한다.
   assert.throws(() => runAfterUpdate(setup, extra), /skills/iu);
   assert.deepEqual([result().state, calls()], ["skills_pending", 2]);
+  // 실패하면 이유를 남기고 다음 실행에서 다시 한다.
+  const script = readFileSync(join(managers, "setup.ps1"), "utf8");
+  writeFileSync(join(managers, "setup.ps1"), "[Console]::Error.WriteLine('Orca rejected a local setup operation'); exit 1\n");
+  assert.throws(() => runAfterUpdate(setup, extra), /Setup reconcile failed/u);
+  assert.equal(result().state, "failed");
+  assert.match(result().reason, /Orca rejected a local setup operation/u);
+  writeFileSync(join(managers, "setup.ps1"), script);
   // 받기가 되면 기록하고, 그 뒤 실행은 건너뛴다.
   writeFileSync(join(managers, "mode.txt"), "waiting_for_viewer_verification");
   runAfterUpdate(setup, extra);

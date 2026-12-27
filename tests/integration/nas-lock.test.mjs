@@ -10,7 +10,7 @@ import {openNasDeployment, presendRejection} from "../../packages/runtime/nas-de
 const travelCandidate = "e".repeat(40);
 const base = "b".repeat(40), v2Candidate = "a".repeat(40), v3Candidate = "c".repeat(40), v2Next = "d".repeat(40), otherV2 = "f".repeat(40);
 
-function fixture(t, {v3Nas,travelRejects}={}) {
+function fixture(t, {v3Nas,travelRejects,travelCandidates=[travelCandidate]}={}) {
   const dir = mkdtempDisposableSync(join(tmpdir(),"nas-lock-"));
   const db = new DatabaseSync(":memory:");
   t.after(() => {db.close(); dir.remove();});
@@ -25,12 +25,13 @@ function fixture(t, {v3Nas,travelRejects}={}) {
   const common = {bot:"biseo",readerRoot:resolve("."),python:process.execPath,anchoredSubmit:true};
   writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({
     v2:{...common,approved:{...proof(items[126],v2Candidate),...proof(items[126],v2Next),...proof(items[128],otherV2)}},
-    travel:{...common,nas:"other-nas",approved:{[travelCandidate]:{...proof(items[129],travelCandidate)[travelCandidate],bundle:dir.path+"/travel.bundle"}}},
+    travel:{...common,nas:"other-nas",approved:Object.fromEntries(travelCandidates.map(candidate=>
+      [candidate,{...proof(items[129],candidate)[candidate],bundle:dir.path+"/travel.bundle"}]))},
     v3:{...common,fixedRequestId:true,approved:proof(items[127],v3Candidate),...(v3Nas ? {nas:v3Nas} : {})},
   }));
   const state = {requests:new Map(),submits:[],rowStatesAtSubmit:[],sent:[],clock:1_000_000,ids:0,reject:travelRejects,travelIds:[]};
   const command = async (route,action,parameters) => {
-    if (action==="baseline") return route.project==="travel" ? {main_sha:base,active_release:base} : {main:base,active:base};
+    if (action==="baseline") return route.project==="travel" ? {main_sha:state.travelMain ?? base,active_release:state.travelActive ?? base} : {main:base,active:base};
     if (action==="submit" && route.project==="travel") state.travelIds.push(parameters.requestId);
     if (action==="status" && route.project==="travel" && state.statusDown) throw Error("status unavailable");
     if (action==="submit" && route.project==="travel" && state.reject)
@@ -39,7 +40,7 @@ function fixture(t, {v3Nas,travelRejects}={}) {
       if (action==="submit") state.requests.set(parameters.requestId,{candidate:parameters.candidate,status:"running"});
       const request=state.requests.get(parameters.requestId);
       return {kind:"travel-delivery",nonce:parameters.requestId,request_id:parameters.requestId,
-        ...(request ? {sha:request.candidate,state:request.status} : {state:"absent"})};
+        ...(request ? {sha:request.candidate,state:request.status,...(request.reason ? {reason:request.reason} : {})} : {state:"absent"})};
     }
     if (action==="submit") {
       state.submits.push(route.project);
@@ -58,7 +59,7 @@ function fixture(t, {v3Nas,travelRejects}={}) {
   };
   const open = session => openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:session,command,send,
     now:()=>state.clock,makeId:()=>String(++state.ids).padStart(32,"0"),
-    orca:async args=>({ok:true,result:{item:structuredClone(items[Number(args[3])])}})});
+    orca:async args=>({ok:true,result:{item:structuredClone(items[Number(args[3])]),events:state.events ?? []}})});
   const v2 = {itemNumber:126,expectedVersion:3,project:"v2",candidate:v2Candidate};
   const v3 = {itemNumber:127,expectedVersion:5,project:"v3",candidate:v3Candidate};
   const travel = {itemNumber:129,expectedVersion:2,project:"travel",candidate:travelCandidate};
@@ -268,4 +269,159 @@ test("a rejection whose NAS status cannot be read still reports the command erro
   assert.equal(unconfirmed.state,"submission_unconfirmed");
   assert.equal(unconfirmed.commandError,"ValueError: Invalid optional local check");
   assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_nas_request WHERE project='travel'").get().n,1);
+});
+
+// 2026-12-20 Item 224: 앱 서버 교체 스크립트가 nas_busy로 멈춘 뒤 깨움이 없어 승인 직후 "차단됨"이 붙었다.
+test("a held admin script waits in the same NAS line, counts as waiting and is woken to rerun with the same approval",async t=>{
+  const f=fixture(t);
+  const first=await f.open("chat-v2").submit(f.v2);
+  const deployment=f.open("chat-v3");
+  const item={uid:"item-v3",number:127,chat:{id:"chat-v3"}};
+  const sha="9".repeat(64);
+  assert.equal(deployment.queuedFor(item),undefined);
+  assert.equal(deployment.queueScript({},"v3",item,sha),1);
+  assert.equal(deployment.queuedFor(item).candidate,"script:"+sha);
+  await deployment.reconcileQueue();
+  assert.equal(f.state.sent.length,0);
+  f.state.requests.get(first.requestId).status="succeeded";
+  await deployment.reconcileQueue();
+  assert.equal(f.state.sent.length,1);
+  assert.equal(f.state.sent[0].target,"orca_session_id:chat-v3");
+  assert.match(f.state.sent[0].text,/nas_script_run/);
+  assert.match(f.state.sent[0].text,new RegExp(sha));
+  assert.doesNotMatch(f.state.sent[0].text,/nas_deploy_submit/);
+  deployment.leaveScriptQueue("v3",item.uid,sha);
+  assert.equal(deployment.queuedFor(item),undefined);
+});
+
+// 2026-12-23 Item 225: 배포가 실패해 이전 판으로 돌아온 뒤 같은 커밋을 다시 접수할 수 없어 내용이 같은 새 커밋을 만들었다.
+test("a verified failed travel deployment is retried once under a new request ID with the same candidate",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  assert.equal((await travel.submit({...f.travel,retryOf:first.requestId})).state,"running");
+  f.state.requests.get(first.requestId).status="failed";
+  f.state.travelMain=travelCandidate;
+  // retryOf 없이 다시 부르면 지금처럼 원래 결과만 돌려주고 방법을 알려 준다.
+  const seen=await travel.submit(f.travel);
+  assert.equal(seen.state,"failed");
+  assert.match(seen.next,/retryOf/);
+  assert.equal((await travel.submit({...f.travel,retryOf:"9".repeat(32)})).state,"failed");
+  assert.equal(f.state.travelIds.length,1);
+
+  const retry={...f.travel,retryOf:first.requestId};
+  const both=await Promise.all([travel.submit(retry),f.open("chat-travel").submit(retry)]);
+  assert.deepEqual(both.map(result=>result.state),["running","running"]);
+  assert.equal(both[0].requestId,both[1].requestId);
+  assert.notEqual(both[0].requestId,first.requestId);
+  assert.equal((await travel.submit(retry)).requestId,both[0].requestId);
+  assert.equal(f.state.travelIds.length,2);
+
+  const old=await travel.status({project:"travel",itemNumber:129,requestId:first.requestId});
+  assert.equal(old.state,"failed");
+  assert.equal(old.retriedAs,both[0].requestId);
+  f.state.requests.get(both[0].requestId).status="deployed";
+  assert.equal((await travel.status({project:"travel",itemNumber:129,requestId:both[0].requestId})).state,"deployed");
+});
+
+test("a candidate that failed twice is not retried again",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  f.state.requests.get(first.requestId).status="failed";
+  const second=await travel.submit({...f.travel,retryOf:first.requestId});
+  f.state.requests.get(second.requestId).status="failed";
+  const seen=await travel.submit(f.travel);
+  assert.equal(seen.state,"failed");
+  assert.equal(seen.next,undefined);
+  const third=await travel.submit({...f.travel,retryOf:second.requestId});
+  assert.equal(third.state,"circuit_breaker_open");
+  assert.deepEqual(third.requestIds,[first.requestId,second.requestId]);
+  assert.equal(f.state.travelIds.length,2);
+});
+
+// 2026-12-24 Item 237: 두 번 실패한 뒤에는 원인을 고쳐도 푸는 방법이 없어 새 Item을 만들어야 했다.
+test("an owner approval naming the candidate and the last failure opens one more submission",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const fail=(result,reason)=>Object.assign(f.state.requests.get(result.requestId),{status:"failed",reason});
+  const first=await travel.submit(f.travel);
+  fail(first);
+  const second=await travel.submit({...f.travel,retryOf:first.requestId});
+  fail(second);
+  const retry={...f.travel,retryOf:second.requestId};
+  const ask=(id,answer,text)=>[
+    {id:"e"+id,kind:"commented",actor:{kind:"bot",botId:"biseo"},data:{text,ask:{questions:[{prompt:"재배포할까요?"}]}}},
+    {id:"e"+(id+1),kind:"commented",actor:{kind:"owner"},data:{text:answer,answers:"e"+id}}];
+  f.state.events=[...ask(1,"승인",travelCandidate+" "+first.requestId),...ask(3,"보류",travelCandidate+" "+second.requestId)];
+  // 앞선 실패를 적은 승인과 보류 답으로는 열리지 않는다.
+  assert.equal((await travel.submit({...retry,approvalEventId:"e2"})).state,"circuit_breaker_open");
+  assert.equal((await travel.submit({...retry,approvalEventId:"e4"})).state,"circuit_breaker_open");
+  f.state.events.push(...ask(5,"승인",travelCandidate+" "+second.requestId));
+  const third=await travel.submit({...retry,approvalEventId:"e6"});
+  assert.equal(third.state,"running");
+  assert.equal(f.state.travelIds.length,3);
+  // 또 실패하면 같은 승인으로 다시 열리지 않는다.
+  fail(third);
+  const fourth=await travel.submit({...f.travel,retryOf:third.requestId,approvalEventId:"e6"});
+  assert.equal(fourth.state,"circuit_breaker_open");
+  assert.match(fourth.next,new RegExp(third.requestId,"u"));
+  assert.equal(f.state.travelIds.length,3);
+});
+
+test("the same approval rule opens a new candidate after the same failure reason repeated",async t=>{
+  const f=fixture(t,{travelCandidates:[travelCandidate,v2Next]});
+  const travel=f.open("chat-travel");
+  const fail=result=>Object.assign(f.state.requests.get(result.requestId),{status:"failed",reason:"settled_after_verified_restore"});
+  const first=await travel.submit(f.travel);
+  fail(first);
+  const second=await travel.submit({...f.travel,retryOf:first.requestId});
+  fail(second);
+  const next={...f.travel,candidate:v2Next};
+  assert.equal((await travel.submit(next)).state,"circuit_breaker_open");
+  f.state.events=[{id:"e1",kind:"commented",actor:{kind:"bot",botId:"biseo"},data:{text:v2Next+" "+second.requestId}},
+    {id:"e2",kind:"commented",actor:{kind:"owner"},data:{text:"승인"}}];
+  assert.equal((await travel.submit({...next,approvalEventId:"e2"})).state,"running");
+  assert.equal(f.state.travelIds.length,3);
+});
+
+test("an unverified recovery, a moved live release or another project is not retried",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  const retry={...f.travel,retryOf:first.requestId};
+  f.state.requests.get(first.requestId).status="failed";
+  f.state.travelActive=travelCandidate;
+  assert.equal((await travel.submit(retry)).state,"baseline_changed");
+  f.state.travelActive=undefined;
+  f.state.travelMain=otherV2;
+  assert.equal((await travel.submit(retry)).state,"baseline_changed");
+  f.state.travelMain=undefined;
+  f.state.requests.get(first.requestId).status="recovery_required";
+  assert.equal((await travel.submit(retry)).state,"recovery_required");
+  assert.equal(f.state.travelIds.length,1);
+
+  const v2=f.open("chat-v2");
+  const built=await v2.submit(f.v2);
+  f.state.requests.get(built.requestId).status="rolled_back";
+  assert.equal((await v2.submit({...f.v2,retryOf:built.requestId})).state,"rolled_back");
+  assert.deepEqual(f.state.submits,["v2"]);
+});
+
+test("a retry rejected on this PC keeps its own request ID and never reuses the failed one",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const first=await travel.submit(f.travel);
+  f.state.requests.get(first.requestId).status="failed";
+  const retry={...f.travel,retryOf:first.requestId};
+  f.state.reject="ValueError: candidate_bundle_missing";
+  const rejected=await travel.submit(retry);
+  assert.equal(rejected.state,"submission_rejected");
+  assert.notEqual(rejected.requestId,first.requestId);
+  f.state.reject=undefined;
+  f.state.travelMain=travelCandidate;
+  const accepted=await travel.submit(retry);
+  assert.equal(accepted.state,"running",JSON.stringify(accepted));
+  assert.equal(accepted.requestId,rejected.requestId);
+  assert.equal((await travel.submit({...f.travel,candidate:v2Next,retryOf:first.requestId})).state,"request_not_registered");
 });

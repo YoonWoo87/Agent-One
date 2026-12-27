@@ -193,3 +193,148 @@ test("a failed mailbox read is unknown, not sent, and calling collect_role again
     runtime.close();
   }
 });
+
+// 비서 대화에서 직접 보낸 배정은 회신이 와도 비서가 놓치면 아무도 다시 보지 않았다(Item 153은 34시간, 180은 18시간 멈춤).
+for (const [kind,age,expected] of [["old",30*60_000,1],["just arrived",60_000,0],["days old",4*24*60*60_000,0],["conflicting",30*60_000,1]])
+  test("a reply nobody collected wakes the secretary once: "+kind, async () => {
+    using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-uncollected-"));
+    const fixture=createFormalWorkflowFixture(directory.path,"synthetic uncollected reply");
+    const runtime=fixture.open(fixture.origin);
+    const execute=(name,input)=>runtime.execute("producer",name,input);
+    const goal={goalId:"fixture-uncollected",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+    try {
+      await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+        goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+      await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+      const review=fixture.job(goal,"ui_ux_pm","uncollected-review");
+      await execute("assign_role",review);
+      // 시각이 같아야 충돌이다. 따로 재면 1ms 차이로 나중 회신이 선택돼 시험이 가끔 실패한다.
+      const at=Date.now()-age;
+      fixture.reply(review.assignmentId,{},undefined,"ready",at);
+      if (kind==="conflicting") fixture.reply(review.assignmentId,{},undefined,"blocked",at);
+      // 확인은 비서 대화가 아닌 호스트에서 돈다. 다시 시작해도 두 번 알리지 않는다.
+      for (let i=0;i<2;i++) {
+        const host=fixture.open();
+        try { await host.reconcileWakes(); } finally { host.close(); }
+      }
+      assert.equal(fixture.wakes.length,expected);
+      if (!expected) return;
+      assert.equal(fixture.wakes[0].target,"orca_session_id:"+fixture.origin);
+      assert.match(fixture.wakes[0].text,/uncollected-review.*collect_role/su);
+      assert.equal((await execute("collect_role",review)).state,kind==="conflicting" ? "conflict" : "replied");
+    } finally {
+      runtime.close();
+    }
+  });
+
+test("an objection in a reply reaches the secretary with the result and stays until it is answered", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-objection-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic objection");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-objection",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const work=fixture.job(goal,"ui_ux_pm","objection-work");
+    await execute("assign_role",work);
+    assert.match(fixture.handoff("objection-work").spec.voiceRule,/You may disagree/);
+    fixture.reply("objection-work",{},undefined,"ready",Date.now()-60_000,
+      {objection:{what:"목록보다 달력이 먼저여야 합니다",evidence:"사용 기록 3건"},proposals:["지시에 대상 화면 이름이 없었습니다"]});
+    const collected=await execute("collect_role",work);
+    assert.equal(collected.outputReview.state,"present");
+    const [objection]=collected.objections;
+    assert.deepEqual([objection.text,objection.evidence],["목록보다 달력이 먼저여야 합니다","사용 기록 3건"]);
+    assert.match(collected.objectionsNext,/issue_board/u);
+    const answered=await execute("issue_board",{answer:{id:objection.id,verdict:"accept",reason:"사용 기록을 확인함"}});
+    assert.equal(answered.open.length,0);
+    assert.equal(answered.proposals[0].text,"지시에 대상 화면 이름이 없었습니다");
+    assert.equal((await execute("collect_role",work)).objections,undefined);
+  } finally {
+    runtime.close();
+  }
+});
+
+// 여행 237은 "소유자 답 필요" 회신 3분 뒤에 온 완료 회신이 충돌로 처리되어 모으지도 닫지도 못했다.
+for (const [kind,role,times,state] of [
+  ["the later one wins","ui_ux_pm",[60_000,240_000],"ready"],
+  ["the same time stays a conflict","ui_ux_pm",[60_000,60_000],"conflict"],
+  ["an unknown time stays a conflict","ui_ux_pm",[60_000,undefined],"conflict"],
+  ["an independent review stays a conflict","ot",[60_000,240_000],"conflict"],
+]) test("two different replies to one handoff: "+kind, async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-two-replies-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic second reply");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-two-replies",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const work=fixture.job(goal,role,"two-replies");
+    await execute("assign_role",work);
+    const base=Date.now()-600_000;
+    // 메일함은 최신 회신이 앞에 오는 순서를 보장하지 않으므로 나중 회신을 뒤에 둔다.
+    const [first]=["needs_owner","ready"].map((disposition,i)=>
+      fixture.reply("two-replies",{notes:"가".repeat(68_000)},undefined,disposition,times[i] && base+times[i]));
+    const collected=await execute("collect_role",work);
+    if (state==="conflict") return assert.equal(collected.state,"conflict");
+    assert.equal(collected.state,"replied");
+    assert.equal(JSON.parse(collected.reply).disposition,state);
+    assert.equal(collected.outputReview.state,"present");
+    // 앞 회신은 결과로 쓰지 않아도 있었다는 사실, 상태, 메일 ID를 알린다. 메일함에서 밀려난 뒤 다시 읽어도 남는다.
+    assert.deepEqual(collected.earlierReplies,[{messageId:first,receivedAt:new Date(base+times[0]).toISOString(),disposition:"needs_owner"}]);
+    // 회신이 크면 대화에는 결과의 앞 2KB만 보인다(2026-12-26 여행 237의 68KB 회신). 그 안에 앞선 회신과 할 일이 모두 있어야 한다.
+    const shown=Buffer.from(JSON.stringify(collected)).subarray(0,2048).toString();
+    for (const part of [first,"needs_owner",collected.earlierRepliesNext]) assert.ok(shown.includes(part),part);
+    fixture.mail.splice(0);
+    assert.deepEqual((await execute("collect_role",work)).earlierReplies,collected.earlierReplies);
+  } finally {
+    runtime.close();
+  }
+});
+
+test("the same reply sent twice reports no earlier reply", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-same-reply-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic repeated reply");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-same-reply",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const work=fixture.job(goal,"ui_ux_pm","same-reply");
+    await execute("assign_role",work);
+    for (const age of [200_000,60_000]) fixture.reply("same-reply",{},undefined,"ready",Date.now()-age);
+    const collected=await execute("collect_role",work);
+    assert.equal(collected.state,"replied");
+    assert.equal(collected.earlierReplies,undefined);
+  } finally {
+    runtime.close();
+  }
+});
+
+test("an assignment cut off by an Orca timeout before it is recorded says so and can be sent again", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-assign-timeout-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic assign timeout");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-assign-timeout",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const review=fixture.job(goal,"ui_ux_pm","assign-timeout-review");
+    fixture.interruptBeforeNative("task-create",()=>{ throw Error("Orca request timed out"); });
+    const lost=await execute("assign_role",review);
+    assert.equal(lost.state,"not_sent");
+    assert.match(lost.next,/같은 배정 ID로 다시/u);
+    assert.equal(fixture.handoffAttempts.length,0);
+    assert.equal((await execute("assign_role",review)).state,"sent");
+    assert.equal(fixture.handoffAttempts.length,1);
+    await runtime.reconcileWakes();
+    assert.equal(fixture.wakes.length,0);
+  } finally {
+    runtime.close();
+  }
+});
