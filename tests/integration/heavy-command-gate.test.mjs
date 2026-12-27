@@ -7,7 +7,7 @@ import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {heavyProcesses, isDeployCommand, isHeavyCommand, listProcesses, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
+import {commandOf, heavyProcesses, isDeployCommand, isHeavyCommand, listProcesses, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
 
 const source=fileURLToPath(new URL("../../packages/runtime/heavy-command-gate.mjs",import.meta.url));
 const GB=1024**3;
@@ -171,4 +171,13 @@ test("after a long wait, idle processes counted only by size stop blocking a roo
   assert.ok(await run([idle(1),idle(2)],{waitMs:50}),"only after the patience time");
   assert.ok(await run([idle(1),idle(2)],{memory:GB}),"not on a busy PC");
   assert.ok(await run([suite(1),suite(2)]),"running suites still block");
+});
+
+test("a Codex patch is not judged as a shell command",()=>{
+  const patch="*** Begin Patch\n*** Update File: README.md\n@@\n npm run build\n*** End Patch";
+  for(const tool_name of ["apply_patch","functions.apply_patch"]) assert.equal(commandOf({tool_name,tool_input:{command:patch}}),undefined);
+  for(const tool_name of ["Bash","shell","exec_command",undefined])
+    assert.equal(commandOf({tool_name,tool_input:{command:"npm run build"}}),"npm run build");
+  assert.equal(commandOf({tool_name:"exec_command",tool_input:{cmd:"npm test"}}),"npm test");
+  assert.equal(commandOf({toolCall:{name:"run_command",args:{CommandLine:"npm test"}}}),"npm test");
 });

@@ -89,6 +89,8 @@ export function secretaryPolicy(input,home,now=Date.now()) {
   if(helper!==undefined)return helper;
   if(/(?:^|[._/])(?:spawn_agent|invoke_subagent)$|^(?:Agent|Task|Workflow)$/iu.test(tool))
     return "정식 업무는 운영비서가 assign_role로 등록된 PM에게 배정합니다. 보조 워커는 담당 PM에게 요청하세요.";
+  // Codex has no matcher, and an apply_patch body is file content, not a shell command.
+  if(/(?:^|[._/])apply_patch$/u.test(tool))return null;
   const command=input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
   if(typeof command!=="string")return null;
   if(deniesDirectItemWait(command))return "Agent-One handles Item waiting through advance_item after checking a registered wake event.";

@@ -113,6 +113,10 @@ export const cpuTimes = () => os.cpus().reduce((sum, {times}) => {
 const freeMemory = () => windows ? os.freemem() : Infinity;
 const pause = ms => new Promise(done => setTimeout(done, ms));
 
+// 파일 편집 도구의 입력은 패치 본문이라 셸 명령으로 판정하지 않는다. Codex 훅에는 matcher가 없어 여기서 거른다.
+export const commandOf = input => /(?:^|[._/])apply_patch$/u.test(input.tool_name ?? "") ? undefined :
+  input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
+
 // 시작해도 되면 undefined, 이번에 기다린 시간이 다 되면 아직 줄에 있다는 상태를 돌려준다.
 export async function waitForTurn({db, key, owner = key, deploy = false, limits = gateLimits, now = Date.now, sleep = pause, list = listProcesses,
   cpu = cpuTimes, memory = freeMemory}) {
@@ -177,7 +181,7 @@ async function gate(input) {
   } catch { /* 우선순위를 못 바꿔도 명령은 막지 않는다. */ }
   // 훅 자신은 바쁜 PC에서 밀리지 않게 보통 우선순위로 돌린다. 권한이 없는 운영체제에서는 그대로 둔다.
   try { os.setPriority(os.constants.priority.PRIORITY_NORMAL); } catch { /* 그대로 진행한다. */ }
-  const command = input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
+  const command = commandOf(input);
   if (!isHeavyCommand(command)) return undefined;
   const owner = JSON.stringify([input.session_id ?? input.conversationId ?? process.ppid, input.agent_id ?? ""]);
   const key = createHash("sha256").update(JSON.stringify([owner, input.cwd ?? "", command])).digest("hex");

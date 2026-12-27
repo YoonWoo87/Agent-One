@@ -289,3 +289,9 @@ test("the registered Mac review wakes the original Item chat just once",async()=
   assert.equal((await receiveReview(uncertain,{github,orca,send:unavailable})).state,"delivery_unconfirmed");
   assert.equal(sent,3);
 });
+
+test("a Codex patch that mentions a blocked command is not blocked",()=>{
+  const command="*** Begin Patch\n@@\n orca bot item set 1 --status waiting\n*** End Patch";
+  assert.equal(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"apply_patch",tool_input:{command}}),null);
+  assert.ok(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command}}));
+});
