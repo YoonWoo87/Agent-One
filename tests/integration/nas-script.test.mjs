@@ -577,12 +577,19 @@ test("looking an older deployment up late does not make it the latest again",asy
   const f=operationFixture(t);
   await f.openShared().registerOperation(f.registration);
   f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',225,?,'deployed',?)").run(notDeployed,Date.now()-60_000);
-  // 옛 배포의 상태를 늦게 확인하고, 과거 기록도 뒤늦게 가져온다.
+  // 옛 배포의 상태를 늦게 확인해도 접수 순서는 그대로다.
   f.shared.prepare("UPDATE runtime_nas_request SET updated_at=? WHERE item=224").run(Date.now());
-  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',200,?,'deployed',?,'{}')").run("d".repeat(40),Date.now());
   assert.equal((await f.openShared().runOperation(f.run)).latestCandidate,notDeployed);
-  assert.equal((await f.openShared().runOperation({...f.run,candidate:"d".repeat(40)})).state,"candidate_superseded");
-  assert.equal((await f.openShared().runOperation({...f.run,candidate:notDeployed})).state,"completed");
+  f.shared.prepare("INSERT INTO runtime_nas_request VALUES('travel',200,?,'deployed',?,'{}')").run("d".repeat(40),Date.now());
+  // 접수 뒤에 가져온 과거 기록은 밖에서 나중에 배포한 것일 수 있어 어느 쪽이 최신인지 모른다.
+  for (const candidate of [notDeployed,"d".repeat(40)]) {
+    const unknown=await f.openShared().runOperation({...f.run,candidate});
+    assert.deepEqual([unknown.state,unknown.latestCandidate],["candidate_superseded",null]);
+    assert.match(unknown.next,/approvalEventId/u);
+  }
+  // 다음 접수가 성공하면 다시 정해진다.
+  f.shared.prepare("INSERT INTO runtime_nas_request(project,item,candidate,last_state,updated_at) VALUES('travel',226,?,'deployed',?)").run("e".repeat(40),Date.now());
+  assert.equal((await f.openShared().runOperation({...f.run,candidate:"e".repeat(40)})).state,"completed");
 });
 
 test("with only imported history, different successful candidates leave the latest unknown",async t=>{
@@ -630,7 +637,8 @@ test("a template registers without the owner only when its recovery text plainly
     return (await f.nas.registerOperation({itemNumber:153,project:"travel",operation:"worker-swap",templatePath:path,templateSha256:hash,ownDecision:true,writes:true})).state;
   };
   for (const rollback of ["복귀하지 않음","안 함","no rollback","No automatic rollback","not available","rollback is not available","복귀는 수동","자동 복귀 안 됨",
-    "되돌리기 없음","복원 불가","롤백 미지원","이전 판으로 복귀하지 못함","사람이 직접 되돌림","without rollback","does not restore","복귀 필요","안 되돌림","스크립트 참고"])
+    "되돌리기 없음","복원 불가","롤백 생략","롤백 대상 아님","복귀 TBD","복귀 스크립트 미작성","실패하면 복귀 안 만듦","자동 복귀: -","복귀; 없음","rollback is TBD",
+    "생략한 롤백","restore previous TBD","롤백 미지원","이전 판으로 복귀하지 못함","사람이 직접 되돌림","without rollback","does not restore","복귀 필요","안 되돌림","스크립트 참고"])
     assert.equal(await register(rollback),"operation_not_reported",rollback);
   for (const rollback of ["실패하면 이전 컨테이너로 복귀","이전 컨테이너로 복귀","실패하면 이전 판으로 스스로 복귀한다","새 컨테이너가 뜨지 않으면 이전 컨테이너로 복귀",
     "상태 확인 실패 시 이전 이미지로 되돌림","자동 롤백","이전 접속문을 복원합니다","restores the previous container on failure","rolls back to the previous image"])
@@ -640,7 +648,8 @@ test("a template registers without the owner only when its recovery text plainly
 test("line continuations and quoted, redirected or commented /tmp cleanups are read correctly",async t=>{
   const ask=["find /data -name x \\\n  -delete","rm -f \\\n /srv/b","rm -f /tmp/a \\\n /srv/b","rm \\\n -rf /srv/a","# note \\\nrm -f /srv/b",
     "rm -f /tmp/a; rm -f /data/b","trap 'rm -f /data/a' EXIT","trap 'rm -f /tmp/a; rm -f /data/b' EXIT","trap 'rm -f /tmp/a '\"$D\" EXIT",
-    "rm -f /tmp/a /data/b # clean","rm -f /tmp/../data/a 2> /dev/null","rm -f /tmp/a > /data/b","rm -f /tmp/a 2>/dev/null /data/b","run(\"rm -f /tmp/a \"+path)"];
+    "rm -f /tmp/a /data/b # clean","rm -f /tmp/../data/a 2> /dev/null","rm -f /tmp/a > /data/b","rm -f /tmp/a 2>/dev/null /data/b","run(\"rm -f /tmp/a \"+path)",
+    "rm -f /volume1/data \\","rm -rf /volume1/data \\","rm -f /volume1/data \\\n"];
   const pass=["trap 'rm -f /tmp/a' EXIT","trap \"rm -f /tmp/a\" EXIT INT TERM","rm -f /tmp/a 2> /dev/null","rm -f /tmp/a >/dev/null 2>&1","rm -f /tmp/a # clean",
     "rm -f /tmp/a \\\n /tmp/b","find /tmp/build -name x \\\n -delete"];
   const f=ownFixture(t);
@@ -649,4 +658,11 @@ test("line continuations and quoted, redirected or commented /tmp cleanups are r
     const found=f.nas.ownerScripts(JSON.stringify({requiredOutputs:{operationScripts:[{path,sha256:sha(Buffer.from(source))}]}}));
     assert.deepEqual(found[0]?.reasons,expected,source);
   }
+});
+
+test("a failure to renew the running mark never stops the check or the rollback",async t=>{
+  const f=ownFixture(t,{outcomes:{check:{exit_code:1}}});
+  f.db.exec("CREATE TRIGGER locked BEFORE UPDATE OF started_at ON runtime_nas_script_run BEGIN SELECT RAISE(ABORT,'database is locked'); END");
+  assert.equal((await f.nas.execute(f.input)).state,"rolled_back");
+  assert.deepEqual(f.runs,["apply","check","rollback"]);
 });

@@ -18,14 +18,14 @@ export const candidatePlaceholder="{{AGENT_ONE_CANDIDATE}}";
 const operationName=/^[a-z0-9][a-z0-9-]{0,39}$/u, commit=/^[a-f0-9]{40}$/u;
 // 같은 NAS에서 접수 중이거나 진행 중인 웹 배포가 있으면 실행하지 않는다(nas-deployment.mjs와 같은 기준).
 const submittingWindow=15*60_000, runningWindow=2*60*60_000;
-// 자동 복귀 칸은 되돌린다고 분명히 적었을 때만 복귀 방법으로 친다. 부정·수동·미정이 섞이거나 애매하면 소유자에게 묻게 한다.
-const recoveryWord=/복귀|되돌[리린림려아]|복원|롤백|\b(?:restor(?:es?|ed)|reverts?|rolls? ?back|rolled back|recovers?)\b/iu;
+// 자동 복귀 칸은 되돌린다고 긍정형으로 끝맺었을 때만 복귀 방법으로 친다. 생략·부정·수동·미정·빈 표시는 소유자에게 묻게 한다.
+const recoveryStated=/(?:복귀|복원|롤백|되돌림|되돌린다|되돌립니다|되돌아간다|되돌아갑니다|되돌려\s*놓(?:는다|습니다|음))(?:한다|합니다|함|된다|됩니다|됨|시킨다|시킵니다|시킴)?[.!]?$|\b(?:restores?|reverts?|recovers?|rolls? ?back)\s+(?:to\s+)?(?:the\s+)?(?:previous|prior|old|last)\b/iu;
 const recoveryDenied=[
   /(?:복귀|되돌|복원|롤백)[^.;\n]*?(?:않|없|못|불가|수동|미(?:지원|구현|정|제공)|필요|예정|어렵|어려|안\s*(?:함|됨|한|된|해|합|됩|하|되))/u,
-  /(?:안|못)\s*(?:복귀|되돌|복원|롤백)|수동|직접/u,
-  /\b(?:no|not|never|cannot|without|none|manual(?:ly)?|unavailable|todo)\b|n't\b|\bn\/a\b/iu,
+  /(?:안|못)\s*(?:복귀|되돌|복원|롤백)|수동|직접|생략|미작성/u,
+  /\b(?:no|not|never|cannot|without|none|manual(?:ly)?|unavailable|todo|tbd)\b|n't\b|\bn\/a\b/iu,
 ];
-const recovers=text=>recoveryWord.test(text) && !recoveryDenied.some(pattern=>pattern.test(text));
+const recovers=text=>recoveryStated.test(text.trim()) && !recoveryDenied.some(pattern=>pattern.test(text));
 const absoluteExecutable=path=>typeof path==="string" && isAbsolute(path) && (process.platform!=="win32" || parse(path).root.length>1);
 
 // 비서가 정할 수 없는 일. 맞으면 되돌리기 스크립트가 있어도 소유자에게 묻는다(2026-12-22 사용자 결정).
@@ -44,9 +44,9 @@ function targetsOnly(args,before) {
   return rest.replace(/(?:\d?>>?[ \t]*\/dev\/null(?![^\s#])|\d?>&\d|\d?>[ \t]*$)/gu," ");
 }
 function removesFiles(text) {
-  return [...text.matchAll(removals)].some(({1:rmArguments,2:findArguments,3:pyArgument,index})=>{
+  return [...text.matchAll(removals)].some(({0:matched,1:rmArguments,2:findArguments,3:pyArgument,index})=>{
     // 다음 줄로 이은 명령은 이어 붙인 쪽에서 판단한다.
-    if (/\\\r?$/u.test(rmArguments ?? "")) return false;
+    if (/\\\r?$/u.test(rmArguments ?? "") && text[index+matched.length]==="\n") return false;
     const all=(rmArguments===undefined ? findArguments ?? pyArgument : targetsOnly(rmArguments,text.slice(0,index))).trim().split(/[ \t]+/u);
     const comment=all.findIndex(word=>word.startsWith("#")), words=comment<0 ? all : all.slice(0,comment);
     const paths=findArguments!==undefined ? words.slice(0,words.findIndex(word=>word.startsWith("-"))>>>0)
@@ -302,7 +302,9 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     let result=await runCopy(runner,basename(scriptPath),bytes,label,timeout);
     // 확인·되돌리기도 각각 오래 걸릴 수 있어 단계마다 실행 중 표시의 시각을 새로 적는다. 마지막 단계 뒤 runWindow가 지나면 더 막지 않는다.
     if (plan) result=await settleOwn(plan,result,(script,step)=>{
-      db.prepare("UPDATE runtime_nas_script_run SET started_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").run(now(),...key);
+      // 시각 기록에 실패해도 확인·되돌리기는 반드시 실행한다.
+      try { db.prepare("UPDATE runtime_nas_script_run SET started_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").run(now(),...key); }
+      catch { /* 표시가 오래돼 웹 배포가 일찍 풀릴 수 있을 뿐이다. */ }
       return runCopy(runner,script.name,script.bytes,`${label} (${step})`,timeout);
     });
     db.prepare("UPDATE runtime_nas_script_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?")
@@ -388,9 +390,11 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (!deployed) return {state:"candidate_not_deployed",next:"이 후보는 이 프로젝트의 NAS 배포 성공 기록이 없습니다. 웹 배포가 성공한 뒤 부르세요."};
     // 마지막으로 성공한 배포의 후보만 넣는다. 옛 후보를 넣으면 운영이 조용히 이전 판으로 돌아간다.
     // "마지막"은 접수 순서로 정한다. 상태를 조회한 시각이나 뒤늦게 가져온 과거 기록(baseline '{}')은 순서를 바꾸지 않는다.
-    // 과거 기록뿐이면 앞뒤를 알 수 없으므로 성공한 후보가 하나일 때만 인정한다.
-    const rows=db.prepare("SELECT candidate, baseline<>'{}' AS sent FROM runtime_nas_request WHERE project=? AND last_state=? ORDER BY sent DESC, rowid DESC").all(project,success);
-    const latest=rows[0].sent || rows.every(row=>row.candidate===rows[0].candidate) ? rows[0].candidate : null;
+    // 마지막 접수 성공 뒤에 다른 후보의 과거 기록을 가져왔거나 과거 기록뿐이면 앞뒤를 알 수 없어 최신을 정하지 않는다.
+    const rows=db.prepare("SELECT rowid AS position, candidate, baseline<>'{}' AS sent FROM runtime_nas_request WHERE project=? AND last_state=? ORDER BY sent DESC, rowid DESC").all(project,success);
+    const [first]=rows;
+    const unordered=rows.some(row=>row.candidate!==first.candidate && (!first.sent || !row.sent && row.position>first.position));
+    const latest=unordered ? null : first.candidate;
     if (latest!==candidate) return {state:"candidate_superseded",latestCandidate:latest,
       next:"마지막으로 배포에 성공한 후보가 아닙니다. latestCandidate가 있으면 그 값으로 부르세요. 이 옛 판으로 되돌려야 하면 PM에게 템플릿에 이 커밋을 넣은 스크립트를 만들어 operationScripts로 받고, 소유자에게 승인받아 nas_script_run을 approvalEventId로 부르세요."};
     let runnerBytes;
