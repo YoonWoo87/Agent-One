@@ -252,6 +252,7 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
 }
 
 // dev의 가장 오래된 미출시 변경이 일주일 기다렸으면 dev를 묶어 출시(직전 출시와 1시간 간격), release:now와 main에 바로 들어간 급한 수정은 즉시 출시. 출시 PR도 일반 PR과 같은 검수와 검사를 거친다.
+const RELEASE_RETRY_AFTER=60*60_000;
 // 출시 PR은 보통 Windows가 만들고, 병합되면 두 OS가 각자 그 커밋으로 자기 판을 서명해 게시한다.
 export function decideRelease(snapshot,state,{side,now}) {
   const current=state.release;
@@ -262,10 +263,11 @@ export function decideRelease(snapshot,state,{side,now}) {
     return [];
   }
   if (current?.stage==="publish") return [{type:"release_publish",version:current.version,commit:current.commit,pr:current.pr,main:snapshot.main}];
-  // 같은 번호는 두 OS 모두 같은 커밋이어야 한다. 실패한 출시는 main이 바뀌면(환경이나 키를 고쳤을 수 있으므로) 같은 커밋으로 한 번 더 시도하고,
+  // 같은 번호는 두 OS 모두 같은 커밋이어야 한다. 실패한 출시는 한 시간 뒤나 main이 바뀌면(환경이나 키를 고쳤을 수 있으므로) 같은 커밋으로 한 번 더 시도하고,
   // 또 실패하면 그 번호를 건너뛴다. 코드 수정은 다음 출시 PR의 새 번호로 두 OS가 함께 낸다.
   if (current?.stage==="failed") {
-    if ((current.main ?? current.commit)===snapshot.main) return [];
+    // main은 출시 PR로만 바뀌므로 main이 그대로여도 한 시간 뒤에는 다음 단계로 간다. 그러지 않으면 일시적인 검사 실패 하나로 출시가 계속 멈춘다.
+    if ((current.main ?? current.commit)===snapshot.main && !(now-current.at>=RELEASE_RETRY_AFTER)) return [];
     if (current.retried) return [{type:"release_skip",version:current.version,pr:current.pr}];
     return [{type:"release_publish",version:current.version,commit:current.commit,pr:current.pr,retry:true,main:snapshot.main}];
   }
@@ -577,7 +579,7 @@ export function apply(plan,state,ctx) {
       } else if (action.type==="release_publish") {
         const reason=String(error?.stderr||error?.message||error).slice(0,500);
         next.release={...(state.release||{}),stage:"failed",version:action.version,commit:action.commit||state.release?.commit,pr:action.pr,main:action.main,retried:!!action.retry,reason,at:now};
-        next.queue.push({kind:"release_failed",target:action.pr||0,text:`v${action.version} 자동 출시가 멈췄습니다: ${reason}\n${action.retry ? "다시 시도해도 실패했으므로 main이 바뀌면 이 번호를 건너뛰고, 고친 내용은 다음 번호로 냅니다." : "main이 바뀌면 같은 커밋으로 한 번 더 시도합니다. 코드를 고쳐야 하면 고친 PR이 다음 번호로 두 OS에 함께 나갑니다."} 실패를 무시하고 게시하지 마세요.`});
+        next.queue.push({kind:"release_failed",target:action.pr||0,text:`v${action.version} 자동 출시가 멈췄습니다: ${reason}\n${action.retry ? "다시 시도해도 실패했으므로 한 시간 뒤나 main이 바뀌면 이 번호를 건너뛰고, 고친 내용은 다음 번호로 냅니다." : "한 시간 뒤나 main이 바뀌면 같은 커밋으로 한 번 더 시도합니다. 코드를 고쳐야 하면 고친 PR이 다음 번호로 두 OS에 함께 나갑니다."} 실패를 무시하고 게시하지 마세요.`});
       }
       fail(action,error);
     }

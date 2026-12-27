@@ -143,8 +143,10 @@ export class GoalLedger {
     if (!hasDocumentedOtCitations(ot, evidence)) {
       throw new CoreConflict("A PASS verdict requires documented independent OT evidence");
     }
-    if (this.#openFailedTests(actor, ot, evidence, ot.evidenceIds).length) {
-      throw new CoreConflict("Failed tests require current, cited retest evidence before OT passes");
+    const open = this.#openFailedTests(actor, ot, evidence, ot.evidenceIds).map(({test}) => test);
+    if (open.length) {
+      throw new CoreConflict("Failed tests require current, cited retest evidence before OT passes: " + open.join(", ") +
+        (evidence.some(e => open.includes(e.testId) && e.verdict !== "PASS") ? ". This candidate itself holds the failure, so the fix needs a new candidate (replace_candidate)" : ""));
     }
   }
 

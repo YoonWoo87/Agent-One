@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { openDecisionDigest } from "../../packages/runtime/decision-digest.mjs";
+import { digestMessage, openDecisionDigest } from "../../packages/runtime/decision-digest.mjs";
 import { SUBJECT } from "../../packages/runtime/update-briefing.mjs";
 
 const day = 24 * 3600_000;
@@ -107,4 +107,11 @@ test("objections and proposals are shown with the secretary's answer", async () 
   assert.equal((await digest.tick(day)).state, "sent");
   assert.match(f.text, /이의 1 · ui_ux_pm · 달력이 먼저여야 합니다/u);
   assert.match(f.text, /ownerSaid/u);
+});
+
+test("repeated decisions become one line with a count", () => {
+  const row = { item: 7, kind: "decision", text: "진행 확인" };
+  const text = digestMessage([row, { ...row, item: 8 }, row, row], "2026-12-27");
+  assert.equal(text.match(/Item 7 /gu).length, 1);
+  assert.match(text, /진행 확인 \(같은 결정 3번\)/u);
 });

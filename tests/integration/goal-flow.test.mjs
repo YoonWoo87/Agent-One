@@ -109,6 +109,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     otAssignment="test-first";
     await evidence(evaluator,a.candidate,"ot:reopen","FAIL");
     await completeOt("test-first",a.candidate,"FAIL");
+    // 실패가 적힌 후보는 다시 검수해도 합격할 수 없으므로 보내기 전에 새 후보를 요구한다.
+    await assert.rejects(producer("assign_role",otJob("same-candidate")),/already failed ot:reopen.*replace_candidate/);
     assert.equal((await producer("finish",{...a.candidate,unresolved:0})).state,"blocked");
     assert.equal(reports.length,0);
     assert.equal((await producer("collect_role",job)).outputReview.state,"missing");

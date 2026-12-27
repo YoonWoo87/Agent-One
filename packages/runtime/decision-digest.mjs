@@ -14,15 +14,28 @@ const checkKept = 7 * day;
 const kinds = { close: "닫음", screen: "화면(먼저 만듦)" };
 const flat = (value, size) => String(value ?? "").replace(/\s+/gu, " ").trim().slice(0, size);
 
+// 같은 Item에 같은 결정이 되풀이되면 마지막 것 한 줄로 묶는다.
+function merged(rows) {
+  const lines = new Map();
+  for (const row of rows) {
+    const key = `${row.item}|${row.kind}|${row.text}`, count = (lines.get(key)?.count ?? 0) + 1;
+    lines.delete(key);
+    lines.set(key, { row, count });
+  }
+  return [...lines.values()];
+}
+// 정한 날을 적어 이미 끝난 일이 앞으로 할 일처럼 읽히지 않게 한다.
+const when = (at) => { const date = new Date(at); return at ? ` (${date.getMonth() + 1}월 ${date.getDate()}일에 정함)` : ""; };
+
 export function digestMessage(rows, date, checks = [], report = [], issues = []) {
   return [
     `[비서 자율 결정 요약 ${date}] 지난 요약 뒤 비서가 소유자에게 묻지 않고 정한 것입니다.`,
     "이 목록을 소유자에게 짧게 그대로 보여 주세요. 바꾸고 싶은 것이 있으면 해당 Item에서 말해 달라고 한 줄 덧붙이고, 이 대화에서는 다른 일을 하지 마세요.",
     "",
-    ...(rows.length ? [] : ["- 새로 정한 것이 없습니다."]), ...rows.map((row) => `- Item ${row.item} · ${kinds[row.kind] ?? "결정"} · ${row.text}`),
+    ...(rows.length ? [] : ["- 새로 정한 것이 없습니다."]), ...merged(rows).map(({ row, count }) => `- Item ${row.item} · ${kinds[row.kind] ?? "결정"} · ${row.text}${when(row.at)}${count > 1 ? ` (같은 결정 ${count}번)` : ""}`),
     ...(report.length ? ["", "지난 요약 뒤 Item의 시간이 간 곳입니다. 풀리지 않은 대기에 소유자의 답이나 조치가 필요한 것이 있으면 그 Item을 먼저 말해 주세요.",
       ...report.map((line) => `- ${line}`)] : []),
-    ...(issues.length ? ["", "봇들이 지시에 낸 이의와 제안, 비서의 답입니다. 소유자가 비서와 다르게 정하면 issue_board의 answer에 그 말을 ownerSaid로 적고 해당 Item에 반영하세요.",
+    ...(issues.length ? ["", "봇들이 지시에 낸 이의와 제안, 비서의 답입니다. 소유자가 비서와 다르게 정하면 issue_board의 answer에 그 말을 ownerSaid로 적고 해당 Item에 반영하세요. 이의는 모두, 제안은 같은 것끼리 묶어 도움이 클 것부터 다섯 가지 안으로 소유자에게 보여 주세요. 제안을 통째로 빼지 마세요.",
       ...issues.map((line) => `- ${line}`)] : []),
     ...(checks.length ? ["", "소유자만 할 수 있는 확인입니다. 급하지 않으며 답이 없어도 일은 계속됩니다. 소유자가 이 대화에서 결과를 말하면 owner_checks의 settle로 적고, 안 된다고 하면 고칠 Item을 하나 만드세요.",
       ...checks.map((check) => `- 확인 ${check.id} · Item ${check.item} · ${check.text}`)] : []),
@@ -45,7 +58,7 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, timeReport =
       .run(...keys.map((key) => fields[key]), scope);
   };
   const insert = db.prepare("INSERT INTO runtime_self_decision(scope,at,item,kind,text) VALUES(?,?,?,?,?)");
-  const unsent = db.prepare("SELECT rowid,item,kind,text FROM runtime_self_decision WHERE scope=? AND rowid>? ORDER BY rowid LIMIT ?");
+  const unsent = db.prepare("SELECT rowid,at,item,kind,text FROM runtime_self_decision WHERE scope=? AND rowid>? ORDER BY rowid LIMIT ?");
 
   function record({ item, kind, text, at = Date.now() }) {
     insert.run(scope, at, item, kind, flat(text, 1200));
