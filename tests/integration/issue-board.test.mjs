@@ -10,7 +10,7 @@ function setup() {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE runtime_assignment(scope TEXT,assignment TEXT,role TEXT,reply TEXT,replied_at INTEGER) STRICT");
   const reply = (assignment, body, at = Date.now()) => db.prepare("INSERT INTO runtime_assignment VALUES('s',?,'software_pm',?,?)").run(assignment, JSON.stringify(body), at);
-  return { reply, issues: openIssueBoard({ db, scope: "s" }) };
+  return { db, reply, issues: openIssueBoard({ db, scope: "s" }) };
 }
 
 test("an objection without evidence becomes a proposal, and repeated reads add nothing", () => {
@@ -55,6 +55,14 @@ test("the owner's words stay in front of the secretary until answered", () => {
   assert.equal(shown.objections, undefined);
   f.issues.board({ answer: { id: added.open[0].id, verdict: "accept", reason: "차례 대기를 없앰" } });
   assert.deepEqual(f.issues.raisedBy("a1"), {});
+});
+
+test("the owner's words are shown in the chat that heard them", () => {
+  const f = setup(), travel = openIssueBoard({ db: f.db, scope: "s", chat: "travel" }), v3 = openIssueBoard({ db: f.db, scope: "s", chat: "v3" });
+  travel.board({ add: "왜 이렇게 오래 걸려" });
+  assert.equal(travel.raisedBy("a1").ownerWords.length, 1);
+  assert.deepEqual(v3.raisedBy("a1"), {});
+  assert.match(v3.report(0)[0], /비서가 아직 답하지 않음$/u);
 });
 
 test("a finished fix without a place to see it asks the secretary to name one", () => {
