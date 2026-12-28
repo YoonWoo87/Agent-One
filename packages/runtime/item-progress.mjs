@@ -1551,7 +1551,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   async function noteOpenQuestion(item,job,now) {
     const eventId=item.question?.eventId, key=`${followupPrefix}question:${eventId}`;
     if (item.status!=="needs_you" || !itemEventId.test(eventId ?? "") || getRecovery.get(scope,item.uid,key)?.submitted) return;
-    const {at}=db.prepare("SELECT max(asked_at) AS at FROM runtime_item_question WHERE scope=? AND item=?").get(scope,item.uid);
+    // 질문 기록이 생기기 전에 올린 질문은 Item이 마지막으로 바뀐 때부터 센다(2026-12-28 Item 142).
+    const at=db.prepare("SELECT max(asked_at) AS at FROM runtime_item_question WHERE scope=? AND item=?").get(scope,item.uid).at ?? item.updatedAt;
     if (!at || now-at<quietFirst || tracks.running(item.uid) || openAssignees(item).length || workInProgress(item).length ||
         capacityWaits(itemGoals(item.uid),job.chat).length || nasQueued(item) || backgroundWork(job.chat,now) || !await quietlyFinished(job.chat)) return;
     queueRecovery.run(scope,item.uid,key,item.version,item.number,job.bot,job.chat,
