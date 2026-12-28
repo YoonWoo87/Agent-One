@@ -10,6 +10,8 @@ export const handoffRule="Keep handoffFile in your bot home current after each f
 export const workspaceRule="Make git worktrees inside the project's checkout on this computer at .worktrees/<name>, and keep designs, evidence, deploy preparation and scratch files at .agent-one/<assignment>/ in the same checkout. "+
   "List both folders in that repository's .git/info/exclude. Never create work folders at a drive root or a shared short path such as C:\\wt, and give team members and workers the same locations. "+
   "When the assignment ends and its branch is merged or its candidate recorded, remove the worktree with git worktree remove.";
+// 시험이 시스템 임시 폴더에 남긴 폴더 2만여 개가 C 드라이브 12.7GB를 차지했다(2026-12-28). PM과 독립 OT 모두 시험을 돌리므로 모든 배정에 넣는다.
+export const tempRule="Make temporary folders for tests in .agent-one/<assignment>/tmp/ inside the project's checkout (point TEMP, TMP and --basetemp there, and keep .agent-one/ in .git/info/exclude), and before you reply delete only the ones you made; if a test cannot run there, for example because the path is too long, use the system temporary folder and delete yours the same way.";
 // PM 대화(Claude 자동 모드)는 운영 쓰기를 안전장치가 막는다(2026-12-19 Item 153). 운영 쓰기는 비서가 소유자 승인으로 Agent-One 실행기(nas_script_run)에서만 실행한다.
 export const operationRule="Never run writes to the NAS or a production database from this chat, even if the instructions ask for it: app server or gateway swaps, schema or table changes, data fixes, service restarts. "+
   "Read-only checks are fine. Instead, write each operation as a script under .agent-one/<assignment>/, run its read-only checks, and return requiredOutputs.operationScripts as an array of "+
