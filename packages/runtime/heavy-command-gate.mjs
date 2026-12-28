@@ -48,14 +48,18 @@ const dockerBuild = String.raw`\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:(?:(?:buildx|i
 const imageTool = tool("docker", dockerBuild);
 const imageProcess = new RegExp(String.raw`(?:^|[\\/])docker(?:-buildx|-compose)?(?:\.exe)?` + dockerBuild, "iu");
 
+// 명령에 붙인 # agent-one:… 표시를 찾는다. 따옴표 안의 글은 설명이나 예약 문구라 빼고, 셸에 넘기는 명령(-c, -Command)만 남긴다.
+const marked = (command, names) => new RegExp(String.raw`#\s*agent-one:(?:${names})\b`, "iu").test(
+  command.replace(/(\s-(?:l?c|Command)\s+)?(?:"[^"]*"|'[^']*')/giu, (text, shell) => shell ? text : ""));
+
 // 컨테이너 이미지를 만드는 명령인지 판단한다. 스크립트가 안에서 만들면 # agent-one:image를 적는다.
-export const isImageBuild = command => typeof command === "string" && (/#\s*agent-one:image\b/iu.test(command) ||
+export const isImageBuild = command => typeof command === "string" && (marked(command, "image") ||
   command.replace(/["']/gu, "").split(/[;&|\r\n]+/u).some(part => imageTool.test(part) && !/\s--help(?=\s|$)/u.test(part)));
 
 // 봇이 실행하려는 셸 명령이 차례를 기다려야 하는 무거운 명령인지 판단한다.
 export function isHeavyCommand(command) {
   if (typeof command !== "string") return false;
-  if (/#\s*agent-one:(?:heavy|deploy)\b/iu.test(command) || isImageBuild(command)) return true;
+  if (marked(command, "heavy|deploy") || isImageBuild(command)) return true;
   // 봇이 스스로 10분 이상 걸릴 것으로 잡은 스크립트는 표시가 없어도 큰 계산으로 본다.
   const allowed = command.match(/\btimeout(?:\s+-\S+(?:\s+\d\S*)?)*\s+(\d+)([smh]?)\s[^;&|\r\n]*(?:python|node)/iu);
   if (allowed && Number(allowed[1]) * ({m:60, h:3600}[allowed[2].toLowerCase()] ?? 1) >= 600) return true;
@@ -67,7 +71,7 @@ export function isHeavyCommand(command) {
 }
 
 // 배포에 쓰는 빌드는 다른 시험과 빌드보다 먼저 시작한다.
-export const isDeployCommand = command => typeof command === "string" && /#\s*agent-one:deploy\b/iu.test(command);
+export const isDeployCommand = command => typeof command === "string" && marked(command, "deploy");
 // 줄은 요청한 시각 순서다. 배포 빌드는 이만큼 앞선 시각으로 적어, 먼저 온 다른 명령보다 앞에 선다.
 const deployLead = 2 ** 42;
 
