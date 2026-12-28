@@ -12,10 +12,11 @@ export const voiceRule = "You may disagree. If from your expertise the instructi
   "Put proposals:[...] there too, up to three Korean sentences on what the instructions lacked or what in this way of working cost time and how to fix it. " +
   "Leave both out when there is nothing real to say. Never put credentials or private data in them.";
 
-export function openIssueBoard({ db, scope }) {
+export function openIssueBoard({ db, scope, chat = null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_issue(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL,
     role TEXT, text TEXT NOT NULL, evidence TEXT, at INTEGER NOT NULL, verdict TEXT, reason TEXT, answered_at INTEGER, owner_said TEXT,
     UNIQUE(scope,kind,source,text)) STRICT`);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_issue') WHERE name='chat'").get()) db.exec("ALTER TABLE runtime_issue ADD COLUMN chat TEXT");
   const insert = db.prepare("INSERT INTO runtime_issue(scope,kind,source,role,text,evidence,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
   const recent = db.prepare("SELECT * FROM runtime_issue WHERE scope=? AND at>? ORDER BY id");
   const open = (row) => row.kind !== "proposal" && row.verdict === null;
@@ -37,11 +38,11 @@ export function openIssueBoard({ db, scope }) {
   }
 
   // 회신을 모은 비서에게 그 배정의 답하지 않은 이의를 바로 보여 준다.
-  // 답하지 않은 소유자의 말도 함께 보여, 적어만 두고 하루 요약까지 묻히지 않게 한다.
+  // 답하지 않은 소유자의 말은 그 말을 들은 대화에 함께 보여, 적어만 두고 하루 요약까지 묻히지 않게 한다.
   const ownerNext = "소유자가 진행 방식에 대해 한 말에 아직 답이 없습니다. 이번 차례에 원인을 확인해 issue_board의 answer로 무엇을 바꿨는지(accept) 또는 바꾸지 않는 까닭(reject)을 적고, 소유자가 그 말을 한 대화에서도 쉬운 말로 답하세요.";
   function raisedBy(assignment) {
     scan();
-    const all = recent.all(scope, Date.now() - kept).filter(open), said = all.filter((row) => row.kind === "owner");
+    const all = recent.all(scope, Date.now() - kept).filter(open), said = all.filter((row) => row.kind === "owner" && (!row.chat || row.chat === chat));
     const rows = all.filter((row) => row.source === assignment && row.kind !== "owner");
     return { ...(said.length ? { ownerWords: said.map(view), ownerWordsNext: ownerNext } : {}), ...(rows.length ? { objections: rows.map(view),
       objectionsNext: "담당이 지시에 이의를 냈습니다. 근거를 직접 확인하고 이번 차례에 issue_board의 answer로 답하세요. 맞으면 accept로 받아들여 지시를 고치고, 아니면 reject에 근거를 적으세요. 소유자의 하루 요약에 양쪽이 나란히 실립니다. 일은 멈추지 않습니다." } : {}) };
@@ -51,6 +52,7 @@ export function openIssueBoard({ db, scope }) {
     if (add !== undefined) {
       if (!flat(add, 500)) throw Error("add needs the owner's words, one to 500 characters");
       insert.run(scope, "owner", "owner", null, flat(add, 500), null, Date.now());
+      db.prepare("UPDATE runtime_issue SET chat=? WHERE scope=? AND kind='owner' AND text=? AND chat IS NULL").run(chat, scope, flat(add, 500));
     }
     if (answer !== undefined) {
       const { id, verdict, reason, ownerSaid } = answer ?? {};

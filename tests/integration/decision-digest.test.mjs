@@ -115,3 +115,22 @@ test("repeated decisions become one line with a count", () => {
   assert.equal(text.match(/Item 7 /gu).length, 1);
   assert.match(text, /진행 확인 \(같은 결정 3번\)/u);
 });
+
+test("a busy day fits in one digest, and unanswered words are answered before they are shown", () => {
+  const long = "가".repeat(300), rows = [{ item: 1, kind: "screen", text: long }, ...Array.from({ length: 30 }, (_, index) => ({ item: index + 2, kind: "decision", text: long }))];
+  const text = digestMessage(rows, "2026-12-28", [], [], ["소유자의 말 3 · 왜 이렇게 오래 걸려 · 비서가 아직 답하지 않음"]);
+  assert.match(text, /스무 줄 안으로/u);
+  assert.ok(text.includes(`Item 1 · 화면(먼저 만듦) · ${long}`), "a screen keeps where to see it");
+  assert.ok(text.includes(`Item 2 · 결정 · ${"가".repeat(140)}…`));
+  assert.match(text, /answer로 먼저 답하고/u);
+  assert.doesNotMatch(digestMessage(rows.slice(0, 3), "2026-12-28", [], [], ["제안 1 · 고침"]), /스무 줄|먼저 답하고/u);
+});
+
+test("a hundred decisions go out in one day", async () => {
+  const f = setup();
+  f.orca.chats.push({ id: "news1", closed: false, title: SUBJECT });
+  for (let item = 1; item <= 101; item++) f.digest.record({ item, kind: "decision", text: "결정 " + item });
+  await f.digest.tick(day);
+  assert.match(f.sent()[0][3], /결정 100(?!\d)/u);
+  assert.doesNotMatch(f.sent()[0][3], /결정 101/u);
+});

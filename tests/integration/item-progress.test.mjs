@@ -3241,6 +3241,22 @@ test("An assignment past twice its time is shown even while the owner's answer i
   assert.equal(f.item.status,"needs_you");
 });
 
+test("A question asked before questions were recorded is still noticed",async t => {
+  const f=fixture(t);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  assert.equal((await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion:"유료 API를 쓸까요?",ownerSteps:["유료 API 승인"]})).state,"needs_you");
+  { using db=f.openDatabase(); db.prepare("DELETE FROM runtime_item_question").run(); }
+  f.turn="done";
+  const woken=()=>f.deliveries.filter(delivery=>delivery.text.includes("question_open_without_work")).length;
+  const pass=async()=>{ f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  f.item.updatedAt=Date.now()-10*60_000;
+  await pass();
+  assert.equal(woken(),0,"asked ten minutes ago");
+  f.item.updatedAt=Date.now()-9*24*3600_000;
+  await pass();
+  assert.equal(woken(),1);
+});
+
 test("A question left open without other work wakes the secretary once to go on with what needs no answer",async t => {
   const f=fixture(t);
   f.refuseHostWrites=true;

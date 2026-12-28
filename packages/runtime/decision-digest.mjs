@@ -7,7 +7,8 @@ const local = ["--environment", "local", "--json"];
 const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const day = 24 * 3600_000;
 // 한 번에 싣는 결정 수. 남은 것은 다음 요약에 이어서 싣는다.
-const perDigest = 40;
+// 하루에 정하는 것이 40건을 넘어 요약이 며칠씩 밀렸다(2026-12-28: 133건). 줄은 짧게 하고 화면 결정만 볼 곳까지 싣는다.
+const perDigest = 100, lineSize = 140;
 const recheck = 10 * 60_000;
 // 소유자만 할 수 있는 확인은 일을 막지 않는다. 이 기간 동안 하루 요약에 보여 주고, 답이 없으면 확인하지 않은 채로 내린다.
 const checkKept = 7 * day;
@@ -32,10 +33,12 @@ export function digestMessage(rows, date, checks = [], report = [], issues = [])
     `[비서 자율 결정 요약 ${date}] 지난 요약 뒤 비서가 소유자에게 묻지 않고 정한 것입니다.`,
     "이 목록을 소유자에게 짧게 그대로 보여 주세요. 바꾸고 싶은 것이 있으면 해당 Item에서 말해 달라고 한 줄 덧붙이고, 이 대화에서는 다른 일을 하지 마세요.",
     "",
-    ...(rows.length ? [] : ["- 새로 정한 것이 없습니다."]), ...merged(rows).map(({ row, count }) => `- Item ${row.item} · ${kinds[row.kind] ?? "결정"} · ${row.text}${when(row.at)}${count > 1 ? ` (같은 결정 ${count}번)` : ""}`),
+    ...(rows.length > 20 ? ["많으므로 화면(먼저 만듦)은 하나씩 모두, 나머지는 Item마다 한 줄로 묶어 스무 줄 안으로 보여 주세요. 자세한 내용은 각 Item에 있다고 적으세요."] : []),
+    ...(rows.length ? [] : ["- 새로 정한 것이 없습니다."]), ...merged(rows).map(({ row, count }) => `- Item ${row.item} · ${kinds[row.kind] ?? "결정"} · ${row.kind === "screen" || row.text.length <= lineSize ? row.text : row.text.slice(0, lineSize).toWellFormed() + "…"}${when(row.at)}${count > 1 ? ` (같은 결정 ${count}번)` : ""}`),
     ...(report.length ? ["", "지난 요약 뒤 Item의 시간이 간 곳입니다. 풀리지 않은 대기에 소유자의 답이나 조치가 필요한 것이 있으면 그 Item을 먼저 말해 주세요.",
       ...report.map((line) => `- ${line}`)] : []),
     ...(issues.length ? ["", "봇들이 지시에 낸 이의와 제안, 비서의 답입니다. 소유자가 비서와 다르게 정하면 issue_board의 answer에 그 말을 ownerSaid로 적고 해당 Item에 반영하세요. 이의는 모두, 제안은 같은 것끼리 묶어 도움이 클 것부터 다섯 가지 안으로 소유자에게 보여 주세요. 제안을 통째로 빼지 마세요.",
+      ...(issues.some((line) => line.endsWith("비서가 아직 답하지 않음")) ? ["'비서가 아직 답하지 않음'이 붙은 것은 보여 주기 전에 이 대화에서 원인을 확인해 issue_board의 answer로 먼저 답하고, 그 답과 함께 보여 주세요."] : []),
       ...issues.map((line) => `- ${line}`)] : []),
     ...(checks.length ? ["", "소유자만 할 수 있는 확인입니다. 급하지 않으며 답이 없어도 일은 계속됩니다. 소유자가 이 대화에서 결과를 말하면 owner_checks의 settle로 적고, 안 된다고 하면 고칠 Item을 하나 만드세요.",
       ...checks.map((check) => `- 확인 ${check.id} · Item ${check.item} · ${check.text}`)] : []),
