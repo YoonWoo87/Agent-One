@@ -278,5 +278,11 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     return goals.flatMap(({goal, revision}) => find.all(scope, goal, revision, chat, now() - forgetAfter).map(row=>row.assignment));
   }
 
-  return {admit, resendLater, recordLoad, reconcile, running, waitingFor};
+  // 이 대화에 다시 보내라고 알렸지만 아직 보내지 않은 배정이다. 알림은 대화의 차례가 끝나야 전달되므로 일하는 중인 대화는 도구 결과로 안다.
+  function announced(chat) {
+    return db.prepare("SELECT goal AS goalId,revision,assignment AS assignmentId FROM runtime_capacity_wait WHERE chat=? AND woken_at>=? ORDER BY woken_at,rowid")
+      .all(chat, now() - rewakeAfter).map(row=>({...row}));
+  }
+
+  return {admit, resendLater, recordLoad, reconcile, running, waitingFor, announced};
 }

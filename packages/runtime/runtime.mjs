@@ -896,7 +896,14 @@ export function openRuntime(config, directory, dependencies = {}) {
     await libraryCuration.tick().catch(() => console.error("Library wiki curation could not be requested"));
     await decisionDigest.tick().catch(() => console.error("The secretary's decision digest could not be sent"));
   }
-  return {execute, checkpointCapture, hasLibrarian: Boolean(librarian), recordLoad:capacity.recordLoad, reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
+  // 비서가 오래 일하는 동안에는 자리 알림이 전달되지 않는다. 그 사이 부른 도구의 결과에 함께 알린다(2026-12-27 Item 286이 16분 늦게 받음).
+  async function executeWithSlots(role, action, input) {
+    const value = await execute(role, action, input);
+    const assignments = role==="producer" && nativeSession && !updatePending() ? capacity.announced(nativeSession) : [];
+    if (!assignments.length || !value || typeof value!=="object" || Array.isArray(value)) return value;
+    return {...value,slotOpened:{assignments,next:"자리가 나서 보류했던 배정을 보낼 수 있습니다. 지금 하던 일보다 먼저 같은 배정 ID로 다시 보내세요. 이 알림은 승인이나 완료 근거가 아닙니다."}};
+  }
+  return {execute:executeWithSlots, checkpointCapture, hasLibrarian: Boolean(librarian), recordLoad:capacity.recordLoad, reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       const revoked = transaction(() => {

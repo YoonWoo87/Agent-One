@@ -607,6 +607,26 @@ test("An ending turn keeps a formal Item whose next assignment waits for a slot"
   assertQuiet(f);
 });
 
+// 비서가 한 차례를 오래 이어가면 자리 알림이 전달되지 않는다. 그동안 부른 도구의 결과로 알린다(2026-12-27 Item 286).
+test("A secretary still in its turn learns from any tool result that a held assignment can be sent",async t => {
+  const f=fixture(t), goalId="formal-slot-opened", revision=1;
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  f.update={tag:"v9.9.9"};
+  await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"});
+  f.update=undefined;
+  assert.equal((await f.call("item_progress",{itemNumber})).slotOpened,undefined);
+  const db=f.openDatabase();
+  db.prepare("UPDATE runtime_capacity_wait SET woken_at=?,wakes=1").run(Date.now());
+  db.close();
+  const seen=await f.call("item_progress",{itemNumber});
+  assert.deepEqual(seen.slotOpened.assignments,[{goalId,revision,assignmentId:"build-1"}]);
+  assert.match(seen.slotOpened.next,/같은 배정 ID/u);
+  // 새 판본 설치를 기다리는 동안에는 보낼 수 없으므로 알리지 않는다.
+  f.update={tag:"v9.9.9"};
+  assert.equal((await f.call("item_progress",{itemNumber})).slotOpened,undefined);
+});
+
 // 자리 대기는 24시간만 인정한다. 그보다 오래된 행은 reconcile이 지우기 전에도 Item을 붙잡지 않는다(PR 185 검수 권고).
 test("A slot wait older than twenty-four hours no longer keeps the Item in progress",async t => {
   const f=fixture(t), goalId="formal-slot-wait-aged", revision=1;
