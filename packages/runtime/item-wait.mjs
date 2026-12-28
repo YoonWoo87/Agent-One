@@ -44,7 +44,7 @@ export function openItemWait({db,scope,releases,deployedSince}) {
     if (result==="deployed" && liveSince(other.uid)) return {reason:"result_ready",
       next:"그 Item의 배포는 이미 운영에 켜졌습니다. 닫히기를 기다리지 말고 지금 이어가세요. 앞으로 나갈 다음 배포가 꼭 필요하면 result를 redeployed로 적으세요."};
   }
-  const note=(other,{result,what})=>`Agent-One [item:${other.number}:${other.uid}] Item ${other.number}${kinds[result]} 재개 · ${what.replace(/\s+/gu," ").trim()}`.slice(0,200).toWellFormed();
+  const note=(other,{result,what})=>`Agent-One [item:${other.number}:${other.uid}] Item ${other.number}${kinds[result]} 재개 · ${what.replace(/\s+/gu," ").trim()}`.slice(0,200).toWellFormed().trimEnd();
   const save=(item,other,{result,what})=>db.prepare(`INSERT INTO runtime_item_wait VALUES(?,?,?,?,?,?) ON CONFLICT(scope,item) DO UPDATE SET
     other=excluded.other,result=excluded.result,what=excluded.what`).run(scope,item.uid,item.number,other.uid,result,what.trim());
   const clear=uid=>db.prepare("DELETE FROM runtime_item_wait WHERE scope=? AND item=?").run(scope,uid);
@@ -57,5 +57,6 @@ export function openItemWait({db,scope,releases,deployedSince}) {
     return live && {status:"deployed",key:"deployed:"+live};
   }
   const waitedBy=uid=>db.prepare("SELECT item_number AS itemNumber,result,what FROM runtime_item_wait WHERE scope=? AND other=? ORDER BY item_number").all(scope,uid).map(row=>({...row}));
-  return {refuse,note,save,clear,ready,waitedBy};
+  const reason=uid=>get.get(scope,uid)?.what;
+  return {refuse,note,save,clear,ready,waitedBy,reason};
 }
