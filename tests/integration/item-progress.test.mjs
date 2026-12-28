@@ -3225,6 +3225,52 @@ test("An assignment past twice its allotted time is shown to the secretary once"
   assert.match(woken()[0].text,/할당 시간의 두 배/u);
 });
 
+// 질문이 떠 있는 Item은 감시 목록에 없어, 시간을 넘긴 배정도 멈춘 일도 알리지 못했다(2026-12-28 Item 283).
+test("An assignment past twice its time is shown even while the owner's answer is pending",async t => {
+  const f=fixture(t), goalId="formal-overtime-ask", revision=1;
+  await f.call("bind_formal_item",{itemNumber,expectedVersion:8,goals:[target(goalId)]});
+  await f.call("register_chat_goal",{goalId,revision,objective:"Build and publish",requiredTestIds:["proof"],chatId});
+  await f.call("assign_role",{goalId,revision,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build the signed bundle"});
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,approvalKind:"cost",approvalQuestion:"유료 API를 쓸까요?",ownerSteps:["유료 API 승인"]})).state,"needs_you");
+  { using db=f.openDatabase();
+    db.prepare("UPDATE runtime_assignment SET sending_at=?,body=json_set(body,'$.timeAllotted',json('{\"limitMinutes\":30}'))").run(Date.now()-70*60_000); }
+  const check=async()=>{ f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  await check(); await check();
+  assert.equal(f.deliveries.filter(delivery=>delivery.text.includes("assignment_over_time")).length,1);
+  assert.equal(f.item.status,"needs_you");
+});
+
+test("A question left open without other work wakes the secretary once to go on with what needs no answer",async t => {
+  const f=fixture(t);
+  f.refuseHostWrites=true;
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const pass=async minutes => { t.mock.timers.tick(minutes*60_000); f.recoveryDue(); f.restart(); await f.reconcile(); f.recoveryDue(); await f.reconcile(); };
+  const woken=()=>f.deliveries.filter(delivery=>delivery.text.includes("question_open_without_work"));
+  assert.equal((await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion:"유료 API를 쓸까요?",ownerSteps:["유료 API 승인"]})).state,"needs_you");
+  await pass(31);
+  assert.equal(woken().length,0,"the secretary is still working");
+  f.turn="done";
+  await pass(2);
+  assert.equal(woken().length,1);
+  assert.match(woken()[0].text,/같은 질문을 다시 올리지 마세요/u);
+  assert.equal(f.item.status,"needs_you");
+  await pass(300); await pass(300);
+  assert.equal(f.deliveries.length,1);
+});
+
+test("A question answered before the wake goes out sends nothing",async t => {
+  const f=fixture(t);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  await f.call("advance_item",{...noWake,approvalKind:"cost",approvalQuestion:"유료 API를 쓸까요?",ownerSteps:["유료 API 승인"]});
+  f.turn="done";
+  f.beforeRecovery=()=>{ f.item.status="in_progress"; f.item.question=null; f.item.version++; };
+  t.mock.timers.tick(31*60_000); f.restart(); await f.reconcile();
+  assert.equal(f.deliveries.length,0);
+});
+
 // 소유자가 처음에 모두 승인하고 결과까지 가라고 한 일은 묻지 않고 끝까지 가되, 엇나가거나 헛돌면 멈춘다(2026-12-26 소유자 결정).
 test("The finish track runs without questions, needs an independent check per step, pauses past its budget and reports once",async t => {
   const f=fixture(t), goalId="formal-finish", revision=1, words="전부 승인할 테니 묻지 말고 결과까지 내줘";

@@ -4,6 +4,15 @@ const commitPattern=/^[a-f0-9]{40}$/u;
 const line=(value,max)=>typeof value==="string" && value.trim()!=="" && value.isWellFormed() && value.length<=max;
 const outcomes=new Set(["applied","excluded","rolled_back"]);
 
+// 화면이 바뀐 수정인데 소유자가 볼 곳이 회신에 없으면 비서에게 그 자리에서 적게 한다. 일은 막지 않는다.
+export function screenNext(reply) {
+  let release;
+  try { release=JSON.parse(reply).requiredOutputs?.release; } catch { return {}; }
+  if (!release || typeof release!=="object" || Array.isArray(release) || release.preview || /^no screen change/iu.test(release.previewSkipped ?? "")) return {};
+  return {screenNext:(release.previewSkipped ? `미리보기를 띄우지 못한 까닭 — ${String(release.previewSkipped).slice(0,300)}. ` : "회신에 미리보기도, 띄우지 못한 까닭도 없습니다. ")+
+    "사용자가 보는 화면이 바뀐 수정이면 배포 뒤 볼 수 있는 화면 이름을 whereToSee에 적어 record_decision으로 남기세요. 하루 요약에 실립니다. 화면이 그대로면 넘어가세요. 다시 맡기거나 기다리지 않습니다."};
+}
+
 export function openReleaseBundle({db,scope,transaction}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_release_bundle(
     scope TEXT NOT NULL,item TEXT NOT NULL,item_number INTEGER NOT NULL,project TEXT NOT NULL,state TEXT NOT NULL,

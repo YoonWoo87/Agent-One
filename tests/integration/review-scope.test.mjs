@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { changedSinceReview } from "../../packages/runtime/review-scope.mjs";
+import { changedSinceReview, reviewedCommit } from "../../packages/runtime/review-scope.mjs";
 
 test("a candidate with only an unfinished verdict is not treated as reviewed", () => {
   const db=new DatabaseSync(":memory:");
@@ -20,5 +20,22 @@ test("a candidate with only an unfinished verdict is not treated as reviewed", (
   add("failed","FAIL");
   add("later","UNPROVEN");
   assert.equal(since(),"failed");
+  db.close();
+});
+
+test("a goal without a registered candidate continues from the last fully reviewed commit", () => {
+  const db=new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE runtime_assignment(scope TEXT,goal TEXT,revision INTEGER,role TEXT,reply TEXT,replied_at INTEGER)");
+  const add=(role,requiredOutputs,at)=>db.prepare("INSERT INTO runtime_assignment VALUES('s','g',1,?,?,?)").run(role,JSON.stringify({disposition:"ready",requiredOutputs}),at);
+  const last=()=>reviewedCommit(db,"s",{goalId:"g",revision:1});
+  assert.equal(last(),undefined);
+  add("software_pm",{reviewedCommit:"c".repeat(40)},9);
+  add("ot",{reviewedCommit:"abc1234"},8);
+  assert.equal(last(),undefined);
+  add("ot",{reviewedCommit:"a".repeat(40)},1);
+  add("ot",{reviewedCommit:"b".repeat(40)},2);
+  add("ot",{verdict:"UNPROVEN"},3);
+  assert.equal(last(),"b".repeat(40));
+  assert.equal(reviewedCommit(db,"s",{goalId:"g",revision:2}),undefined);
   db.close();
 });
