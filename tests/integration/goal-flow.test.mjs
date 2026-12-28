@@ -105,6 +105,7 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.deepEqual(firstOt.otEvaluation.testIds,[]);
     assert.equal(firstOt.changedSinceReview,undefined);
     assert.match(firstOt.reviewRule,/every defect/);
+    assert.match(firstOt.tempRule,/\.agent-one\/<assignment>\/tmp\//);
     assert.match(firstOt.returnFormat,/evidence\.testId=ot:reopen and evidence\.id=observation-reopen-1/);
     otAssignment="test-first";
     await evidence(evaluator,a.candidate,"ot:reopen","FAIL");
