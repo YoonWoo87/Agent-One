@@ -290,5 +290,51 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
       const status=await producer("goal_status",baseline);
       assert.equal(status.assignments.find(entry=>entry.assignment===review.assignmentId).replied,0);
     });
+
+    await t.test("reconciles exact UNPROVEN and NOT_RUN follow-ups from another producer principal", async (t) => {
+      const followupConfig={...config,producerId:"secretary-followup"};
+      const followupRuntime=openRuntime(followupConfig,scratch.path,deps);
+      const followupProducer=(name,args)=>followupRuntime.execute("producer",name,args);
+      try {
+        for (const verdict of ["UNPROVEN","NOT_RUN"]) await t.test(verdict,async()=>{
+          const suffix=verdict.toLowerCase();
+          const baseline={...goal,goalId:"followup-"+suffix};
+          await producer("register_goal",baseline);
+          const submitted=await producer("submit",{...baseline,files:files("follow-up-"+suffix)});
+          const candidate=submitted.candidate;
+          const priorId="prior-"+suffix;
+          const priorObserved=verdict==="NOT_RUN"?"":"The expected result has not been demonstrated";
+          await producer("evidence",{...candidate,id:priorId,testId:"save",verdict,sourceRef:"result.txt",
+            expected:"saved",observed:priorObserved});
+          assert.equal((await producer("goal_status",baseline)).requiredTests[0].status,verdict);
+
+          await assert.rejects(producer("evidence",{...candidate,id:"self-"+suffix,testId:"save",verdict:"PASS",
+            sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:priorId}),/different principal/);
+          if (verdict==="UNPROVEN") {
+            await assert.rejects(followupProducer("evidence",{...candidate,id:"wrong-expected-"+suffix,testId:"save",
+              verdict:"PASS",sourceRef:"result.txt",expected:"different",observed:"different",supersedesEvidenceId:priorId}),/match the prior/);
+            await assert.rejects(followupProducer("evidence",{...candidate,candidateSha256:"0".repeat(64),
+              id:"wrong-candidate-"+suffix,testId:"save",verdict:"PASS",sourceRef:"result.txt",expected:"saved",
+              observed:"saved",supersedesEvidenceId:priorId}),/Candidate mismatch/);
+          }
+
+          const followupId="followup-pass-"+suffix;
+          await followupProducer("evidence",{...candidate,id:followupId,testId:"save",verdict:"PASS",
+            sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:priorId});
+          const status=await followupProducer("goal_status",baseline);
+          assert.equal(status.requiredTests[0].status,"PASS");
+          const history=status.history.filter(entry=>entry.candidate===candidate.candidateSha256);
+          const prior=history.find(entry=>entry.evidence.id===priorId)?.evidence;
+          const followup=history.find(entry=>entry.evidence.id===followupId)?.evidence;
+          assert.equal(prior?.verdict,verdict);
+          assert.equal(prior?.submittedBy,config.producerId);
+          assert.equal(prior?.supersedesEvidenceId,undefined);
+          assert.equal(followup?.submittedBy,followupConfig.producerId);
+          assert.equal(followup?.supersedesEvidenceId,priorId);
+        });
+      } finally {
+        followupRuntime.close();
+      }
+    });
   } finally {rt.close();}
 });
