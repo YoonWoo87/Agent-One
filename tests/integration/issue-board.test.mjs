@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { openIssueBoard } from "../../packages/runtime/issue-board.mjs";
+import { screenNext } from "../../packages/runtime/release-bundle.mjs";
 
 const day = 24 * 60 * 60_000;
 function setup() {
@@ -40,4 +41,28 @@ test("the owner's decision is final", () => {
   assert.equal(f.issues.board({ answer: { id, verdict: "reject", reason: "번복" } }).state, "issue_not_found_or_decided_by_owner");
   assert.match(f.issues.report(0)[0], /소유자 결정: 그렇게 해/u);
   assert.throws(() => f.issues.board({ answer: { id, verdict: "hold", reason: "x" } }), /verdict/);
+});
+
+// 소유자의 말 두 건이 적히기만 하고 10시간 넘게 답이 없었다(2026-12-28).
+test("the owner's words stay in front of the secretary until answered", () => {
+  const f = setup();
+  f.reply("a1", { disposition: "ready" });
+  assert.deepEqual(f.issues.raisedBy("a1"), {});
+  const added = f.issues.board({ add: "왜 이렇게 오래 걸려" });
+  assert.match(added.next, /이번 차례에/u);
+  const shown = f.issues.raisedBy("a1");
+  assert.equal(shown.ownerWords[0].text, "왜 이렇게 오래 걸려");
+  assert.equal(shown.objections, undefined);
+  f.issues.board({ answer: { id: added.open[0].id, verdict: "accept", reason: "차례 대기를 없앰" } });
+  assert.deepEqual(f.issues.raisedBy("a1"), {});
+});
+
+test("a finished fix without a place to see it asks the secretary to name one", () => {
+  const next = (release) => screenNext(JSON.stringify({ disposition: "ready", requiredOutputs: { release } })).screenNext;
+  assert.match(next({ commit: "a" }), /까닭도 없습니다.*whereToSee/u);
+  assert.match(next({ previewSkipped: "휴대폰 앱이라 PC 명령이 없음" }), /휴대폰 앱이라/u);
+  assert.equal(next({ preview: { address: "http://127.0.0.1:3000" } }), undefined);
+  assert.equal(next({ previewSkipped: "no screen change" }), undefined);
+  assert.equal(next(undefined), undefined);
+  assert.deepEqual(screenNext("free text"), {});
 });
