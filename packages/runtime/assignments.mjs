@@ -11,7 +11,7 @@ import { handoffFile, handoffRule, workspaceRule, operationRule, releaseRule, it
 import { wakeChat } from "./work-capacity.mjs";
 import { voiceRule } from "./issue-board.mjs";
 import { teamRule } from "../profile-binding/team-agents.mts";
-import { againReviewRule, changedSinceReview, firstReviewRule } from "./review-scope.mjs";
+import { againCommitRule, againReviewRule, changedSinceReview, firstReviewRule, reviewedCommit, reviewedCommitRule } from "./review-scope.mjs";
 import { allotTime, timeRule } from "./time-allotment.mjs";
 // 회신이 온 뒤 이만큼 지나도 수집되지 않으면 비서를 깨운다. 수집은 보통 1분 안에 끝난다. 오래된 회신은 이미 다른 방법으로 끝난 일일 수 있어 깨우지 않는다.
 const uncollectedAfter=10*60_000, uncollectedUntil=3*24*60*60_000;
@@ -577,6 +577,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         "Use blocked or needs_owner with a reason when no verdict could be registered because the correct endpoint or testing is unavailable.",
       ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
+    const reviewed=a.role==="ot" && !otEvaluation ? reviewedCommit(db,scope,a) : undefined;
     const team=teamRule(a.role), timeAllotted=allotTime(db,scope,a);
     const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectRef,a.role) : [];
     const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier,askRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
@@ -585,7 +586,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,
       ...(timeAllotted && {timeAllotted,timeRule}),
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
-      ...(a.role==="ot" && {reviewRule:sinceReview ? againReviewRule : firstReviewRule}),...(sinceReview && {changedSinceReview:sinceReview}),
+      ...(a.role==="ot" && {reviewRule:sinceReview ? againReviewRule : (reviewed ? againCommitRule : firstReviewRule)+(otEvaluation ? "" : " "+reviewedCommitRule),...(reviewed && {reviewedCommit:reviewed})}),...(sinceReview && {changedSinceReview:sinceReview}),
       ...(otEvaluation && {otManifest,otEvaluation}),profile:JSON.parse(snapshot),returnFormat});
     requireCurrentInput();
     const createTask=["orchestration","task-create","--environment","local",...senderArgs(senderHandle),
