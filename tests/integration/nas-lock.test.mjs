@@ -269,3 +269,26 @@ test("a rejection whose NAS status cannot be read still reports the command erro
   assert.equal(unconfirmed.commandError,"ValueError: Invalid optional local check");
   assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_nas_request WHERE project='travel'").get().n,1);
 });
+
+// 2026-12-20 Item 224: 앱 서버 교체 스크립트가 nas_busy로 멈춘 뒤 깨움이 없어 승인 직후 "차단됨"이 붙었다.
+test("a held admin script waits in the same NAS line, counts as waiting and is woken to rerun with the same approval",async t=>{
+  const f=fixture(t);
+  const first=await f.open("chat-v2").submit(f.v2);
+  const deployment=f.open("chat-v3");
+  const item={uid:"item-v3",number:127,chat:{id:"chat-v3"}};
+  const sha="9".repeat(64);
+  assert.equal(deployment.queuedFor(item),undefined);
+  assert.equal(deployment.queueScript({},"v3",item,sha),1);
+  assert.equal(deployment.queuedFor(item).candidate,"script:"+sha);
+  await deployment.reconcileQueue();
+  assert.equal(f.state.sent.length,0);
+  f.state.requests.get(first.requestId).status="succeeded";
+  await deployment.reconcileQueue();
+  assert.equal(f.state.sent.length,1);
+  assert.equal(f.state.sent[0].target,"orca_session_id:chat-v3");
+  assert.match(f.state.sent[0].text,/nas_script_run/);
+  assert.match(f.state.sent[0].text,new RegExp(sha));
+  assert.doesNotMatch(f.state.sent[0].text,/nas_deploy_submit/);
+  deployment.leaveScriptQueue("v3",item.uid,sha);
+  assert.equal(deployment.queuedFor(item),undefined);
+});

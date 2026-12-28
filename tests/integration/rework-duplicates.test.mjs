@@ -193,3 +193,59 @@ test("a failed mailbox read is unknown, not sent, and calling collect_role again
     runtime.close();
   }
 });
+
+// 비서 대화에서 직접 보낸 배정은 회신이 와도 비서가 놓치면 아무도 다시 보지 않았다(Item 153은 34시간, 180은 18시간 멈춤).
+for (const [kind,age,expected] of [["old",30*60_000,1],["just arrived",60_000,0],["days old",4*24*60*60_000,0],["conflicting",30*60_000,1]])
+  test("a reply nobody collected wakes the secretary once: "+kind, async () => {
+    using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-uncollected-"));
+    const fixture=createFormalWorkflowFixture(directory.path,"synthetic uncollected reply");
+    const runtime=fixture.open(fixture.origin);
+    const execute=(name,input)=>runtime.execute("producer",name,input);
+    const goal={goalId:"fixture-uncollected",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+    try {
+      await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+        goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+      await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+      const review=fixture.job(goal,"ui_ux_pm","uncollected-review");
+      await execute("assign_role",review);
+      fixture.reply(review.assignmentId,{},undefined,"ready",Date.now()-age);
+      if (kind==="conflicting") fixture.reply(review.assignmentId,{},undefined,"blocked",Date.now()-age);
+      // 확인은 비서 대화가 아닌 호스트에서 돈다. 다시 시작해도 두 번 알리지 않는다.
+      for (let i=0;i<2;i++) {
+        const host=fixture.open();
+        try { await host.reconcileWakes(); } finally { host.close(); }
+      }
+      assert.equal(fixture.wakes.length,expected);
+      if (!expected) return;
+      assert.equal(fixture.wakes[0].target,"orca_session_id:"+fixture.origin);
+      assert.match(fixture.wakes[0].text,/uncollected-review.*collect_role/su);
+      assert.equal((await execute("collect_role",review)).state,kind==="conflicting" ? "conflict" : "replied");
+    } finally {
+      runtime.close();
+    }
+  });
+
+test("an assignment cut off by an Orca timeout before it is recorded says so and can be sent again", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-assign-timeout-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic assign timeout");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-assign-timeout",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const review=fixture.job(goal,"ui_ux_pm","assign-timeout-review");
+    fixture.interruptBeforeNative("task-create",()=>{ throw Error("Orca request timed out"); });
+    const lost=await execute("assign_role",review);
+    assert.equal(lost.state,"not_sent");
+    assert.match(lost.next,/같은 배정 ID로 다시/u);
+    assert.equal(fixture.handoffAttempts.length,0);
+    assert.equal((await execute("assign_role",review)).state,"sent");
+    assert.equal(fixture.handoffAttempts.length,1);
+    await runtime.reconcileWakes();
+    assert.equal(fixture.wakes.length,0);
+  } finally {
+    runtime.close();
+  }
+});

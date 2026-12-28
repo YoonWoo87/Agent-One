@@ -250,3 +250,21 @@ test("reconcile does not count a working assignment chat twice through its hold"
   assert.equal(f.state.sent.length,1);
   assert.match(f.state.sent[0].text,/w1/);
 });
+
+// Orca 응답이 끊겨 보내지 못한 배정은 아무 기록도 없어, 비서가 남은 자리 예약을 보고 순서를 기다린다고 오해했다(2026-12-22 Item 180).
+test("an assignment lost to an Orca timeout frees its slot and wakes the chat to send it again",async t=>{
+  const f=fixture(t);
+  assert.equal(await f.capacity.admit(f.request("a1")),undefined);
+  const lost=f.capacity.resendLater(f.request("a1"));
+  assert.equal(lost.state,"not_sent");
+  assert.equal(lost.reason,"orca_timeout");
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_hold").get().n,0);
+  await f.capacity.reconcile();
+  assert.equal(f.state.sent.length,1);
+  assert.match(f.state.sent[0].text,/응답이 늦어/u);
+  assert.match(f.state.sent[0].text,/a1/u);
+  assert.doesNotMatch(f.state.sent[0].text,/자리가 생겼습니다/u);
+  // 다시 보내면 기다림이 끝난다.
+  assert.equal(await f.capacity.admit(f.request("a1")),undefined);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM runtime_capacity_wait").get().n,0);
+});
