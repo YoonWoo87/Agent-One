@@ -7,7 +7,7 @@ import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {commandOf, heavyProcesses, isDeployCommand, isHeavyCommand, listProcesses, parseUnixProcesses, waitForTurn} from "../../packages/runtime/heavy-command-gate.mjs";
+import {commandOf, heavyProcesses, isDeployCommand, isHeavyCommand, isImageBuild, listProcesses, parseUnixProcesses, waitForTurn, waitingReason} from "../../packages/runtime/heavy-command-gate.mjs";
 
 const source=fileURLToPath(new URL("../../packages/runtime/heavy-command-gate.mjs",import.meta.url));
 const GB=1024**3;
@@ -55,9 +55,9 @@ test("a test run that names many files waits like a full run",()=>{
 function fixture(t) {
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
-  const state={clock:1_000_000,running:0,used:0.9,memory:8*GB,idle:0,total:0};
+  const state={clock:1_000_000,running:0,used:0.9,memory:8*GB,disk:100*GB,idle:0,total:0};
   const vitest=pid=>({pid,parent:0,name:"node",command:"node a/vitest.mjs run",memory:0});
-  const ask=(key,owner=key,deploy=false)=>waitForTurn({db,key,owner,deploy,now:()=>state.clock,list:()=>Array.from({length:state.running},(_,i)=>vitest(i+1)),
+  const ask=(key,owner=key,deploy=false,image=false)=>waitForTurn({db,key,owner,deploy,image,disk:()=>state.disk,now:()=>state.clock,list:()=>Array.from({length:state.running},(_,i)=>vitest(i+1)),
     memory:()=>state.memory,cpu:()=>({idle:state.idle,total:state.total}),
     sleep:async ms=>{state.clock+=ms;state.total+=ms;state.idle+=ms*(1-state.used);await state.during?.();}});
   return {state,ask};
@@ -109,6 +109,55 @@ test("a deployment build goes before earlier waiters but still waits for the run
   assert.equal((await ask("suite")).ahead,1);
   state.running=0;
   assert.equal(await ask("deploy","deploy",true),undefined);
+});
+
+test("container image builds are recognised as commands and as running processes",()=>{
+  for(const command of ["docker build -t a .","docker buildx build --load --platform linux/amd64 -t a .","docker --context desktop-linux build .",
+    "cd app && DOCKER_BUILDKIT=1 docker image build .","docker compose -f a.yml build web","docker compose up -d --build","docker buildx bake",
+    "python -m scripts.nas.offline_build --execute # agent-one:image"]){
+    assert.equal(isImageBuild(command),true,command);
+    assert.equal(isHeavyCommand(command),true,command);
+  }
+  for(const command of ["docker ps","docker save -o a.tar img","docker load -i a.tar","docker run img ls build","docker images build","docker buildx ls",
+    "docker build --help","grep -n 'docker build' a.md","npm run build",undefined]) assert.equal(isImageBuild(command),false,String(command));
+  const item=(pid,parent,name,command)=>({pid,parent,name,command,memory:0});
+  assert.deepEqual(heavyProcesses([
+    item(1,0,"docker.exe","\"C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe\" buildx build --load -t a ."),
+    item(2,1,"docker-buildx.exe","C:\\Program Files\\Docker\\cli-plugins\\docker-buildx.exe buildx build --load -t a ."),
+    item(3,0,"docker.exe","docker logs -f web"),
+  ],{bySize:false}).map(({pid})=>pid),[1]);
+});
+
+test("an image build starts alone and only with free memory and disk, without holding back other work",async t=>{
+  const {state,ask}=fixture(t);
+  const image=()=>ask("image","image",false,true);
+  // 다른 무거운 일이 돌면 PC에 여유가 있어도 함께 시작하지 않는다.
+  state.running=1; state.used=0.3;
+  assert.deepEqual(await image(),{running:1,ahead:0});
+  state.running=0; state.memory=2*GB;
+  assert.deepEqual(await image(),{running:0,ahead:0,short:{memory:2*GB}});
+  state.memory=8*GB; state.disk=10*GB;
+  assert.deepEqual(await image(),{running:0,ahead:0,short:{disk:10*GB}});
+  assert.match(waitingReason({running:0,ahead:0,short:{disk:10*GB}}),/10GB.*지우거나/u);
+  // 여유를 기다리는 이미지 빌드는 줄을 막지 않는다.
+  const before=state.clock;
+  assert.equal(await ask("suite"),undefined);
+  assert.ok(state.clock-before<=10_000);
+  state.clock+=60_000; state.disk=100*GB;
+  assert.equal(await image(),undefined);
+});
+
+test("an image build never joins running work after a long wait, but idle processes stop blocking it",async()=>{
+  const limits={roomyCpu:0.6,roomyMemory:4*GB,imageDisk:15*GB,waitMs:500,pollMs:10,holdMs:0,togetherMs:0,seenMs:90_000,patienceMs:100};
+  const run=async(command,memory)=>{
+    using db=new DatabaseSync(":memory:");
+    let clock=1000, total=0;
+    return await waitForTurn({db,key:"a",image:true,limits,now:()=>clock,sleep:async ms=>{clock+=ms;},
+      list:()=>[{pid:1,parent:0,name:command.split(" ")[0],command,memory}],
+      cpu:()=>({idle:total+=100,total}),memory:()=>8*GB,disk:()=>100*GB});
+  };
+  assert.equal((await run("docker build .",0)).running,1);
+  assert.equal(await run("node server.mjs",2*GB),undefined);
 });
 
 test("commands sent together take turns, but a chat's next command does not wait for its finished one",async t=>{
