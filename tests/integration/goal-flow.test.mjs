@@ -134,33 +134,15 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     assert.match(replacementOt.returnFormat,/Do not retry a rejected evidence or verdict write/);
     assert.match(replacementOt.returnFormat,/evidence\.testId.*evidence\.id.*ot\.evidenceIds/);
     otAssignment="test-replacement";
-    await producer("evidence",{...b.candidate,id:"save-unproven",testId:"save",verdict:"UNPROVEN",
-      sourceRef:"result.txt",expected:"saved",observed:"The saved value has not been demonstrated"});
     await producer("evidence",{...b.candidate,id:"save-pass",testId:"save",verdict:"PASS",
       sourceRef:"result.txt",expected:"saved",observed:"saved"});
-    assert.deepEqual(await testResults(),[{testId:"save",status:"UNPROVEN",evidence:[
-      {id:"save-pass",verdict:"PASS"},{id:"save-unproven",verdict:"UNPROVEN"}]}]);
+    assert.deepEqual(await testResults(),[{testId:"save",status:"PASS",evidence:[{id:"save-pass",verdict:"PASS"}]}]);
     await evidence(evaluator,b.candidate,"ot:other","PASS");
     await assert.rejects(evaluator("ot",{...b.candidate,verdict:"PASS",evidenceIds:["ot:other"]}),/retest/);
     await evidence(evaluator,b.candidate,"ot:reopen","PASS");
-    await producer("evidence",{...b.candidate,id:"save-follow-up",testId:"save",verdict:"PASS",
-      sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-unproven"});
-    assert.deepEqual(await testResults(),[{testId:"save",status:"PASS",evidence:[
-      {id:"save-follow-up",verdict:"PASS"},{id:"save-pass",verdict:"PASS"},{id:"save-unproven",verdict:"UNPROVEN"}]}]);
-    const followUpHistory=(await producer("goal_status",goal)).history
-      .filter(({candidate})=>candidate===b.candidate.candidateSha256);
-    assert.equal(followUpHistory.find(({evidence})=>evidence.id==="save-follow-up")?.evidence.supersedesEvidenceId,
-      "save-unproven");
     const rawHistory=(await producer("goal_status",goal)).history;
     assert.ok(rawHistory.some(({candidate,evidence})=>candidate===a.candidate.candidateSha256
       && evidence.id==="save-fail-old" && evidence.verdict==="FAIL"));
-    assert.ok(rawHistory.some(({candidate,evidence})=>candidate===b.candidate.candidateSha256
-      && evidence.id==="save-unproven" && evidence.verdict==="UNPROVEN"));
-    await assert.rejects(producer("evidence",{...b.candidate,id:"save-different-expected",testId:"save",verdict:"PASS",
-      sourceRef:"result.txt",expected:"saved with a different representation",observed:"saved with a different representation",
-      supersedesEvidenceId:"save-unproven"}));
-    await assert.rejects(producer("evidence",{...b.candidate,id:"save-cross-candidate",testId:"save",verdict:"PASS",
-      sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-fail-old"}));
     await completeOt("test-replacement",b.candidate,"PASS");
     const result=await producer("finish",{...b.candidate,unresolved:0});
     assert.equal(result.decision?.state,"accepted",JSON.stringify(result));
@@ -269,8 +251,8 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
         sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-FAIL"}));
       await assert.rejects(producer("evidence",{...candidate,id:"reopen-follow-up",testId:"reopen",verdict:"PASS",
         sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-UNPROVEN"}));
-      await producer("evidence",{...candidate,id:"save-unproven-follow-up",testId:"save",verdict:"PASS",
-        sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-UNPROVEN"});
+      await assert.rejects(producer("evidence",{...candidate,id:"save-unproven-follow-up",testId:"save",verdict:"PASS",
+        sourceRef:"result.txt",expected:"saved",observed:"saved",supersedesEvidenceId:"save-UNPROVEN"}));
       const afterFollowUp=await producer("goal_status",baseline);
       assert.equal(afterFollowUp.requiredTests.find(({testId})=>testId==="save").status,"FAIL");
       assert.equal(afterFollowUp.requiredTests.find(({testId})=>testId==="reopen").status,"missing");

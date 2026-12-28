@@ -13,13 +13,14 @@ export function isDocumentedPass(entry: Evidence): boolean {
 }
 
 export function currentEvidenceProjection(current: readonly Evidence[]): Evidence[] {
-  const supersededUnproven = new Set(current.flatMap(entry => {
+  const supersededPending = new Set(current.flatMap(entry => {
     if (entry.verdict !== "PASS" || !isDocumentedPass(entry) || !entry.supersedesEvidenceId) return [];
     const target = current.find(candidate => candidate.id === entry.supersedesEvidenceId);
-    return target?.verdict === "UNPROVEN" && sameCandidate(target, entry)
+    return target && (target.verdict === "UNPROVEN" || target.verdict === "NOT_RUN")
+      && target.submittedBy !== entry.submittedBy && sameCandidate(target, entry)
       && target.testId === entry.testId && target.expected === entry.expected ? [target.id] : [];
   }));
-  return current.filter(entry => entry.verdict !== "UNPROVEN" || !supersededUnproven.has(entry.id));
+  return current.filter(entry => (entry.verdict !== "UNPROVEN" && entry.verdict !== "NOT_RUN") || !supersededPending.has(entry.id));
 }
 
 export function isOtEvidence(entry: Evidence, ot: OtVerdict): boolean {

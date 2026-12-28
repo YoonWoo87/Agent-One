@@ -125,14 +125,18 @@ export class GoalLedger {
       }
       if (evidence.supersedesEvidenceId !== undefined) {
         if (evidence.verdict !== "PASS" || !isDocumentedPass(evidence)) {
-          throw new TypeError("Only documented PASS evidence can supersede an earlier UNPROVEN record");
+          throw new TypeError("Only documented PASS evidence can supersede an earlier UNPROVEN or NOT_RUN record");
         }
         const target = this.#db.prepare("SELECT value FROM core_evidence WHERE candidate=? AND id=?")
           .get(current.sequence, evidence.supersedesEvidenceId);
-        if (!target) throw new CoreConflict("Follow-up evidence must cite a prior UNPROVEN record on this candidate");
+        if (!target) throw new CoreConflict("Follow-up evidence must cite a prior UNPROVEN or NOT_RUN record on this candidate");
         const previous = this.#json<Evidence>(target);
-        if (previous.verdict !== "UNPROVEN" || previous.testId !== evidence.testId || previous.expected !== evidence.expected) {
-          throw new CoreConflict("Follow-up evidence must match the prior UNPROVEN record's testId and expected outcome");
+        if (previous.submittedBy === actor.principalId) {
+          throw new CoreConflict("Follow-up evidence must be submitted by a different principal");
+        }
+        if ((previous.verdict !== "UNPROVEN" && previous.verdict !== "NOT_RUN")
+          || previous.testId !== evidence.testId || previous.expected !== evidence.expected) {
+          throw new CoreConflict("Follow-up evidence must match the prior UNPROVEN or NOT_RUN record's testId and expected outcome");
         }
       }
       this.#db.prepare("INSERT INTO core_evidence VALUES (?,?,?)").run(current.sequence, evidence.id, value);

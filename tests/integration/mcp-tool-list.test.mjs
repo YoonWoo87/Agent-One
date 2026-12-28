@@ -16,12 +16,14 @@ function listTools(role, checkpointCapture = false) {
   return listing.result.tools;
 }
 
-test("producer and evaluator evidence tools list an optional same-record follow-up link", () => {
+test("producer and evaluator evidence tools list an optional independent UNPROVEN or NOT_RUN follow-up link", () => {
   const requiredEvidenceFields = ["goalId", "revision", "candidateSha256", "id", "testId", "expected", "observed", "sourceRef", "verdict"];
   for (const role of ["producer", "evaluator"]) {
     const tool = listTools(role).find(({name}) => name === "evidence");
     assert.ok(tool, role + " evidence tool is missing");
     assert.equal(tool.inputSchema.properties.supersedesEvidenceId.type, "string");
+    assert.match(tool.description, /documented PASS from a different submitter.*UNPROVEN or NOT_RUN/);
+    assert.match(tool.inputSchema.properties.supersedesEvidenceId.description, /UNPROVEN or NOT_RUN.*different submitter/);
     assert.deepEqual(tool.inputSchema.required, requiredEvidenceFields);
     assert.ok(!tool.inputSchema.required.includes("supersedesEvidenceId"));
   }

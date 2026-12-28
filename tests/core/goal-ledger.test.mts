@@ -31,6 +31,20 @@ async function archiveProof() {
   return { port, request, receipt: stored.receipt };
 }
 
+function openEvidenceLedger(candidateFor = candidate) {
+  const db = new DatabaseSync(":memory:");
+  const ledger = new GoalLedger(db);
+  ledger.recordGoal(actor, goal, 0);
+  ledger.recordCandidate(actor, candidateFor, workerEvidence.environment);
+  return { db, ledger };
+}
+
+function addIndependentOtPass(ledger: GoalLedger, candidateFor = candidate) {
+  ledger.recordEvidence(evaluator, { ...otEvidence, ...candidateFor });
+  ledger.recordOt(evaluator, { ...ot, ...candidateFor });
+  ledger.recordDefectReview(actor, candidateFor, 0);
+}
+
 test("a reopened SQLite ledger prepares one fixed report after every acceptance gate passes", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "agent-one-core-test-")), "goal.sqlite");
   const first = new GoalLedger(path);
@@ -228,6 +242,141 @@ test("PASS requires an expected and observed outcome before recording new eviden
   } finally {
     ledger.close();
   }
+});
+
+test("a later documented PASS from another submitter supersedes prior UNPROVEN and NOT_RUN evidence", async (t) => {
+  for (const priorVerdict of ["UNPROVEN", "NOT_RUN"] as const) await t.test(priorVerdict, async () => {
+    const { db, ledger } = openEvidenceLedger();
+    try {
+      const prior = { ...workerEvidence, id: `fixture:prior-${priorVerdict.toLowerCase()}`, verdict: priorVerdict,
+        observed: priorVerdict === "NOT_RUN" ? "" : "The check has not demonstrated the expected result" };
+      ledger.recordEvidence(actor, prior);
+      const followupActor = { ...actor, principalId: "fixture:followup" };
+      ledger.recordEvidence(followupActor, { ...workerEvidence, id: `fixture:followup-${priorVerdict.toLowerCase()}`,
+        submittedBy: followupActor.principalId, verdict: "PASS", observed: workerEvidence.expected,
+        supersedesEvidenceId: prior.id });
+      addIndependentOtPass(ledger);
+
+      const decision = await ledger.evaluate(actor, candidate, await archiveProof());
+      assert.equal(decision.state, "accepted");
+      assert.deepEqual(JSON.parse(String(db.prepare("SELECT value FROM core_evidence WHERE id=?").get(prior.id)?.value)), prior);
+    } finally {
+      ledger.close();
+    }
+  });
+});
+
+test("same submitter, mismatched, failed, unlinked, and missing evidence cannot pass evaluation", async (t) => {
+  await t.test("same submitter cannot supersede its UNPROVEN record", async () => {
+    const { ledger } = openEvidenceLedger();
+    try {
+      const prior = { ...workerEvidence, id: "fixture:self-prior", verdict: "UNPROVEN", observed: "Not demonstrated" };
+      ledger.recordEvidence(actor, prior);
+      assert.throws(() => ledger.recordEvidence(actor, { ...workerEvidence, id: "fixture:self-followup", verdict: "PASS",
+        observed: workerEvidence.expected, supersedesEvidenceId: prior.id }), CoreConflict);
+      addIndependentOtPass(ledger);
+      assert.deepEqual(await ledger.evaluate(actor, candidate, await archiveProof()),
+        { ...candidate, state: "blocked", reason: "evidence" });
+    } finally {
+      ledger.close();
+    }
+  });
+
+  await t.test("a persisted same-submitter link remains blocked at evaluation", async () => {
+    const { db, ledger } = openEvidenceLedger();
+    try {
+      const prior = { ...workerEvidence, id: "fixture:legacy-self-prior", verdict: "UNPROVEN", observed: "Not demonstrated" };
+      const legacyFollowup = { ...workerEvidence, id: "fixture:legacy-self-followup", verdict: "PASS",
+        observed: workerEvidence.expected, supersedesEvidenceId: prior.id };
+      ledger.recordEvidence(actor, prior);
+      const current = db.prepare(`SELECT sequence FROM core_candidate
+        WHERE owner=? AND project=? AND goal=? AND revision=? AND hash=?`)
+        .get(candidate.ownerId, actor.projectId, candidate.goalId, candidate.revision, candidate.candidateSha256);
+      assert.ok(current && typeof current.sequence === "number");
+      db.prepare("INSERT INTO core_evidence VALUES (?,?,?)").run(current.sequence, legacyFollowup.id, JSON.stringify(legacyFollowup));
+      addIndependentOtPass(ledger);
+      assert.deepEqual(await ledger.evaluate(actor, candidate, await archiveProof()),
+        { ...candidate, state: "blocked", reason: "evidence" });
+    } finally {
+      ledger.close();
+    }
+  });
+
+  await t.test("test ID and expected value must match", () => {
+    const { ledger } = openEvidenceLedger();
+    try {
+      const prior = { ...workerEvidence, id: "fixture:mismatch-prior", verdict: "UNPROVEN", observed: "Not demonstrated" };
+      ledger.recordEvidence(actor, prior);
+      const followupActor = { ...actor, principalId: "fixture:mismatch-followup" };
+      assert.throws(() => ledger.recordEvidence(followupActor, { ...workerEvidence, id: "fixture:wrong-test",
+        submittedBy: followupActor.principalId, testId: "other-test", verdict: "PASS", observed: workerEvidence.expected,
+        supersedesEvidenceId: prior.id }), CoreConflict);
+      assert.throws(() => ledger.recordEvidence(followupActor, { ...workerEvidence, id: "fixture:wrong-expected",
+        submittedBy: followupActor.principalId, verdict: "PASS", expected: "different expected result",
+        observed: "different expected result", supersedesEvidenceId: prior.id }), CoreConflict);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  await t.test("a record from another candidate cannot be linked", () => {
+    const { ledger } = openEvidenceLedger();
+    try {
+      const prior = { ...workerEvidence, id: "fixture:other-candidate-prior", verdict: "UNPROVEN", expected: "saved",
+        observed: "Not demonstrated" };
+      ledger.recordEvidence(actor, prior);
+      const nextCandidate = { ...candidate, candidateSha256: sha256(new TextEncoder().encode("different candidate")) };
+      ledger.recordCandidate(actor, nextCandidate, workerEvidence.environment);
+      const followupActor = { ...actor, principalId: "fixture:candidate-followup" };
+      assert.throws(() => ledger.recordEvidence(followupActor, { ...workerEvidence, ...nextCandidate,
+        id: "fixture:cross-candidate-followup", submittedBy: followupActor.principalId, expected: "saved",
+        observed: "saved", verdict: "PASS", supersedesEvidenceId: prior.id }), CoreConflict);
+    } finally {
+      ledger.close();
+    }
+  });
+
+  await t.test("FAIL cannot be superseded", async () => {
+    const { ledger } = openEvidenceLedger();
+    try {
+      const prior = { ...workerEvidence, id: "fixture:failed-prior", verdict: "FAIL", observed: "The check failed" };
+      ledger.recordEvidence(actor, prior);
+      const followupActor = { ...actor, principalId: "fixture:failed-followup" };
+      assert.throws(() => ledger.recordEvidence(followupActor, { ...workerEvidence, id: "fixture:failed-followup-pass",
+        submittedBy: followupActor.principalId, verdict: "PASS", observed: workerEvidence.expected,
+        supersedesEvidenceId: prior.id }), CoreConflict);
+      assert.deepEqual(await ledger.evaluate(actor, candidate, await archiveProof()),
+        { ...candidate, state: "blocked", reason: "evidence" });
+    } finally {
+      ledger.close();
+    }
+  });
+
+  await t.test("an unlinked PASS does not remove an UNPROVEN record", async () => {
+    const { ledger } = openEvidenceLedger();
+    try {
+      ledger.recordEvidence(actor, { ...workerEvidence, id: "fixture:unlinked-prior", verdict: "UNPROVEN",
+        observed: "Not demonstrated" });
+      const followupActor = { ...actor, principalId: "fixture:unlinked-followup" };
+      ledger.recordEvidence(followupActor, { ...workerEvidence, id: "fixture:unlinked-pass",
+        submittedBy: followupActor.principalId, verdict: "PASS", observed: workerEvidence.expected });
+      addIndependentOtPass(ledger);
+      assert.deepEqual(await ledger.evaluate(actor, candidate, await archiveProof()),
+        { ...candidate, state: "blocked", reason: "evidence" });
+    } finally {
+      ledger.close();
+    }
+  });
+
+  await t.test("missing evidence remains blocked", async () => {
+    const { ledger } = openEvidenceLedger();
+    try {
+      assert.deepEqual(await ledger.evaluate(actor, candidate, await archiveProof()),
+        { ...candidate, state: "blocked", reason: "evidence" });
+    } finally {
+      ledger.close();
+    }
+  });
 });
 
 test("legacy blank expected/observed PASS cannot create a new acceptance", async (t) => {
