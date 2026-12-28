@@ -68,3 +68,16 @@ test("likeness ignores spacing, numbers and particles", () => {
   assert.ok(likeness("휴대폰에서 알림이 왔나요?", "휴대폰 알림이 왔나요") > 0.6);
   assert.ok(likeness("운영에 배포할까요?", "휴대폰에서 알림이 왔나요?") < 0.2);
 });
+
+// 비서는 짧은 말로 찾는데 질문은 길어, 겹친 비율로는 14번 모두 빈 결과였다(2026-12-28).
+test("a few words find a long question or its answer, and unrelated words do not", async () => {
+  const f = setup();
+  const long = "여행 앱 새 버전을 스토어에 올리기 전에 카드 결제 알림 읽기 권한을 그대로 유지한 채로 게시해도 될까요?";
+  f.ask(long);
+  f.event("commented", "bot", asked(long));
+  f.event("commented", "owner", { text: "캡처 공유까지 담아서 한 번에 배포해", answers: "e1" });
+  await f.answers.collect(start);
+  assert.equal(f.answers.search("카드 알림 권한").length, 1);
+  assert.equal(f.answers.search("캡처 공유").length, 1);
+  assert.deepEqual(f.answers.search("데이터베이스 백업 주기"), []);
+});

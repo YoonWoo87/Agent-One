@@ -7,14 +7,20 @@ const minute = 60_000, day = 24 * 60 * minute;
 // 답을 기다리는 질문은 5분 뒤 다시 보고, 오래될수록 드물게 본다. 석 달이 지나면 답이 없는 것으로 둔다.
 const every = 5 * minute, perRun = 3, maxPages = 40, kept = 90 * day;
 // 질문 둘이 이만큼 닮으면 같은 일을 묻는 것으로 보고 다시 읽게 한다. 찾기에서는 더 느슨하게 보여 준다.
-const same = 0.5, related = 0.2;
+const same = 0.5, related = 0.4;
 
-// 띄어쓰기와 숫자, 부호를 뺀 두 글자 묶음이 겹치는 비율. 한국어는 조사가 붙어 낱말로 견주면 놓친다.
+// 띄어쓰기와 숫자, 부호를 뺀 두 글자 묶음. 한국어는 조사가 붙어 낱말로 견주면 놓친다.
+const pairs = (value) => {
+  const letters = [...String(value).toLowerCase().replace(/[^\p{L}]/gu, "")];
+  return new Set(letters.slice(1).map((letter, index) => letters[index] + letter));
+};
+// 찾는 말의 묶음 가운데 지난 질문과 답에 들어 있는 비율. 찾는 말은 짧고 질문은 길어 서로 겹친 비율로 견주면 모두 놓친다(2026-12-28 확인: 14번 모두 빈 결과).
+export function mentions(query, text) {
+  const wanted = pairs(query), found = pairs(text);
+  return wanted.size ? [...wanted].filter((pair) => found.has(pair)).length / wanted.size : 0;
+}
+// 두 질문이 서로 겹치는 비율.
 export function likeness(a, b) {
-  const pairs = (value) => {
-    const letters = [...String(value).toLowerCase().replace(/[^\p{L}]/gu, "")];
-    return new Set(letters.slice(1).map((letter, index) => letters[index] + letter));
-  };
   const one = pairs(a), two = pairs(b);
   if (!one.size || !two.size) return 0;
   return 2 * [...one].filter((pair) => two.has(pair)).length / (one.size + two.size);
@@ -70,11 +76,12 @@ export function openOwnerAnswers({ db, scope, call, kinds }) {
     }
   }
 
-  const similar = (question, { kind, notItem, least = related } = {}) => answered.all(scope)
+  const similar = (score, least, { kind, notItem } = {}) => answered.all(scope)
     .filter((row) => row.item !== notItem && (!kind || row.kind === kind))
-    .map((row) => ({ row, score: likeness(row.question, question) })).filter(({ score }) => score >= least)
+    .map((row) => ({ row, score: score(row) })).filter((entry) => entry.score >= least)
     .sort((a, b) => b.score - a.score || b.row.answered_at - a.row.answered_at).slice(0, 5)
     .map(({ row }) => ({ itemNumber: row.item_number, question: row.question, answer: row.answer, ...(row.kind ? { kind: row.kind } : {}),
       answeredAt: new Date(row.answered_at).toISOString() }));
-  return { collect, search: (question) => similar(question), sameAsked: (question, kind, notItem) => similar(question, { kind, notItem, least: same }).slice(0, 3) };
+  return { collect, search: (query) => similar((row) => mentions(query, row.question + " " + row.answer), related),
+    sameAsked: (question, kind, notItem) => similar((row) => likeness(row.question, question), same, { kind, notItem }).slice(0, 3) };
 }
