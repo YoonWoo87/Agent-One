@@ -16,7 +16,7 @@ export const timeStates = {
 };
 
 // readers는 Item 모듈이 이미 아는 것을 읽는 함수다.
-// waitedItem(item): 기다리는 앞 Item 번호, assignees(item): 회신 전 배정의 대화 목록, slot(item), bundle(uid), held(item), background(chat), scheduled(item): 참·거짓, waitReason(uid): 기다리는 까닭
+// waitedItem(item): 기다리는 앞 Item 번호, assignees(item): 회신 전 배정의 대화 목록, slot(item), bundle(uid), held(item), background(chat), scheduled(item), idle(item)(담당이 없어 저절로 대기가 됨): 참·거짓, waitReason(uid): 기다리는 까닭
 export function openItemTime({ db, scope, call, bot, readers }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_time(
     scope TEXT NOT NULL, item TEXT NOT NULL, item_number INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
@@ -39,7 +39,7 @@ export function openItemTime({ db, scope, call, bot, readers }) {
     if (readers.held(item)) return ["hold"];
     if (assignees.length) return ["assigned"];
     if (readers.bundle(item.uid)) return ["bundle"];
-    if (item.status === "waiting") return ["hold"];
+    if (item.status === "waiting" && !readers.idle?.(item)) return ["hold"];
     if (item.status === "planned") return ["planned"];
     if (working.has(item.chat?.id) || readers.background(item.chat?.id)) return ["work"];
     // 정해 둔 시각이나 사건에 다시 깨어날 Item은 할 일이 없는 것이 아니다.

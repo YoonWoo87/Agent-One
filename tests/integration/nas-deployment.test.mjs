@@ -57,6 +57,16 @@ test("a fixed preapproved candidate is submitted once, recovered after restart, 
     {state:"succeeded",terminal:true,reference:rid,requestId:rid,originalClientRequestId:rid,candidate});
 });
 
+test("an Item shown as waiting because nobody was working is still deployed, but one waiting for another Item is not",async t=>{
+  for (const [text,submitted] of [["Agent-One 대기 · 지금 일하는 담당이 없음",true],["Agent-One [item:9:u9] Item 9이 끝나면 재개",false]]) {
+    const f=fixture(t);
+    f.item.status="waiting"; f.item.wait={text};
+    if (submitted) await f.open().submit(input);
+    else await assert.rejects(f.open().submit(input),/active Item/);
+    assert.equal(f.calls.some(x=>x.action==="submit"),submitted);
+  }
+});
+
 test("the same secretary deploys an approved Item from a new chat, and another bot or Item cannot",async t=>{
   const f=fixture(t);
   f.item.chat={id:"chat-after-provider-change"};

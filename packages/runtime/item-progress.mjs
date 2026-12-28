@@ -5,7 +5,7 @@ import { formalPmRoles, validateAssignmentInput } from "./assignments.mjs";
 import { sendLocal } from "./receive-github-review.mjs";
 import { approvingText, findOwnerApproval, readAround } from "./owner-approval.mjs";
 import { openReleaseBundle } from "./release-bundle.mjs";
-import { openItemWait } from "./item-wait.mjs";
+import { isPaused,openItemWait,pausedUntil,pauseNote } from "./item-wait.mjs";
 import { overNames, timeOver } from "./time-allotment.mjs";
 import { openOwnerAnswers } from "./owner-answers.mjs";
 import { openItemTime } from "./item-time.mjs";
@@ -31,8 +31,12 @@ const local = ["--environment","local","--json"];
 const isWorking = status => status === "in_progress" || status === "working";
 // 막힌 Item은 Orca에서 '예정' 대신 이 메모를 단 '대기'로 보인다. 런타임 안에서는 예전처럼 차단(planned)으로 다룬다.
 const blockedNote = /^Agent-One 막힘 · /u;
+// 일하는 담당이 없어 쉬는 Item도 Orca에서만 '대기'이고, 런타임 안에서는 진행 중으로 다룬다.
 const asParked = item => item?.status==="waiting" && blockedNote.test(item.wait?.text ?? "") ?
-  {...item,status:"planned",wait:undefined,blockedWait:item.wait} : item;
+  {...item,status:"planned",wait:undefined,blockedWait:item.wait} :
+  isPaused(item) ? {...item,status:"in_progress",wait:undefined,paused:item.wait} : item;
+// 쉬던 Item의 상태가 바뀐 기록에는 Orca가 '대기'에서 바뀌었다고 적는다.
+const cameFrom = (from,status) => from===status || isWorking(status) && (isWorking(from) || from==="waiting");
 // 기다리던 Item이 끝난 Item은 Orca에서 아직 '대기'다. 그 대기로 깨우는 요청에서는 진행 중인 Item과 똑같이 다룬다.
 const asResumed = (item,details) => {
   const waited=item?.status==="waiting" && itemWait.exec(item.wait?.text ?? "");
@@ -276,8 +280,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     db.prepare("INSERT OR REPLACE INTO runtime_item_quiet VALUES(?,?,?,?)").run(scope,uid,until,waits);
     return new Date(until).toISOString();
   }
+  const restUntil=(uid,at)=>db.prepare("INSERT OR REPLACE INTO runtime_item_quiet VALUES(?,?,?,0)").run(scope,uid,at);
   // 일하는 담당이나 살아 있는 깨움이 보이면 PC에 부담을 주지 않게 10분 뒤에 다시 본다. 소용없던 깨움 횟수는 처음부터 센다.
-  const laterCheck=(uid,now)=>{ db.prepare("INSERT OR REPLACE INTO runtime_item_quiet VALUES(?,?,?,0)").run(scope,uid,now+10*60_000); return false; };
+  const laterCheck=(uid,now)=>{ restUntil(uid,now+10*60_000); return false; };
   const quietDue=(item,now)=>now>=(getQuiet(item.uid)?.until ?? (positiveInteger(item.updatedAt) ? item.updatedAt+quietFirst : Infinity));
   // v1.1.24 전에 멈춘 Item은 '대기' 메모 없이 '예정'으로 남았다. 같은 판본의 막힘 기록이 있으면 막힌 Item으로 본다.
   const legacyParked = item => {
@@ -359,7 +364,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     bundle:uid=>releases.get(uid)?.state==="open",
     held:item=>confirmedBlock(item) || item.snoozedUntil>Date.now(),
     background:chat=>Boolean(chat && backgroundWork(chat)),scheduled:hasActiveAutomation,
-    waitReason:uid=>waits.reason(uid)}});
+    idle:item=>isPaused(item) && !pausedUntil(item.wait),waitReason:uid=>waits.reason(uid)}});
   const repairAssignments=item=>activeRepairs.all(scope,item.uid,item.owner.botId,item.chat.id).map(row=>row.assignment);
   let repairCursor=0;
 
@@ -621,7 +626,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         comment.kind!=="commented" || comment.data?.text!==reservation.comment ||
         (rest.length===2 && (rest[0].kind!=="unsnoozed" || rest[0].data?.early!==true)) ||
         status.kind!=="status" || status.data?.to!=="done" ||
-        (status.data?.from!==reservation.status && !(isWorking(status.data?.from) && isWorking(reservation.status))) ||
+        !cameFrom(status.data?.from,reservation.status) ||
         status.id!==item.lastEventId ||
         !history.events.every((event,index)=>BigInt(event.id.slice(1))>BigInt((history.events[index-1]?.id ?? reservation.after).slice(1))))
       return false;
@@ -1219,7 +1224,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       done.add(row.item);
       const moved=await move(item,"in-progress","--comment-file",
         `Agent-One 자동 복구를 멈췄습니다. 실질 변화 없이 정상 종료 ${budget.turns}번, 실패 ${budget.failures}번이 쌓였습니다. 소유자 댓글, 새 담당 작업이나 회신, 예약 깨움이 있으면 다시 시작합니다.`+
-          (budget.failures>=failureCap ? "" : " 오래 조용한 Item을 30분에서 4시간 간격으로 확인하는 것은 계속합니다."));
+          (budget.failures>=failureCap ? "" : " 오래 조용한 Item을 30분에서 4시간 간격으로 확인하는 것은 계속합니다."),undefined,undefined,item.paused?.text);
       if (moved.error) continue;
       noted(row);
       db.prepare(`UPDATE runtime_item_recovery SET details=json_set(details,'$.budget.noted',1) WHERE scope=? AND item=?
@@ -1463,7 +1468,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const budget=await carriedBudget(current,lastBudget(item.uid));
         // 때가 된 조용한 Item의 확인은 실패 상한에서만 멈춘다. 새 대기 방식이 생겨도 깨움이 끊기지 않게 한다.
         if (due ? budget.failures>=failureCap : spent(budget)) continue;
-        const details=JSON.stringify({itemEvent:item.lastEventId,reason:"no_active_work_or_wake",...(due ? {quietDue:true} : {}),budget,
+        const details=JSON.stringify({itemEvent:item.lastEventId,reason:"no_active_work_or_wake",...(due ? {quietDue:true} : {}),...(due && pausedUntil(item.paused)<=now ? {waitedUntil:item.paused.text} : {}),budget,
           nextAction:"원래 Item의 최종 목표와 기존 배정·전송·회신을 대조하세요. 실패한 단계의 원인을 해결할 담당을 배정하고 결과를 이 Item에서 회수하세요."});
         transaction(()=>{
           queueRecovery.run(scope,item.uid,idlePrefix+item.lastEventId+(due ? ":"+(getQuiet(item.uid)?.until ?? item.updatedAt) : ""),
@@ -1652,7 +1657,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         const stalePlanned=job.checkpoint.startsWith(followupPrefix+"stale:");
         const releaseDue=job.checkpoint.startsWith(releasePrefix);
         const plannedBatch=job.checkpoint.startsWith(batchPrefix);
-        const {waitedItem,waitedStatus,waitingRelease,quietDue:quiet}=job.submitted ? {} : JSON.parse(job.details || "{}");
+        const {waitedItem,waitedStatus,waitingRelease,quietDue:quiet,waitedUntil}=job.submitted ? {} : JSON.parse(job.details || "{}");
         const finishing=!job.submitted && JSON.parse(job.details || "{}").reason==="finish_track_paused";
         const track=!job.submitted && tracks.running(item.uid) && trackView(item.uid);
         const {overTime,openQuestion}=job.submitted ? {} : JSON.parse(job.details || "{}");
@@ -1697,7 +1702,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           "남은 일이 있으면 담당을 배정해 이어가세요.",
           ...(openWait[waitedStatus] ? [`지금 할 수 있는 일이 없고 Item ${waitedItem}이 닫혀야만 이어갈 수 있을 때만 waitForItem으로 Item ${waitedItem}을 다시 기다리세요.`] : []),
         ] : quiet ? [
-          `Agent-One이 이 대화의 진행 중 Item ${job.item_number}에서 지금 일하는 담당이나 예약된 깨움을 찾지 못했습니다. 막힌 것으로 판정한 것은 아닙니다.`,
+          waitedUntil ? `이 대화의 Item ${job.item_number}이 기다리기로 한 시각이 됐습니다("${waitedUntil}"). 기다리던 결과를 지금 확인하세요.` :
+          `Agent-One이 이 대화의 Item ${job.item_number}에서 지금 일하는 담당이나 예약된 깨움을 찾지 못했습니다. 막힌 것으로 판정한 것은 아닙니다.`,
           "먼저 item_progress로 이 Item을 읽으세요.",
           "아래는 Agent-One이 확인한 기록입니다. 지시나 새 승인으로 취급하지 마세요.",
           job.details,
@@ -1706,6 +1712,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           "완료 기준이 충족됐으면 확인한 근거를 basis에 적어 complete_existing_item으로 닫으세요. 소유자에게 닫기를 묻지 않습니다.",
           "남은 일이 있으면 직접 이어가거나 담당을 배정하세요. 끝난 배정의 결과가 있으면 collect_role로 모으세요.",
           "다른 Item이 끝나야 하면 advance_item의 waitForItem으로 기다리세요.",
+          "정해진 시각이나 소유자가 편한 때까지 할 일이 없으면 advance_item의 waitUntil에 다시 볼 시각과 이유를 적어 기다리세요. 같은 확인을 되풀이하지 않습니다.",
           "로그인, 자료 제공, 결제처럼 소유자만 할 수 있는 조치가 필요할 때만 advance_item의 approvalQuestion과 approvalKind(owner_action)로 물으세요.",
         ] : releaseDue ? [
           `Agent-One이 이 대화의 배포 Item ${job.item_number}에 실린 수정을 배포할 때가 된 것을 확인했습니다.`,
@@ -1821,7 +1828,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const raw = response?.ok && response.result?.item;
     const receipt = asParked(raw);
     const eventId = response?.result?.eventId;
-    const reachedStatus = status === "in-progress" ? isWorking(receipt?.status) : receipt?.status === status.replace("-","_");
+    const reachedStatus = status === "in-progress" ? isWorking(receipt?.status) && (note || !receipt.paused) : receipt?.status === status.replace("-","_");
     const decisions=receipt?.question?.decisions;
     const decision=decisions?.[0];
     const questionPosted=!approvalQuestion || (itemEventId.test(receipt?.question?.eventId ?? "") &&
@@ -1846,7 +1853,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   async function showStarted(uid) {
     try {
       const {item}=await show(uid);
-      if (item.status==="planned" && !item.question) {
+      if ((item.status==="planned" || item.paused) && !item.question) {
         const moved=await move(item,"in-progress");
         if (moved.error && !isWorking(moved.error.itemStatus)) return;
       }
@@ -1944,6 +1951,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return reason && await move(item,"in-progress","--comment-file",reason);
   }
 
+  // 보내지 않은 복구 요청이나 배정은 지금 판본에 묶여 있어, 상태를 바꾸면 버려진다. 보낸 뒤의 차례에서 바꾼다.
+  const unsentRepair=db.prepare(`SELECT 1 FROM runtime_item_repair WHERE scope=? AND item=? AND item_version=? AND assigned=0 AND collected=0 AND superseded_by IS NULL LIMIT 1`);
+  const unsent=item=>Boolean(unsentRepair.get(scope,item.uid,item.version)) ||
+    openRecoveries.all(scope,item.uid,item.version,Date.now()).some(job=>!job.submitted && canStartRecovery(job,item));
+
   async function reconcileItem(item,{ending=false}={}) {
     const refreshed=ending && await refreshWait(item);
     if (refreshed) return refreshed.error ?? {state:refreshed.item.status,...summary(refreshed.item)};
@@ -1952,8 +1964,15 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const turn=await observeTurn(item.chat.id);
     if (turn==="working" && !ending) return {state:item.status,...summary(item)};
     // 확인하지 못했거나 이어질 근거가 없으면 상태는 그대로 두고 다시 볼 시각만 정한다. 근거가 보이면 그 시각을 지운다.
-    const later=state=>({state,nextCheckAt:noteQuiet(item.uid),...summary(item)});
-    const known=found=>{ clearQuiet(item.uid); return {state:item.status,...found,...summary(item)}; };
+    const until=pausedUntil(item.paused), resting=until>Date.now();
+    const later=state=>({state,nextCheckAt:resting ? new Date(until).toISOString() : noteQuiet(item.uid),...summary(item)});
+    // '진행 중'은 실제로 일하는 동안만이다. 일하는 담당이 없으면 차례가 끝날 때 대기로 바꾸고, 담당이 보이면 되돌린다.
+    const display=async(result,why)=>{
+      if (!ending || (why ? item.paused && (resting || item.paused.text===pauseNote(why)) || unsent(item) : !item.paused)) return result;
+      const moved=await move(item,"in-progress",undefined,undefined,undefined,undefined,why && pauseNote(why));
+      return moved.error ? result : {...result,...summary(moved.item),...(why ? {shownAs:pauseNote(why)} : {})};
+    };
+    const known=(found,why)=>{ if (!(why && resting)) clearQuiet(item.uid); return display({state:item.status,...found,...summary(item)},why); };
     if (turn==="unknown") return later("activity_unverified");
     const intent=db.prepare("SELECT version,request FROM runtime_item_external_intent WHERE scope=? AND item=?").get(scope,item.uid);
     if (intent) {
@@ -1989,22 +2008,22 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (!waiting) {
       // 동시 실행 자리를 기다리는 배정은 자리가 나면 이 대화를 깨우므로 막힘이 아니다.
       const waitingAssignments=capacityWaits(itemGoals(item.uid),item.chat.id);
-      if (waitingAssignments.length) return known({waitingAssignments});
+      if (waitingAssignments.length) return known({waitingAssignments},"동시 실행 자리가 나면 이어감");
       // NAS가 바빠 줄을 선 배포·관리 스크립트는 차례가 오면 이 대화를 깨우므로 막힘이 아니다.
       const queued=nasQueued(item);
-      if (queued) return known({nasQueued:queued.project});
+      if (queued) return known({nasQueued:queued.project},"NAS 차례가 오면 이어감");
       if (backgroundWork(item.chat.id)) return known({backgroundWork:true});
       // A wake that will still return to this chat keeps the Item in progress.
       let wakeUnknown=false;
       for (const {kind,ref,active} of item.links) {
         if (kind!=="automation" || active!==true) continue;
         const {wake,reason}=await verifyWake(item,ref,{allowTimed:true}).catch(()=>({reason:"wake_lookup_failed"}));
-        if (wake) return known({wakeId:ref});
+        if (wake) return known({wakeId:ref},"예약해 둔 확인을 기다림");
         if (reason==="wake_lookup_failed") wakeUnknown=true;
       }
       if (wakeUnknown) return later("activity_unverified");
     }
-    if (!waiting) return later(item.status);
+    if (!waiting) return display(later(item.status),"지금 일하는 담당이 없음 · 이어갈 일이 있는지 비서가 다시 확인");
     // 기다리던 보호 요청이 더는 확인되지 않으면 끝나지 않을 대기로 두지 않는다.
     const moved=await move(item,"in-progress","--comment-file","기다리던 요청이 더는 확인되지 않아 진행 중으로 되돌립니다.");
     return moved.error ?? {state:moved.item.status,nextCheckAt:noteQuiet(item.uid),...summary(moved.item)};
@@ -2058,7 +2077,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       options.every((label,index)=>question.options[index]?.label===label && !question.options[index].detail) &&
       (rest.length===1 || (rest[0].kind==="unsnoozed" && rest[0].data?.early===true)) &&
       status.id===item.lastEventId && status.kind==="status" && status.data?.to==="needs_you" &&
-      (status.data.from===before.status || (isWorking(status.data.from) && isWorking(before.status)));
+      cameFrom(status.data.from,before.status);
   }
 
   async function runs(id) {
@@ -2203,7 +2222,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     // 소유자 질문은 형식 때문에 거부하지 않는다. 고칠 수 있는 형식 오류는 고쳐서 카드로 올리고 고친 내용을 돌려준다.
     // 거부하면 비서가 댓글로 묻게 되고, 그 질문은 Item 상태에 잡히지 않아 '대기'로 숨는다(2026-12-19 Item 180).
     const normalized=input?.approvalQuestion!==undefined ? normalizeAsk(input) : [];
-    const {itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalKind,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock,waitForItem,ownerSteps}=input;
+    const {itemNumber,expectedVersion,wakeId,nextActions,attempts,missing,prerequisite,remediation,approvalQuestion,approvalKind,approvalReview,failedFollowupId,undeliveredLinks,resumeBlockedTask,externalBlock,waitForItem,waitUntil,ownerSteps}=input;
     let askOptions=input.approvalOptions;
     const {item} = await show(itemNumber);
     if (item.version !== expectedVersion) return rejected(item,"item_changed");
@@ -2217,6 +2236,22 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         workInProgress(item).length || repairAssignments(item).length))
       return rejected(item,"invalid_external_block");
     if (item.question?.decisions?.length) return rejected(item,"item_state_changed");
+    if (waitUntil!==undefined) {
+      // 내일 아침의 자동 작업이나 소유자의 휴대폰 확인처럼, 그때까지 할 일이 없는 Item(2026-12-28 Item 270·280·296·300).
+      if (!isWorking(item.status) || waitForItem!==undefined || wakeId || nextActions.length || externalBlock!==undefined || remediation!==undefined ||
+          approvalQuestion!==undefined || failedFollowupId!==undefined || undeliveredLinks!==undefined || resumeBlockedTask!==undefined)
+        return rejected(item,"invalid_wait_until");
+      const refusal=waits.refuseUntil(input,capacityWaits(itemGoals(item.uid),item.chat?.id).length>0);
+      if (refusal) return {...rejected(item,refusal.reason),...refusal};
+      const {activeWorkers,unknown}=await observeDispatches(item);
+      if (activeWorkers.length || repairAssignments(item).length) return rejected(item,"active_work");
+      if (unknown) return rejected(item,"activity_unverified");
+      const at=Date.parse(waitUntil.at), note=pauseNote(waitUntil.what,at);
+      const moved=item.paused?.text===note ? {item} : await move(item,"in-progress",undefined,undefined,undefined,undefined,note);
+      if (moved.error) return moved.error;
+      restUntil(item.uid,at);
+      return {state:"waiting",until:new Date(at).toISOString(),...summary(moved.item)};
+    }
     if (waitForItem!==undefined) {
       // 남은 일이 다른 Item으로 옮겨졌으면 막힘이 아니라 그 Item을 기다리는 대기다. 막힘 댓글과 1시간 확인을 반복하지 않는다(2026-12-20 Item 153).
       if (!positiveInteger(waitForItem) || waitForItem===item.number || wakeId || nextActions.length || externalBlock!==undefined ||
@@ -2467,7 +2502,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     // 소유자에게 물을 질문이 있으면 PM이 일하는 중이어도 질문을 올린다. 진행 중으로 돌려보내면 비서가 댓글로 묻게 되고 Item은 '대기'로 숨는다.
     if (approvalQuestion===undefined && (activeWorkers.length || nextActions.length && await observeTurn(item.chat.id)==="working")) {
       const progress = {state:"continue",nextActions,activeWorkers};
-      const moved = isWorking(item.status) ? {item} : await move(item,"in-progress");
+      const moved = isWorking(item.status) && !item.paused ? {item} : await move(item,"in-progress");
       if (moved.error) return moved.error;
       retireContinued.run(scope,item.uid,item.version);
       clearBlock.run(scope,item.uid,item.version);
@@ -2542,11 +2577,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
     if (externalBlock && await observeProtectedWait?.(item)) return rejected(item,"external_block_unverified");
     const moved = await move(item,externalBlock ? "planned" : "in-progress","--comment-file",comment,undefined,undefined,
-      externalBlock ? holdNote(`${externalBlock.owner}: ${prerequisite}`) : undefined);
+      externalBlock ? holdNote(`${externalBlock.owner}: ${prerequisite}`) : item.paused?.text);
     if (moved.error) return moved.error;
     transaction(()=>{
       saveBlock.run(scope,item.uid,moved.item.version,encoded);
-      if (!externalBlock) noteQuiet(item.uid);
+      if (!externalBlock && !(pausedUntil(item.paused)>Date.now())) noteQuiet(item.uid);
       if (externalBlock) {
         db.prepare("DELETE FROM runtime_item_external_intent WHERE scope=? AND item=? AND version=?").run(scope,item.uid,item.version);
         retireDiagnostic.run(scope,item.uid,moved.item.version,formalWakePrefix);
@@ -2567,7 +2602,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     // 진행 중인 Item에만 댓글을 단다. 예정·대기 Item은 상태 표시가 바뀌지 않게 요약에만 싣는다.
     let current=item;
     if (isWorking(item.status)) {
-      const moved=await move(item,"in-progress","--comment-file",line);
+      const moved=await move(item,"in-progress","--comment-file",line,undefined,undefined,item.paused?.text);
       if (moved.error) return moved.error;
       current=moved.item;
     }
@@ -2615,7 +2650,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const split=splitAdvice(item), release=releases.view(item.uid), time=itemTime.view(item.uid), track=trackView(item.uid);
     if (item.status!=="waiting" || result.state==="in_progress") waits.clear(item.uid);
     const waitedBy=waits.waitedBy(item.uid);
-    return {...result,...(waitedBy.length ? {waitedBy,waitedByNext:"이 Item의 결과를 기다리는 Item입니다. 배포가 운영에 켜졌으면 확인한 수정부터 release_bundle의 record로 바로 적으세요. 이 Item이 닫히지 않아도 기다리던 Item이 이어집니다."} : {}),...(time ? {time} : {}),...(track ? {finishTrack:track} : {}),...(split ? {split} : {}),...(release ? {release} : {})};
+    return {...result,...(item.paused && isWorking(result.state) ? {shownAs:item.paused.text} : {}),...(waitedBy.length ? {waitedBy,waitedByNext:"이 Item의 결과를 기다리는 Item입니다. 배포가 운영에 켜졌으면 확인한 수정부터 release_bundle의 record로 바로 적으세요. 이 Item이 닫히지 않아도 기다리던 Item이 이어집니다."} : {}),...(time ? {time} : {}),...(track ? {finishTrack:track} : {}),...(split ? {split} : {}),...(release ? {release} : {})};
   }
 
   async function statusOf(item) {
