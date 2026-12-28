@@ -4,6 +4,16 @@ const kinds={code:"의 수정이 묶음 브랜치에 실리면",deployed:"의 �
 // 배포 스크립트 사이의 짧은 틈을 끝난 것으로 보지 않게, 마지막 성공 뒤 이만큼 다음 실행이 없을 때만 켜진 것으로 본다.
 const scriptQuiet=30*60_000;
 
+// 일하는 담당이 없는 Item은 Orca에서 '진행 중' 대신 이 메모를 단 '대기'로 보인다. 런타임 안에서는 예전처럼 진행 중으로 다룬다(2026-12-28: 진행 중 10개 가운데 8개가 쉬고 있었다).
+const pausedNote=/^Agent-One 대기 · (?:(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})까지 · )?/u;
+export const isPaused=item=>item?.status==="waiting" && pausedNote.test(item.wait?.text ?? "");
+export const pauseNote=(why,until)=>{
+  const two=value=>String(value).padStart(2,"0"), at=until && new Date(until);
+  return `Agent-One 대기 · ${at ? `${at.getFullYear()}-${two(at.getMonth()+1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}까지 · ` : ""}${why.replace(/\s+/gu," ").trim()}`;
+};
+// 비서가 정한 대기면 그 시각을, 담당이 없어 저절로 바뀐 대기면 undefined를 돌려준다.
+export const pausedUntil=wait=>{ const [,day,time]=pausedNote.exec(wait?.text ?? "") ?? []; return day && new Date(`${day}T${time}`).getTime(); };
+
 export function openItemWait({db,scope,releases,deployedSince}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_wait(
     scope TEXT NOT NULL,item TEXT NOT NULL,item_number INTEGER NOT NULL,other TEXT NOT NULL,result TEXT NOT NULL,what TEXT NOT NULL,
@@ -26,17 +36,29 @@ export function openItemWait({db,scope,releases,deployedSince}) {
     } catch { /* NAS 스크립트 원장이 없는 설치는 그 배포가 없다. */ }
   }
 
-  // 대기를 막아야 하면 그 이유와 다음 행동을 돌려준다.
-  function refuse({waitResult,remainingWork},other,slotWaiting) {
-    if (!waitResult || !Object.hasOwn(kinds,waitResult.result ?? "") || !line(waitResult.what,150) || !Array.isArray(remainingWork) || !remainingWork.length ||
-        remainingWork.length>20 || !remainingWork.every(entry=>line(entry?.work,200) && typeof entry.needsResult==="boolean"))
-      return {reason:"wait_result_required",
-        next:"waitResult에 필요한 결과의 종류(code, deployed, redeployed, closed)와 무엇인지(what)를, remainingWork에 이 Item에 남은 일을 하나씩 나눠 그 결과가 있어야만 할 수 있는지(needsResult)를 적으세요."};
+  const validWork=work=>Array.isArray(work) && work.length>0 && work.length<=20 && work.every(entry=>line(entry?.work,200) && typeof entry.needsResult==="boolean");
+  function workFirst(remainingWork,slotWaiting) {
     const now=remainingWork.filter(entry=>!entry.needsResult).map(entry=>entry.work);
     if (now.length) return {reason:"independent_work_first",startNow:now,
       next:"결과 없이 할 수 있는 일이 남아 있어 기다리지 않습니다. startNow의 일을 지금 하거나 배정하고, 끝난 뒤에도 결과가 필요하면 그때 기다리세요."};
     if (slotWaiting) return {reason:"slot_wait_is_automatic",
-      next:"이 Item의 배정은 이미 자리를 기다리는 줄에 있습니다. 다른 Item을 기다리게 하지 마세요. 자리가 나면 Agent-One이 이 대화를 깨웁니다."};
+      next:"이 Item의 배정은 이미 자리를 기다리는 줄에 있습니다. 따로 기다리게 하지 마세요. 자리가 나면 Agent-One이 이 대화를 깨웁니다."};
+  }
+  // 정해진 시각이나 소유자가 편한 때를 기다리는 대기. 너무 멀면 잊히므로 7일 안에서만 받는다.
+  function refuseUntil({waitUntil,remainingWork},slotWaiting,now=Date.now()) {
+    const at=Date.parse(waitUntil?.at ?? "");
+    if (!/T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(waitUntil?.at ?? "") || !(at>now+60_000 && at<=now+7*24*60*60_000) || !line(waitUntil.what,120) || !validWork(remainingWork))
+      return {reason:"wait_until_required",
+        next:"waitUntil의 at에 다시 볼 시각을 시간대까지 적은 형식(예 2026-12-29T09:05:00+09:00, 7일 안)으로, what에 무엇을 기다리는지를, remainingWork에 이 Item에 남은 일과 그 일이 정말 그때까지 시작할 수 없는지(needsResult)를 적으세요."};
+    return workFirst(remainingWork,slotWaiting);
+  }
+  // 대기를 막아야 하면 그 이유와 다음 행동을 돌려준다.
+  function refuse({waitResult,remainingWork},other,slotWaiting) {
+    if (!waitResult || !Object.hasOwn(kinds,waitResult.result ?? "") || !line(waitResult.what,150) || !validWork(remainingWork))
+      return {reason:"wait_result_required",
+        next:"waitResult에 필요한 결과의 종류(code, deployed, redeployed, closed)와 무엇인지(what)를, remainingWork에 이 Item에 남은 일을 하나씩 나눠 그 결과가 있어야만 할 수 있는지(needsResult)를 적으세요."};
+    const early=workFirst(remainingWork,slotWaiting);
+    if (early) return early;
     const bundle=releases.get(other.uid), {result}=waitResult;
     if (bundle && ["code","closed"].includes(result)) return {reason:"wait_for_release_result",
       next:"배포 Item은 배포 뒤 확인 때문에 오래 열려 있어 닫히기를 기다리지 않습니다. 실린 코드는 묶음 브랜치에 있으니 지금 이어가고, 운영에 켜져야만 할 수 있으면 result를 deployed로 적으세요."};
@@ -58,5 +80,5 @@ export function openItemWait({db,scope,releases,deployedSince}) {
   }
   const waitedBy=uid=>db.prepare("SELECT item_number AS itemNumber,result,what FROM runtime_item_wait WHERE scope=? AND other=? ORDER BY item_number").all(scope,uid).map(row=>({...row}));
   const reason=uid=>get.get(scope,uid)?.what;
-  return {refuse,note,save,clear,ready,waitedBy,reason};
+  return {refuse,refuseUntil,note,save,clear,ready,waitedBy,reason};
 }

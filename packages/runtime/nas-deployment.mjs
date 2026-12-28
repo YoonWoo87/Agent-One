@@ -8,6 +8,7 @@ import {pipeline} from "node:stream/promises";
 import {promisify} from "node:util";
 
 import {readTrialTurns} from "./trial-turns.mjs";
+import {isPaused} from "./item-wait.mjs";
 import {findOwnerApproval,readAround} from "./owner-approval.mjs";
 import {wakeChat} from "./work-capacity.mjs";
 
@@ -552,7 +553,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     const {item,route,reason} = await binding(input);
     if (reason) return {state:reason};
     if (item.version !== input.expectedVersion) return {state:"item_changed",version:item.version};
-    if (!["in_progress","working"].includes(item.status) || !matchesPattern(shaPattern,input.candidate))
+    if (!["in_progress","working"].includes(item.status) && !isPaused(item) || !matchesPattern(shaPattern,input.candidate))
       throw Error("An active Item and an exact candidate are required");
     let row = byCandidate.get(scope,route.project,item.uid,input.candidate);
     let resending, retrying, released;
