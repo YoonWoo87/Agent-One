@@ -83,3 +83,66 @@ for await (const line of createInterface({input:process.stdin})) {
   input.end();
   await serving;
 });
+
+test("later updates replace the previous helper instead of adding one, and only after its request is answered", async (t) => {
+  // 업데이트마다 옛 판본 프로세스가 하나씩 남아 비서 대화마다 다섯 개씩 쌓였다(2026-12-28).
+  const { root, activate } = installation(t);
+  // 판본 폴더마다 실제 serveTools를 돌리고, slow 요청만 늦게 답하게 한다.
+  const operate = `import { resolve } from "node:path";
+import { releaseSwitch, serveTools } from ${JSON.stringify(new URL("../../packages/runtime/mcp.mjs", import.meta.url).href)};
+const execute = async (role, name, args) => { if (args?.query === "slow") await new Promise((done) => setTimeout(done, 1500)); return { pid: process.pid, release: import.meta.dirname }; };
+await serveTools({ hasLibrarian: true, execute }, "librarian", { checkEvery: 0,
+  nextRelease: releaseSwitch({ packageRoot: resolve(import.meta.dirname, "../..") }) });`;
+  const add = (text) => {
+    const hash = createHash("sha256").update(text).digest("hex"), dir = join(root, "releases", hash);
+    mkdirSync(join(dir, "platform", "windows"), { recursive: true });
+    for (const name of ["windows-release.json", "manifest.json"]) writeFileSync(join(dir, name), text);
+    writeFileSync(join(dir, "platform", "windows", "operate.mjs"), operate);
+    return { hash, dir };
+  };
+  const releases = ["one", "two", "three", "four"].map(add);
+  activate(releases[0].hash);
+  const main = spawn(process.execPath, [join(releases[0].dir, "platform", "windows", "operate.mjs")], { stdio: ["pipe", "pipe", "inherit"] });
+  const ended = new Promise((done) => main.once("exit", done));
+  t.after(async () => { main.stdin.end(); await ended; });
+  const answers = new Map();
+  let text = "";
+  main.stdout.on("data", (chunk) => {
+    text += chunk;
+    const rows = text.split("\n");
+    text = rows.pop();
+    for (const row of rows) { const message = JSON.parse(row); if (message.id) answers.set(message.id, message); }
+  });
+  const send = (id, method, params) => main.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  const until = async (check) => { for (let i = 0; i < 1000 && !check(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(check()); };
+  const search = (id, query = "fast") => send(id, "tools/call", { name: "search", arguments: { query } });
+  const answer = async (id) => { await until(() => answers.has(id)); return JSON.parse(answers.get(id).result.content[0].text); };
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  send(1, "initialize", { protocolVersion: "2025-06-18" });
+  search(2);
+  assert.equal((await answer(2)).pid, main.pid);
+  activate(releases[1].hash);
+  search(3);
+  const second = await answer(3);
+  assert.ok(second.release.startsWith(releases[1].dir));
+  // 답을 기다리는 요청이 있으면 넘기지 않고, 답이 온 뒤의 요청부터 새 판본이 받는다.
+  search(4, "slow");
+  await new Promise((r) => setTimeout(r, 200));
+  activate(releases[2].hash);
+  search(5);
+  assert.equal((await answer(4)).pid, second.pid);
+  assert.equal((await answer(5)).pid, second.pid);
+  search(6);
+  const third = await answer(6);
+  assert.ok(third.release.startsWith(releases[2].dir));
+  await until(() => !alive(second.pid));
+  activate(releases[3].hash);
+  search(7);
+  const fourth = await answer(7);
+  assert.ok(fourth.release.startsWith(releases[3].dir));
+  await until(() => !alive(third.pid));
+  assert.equal(main.exitCode, null, "the conversation's own connection stays open");
+  main.stdin.end();
+  assert.equal(await ended, 0);
+  await until(() => !alive(fourth.pid));
+});

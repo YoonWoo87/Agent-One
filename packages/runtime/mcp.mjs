@@ -163,20 +163,26 @@ const hex64=/^[a-f0-9]{64}$/u;
 // 설치 폴더 releases/<해시> 안에서 실행 중일 때, 새 판본이 설치되면 같은 명령으로 새 판본 MCP 프로세스를 띄운다.
 // 개발 checkout이나 시험에서는 undefined다. 대화는 그대로 두고 도구만 새 판본으로 넘기기 위해 쓴다.
 export function releaseSwitch({packageRoot=resolve(import.meta.dirname,"../.."),argv=process.argv,execArgv=process.execArgv,
-  platform=process.platform,start=spawn}={}) {
+  platform=process.platform,start=spawn,env=process.env}={}) {
+  // 넘겨받아 뜬 프로세스는 스스로 다시 넘기지 않는다. 처음 뜬 프로세스가 바꿔 주므로 옛 판본이 사이에 쌓이지 않는다.
+  // 표시는 읽고 지워서, 이 프로세스가 띄우는 다른 프로그램에 물려주지 않는다.
+  const handed=env.AGENT_ONE_RELEASE_CHILD;
+  delete env.AGENT_ONE_RELEASE_CHILD;
+  if (handed) return;
   const own=basename(packageRoot), releases=dirname(packageRoot), root=dirname(releases);
   if (!hex64.test(own) || basename(releases)!=="releases" || !argv[1]) return;
-  return () => {
+  return (current=own) => {
     let next;
     try { next=JSON.parse(readFileSync(join(root,"installation.json"),"utf8").replace(/^\uFEFF/u,"")).active; } catch { return; }
-    if (!hex64.test(next ?? "") || next===own) return;
+    if (!hex64.test(next ?? "") || next===current) return;
     const target=join(releases,next);
     // 설치 관리자가 받아 둔 판본만 쓴다(판본 폴더 이름이 그 판본 설명 파일의 해시와 같아야 함).
     if (installedViewerRelease(target,platform)!==next) return;
     // Windows는 판본 안의 operate.mjs를 직접 실행하고, Mac은 설치 폴더의 manage.mjs가 새 판본을 고른다.
     const entry=argv[1].startsWith(packageRoot+sep) ? join(target,relative(packageRoot,argv[1])) : argv[1];
     if (!existsSync(entry)) return;
-    return start(argv[0],[...execArgv,entry,...argv.slice(2)],{stdio:["pipe","pipe","inherit"],windowsHide:true});
+    return Object.assign(start(argv[0],[...execArgv,entry,...argv.slice(2)],{stdio:["pipe","pipe","inherit"],windowsHide:true,
+      env:{...env,AGENT_ONE_RELEASE_CHILD:"1"}}),{release:next});
   };
 }
 
@@ -190,11 +196,13 @@ export async function serveTools(runtime,role,{nextRelease=releaseSwitch(),input
   });
   // 새 판본으로 넘긴 뒤에는 모든 요청을 새 프로세스에 그대로 전달하고, 도구 목록이 바뀌었다고 대화에 알린다.
   let child, initialize, checkedAt=0, closed=false;
+  // 새 프로세스가 아직 답하지 않은 요청이다. 비어 있을 때만 다음 판본으로 바꾼다.
+  const unanswered=new Set();
   const handOver=async()=>{
     if (!nextRelease || !initialize || Date.now()-checkedAt<checkEvery) return;
     checkedAt=Date.now();
     let started;
-    try { started=nextRelease(); } catch { return; }
+    try { started=nextRelease(child?.release); } catch { return; }
     if (!started) return;
     const handshake="agent-one-release-switch";
     const ready=new Promise((resolve,reject)=>{
@@ -204,6 +212,7 @@ export async function serveTools(runtime,role,{nextRelease=releaseSwitch(),input
         let id;
         try { id=JSON.parse(line).id; } catch { /* 그대로 전달한다. */ }
         if (id===handshake) return resolve();
+        unanswered.delete(id);
         output.write(line+"\n");
       });
     });
@@ -211,20 +220,31 @@ export async function serveTools(runtime,role,{nextRelease=releaseSwitch(),input
     started.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
     try { await ready; } catch { started.kill(); return; }
     // 새 판본 프로세스가 끝나면 이 프로세스도 끝내서 대화가 연결이 끊긴 것을 알게 한다.
-    started.on("exit",code=>{ if (!closed) childExited(code); });
+    started.on("exit",code=>{ if (!closed && child===started) childExited(code); });
+    // 앞서 넘겨받은 판본은 답할 것이 없으므로 입력을 닫아 스스로 끝나게 한다.
+    const previous=child;
     child=started;
+    previous?.stdin.end();
     output.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/tools/list_changed"})+"\n");
+  };
+  const forward=line=>{
+    try { const {id,method}=JSON.parse(line); if (method && id!==undefined) unanswered.add(id); } catch { /* 그대로 전달한다. */ }
+    child.stdin.write(line+"\n");
   };
   for await (const line of createInterface({input,crlfDelay:Infinity})) {
     let msg;
     const send=(value)=>output.write(JSON.stringify({jsonrpc:"2.0",id:msg?.id??null,...value})+"\n");
-    if (child) { child.stdin.write(line+"\n"); continue; }
+    if (child) {
+      if (!unanswered.size) await handOver();
+      forward(line);
+      continue;
+    }
     try {
       msg=JSON.parse(line);
       if (!Object.hasOwn(msg,"id")) continue;
       if (msg.method==="tools/list" || msg.method==="tools/call") {
         await handOver();
-        if (child) { child.stdin.write(line+"\n"); continue; }
+        if (child) { forward(line); continue; }
       }
       if (msg.method==="initialize") {
         initialize=msg.params ?? {};
