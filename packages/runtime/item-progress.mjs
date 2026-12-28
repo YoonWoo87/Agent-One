@@ -2716,6 +2716,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.search,sampleTime:itemTime.sample,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.find,sampleTime:itemTime.sample,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,noteProject,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

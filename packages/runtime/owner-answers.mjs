@@ -7,14 +7,14 @@ const minute = 60_000, day = 24 * 60 * minute;
 // 답을 기다리는 질문은 5분 뒤 다시 보고, 오래될수록 드물게 본다. 석 달이 지나면 답이 없는 것으로 둔다.
 const every = 5 * minute, perRun = 3, maxPages = 40, kept = 90 * day;
 // 질문 둘이 이만큼 닮으면 같은 일을 묻는 것으로 보고 다시 읽게 한다. 찾기에서는 더 느슨하게 보여 준다.
-const same = 0.5, related = 0.4;
+const same = 0.5, related = 0.3;
 
 // 띄어쓰기와 숫자, 부호를 뺀 두 글자 묶음. 한국어는 조사가 붙어 낱말로 견주면 놓친다.
 const pairs = (value) => {
   const letters = [...String(value).toLowerCase().replace(/[^\p{L}]/gu, "")];
   return new Set(letters.slice(1).map((letter, index) => letters[index] + letter));
 };
-// 찾는 말의 묶음 가운데 지난 질문과 답에 들어 있는 비율. 찾는 말은 짧고 질문은 길어 서로 겹친 비율로 견주면 모두 놓친다(2026-12-28 확인: 14번 모두 빈 결과).
+// 찾는 말의 묶음 가운데 지난 질문과 답에 들어 있는 비율. 찾는 말은 짧고 질문은 길어 서로 겹친 비율로 견주면 놓친다.
 export function mentions(query, text) {
   const wanted = pairs(query), found = pairs(text);
   return wanted.size ? [...wanted].filter((pair) => found.has(pair)).length / wanted.size : 0;
@@ -79,9 +79,15 @@ export function openOwnerAnswers({ db, scope, call, kinds }) {
   const similar = (score, least, { kind, notItem } = {}) => answered.all(scope)
     .filter((row) => row.item !== notItem && (!kind || row.kind === kind))
     .map((row) => ({ row, score: score(row) })).filter((entry) => entry.score >= least)
-    .sort((a, b) => b.score - a.score || b.row.answered_at - a.row.answered_at).slice(0, 5)
-    .map(({ row }) => ({ itemNumber: row.item_number, question: row.question, answer: row.answer, ...(row.kind ? { kind: row.kind } : {}),
-      answeredAt: new Date(row.answered_at).toISOString() }));
-  return { collect, search: (query) => similar((row) => mentions(query, row.question + " " + row.answer), related),
+    .sort((a, b) => b.score - a.score || b.row.answered_at - a.row.answered_at).slice(0, 5).map(({ row }) => shown(row));
+  const shown = (row) => ({ itemNumber: row.item_number, question: row.question, answer: row.answer, ...(row.kind ? { kind: row.kind } : {}),
+      answeredAt: new Date(row.answered_at).toISOString() });
+  // 낱말이 달라 찾지 못해도 비서가 직접 견줄 수 있게 최근 답을 따로 보여 준다(2026-12-28: 다른 프로젝트의 같은 설치 승인을 놓침).
+  function find(query) {
+    const answers = similar((row) => mentions(query ?? "", row.question + " " + row.answer), related);
+    return answers.length ? { answers } : { answers, recent: answered.all(scope).sort((a, b) => b.answered_at - a.answered_at).slice(0, 5).map(shown),
+      next: "비슷한 질문을 찾지 못해 최근 답을 보여 줍니다. 같은 종류의 결정이 있는지만 견주고, 관련이 없으면 지난 답이 없는 것으로 보세요." };
+  }
+  return { collect, find,
     sameAsked: (question, kind, notItem) => similar((row) => likeness(row.question, question), same, { kind, notItem }).slice(0, 3) };
 }

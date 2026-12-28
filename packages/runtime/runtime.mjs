@@ -606,7 +606,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="record_decision") return items.recordOwnDecision(input);
       if (action==="finish_track") return items.finishTrack(input);
       if (action==="issue_board") return issueBoard.board(input);
-      if (action==="owner_answers") return {answers:items.searchAnswers(input.query)};
+      if (action==="owner_answers") return items.searchAnswers(input.query);
       if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
