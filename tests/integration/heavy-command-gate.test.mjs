@@ -111,6 +111,23 @@ test("a deployment build goes before earlier waiters but still waits for the run
   assert.equal(await ask("deploy","deploy",true),undefined);
 });
 
+test("a marker counts only outside quoted text",()=>{
+  // 재시도 예약 문구에 적은 표시를 실제 빌드로 읽어 예약을 막았다(2026-12-28).
+  for(const mark of ["image","deploy","heavy"]){
+    const text=`build(명령 끝에 # agent-one:${mark}), send 순서로 진행.`;
+    for(const command of [`orca automations create --once --prompt '${text}'`,`orca agent send a "첫 줄\n${text}"`]){
+      assert.equal(isHeavyCommand(command),false,command);
+      assert.equal(isImageBuild(command) || isDeployCommand(command),false,command);
+    }
+    for(const command of [`python build.py --out "C:\\a b\\" # agent-one:${mark}`,`bash -lc 'python build.py # agent-one:${mark}'`,
+      `pwsh -NoProfile -Command "python build.py # agent-one:${mark}"`,`python build.py # agent-one:${mark}\necho '끝'`]){
+      assert.equal(isHeavyCommand(command),true,command);
+      assert.equal(isImageBuild(command),mark==="image",command);
+      assert.equal(isDeployCommand(command),mark==="deploy",command);
+    }
+  }
+});
+
 test("container image builds are recognised as commands and as running processes",()=>{
   for(const command of ["docker build -t a .","docker buildx build --load --platform linux/amd64 -t a .","docker --context desktop-linux build .",
     "cd app && DOCKER_BUILDKIT=1 docker image build .","docker compose -f a.yml build web","docker compose up -d --build","docker buildx bake",
