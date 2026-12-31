@@ -496,7 +496,7 @@ export function openPcCleanup(config, directory, { now = () => Date.now(), freeG
               ?? (contents(candidate.path) === before ? undefined : "changed_while_archiving");
             if (changed) throw new Error(`kept on this PC after archiving: ${changed}`);
             if (busy()) return finish("nas_in_use");
-            if (candidate.kind === "worktree") git(project.path, ["worktree", "remove", "--force", candidate.path]);
+            if (candidate.kind === "worktree") git(project.path, ["-c", "core.longpaths=true", "worktree", "remove", "--force", candidate.path]);
             if (existsSync(candidate.path)) rmSync(candidate.path, { recursive: true, force: true });
             result.removed++;
           } catch (error) {
