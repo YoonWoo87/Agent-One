@@ -14,11 +14,32 @@ export const pauseNote=(why,until)=>{
 // 비서가 정한 대기면 그 시각을, 담당이 없어 저절로 바뀐 대기면 undefined를 돌려준다.
 export const pausedUntil=wait=>{ const [,day,time]=pausedNote.exec(wait?.text ?? "") ?? []; return day && new Date(`${day}T${time}`).getTime(); };
 
-export function openItemWait({db,scope,releases,deployedSince}) {
+export function openItemWait({db,scope,releases,deployedSince,repliedSince,workedSince}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_wait(
     scope TEXT NOT NULL,item TEXT NOT NULL,item_number INTEGER NOT NULL,other TEXT NOT NULL,result TEXT NOT NULL,what TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT`);
   const get=db.prepare("SELECT * FROM runtime_item_wait WHERE scope=? AND item=?");
+  // 시각을 정한 대기는 그 결과를 누가 내는지 적는다. 결과가 먼저 나오면 바로 깨우고, 낼 일이 없는 결과는 기다리지 않게 한다
+  // (2026-12-31 Item 253: 기다리던 배포가 끝났는데 나흘 뒤까지 쉬었다. 292: 아무도 맡지 않은 배포의 결과를 날짜만 미루며 기다렸다).
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_source(
+    scope TEXT NOT NULL,item TEXT NOT NULL,item_number INTEGER NOT NULL,note TEXT NOT NULL,producer TEXT NOT NULL,other TEXT,other_number INTEGER,result TEXT NOT NULL,
+    what TEXT NOT NULL,since INTEGER NOT NULL,until INTEGER NOT NULL,ended INTEGER NOT NULL DEFAULT 0,misses INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,item)) STRICT`);
+  const getSource=uid=>db.prepare("SELECT * FROM runtime_item_source WHERE scope=? AND item=?").get(scope,uid);
+  const endSource=uid=>db.prepare("UPDATE runtime_item_source SET ended=1 WHERE scope=? AND item=?").run(scope,uid);
+  // 지난 대기가 끝났는데도 이 Item에서 새로 맡긴 일이나 회신이 없이 또 기다리면 결과가 오지 않은 것으로 센다. 소유자가 편한 때는 세지 않는다.
+  function missed(uid,now=Date.now()) {
+    const row=getSource(uid);
+    if (!row || row.producer==="owner" || workedSince(uid,row.since)) return 0;
+    return row.misses+(row.ended || row.until<=now ? 1 : 0);
+  }
+  const saveSource=(item,note,{at,what,source},other)=>db.prepare("INSERT OR REPLACE INTO runtime_item_source VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?)")
+    .run(scope,item.uid,item.number,note,source.producer,other?.uid ?? null,other?.number ?? null,other ? source.result : "",what.trim(),Date.now(),Date.parse(at),missed(item.uid));
+  // 지금 걸린 대기와 같은 메모일 때만 쓴다. 다른 Item이 낼 결과가 나왔으면 무엇이 나왔는지 돌려준다.
+  const source=item=>{ const row=getSource(item.uid); return row?.other && !row.ended && row.note===item.paused?.text ? row : undefined; };
+  function sourceReady(row) {
+    if (row.result==="deployed" && liveSince(row.other,row.since)) return "의 배포가 운영에 켜진 것";
+    if (row.result==="replied" && repliedSince(row.other,row.since)) return "에서 맡긴 일의 회신이 들어온 것";
+  }
 
   // 접수를 거친 배포, 배포 Item이 적은 운영 확인, 끝난 NAS 스크립트 순으로 그 시각 뒤에 운영에 켜진 증거를 찾는다.
   function liveSince(uid,at=0,now=Date.now()) {
@@ -45,12 +66,20 @@ export function openItemWait({db,scope,releases,deployedSince}) {
       next:"이 Item의 배정은 이미 자리를 기다리는 줄에 있습니다. 따로 기다리게 하지 마세요. 자리가 나면 Agent-One이 이 대화를 깨웁니다."};
   }
   // 정해진 시각이나 소유자가 편한 때를 기다리는 대기. 너무 멀면 잊히므로 7일 안에서만 받는다.
-  function refuseUntil({waitUntil,remainingWork},slotWaiting,now=Date.now()) {
+  function refuseUntil({waitUntil,remainingWork},slotWaiting,uid,now=Date.now()) {
     const at=Date.parse(waitUntil?.at ?? "");
     if (!/T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(waitUntil?.at ?? "") || !(at>now+60_000 && at<=now+7*24*60*60_000) || !line(waitUntil.what,120) || !validWork(remainingWork))
       return {reason:"wait_until_required",
         next:"waitUntil의 at에 다시 볼 시각을 시간대까지 적은 형식(예 2026-12-29T09:05:00+09:00, 7일 안)으로, what에 무엇을 기다리는지를, remainingWork에 이 Item에 남은 일과 그 일이 정말 그때까지 시작할 수 없는지(needsResult)를 적으세요."};
-    return workFirst(remainingWork,slotWaiting);
+    const early=workFirst(remainingWork,slotWaiting);
+    if (early) return early;
+    const {producer,itemNumber,result}=waitUntil.source ?? {};
+    if (!["item","schedule","owner"].includes(producer) || producer==="item" && !(Number.isSafeInteger(itemNumber) && itemNumber>0 && ["deployed","replied","closed"].includes(result)))
+      return {reason:"result_source_required",
+        next:"waitUntil의 source에 이 결과를 누가 내는지 적으세요. producer가 item이면 그 일을 실제로 맡았거나 할 예정인 Item 번호와 result(deployed, replied, closed), 이미 돌고 있는 예약 작업이면 schedule, 소유자가 편한 때면 owner입니다. 낼 일이 아직 없으면 기다려도 끝나지 않습니다. 그 일을 먼저 배정하거나 Item으로 만들어 시작한 뒤 그 Item을 기다리고, 하지 않기로 했으면 그 결과 없이 정하세요."};
+    // 매일 도는 예약 작업은 며칠 이어서 볼 수 있으므로 더 오래 받아 준다.
+    if (producer!=="owner" && missed(uid,now)>=(producer==="schedule" ? 6 : 2)) return {reason:"result_never_came",
+      next:"이 Item은 새로 한 일 없이 여러 번 기다렸지만 결과가 오지 않았습니다. 날짜만 다시 미루지 않습니다. 그 결과를 내는 일이 실제로 진행되는지 확인해, 없으면 지금 배정하거나 그 Item의 남은 일에 넣게 하고, 할 수 없으면 그 결과 없이 정해 record_decision으로 남기세요. 배포마다 다른 결과를 하나씩 받고 있으면 waitForItem과 redeployed로 기다리세요."};
   }
   // 대기를 막아야 하면 그 이유와 다음 행동을 돌려준다.
   function refuse({waitResult,remainingWork},other,slotWaiting) {
@@ -78,7 +107,8 @@ export function openItemWait({db,scope,releases,deployedSince}) {
     const live=liveSince(uid,item.wait.at ?? 0);
     return live && {status:"deployed",key:"deployed:"+live};
   }
-  const waitedBy=uid=>db.prepare("SELECT item_number AS itemNumber,result,what FROM runtime_item_wait WHERE scope=? AND other=? ORDER BY item_number").all(scope,uid).map(row=>({...row}));
+  const waitedBy=(uid,now=Date.now())=>db.prepare(`SELECT item_number AS itemNumber,result,what FROM runtime_item_wait WHERE scope=? AND other=?
+    UNION ALL SELECT item_number,result,what FROM runtime_item_source WHERE scope=? AND other=? AND ended=0 AND until>? ORDER BY 1`).all(scope,uid,scope,uid,now).map(row=>({...row}));
   const reason=uid=>get.get(scope,uid)?.what;
-  return {refuse,refuseUntil,note,save,clear,ready,waitedBy,reason};
+  return {saveSource,endSource,source,sourceReady,refuse,refuseUntil,note,save,clear,ready,waitedBy,reason};
 }
