@@ -3,6 +3,7 @@ import {execFileSync} from "node:child_process";
 import {existsSync,readFileSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {isPaused} from "./item-wait.mjs";
+import {stoppedByLimit} from "./limit-resume.mjs";
 
 const REPO="YoonWoo87/Agent-One";
 const HOUR=3600_000, DAY=24*HOUR;
@@ -123,7 +124,7 @@ function save(path,state) {
 }
 
 // run(file,args)은 명령의 표준 출력을 돌려준다. 시험에서는 가짜를 넣는다.
-export function checkItems({statePath,tag,botId,orca,gh,run,now=Date.now()}) {
+export function checkItems({statePath,tag,botId,orca,gh,run,now=Date.now(),chatStopped=stoppedByLimit}) {
   if (!BOT.test(botId||"")) throw new Error("Invalid secretary bot ID");
   const state=load(statePath);
   if (now-(state.ranAt||0)<LIMITS.run) return {state:"recent"};
@@ -170,7 +171,8 @@ export function checkItems({statePath,tag,botId,orca,gh,run,now=Date.now()}) {
   const groups=new Map();
   for (const issue of issues.filter(issue=>!sent[issue.key])) {
     const chat=route(issue.item);
-    if (chat) groups.set(chat,[...(groups.get(chat)||[]),issue]);
+    // 사용 한도로 멈춘 대화의 알림은 보낸 것으로 적지 않고 다음 점검 때 다시 본다.
+    if (chat && !chatStopped(chat)) groups.set(chat,[...(groups.get(chat)||[]),issue]);
   }
   // 보낸 대화마다 바로 기록한다. 한 대화가 실패해도 이미 보낸 알림은 다시 보내지 않고, 실패한 대화만 다음에 다시 시도한다.
   const delivered=[], failed=[];

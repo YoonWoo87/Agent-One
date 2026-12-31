@@ -1,13 +1,13 @@
 // 무거운 명령 판별, PC 전체 차례, 훅 설치와 우선순위 낮추기를 검증한다.
 import assert from "node:assert/strict";
 import {execFileSync, spawnSync} from "node:child_process";
-import {mkdtempDisposableSync, readFileSync} from "node:fs";
+import {mkdtempDisposableSync, readFileSync, writeFileSync} from "node:fs";
 import os, {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {commandOf, heavyProcesses, isDeployCommand, isHeavyCommand, isImageBuild, listProcesses, parseUnixProcesses, waitForTurn, waitingReason} from "../../packages/runtime/heavy-command-gate.mjs";
+import {commandOf, heavyProcesses, isDeployCommand, isHeavyCommand, isImageBuild, listProcesses, parseUnixProcesses, waitForTurn, waitingReason, waitingReply} from "../../packages/runtime/heavy-command-gate.mjs";
 
 const source=fileURLToPath(new URL("../../packages/runtime/heavy-command-gate.mjs",import.meta.url));
 const GB=1024**3;
@@ -201,7 +201,7 @@ test("the gate installs beside the item policy for every provider and lowers the
   assert.equal(readFileSync(settings,"utf8"),first);
   const entries=JSON.parse(first).hooks.PreToolUse;
   assert.equal(entries.length,2);
-  assert.deepEqual([entries[1].matcher,entries[1].hooks[0].timeout],["Bash|PowerShell",300]);
+  assert.deepEqual([entries[1].matcher,entries[1].hooks[0].timeout],["Bash|PowerShell|Monitor",300]);
   assert.ok(JSON.parse(readFileSync(join(dir.path,".agents","hooks.json"),"utf8"))["agent-one-heavy-gate"].PreToolUse);
   assert.equal(JSON.parse(readFileSync(join(dir.path,".codex","hooks.json"),"utf8")).hooks.PreToolUse.length,2);
   // 봇 대화 자리에 선 프로세스가 훅을 부른 뒤 자식에게 물려주는 우선순위를 읽는다.
@@ -213,6 +213,32 @@ test("the gate installs beside the item policy for every provider and lowers the
   const env={...process.env,TMPDIR:dir.path,TEMP:dir.path,TMP:dir.path};
   const call=command=>JSON.parse(spawnSync(process.execPath,["--input-type=module","-e",chat,command],{encoding:"utf8",env}).stdout);
   assert.deepEqual(call("ls"),{status:0,out:"",err:"",priority:os.constants.priority.PRIORITY_BELOW_NORMAL});
+});
+
+test("an earlier installation gets the new list of watched tools",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"agent-one-gate-"));
+  const install=()=>JSON.parse(execFileSync(process.execPath,[source,"--install",dir.path],{encoding:"utf8"})).state;
+  install();
+  const settings=join(dir.path,".claude","settings.json"), current=readFileSync(settings,"utf8");
+  writeFileSync(settings,current.replace("Bash|PowerShell|Monitor","Bash|PowerShell"));
+  assert.equal(install(),"installed");
+  assert.equal(readFileSync(settings,"utf8"),current);
+});
+
+test("waiting for a turn is a normal notice in Claude Code shells and a refusal everywhere else",()=>{
+  const reason=waitingReason({running:1,ahead:2});
+  const claude=tool_name=>waitingReply({tool_name,tool_input:{command:"npm test",run_in_background:true}},reason,".claude").hookSpecificOutput;
+  for (const name of ["Bash","PowerShell"]) {
+    const {permissionDecision,updatedInput}=claude(name);
+    assert.equal(permissionDecision,"allow");
+    assert.deepEqual(Object.keys(updatedInput),["command","description"]);
+    // 따옴표 하나로 감싼 글만 출력하고 원래 명령은 남지 않는다.
+    assert.match(updatedInput.command,/^echo '[^']*아직 실행하지 않았습니다[^']*'$/u);
+    assert.doesNotMatch(updatedInput.command,/npm test/u);
+  }
+  assert.equal(claude("Monitor").permissionDecision,"deny");
+  assert.equal(waitingReply({tool_name:"Bash"},reason,".codex").hookSpecificOutput.permissionDecision,"deny");
+  assert.deepEqual(waitingReply({toolCall:{}},reason,".agents"),{decision:"deny",reason});
 });
 
 test("the real process list of this OS is readable and includes this test",()=>{

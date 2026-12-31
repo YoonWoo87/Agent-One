@@ -103,6 +103,24 @@ test("findings go once to the Item's chat, or to Home when that chat is closed",
   assert.equal(JSON.parse(readFileSync(statePath,"utf8")).tag,"v2");
 });
 
+test("a finding for a chat stopped by a usage limit is kept until the limit clears",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"item-health-"));
+  const statePath=join(dir.path,"item-health.json"), sent=[];
+  const run=(file,args)=>{
+    const key=args.slice(0,3).join(" ");
+    if (key==="bot list --json") return JSON.stringify({ok:true,result:{bots:[{id:SECRETARY,name:"Agent-One BISEO"}]}});
+    if (key==="bot chats --bot") return JSON.stringify({ok:true,result:{chats:[{id:"travel",title:"여행 · Claude",lastActivityAt:NOW}]}});
+    if (key==="bot item list") return JSON.stringify({ok:true,result:{items:[item(180,{updatedAt:NOW-3*H,chat:{id:"travel"}})]}});
+    if (args[0]==="agent") { sent.push(args[2]); return JSON.stringify({ok:true,result:{status:"accepted"}}); }
+    throw new Error("unexpected "+args.join(" "));
+  };
+  const check=(now,stopped)=>checkItems({statePath,tag:"v2",botId:SECRETARY,orca:"orca",gh:"gh",run,now,chatStopped:()=>stopped});
+  assert.deepEqual(check(NOW,true).delivered,[]);
+  assert.deepEqual(sent,[]);
+  assert.equal(check(NOW+LIMITS.run,false).delivered.length,1);
+  assert.deepEqual(sent,["orca_session_id:travel"]);
+});
+
 test("a failed send is retried later without repeating the chats that already got it, and the digest lists each chat once",()=>{
   using dir=mkdtempDisposableSync(join(tmpdir(),"item-health-"));
   const statePath=join(dir.path,"item-health.json"), sent=[];

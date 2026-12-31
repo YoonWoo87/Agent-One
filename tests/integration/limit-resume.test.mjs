@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
-import {RESUME_TEXT,resumeStalled} from "../../packages/runtime/limit-resume.mjs";
+import {RESUME_TEXT,resumeStalled,stoppedByLimit} from "../../packages/runtime/limit-resume.mjs";
 
 const HOUR=3600_000, FAILED=1_797_751_499_000, NOW=FAILED+45*HOUR, RESET=FAILED+90*HOUR;
 const points=(at,percent,reset=RESET)=>({points:[[(FAILED-HOUR)/1000,99,reset/1000],[at/1000,percent,reset/1000]]});
@@ -41,7 +41,7 @@ function world(t,chats,series=free,{sendFails=false,probe}={}) {
     ledger.prepare("UPDATE agent_session_records SET record_json=json_set(record_json,'$.lastTurn.at',?) WHERE session_id=?").run(at,id);
     ledger.prepare("UPDATE journal_items SET payload_json=json_set(payload_json,'$.observedAt',?) WHERE session_id=?").run(at,id);
   };
-  return {sends,probes,failAgain,recover:()=>{ failing=false; },check:(now=NOW)=>resumeStalled({statePath:join(folder.path,"limit-resume.json"),orca:"orca",...(probe && {claude:"claude"}),run,botsRoot,dataDir,now})};
+  return {dataDir,sends,probes,failAgain,recover:()=>{ failing=false; },check:(now=NOW)=>resumeStalled({statePath:join(folder.path,"limit-resume.json"),orca:"orca",...(probe && {claude:"claude"}),run,botsRoot,dataDir,now})};
 }
 
 test("a chat stopped by a limit that reset early is resumed once",t=>{
@@ -51,6 +51,16 @@ test("a chat stopped by a limit that reset early is resumed once",t=>{
   // 깨운 뒤에도 같은 멈춤이 그대로 남아 있으면 되풀이하지 않는다.
   assert.deepEqual(w.check(NOW+HOUR),{state:"waiting",chats:1});
   assert.equal(w.sends.length,1);
+});
+
+test("a chat counts as stopped only until its limit resets or a later turn works",t=>{
+  const w=world(t,{a:{},worked:{outcome:"success"},other:{turnAt:FAILED+HOUR},codex:{provider:"codex"}});
+  const stopped=(chat,now=NOW,dataDir=w.dataDir)=>stoppedByLimit(chat,{dataDir,now});
+  assert.equal(stopped("a"),true);
+  assert.equal(stopped("a",RESET),false);
+  for (const chat of ["worked","other","codex","unknown"]) assert.equal(stopped(chat),false,chat);
+  // 기록을 읽지 못하면 알림을 막지 않는다.
+  assert.equal(stopped("a",NOW,join(w.dataDir,"missing")),false);
 });
 
 test("nothing is sent while the limit is still used up or has not been read since the stop",t=>{

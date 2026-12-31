@@ -23,21 +23,36 @@ export const RESUME_TEXT=[
 const read=path=>{ try { return JSON.parse(readFileSync(path,"utf8")); } catch { return undefined; } };
 
 // 마지막 차례가 한도로 끝났고 Orca가 아는 초기화 시각이 아직 오지 않은 대화. 그 시각이 지나면 Orca가 스스로 이어 간다.
+function limitStop(db,{session_id,record_json},now) {
+  const record=JSON.parse(record_json), turn=record.lastTurn;
+  if (record.provider!=="claude" || turn?.outcome!=="failure") return undefined;
+  const notice=db.prepare(`SELECT payload_json FROM journal_items WHERE session_id=? AND kind='status'
+    AND payload_json LIKE '%"usageLimitReached"%' ORDER BY sequence DESC LIMIT 1`).get(session_id);
+  const item=JSON.parse(notice?.payload_json ?? "null"), limit=item?.body?.failure?.usageLimit;
+  if (!limit || Math.abs(item.observedAt-turn.at)>SAME_TURN_MS || !(limit.resetsAt>now)) return undefined;
+  const account=record.launchedAccount;
+  return {chat:session_id,failedAt:item.observedAt,resetsAt:limit.resetsAt,
+    scopes:(limit.blockers ?? []).map(blocker=>blocker.scope),account:(account?.route==="managed" && account.accountId) || "default"};
+}
+
 function stalled(path,now) {
   const db=new DatabaseSync(path,{readOnly:true,timeout:2000});
   try {
-    const notice=db.prepare(`SELECT payload_json FROM journal_items WHERE session_id=? AND kind='status'
-      AND payload_json LIKE '%"usageLimitReached"%' ORDER BY sequence DESC LIMIT 1`);
-    return db.prepare(`SELECT session_id,record_json FROM agent_session_records WHERE record_json LIKE '%"outcome":"failure"%'`).all().flatMap(row=>{
-      const record=JSON.parse(row.record_json), turn=record.lastTurn;
-      if (record.provider!=="claude" || turn?.outcome!=="failure") return [];
-      const item=JSON.parse(notice.get(row.session_id)?.payload_json ?? "null"), limit=item?.body?.failure?.usageLimit;
-      if (!limit || Math.abs(item.observedAt-turn.at)>SAME_TURN_MS || !(limit.resetsAt>now)) return [];
-      const account=record.launchedAccount;
-      return [{chat:row.session_id,failedAt:item.observedAt,resetsAt:limit.resetsAt,
-        scopes:(limit.blockers ?? []).map(blocker=>blocker.scope),account:(account?.route==="managed" && account.accountId) || "default"}];
-    });
+    return db.prepare(`SELECT session_id,record_json FROM agent_session_records WHERE record_json LIKE '%"outcome":"failure"%'`).all()
+      .flatMap(row=>limitStop(db,row,now) ?? []);
   } finally { db.close(); }
+}
+
+// 한도로 멈춰 있는 대화인지 본다. 이런 대화에 보낸 알림은 차례마다 실패만 남기므로 자동 알림은 풀릴 때까지 보내지 않는다.
+// 풀린 뒤 첫 차례는 Orca나 아래의 조기 초기화 알림이 연다. 기록을 읽지 못하면 막지 않는다.
+export function stoppedByLimit(chat,{dataDir=orcaData(),now=Date.now()}={}) {
+  try {
+    const db=new DatabaseSync(join(dataDir,"agent-session-domain.db"),{readOnly:true,timeout:2000});
+    try {
+      const row=db.prepare("SELECT session_id,record_json FROM agent_session_records WHERE session_id=?").get(chat);
+      return Boolean(row && limitStop(db,row,now));
+    } finally { db.close(); }
+  } catch { return false; }
 }
 
 // 멈춘 뒤에 새로 읽은 사용량이 100% 아래여야 풀린 것이다. 걸리지 않은 다른 한도가 지금 차 있어도 깨우지 않는다.

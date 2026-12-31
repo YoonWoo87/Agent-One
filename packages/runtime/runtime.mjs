@@ -118,7 +118,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,reviewOperationAsk:nasScript.reviewAsk,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
-    sendRecovery:dependencies.sendItemRecovery,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
+    sendRecovery:dependencies.sendItemRecovery,chatStopped:dependencies.chatStopped,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
     pendingAssignments:assignments.pendingAssignments,observePending:assignments.observePending,
     unfinishedAssignments:assignments.unfinishedDetails,
     // 목표가 새 판본으로 바뀐 뒤에는 예전 판본이 기다리던 자리가 이 Item을 붙잡지 않게 최신 판본만 본다.

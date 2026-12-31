@@ -189,7 +189,12 @@ function install(workspace,stopArgs,provider,gate) {
     if(entries.length>1||entries.some(hook=>hook.type!=="command"||!text(hook).startsWith(prefix)))
       throw Error(`An Agent-One ${event} hook was registered with a different command`);
     if(!entries.length)groups.push(flat?next:{...(matcher&&{matcher}),hooks:[next]});
-    else if(text(entries[0])===text(next))return;
+    else if(text(entries[0])===text(next)) {
+      // 새 판이 살필 도구를 바꾸면 이미 등록한 항목의 matcher도 맞춘다.
+      const group=!flat&&groups.find(group=>group.hooks?.includes(entries[0]));
+      if(!gate||!matcher||group.matcher===matcher||group.hooks.length>1)return;
+      group.matcher=matcher;
+    }
     else if(event==="Stop")Object.assign(entries[0],launch([...base,...args]));
     else throw Error(`An Agent-One ${event} hook was registered with a different command`);
     changed=true;
