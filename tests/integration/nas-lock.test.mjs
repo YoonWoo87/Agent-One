@@ -10,6 +10,24 @@ import {openNasDeployment, presendRejection} from "../../packages/runtime/nas-de
 const travelCandidate = "e".repeat(40);
 const base = "b".repeat(40), v2Candidate = "a".repeat(40), v3Candidate = "c".repeat(40), v2Next = "d".repeat(40), otherV2 = "f".repeat(40);
 
+test("a web deployment waits while a long script step is still running on the same NAS",async t=>{
+  const f=fixture(t);
+  const deployment=f.open("chat-v3");
+  f.db.exec("CREATE TABLE runtime_nas_script_run (project TEXT,item INTEGER,state TEXT,started_at INTEGER)");
+  f.db.prepare("INSERT INTO runtime_nas_script_run VALUES('v2',126,'still_running',?)").run(f.state.clock);
+  f.state.clock+=14*60_000;
+  const held=await deployment.submit(f.v3);
+  assert.deepEqual([held.state,held.blockingProject,held.blockingItem],["nas_busy","v2",126]);
+  await deployment.reconcileQueue();
+  assert.deepEqual([f.state.submits,f.state.sent],[[],[]]);
+  // 다시 확인하지 않은 채 2시간이 지나면 기다리던 대화를 깨운다.
+  f.state.clock+=2*60*60_000;
+  await deployment.reconcileQueue();
+  assert.equal(f.state.sent.length,1);
+  await deployment.submit(f.v3);
+  assert.deepEqual(f.state.submits,["v3"]);
+});
+
 function fixture(t, {v3Nas,travelRejects,travelCandidates=[travelCandidate]}={}) {
   const dir = mkdtempDisposableSync(join(tmpdir(),"nas-lock-"));
   const db = new DatabaseSync(":memory:");

@@ -320,9 +320,11 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       if (running || submitting) return row;
     }
     // 같은 NAS에서 실행 중인 관리 스크립트(nas_script_run, nas_operation_run)와도 겹치지 않는다.
+    // still_running은 NAS에서 긴 단계가 따로 도는 중이므로 진행 중인 배포와 같은 시간 동안 점유로 본다.
     for (const table of ["runtime_nas_script_run","runtime_nas_operation_run"]) {
       let rows=[];
-      try { rows=db.prepare(`SELECT project,item FROM ${table} WHERE state='running' AND started_at>?`).all(at-scriptRunWindow); }
+      try { rows=db.prepare(`SELECT project,item FROM ${table} WHERE (state='running' AND started_at>?) OR (state='still_running' AND started_at>?)`)
+        .all(at-scriptRunWindow,at-staleRunningWindow); }
       catch { /* 스크립트 기록 표가 아직 없으면 실행 중인 것이 없다. */ }
       const script=rows.find(row=>nasOf(config,row.project)===nasOf(config,route.project));
       if (script) return {...script,script:true};
