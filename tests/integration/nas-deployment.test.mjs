@@ -6,7 +6,8 @@ import {mkdtempDisposableSync, writeFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {DatabaseSync} from "node:sqlite";
-import {openNasDeployment,parseDeploymentReply,runDeploymentCommand} from "../../packages/runtime/nas-deployment.mjs";
+import {openNasDeployment,parseDeploymentReply,runDeploymentCommand,submitArguments} from "../../packages/runtime/nas-deployment.mjs";
+import {openNasScript} from "../../packages/runtime/nas-script.mjs";
 
 const candidate = "a".repeat(40), current = "b".repeat(40), rid = "1".repeat(32);
 const input = {itemNumber:126,expectedVersion:7,project:"v2",candidate};
@@ -20,7 +21,7 @@ function fixture(t) {
     itemUid:item.uid,main:current,active:current,localReport:dir.path+"/checks.json",checkout:resolve("candidate")}}};
   const write = (config={v2:route}) => writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify(config));
   write();
-  const state={item,route,write,calls:[],lost:false,baseline:current};
+  const state={db,item,route,write,calls:[],lost:false,baseline:current};
   function open(session="chat-v2"){
     return openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:session,makeId:()=>rid,
       orca:async()=>({ok:true,result:{item:structuredClone(item)}}),
@@ -54,6 +55,16 @@ test("a fixed preapproved candidate is submitted once, recovered after restart, 
   assert.equal(f.calls.filter(x=>x.action==="submit").length,1);
   assert.deepEqual(await f.open().status({...input,requestId:rid}),
     {state:"succeeded",terminal:true,reference:rid,requestId:rid,originalClientRequestId:rid,candidate});
+});
+
+test("an Item shown as waiting because nobody was working is still deployed, but one waiting for another Item is not",async t=>{
+  for (const [text,submitted] of [["Agent-One 대기 · 지금 일하는 담당이 없음",true],["Agent-One [item:9:u9] Item 9이 끝나면 재개",false]]) {
+    const f=fixture(t);
+    f.item.status="waiting"; f.item.wait={text};
+    if (submitted) await f.open().submit(input);
+    else await assert.rejects(f.open().submit(input),/active Item/);
+    assert.equal(f.calls.some(x=>x.action==="submit"),submitted);
+  }
 });
 
 test("the same secretary deploys an approved Item from a new chat, and another bot or Item cannot",async t=>{
@@ -321,4 +332,62 @@ test("a registered PC build is sent with its hash, and a changed or missing file
   writeFileSync(path,"build");
   assert.equal((await dep.submit(ask)).state,"pending");
   assert.deepEqual(sent,[{path,sha256}]);
+});
+
+test("every project can send a PC-built image file with its hash, and a wrong file never reaches the NAS",async t=>{
+  for (const project of ["travel","v2","v3"]) {
+    using dir=mkdtempDisposableSync(join(tmpdir(),"nas-image-"));
+    using db=new DatabaseSync(":memory:");
+    const path=join(dir.path,"images.tar"), sha256=createHash("sha256").update("image").digest("hex");
+    const item={uid:"item",number:126,version:7,status:"working",chat:{id:"chat"},owner:{botId:"bot"},assignee:{botId:"bot"}};
+    const proof={itemUid:item.uid,main:current,active:current,localReport:join(dir.path,"checks.json"),bundle:join(dir.path,"c.bundle"),
+      checkout:dir.path,image:{path,sha256}};
+    writeFileSync(join(dir.path,"nas-deployment.json"),JSON.stringify({[project]:{bot:"bot",readerRoot:dir.path,python:process.execPath,
+      anchoredSubmit:true,fixedRequestId:true,approved:{[candidate]:proof}}}));
+    const sent=[];
+    const dep=openNasDeployment({dir:dir.path,db,scope:"scope",nativeSession:"chat",makeId:()=>rid,
+      orca:async()=>({ok:true,result:{item}}),command:async(_route,action,params)=>{
+        if(action==="baseline") return {main:current,active:current,main_sha:current,active_release:current};
+        if(action==="submit") sent.push(params.image);
+        return {kind:"travel-delivery",nonce:rid,request_id:rid,sha:candidate,state:"queued",status:"queued"};
+      }});
+    const ask={project,itemNumber:126,expectedVersion:7,candidate};
+    const missing=await dep.submit(ask);
+    assert.deepEqual([missing.state,missing.file],["artifact_mismatch","image"],project);
+    writeFileSync(path,"changed");
+    assert.equal((await dep.submit(ask)).state,"artifact_mismatch",project);
+    assert.equal(sent.length,0);
+    writeFileSync(path,"image");
+    assert.equal((await dep.submit(ask)).state,"queued",project);
+    assert.deepEqual(sent,[{path,sha256}]);
+  }
+});
+
+test("the submit command carries the image path and hash only when one is registered",()=>{
+  const base={requestId:rid,candidate,main:current,active:current,localReport:"r.json",bundle:"c.bundle"};
+  const image={path:"images.tar",sha256:"d".repeat(64)}, sent=["--image",image.path,"--image-sha256",image.sha256];
+  for (const project of ["travel","v2","v3"]) {
+    assert.equal(submitArguments({project},base).includes("--image"),false);
+    assert.deepEqual(submitArguments({project},{...base,image}).slice(-4),sent);
+  }
+  assert.deepEqual(submitArguments({project:"travel"},{...base,artifact:{path:"web.tar.gz",sha256:"e".repeat(64)},image}).slice(-8),
+    ["--artifact","web.tar.gz","--artifact-sha256","e".repeat(64),...sent]);
+});
+
+test("a web deployment waits while a NAS script runs on the same NAS",async t=>{
+  const f=fixture(t);
+  const deployment=f.open();
+  openNasScript({db:f.db});
+  const scripts=["INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,started_at) VALUES('scope','v2','other','e1','s',180,'p','running',?)",
+    "INSERT INTO runtime_nas_operation_run(scope,project,operation,template_sha256,candidate,item_uid,item,state,started_at) VALUES('scope','v2','swap','t','c','other',180,'running',?)"];
+  for (const insert of scripts) {
+    f.db.prepare(insert).run(Date.now());
+    const held=await deployment.submit(input);
+    assert.deepEqual([held.state,held.blockingItem],["nas_busy",180]);
+    f.db.exec("UPDATE runtime_nas_script_run SET state='completed'; UPDATE runtime_nas_operation_run SET state='completed'");
+  }
+  // 기록이 남은 채 끊긴 실행은 13분 뒤에는 막지 않는다.
+  f.db.prepare("UPDATE runtime_nas_script_run SET state='running',started_at=?").run(Date.now()-14*60_000);
+  assert.equal(f.calls.filter(x=>x.action==="submit").length,0);
+  assert.equal((await deployment.submit(input)).requestId,rid);
 });

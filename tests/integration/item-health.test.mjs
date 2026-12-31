@@ -32,6 +32,7 @@ test("each state is checked after its own time",()=>{
     item(3,{status:"waiting",updatedAt:NOW-7*H}),                                   // 예약 없는 대기 7시간
     item(4,{status:"waiting",updatedAt:NOW-5*H}),                                   // 아직 6시간 전
     item(11,{status:"waiting",updatedAt:NOW-30*H,wait:{text:"Agent-One [item:212:uid-212] Item 212이 끝나면 재개 · 종결 확인"}}), // 다른 Item 대기는 런타임이 깨운다
+    item(12,{status:"waiting",updatedAt:NOW-30*H,wait:{text:"Agent-One 대기 · 2026-12-20 09:05까지 · V3 자동 작업"}}), // 시각을 정한 대기도 런타임이 깨운다
     item(5,{status:"in_progress",createdAt:NOW-30*H,updatedAt:NOW-H}),              // 하루 넘게 진행 중
     item(6,{status:"planned",updatedAt:NOW-30*H}),                                  // 비서 예정 Item은 런타임이 첫날 본다
     item(7,{status:"planned",updatedAt:NOW-30*H,owner:{botId:OT}}),                 // 다른 봇 예정 Item은 여기서 본다
@@ -100,6 +101,24 @@ test("findings go once to the Item's chat, or to Home when that chat is closed",
   assert.deepEqual(again.delivered,[]);
   assert.equal(again.digest,null);
   assert.equal(JSON.parse(readFileSync(statePath,"utf8")).tag,"v2");
+});
+
+test("a finding for a chat stopped by a usage limit is kept until the limit clears",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"item-health-"));
+  const statePath=join(dir.path,"item-health.json"), sent=[];
+  const run=(file,args)=>{
+    const key=args.slice(0,3).join(" ");
+    if (key==="bot list --json") return JSON.stringify({ok:true,result:{bots:[{id:SECRETARY,name:"Agent-One BISEO"}]}});
+    if (key==="bot chats --bot") return JSON.stringify({ok:true,result:{chats:[{id:"travel",title:"여행 · Claude",lastActivityAt:NOW}]}});
+    if (key==="bot item list") return JSON.stringify({ok:true,result:{items:[item(180,{updatedAt:NOW-3*H,chat:{id:"travel"}})]}});
+    if (args[0]==="agent") { sent.push(args[2]); return JSON.stringify({ok:true,result:{status:"accepted"}}); }
+    throw new Error("unexpected "+args.join(" "));
+  };
+  const check=(now,stopped)=>checkItems({statePath,tag:"v2",botId:SECRETARY,orca:"orca",gh:"gh",run,now,chatStopped:()=>stopped});
+  assert.deepEqual(check(NOW,true).delivered,[]);
+  assert.deepEqual(sent,[]);
+  assert.equal(check(NOW+LIMITS.run,false).delivered.length,1);
+  assert.deepEqual(sent,["orca_session_id:travel"]);
 });
 
 test("a failed send is retried later without repeating the chats that already got it, and the digest lists each chat once",()=>{

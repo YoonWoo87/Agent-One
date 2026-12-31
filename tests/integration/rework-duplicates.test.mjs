@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempDisposableSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createFormalWorkflowFixture } from "./formal-workflow-fixture.mjs";
 
@@ -334,6 +335,43 @@ test("an assignment cut off by an Orca timeout before it is recorded says so and
     assert.equal(fixture.handoffAttempts.length,1);
     await runtime.reconcileWakes();
     assert.equal(fixture.wakes.length,0);
+  } finally {
+    runtime.close();
+  }
+});
+
+// 회신 없는 새 배정 8건이 확인 창을 채워도 더 오래된 미수집 회신을 알린다.
+test("newer assignments without a reply do not hide an older uncollected reply", async () => {
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-uncollected-old-"));
+  const fixture=createFormalWorkflowFixture(directory.path,"synthetic uncollected reply");
+  const runtime=fixture.open(fixture.origin);
+  const execute=(name,input)=>runtime.execute("producer",name,input);
+  const goal={goalId:"fixture-uncollected-old",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
+  try {
+    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
+      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    const old=fixture.job(goal,"ui_ux_pm","old-review");
+    await execute("assign_role",old);
+    // 회신 없는 새 배정 기록 8건을 그대로 복제해 만든다.
+    const db=new DatabaseSync(join(directory.path,"runtime.sqlite"));
+    try {
+      const row=db.prepare("SELECT * FROM runtime_assignment WHERE assignment=?").get("old-review");
+      const columns=Object.keys(row);
+      const add=db.prepare(`INSERT INTO runtime_assignment(${columns}) VALUES(${columns.map(()=>"?")})`);
+      for (let i=0;i<8;i++) add.run(...columns.map(c=>c==="assignment" ? "waiting-"+i : c==="message" ? "unanswered-"+i : row[c]));
+    } finally { db.close(); }
+    fixture.reply(old.assignmentId,{},undefined,"ready",Date.now()-30*60_000);
+    const host=fixture.open();
+    try {
+      const later=Date.now();
+      await host.reconcileWakes();
+      const real=Date.now;
+      Date.now=()=>later+11*60_000;
+      try { await host.reconcileWakes(); } finally { Date.now=real; }
+    } finally { host.close(); }
+    assert.equal(fixture.wakes.length,1);
+    assert.match(fixture.wakes[0].text,/old-review.*collect_role/su);
   } finally {
     runtime.close();
   }

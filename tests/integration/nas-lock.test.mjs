@@ -10,6 +10,24 @@ import {openNasDeployment, presendRejection} from "../../packages/runtime/nas-de
 const travelCandidate = "e".repeat(40);
 const base = "b".repeat(40), v2Candidate = "a".repeat(40), v3Candidate = "c".repeat(40), v2Next = "d".repeat(40), otherV2 = "f".repeat(40);
 
+test("a web deployment waits while a long script step is still running on the same NAS",async t=>{
+  const f=fixture(t);
+  const deployment=f.open("chat-v3");
+  f.db.exec("CREATE TABLE runtime_nas_script_run (project TEXT,item INTEGER,state TEXT,started_at INTEGER)");
+  f.db.prepare("INSERT INTO runtime_nas_script_run VALUES('v2',126,'still_running',?)").run(f.state.clock);
+  f.state.clock+=14*60_000;
+  const held=await deployment.submit(f.v3);
+  assert.deepEqual([held.state,held.blockingProject,held.blockingItem],["nas_busy","v2",126]);
+  await deployment.reconcileQueue();
+  assert.deepEqual([f.state.submits,f.state.sent],[[],[]]);
+  // 다시 확인하지 않은 채 2시간이 지나면 기다리던 대화를 깨운다.
+  f.state.clock+=2*60*60_000;
+  await deployment.reconcileQueue();
+  assert.equal(f.state.sent.length,1);
+  await deployment.submit(f.v3);
+  assert.deepEqual(f.state.submits,["v3"]);
+});
+
 function fixture(t, {v3Nas,travelRejects,travelCandidates=[travelCandidate]}={}) {
   const dir = mkdtempDisposableSync(join(tmpdir(),"nas-lock-"));
   const db = new DatabaseSync(":memory:");
@@ -63,7 +81,11 @@ function fixture(t, {v3Nas,travelRejects,travelCandidates=[travelCandidate]}={})
   const v2 = {itemNumber:126,expectedVersion:3,project:"v2",candidate:v2Candidate};
   const v3 = {itemNumber:127,expectedVersion:5,project:"v3",candidate:v3Candidate};
   const travel = {itemNumber:129,expectedVersion:2,project:"travel",candidate:travelCandidate};
-  return {state,open,v2,v3,travel,db};
+  const reply=(assignment,value)=>{
+    db.exec("CREATE TABLE IF NOT EXISTS runtime_assignment (scope TEXT,assignment TEXT,reply TEXT)");
+    db.prepare("INSERT INTO runtime_assignment VALUES('scope',?,?)").run(assignment,JSON.stringify(value));
+  };
+  return {state,open,v2,v3,travel,db,reply};
 }
 
 test("a second project waits while the NAS builds, and its chat is woken once the first request settles",async t=>{
@@ -369,6 +391,27 @@ test("an owner approval naming the candidate and the last failure opens one more
   assert.equal(f.state.travelIds.length,3);
 });
 
+// 2026-12-26 Item 237: 원인을 고친 같은 배포의 재시도를 새벽 3시에 다시 물어 약 8시간 멈췄다.
+test("a PM reply that fixed the cause opens one more submission without asking the owner",async t=>{
+  const f=fixture(t);
+  const travel=f.open("chat-travel");
+  const fail=result=>Object.assign(f.state.requests.get(result.requestId),{status:"failed"});
+  const first=await travel.submit(f.travel);
+  fail(first);
+  const second=await travel.submit({...f.travel,retryOf:first.requestId});
+  fail(second);
+  const retry={...f.travel,retryOf:second.requestId};
+  f.reply("other",{disposition:"ready",cause:"고침",candidate:travelCandidate,failedRequest:first.requestId});
+  f.reply("unfinished",{disposition:"blocked",candidate:travelCandidate,failedRequest:second.requestId});
+  f.reply("fixed",{disposition:"ready",cause:"고침",candidate:travelCandidate,failedRequest:second.requestId});
+  for (const fixAssignmentId of ["missing","other","unfinished"]) assert.equal((await travel.submit({...retry,fixAssignmentId})).state,"circuit_breaker_open");
+  const third=await travel.submit({...retry,fixAssignmentId:"fixed"});
+  assert.equal(third.state,"running");
+  fail(third);
+  assert.equal((await travel.submit({...f.travel,retryOf:third.requestId,fixAssignmentId:"fixed"})).state,"circuit_breaker_open");
+  assert.equal(f.state.travelIds.length,3);
+});
+
 test("the same approval rule opens a new candidate after the same failure reason repeated",async t=>{
   const f=fixture(t,{travelCandidates:[travelCandidate,v2Next]});
   const travel=f.open("chat-travel");
@@ -424,4 +467,19 @@ test("a retry rejected on this PC keeps its own request ID and never reuses the 
   assert.equal(accepted.state,"running",JSON.stringify(accepted));
   assert.equal(accepted.requestId,rejected.requestId);
   assert.equal((await travel.submit({...f.travel,candidate:v2Next,retryOf:first.requestId})).state,"request_not_registered");
+});
+
+test("a resent submission counts as the newest submission",async t=>{
+  const f=fixture(t);
+  const v2=f.open("chat-v2");
+  const realSet=f.state.requests.set.bind(f.state.requests);
+  f.state.requests.set=()=>f.state.requests;
+  assert.equal((await v2.submit(f.v2)).state,"absent");
+  f.state.requests.set=realSet;
+  // 그 사이에 다른 후보가 배포에 성공했다.
+  f.db.prepare("INSERT INTO runtime_nas_request(scope,project,item,item_uid,chat,bot,candidate,request_id,baseline,last_state) VALUES('scope','v2',300,'other','c','b',?,?,'{}','succeeded')")
+    .run("f".repeat(40),"f".repeat(32));
+  f.state.clock+=16*60_000;
+  assert.equal((await v2.submit(f.v2)).state,"building");
+  assert.equal(f.db.prepare("SELECT item FROM runtime_nas_request ORDER BY rowid DESC LIMIT 1").get().item,126);
 });

@@ -55,6 +55,11 @@ test("installed runtime keeps exact archive links and recovers one report for an
     assert.equal(messages.length,1);
     const viewer=runtime.viewer(async()=>({ownerId:"owner",projectId:"project",principalId:"secretary"}));
     assert.equal(await (await viewer(new Request(links[0]))).text(),"# Synthetic");
+    const page=await viewer(new Request("https://example.invalid/items"));
+    assert.equal(page.status,200);
+    assert.match(await page.text(),/아이템 대시보드/u);
+    const stranger=runtime.viewer(async()=>({ownerId:"other",projectId:"project",principalId:"secretary"}));
+    assert.equal((await stranger(new Request("https://example.invalid/items"))).status,401);
     runtime.revoke("goal",1);
     assert.equal((await viewer(new Request(links[0]))).status,404);
   } finally {runtime.close();}

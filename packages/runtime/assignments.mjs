@@ -7,17 +7,19 @@ import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
-import { handoffFile, handoffRule, workspaceRule, operationRule, releaseRule, itemRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
+import { handoffFile, handoffRule, workspaceRule, tempRule, operationRule, releaseRule, itemRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { wakeChat } from "./work-capacity.mjs";
+import { closest, libraryRule, recentWording } from "./shared-memory.mjs";
 import { voiceRule } from "./issue-board.mjs";
-import { teamRule } from "../profile-binding/team-agents.mts";
-import { againReviewRule, changedSinceReview, firstReviewRule } from "./review-scope.mjs";
+import { compactTeamRule, teamRule } from "../profile-binding/team-agents.mts";
+import { againCommitRule, againReviewRule, changedSinceReview, firstReviewRule, reviewedCommit, reviewedCommitRule } from "./review-scope.mjs";
 import { allotTime, timeRule } from "./time-allotment.mjs";
 // 회신이 온 뒤 이만큼 지나도 수집되지 않으면 비서를 깨운다. 수집은 보통 1분 안에 끝난다. 오래된 회신은 이미 다른 방법으로 끝난 일일 수 있어 깨우지 않는다.
 const uncollectedAfter=10*60_000, uncollectedUntil=3*24*60*60_000;
 // 한 PM 대화가 이어서 맡는 배정 수. 넘으면 새 대화가 인계 카드로 이어받는다.
 export const assignmentsPerChat=5;
 
+export const notedRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm"]);
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
 // 하위 팀원에게 일을 맡기거나 이어 시키는 도구 이름(Claude, Codex, Gemini).
@@ -39,7 +41,8 @@ export function validateAssignmentInput(a) {
 }
 
 export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, terminalHandle,
-  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake}) {
+  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake, memoryFor, libraryChat,
+  notesFor, projectNames=ref=>[ref].filter(Boolean)}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -505,6 +508,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const successor=a.role==="ot" && linkedOt.get(scope,a.goalId,a.revision,candidateSha256)?.successor;
     if (successor && (!a.supersedes || !await beforeAssignmentSend?.(a,{requireRepair:true})))
       throw Error("Use the authorized Item repair for the linked blocked OT");
+    // 후보에 실패한 독립 시험이 적혀 있으면 같은 후보로는 합격할 수 없다. 검수를 돌린 뒤가 아니라 보내기 전에 알린다.
+    const failedHere=a.role==="ot" && !successor && candidateSha256 && db.prepare(`SELECT DISTINCT json_extract(e.value,'$.testId') AS testId
+      FROM core_evidence e JOIN core_candidate c ON c.sequence=e.candidate WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=?
+      AND json_extract(e.value,'$.verdict')='FAIL' AND json_extract(e.value,'$.testId') GLOB 'ot:*'`)
+      .all(producer.ownerId,producer.projectId,a.goalId,a.revision,candidateSha256);
+    if (failedHere?.length) throw Error("This candidate already failed "+failedHere.map(({testId})=>testId).join(", ")+
+      ", so it cannot pass a retest. Register the corrected files, including changed tools and documents, with replace_candidate and then assign the review");
     const candidate={ownerId:producer.ownerId,goalId:a.goalId,revision:a.revision,candidateSha256};
     const identity={ownerId:producer.ownerId,roleId:a.role,botId:b.botId};
     const lock=await prepareRoleRun(ports.profiles,producer,{candidate,identity,
@@ -514,9 +524,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
     // Orca reports the bot's provider here. The model and effort are unproven until a native receipt.
     const observed={provider:await observedProvider(b),model:null,effort:null};
-    // 계획의 기본값대로 검증 경험은 최대 5개, 글자 합 6000자(약 2000토큰) 안에서만 넣는다.
+    const wording=[a.taskTitle,JSON.parse(goal).objective,a.instructions].filter(Boolean).join(" ");
+    // 계획의 기본값대로 검증 경험은 이 배정과 관련 있는 것부터 최대 5개, 글자 합 6000자(약 2000토큰) 안에서만 넣는다.
     let budget=6000;
-    const injected=memories.value.slice(-5).reverse().filter(record=>(budget-=record.statement.length)>=0).reverse();
+    const injected=closest(memories.value,record=>record.statement,wording,{limit:5,background:recentWording(db,scope)}).filter(record=>(budget-=record.statement.length)>=0);
     const snapshot=JSON.stringify({lock,observed,experiences:injected});
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
@@ -569,16 +580,21 @@ export function openAssignments({db, config, scope, call, producer, experiences,
         "In requiredOutputs set candidate_id to the exact 64-character candidate hash and nothing else, verdict to the registered verdict, and evidence_refs to an array including the cited evidence IDs. Describe the reviewed files in observed.",
         "Use blocked or needs_owner with a reason when no verdict could be registered because the correct endpoint or testing is unavailable.",
       ].join(" ")
-      : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; use your own temporary workspace for local tests. Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
-    const team=teamRule(a.role), timeAllotted=allotTime(db,scope,a);
-    const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectRef) : [];
-    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier,askRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
-    const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
+      : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
+    const reviewed=a.role==="ot" && !otEvaluation ? reviewedCommit(db,scope,a) : undefined;
+    // 켜진 프로젝트에서는 짧은 분담과 기능 기록장을 쓴다. 감사와 독립 검수에는 앞선 판단이 섞이지 않게 싣지 않는다.
+    const notes=notedRoles.includes(a.role) ? await notesFor?.({projectRef,text:wording}) : undefined;
+    const team=notes ? compactTeamRule(a.role) : teamRule(a.role), timeAllotted=allotTime(db,scope,a);
+    const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectNames(projectRef),a.role) : [];
+    const library=formalPmRoles.includes(a.role) ? libraryChat?.() : undefined;
+    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier}),...((earlier.length || library) && {askRule}),...(library && {libraryChat:library,libraryRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team}),...(notes && {teamNote:handoffFile(a.assignmentId),...notes})} : {};
+    const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectNames(projectRef)[0]),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
-      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,
+      terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,tempRule,
+      ...memoryFor?.({role:a.role,goalId:a.goalId,projectRef,text:wording}),
       ...(timeAllotted && {timeAllotted,timeRule}),
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
-      ...(a.role==="ot" && {reviewRule:sinceReview ? againReviewRule : firstReviewRule}),...(sinceReview && {changedSinceReview:sinceReview}),
+      ...(a.role==="ot" && {reviewRule:sinceReview ? againReviewRule : (reviewed ? againCommitRule : firstReviewRule)+(otEvaluation ? "" : " "+reviewedCommitRule),...(reviewed && {reviewedCommit:reviewed})}),...(sinceReview && {changedSinceReview:sinceReview}),
       ...(otEvaluation && {otManifest,otEvaluation}),profile:JSON.parse(snapshot),returnFormat});
     requireCurrentInput();
     const createTask=["orchestration","task-create","--environment","local",...senderArgs(senderHandle),
@@ -1180,6 +1196,9 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     return rows.sort((a,b)=>b.rowid-a.rowid).slice(0,limit)
       .map(row=>({goalId:row.goal,revision:row.revision,assignmentId:row.assignment}));
   }
+  // 담당 본인의 말이 끝나도 팀원이 일하는 동안 Orca는 그 대화를 working으로 보여 준다.
+  const chatWorking=(view,chat)=>Boolean(view?.ok && view.result?.orcaSessionId===chat && Array.isArray(view.result.places) &&
+    view.result.places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working"));
   // PM이 하위 팀원에게 일을 맡기고 차례를 끝내면 Orca는 done으로만 알려 준다. 맡긴 기록이 있고 마지막 활동이 1시간 안이면 일하는 중으로 본다(2026-12-22 Item 228).
   async function awaitsHelper(chat,places) {
     if (!places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="done" && Date.now()-place.updatedAt<60*60_000)) return false;
@@ -1201,7 +1220,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       // Orca가 그런 대화가 없다고 답한 것은 모르는 것이 아니라 일하는 담당이 없는 것이다.
       if (view?.ok===false && /_not_found$/u.test(view.error?.code ?? "")) return "idle";
       if (!view?.ok || view.result?.orcaSessionId!==chat || !Array.isArray(view.result.places)) return "unknown";
-      if (view.result.places.some(place=>place.kind==="chat" && place.orcaSessionId===chat && place.state==="working")) return "active";
+      if (chatWorking(view,chat)) return "active";
       if (await awaitsHelper(chat,view.result.places)) return "active";
       // 빌드·검사를 기다리며 자기 대화에 깨움 예약을 걸어 둔 담당 봇도 작업 중이다.
       const wakes=await call(["automations","list","--json"]);
@@ -1263,9 +1282,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
           const stored=await rememberChat(a,chat,reply);
           if (!stored) return {state:"unknown"};
           if (stored.reply!==null) return response(stored,chat,stored.reply);
-          if (trace.done) return {state:"blocked_no_wake",chat,
+          if (trace.done && !chatWorking(await call(["agent","show","orca_session_id:"+chat,"--environment","local","--json"]).catch(()=>undefined),chat))
+            return {state:"blocked_no_wake",chat,
             reason:"The assigned chat ended without a verified role response.",
-            ...(typeof trace.answer==="string" && trace.answer ? {lastMessage:trace.answer} : {})};
+              ...(typeof trace.answer==="string" && trace.answer ? {lastMessage:trace.answer} : {})};
           return {state:"waiting",chat};
         }
         if (sessionNameOf(row) && (row.chat || await outgoingHandoff(row,chat)) && fresh())
@@ -1293,7 +1313,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const projectRef=projectRefFor(goalId);
     return forGoal(goalId,revision).filter(row=>row.sending && /^task_[a-z0-9]+$/i.test(row.native_task ?? "")
       && bindings.some(binding=>binding.roleId===row.role && binding.ownerId===producer.ownerId && binding.botId===row.bot)
-      && (!projectRef || JSON.parse(row.body).projectRef===projectRef)
+      && (!projectRef || (JSON.parse(row.body).projectRef ?? projectRef)===projectRef)
       && currentAssignment(row,goal));
   }
   function verifiedReply(row) {
@@ -1451,7 +1471,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     }
   }
   // 비서 대화에서 직접 보낸 배정의 회신은 그 대화로 바로 간다. 비서가 놓치면 아무도 다시 보지 않으므로, 도착했는데 수집되지 않은 회신을 찾아 알린다.
-  const uncollected=db.prepare(`SELECT a.*,o.bot AS secretary,o.chat AS origin FROM runtime_assignment a
+  const uncollected=db.prepare(`SELECT a.*,a.rowid AS position,o.bot AS secretary,o.chat AS origin FROM runtime_assignment a
     JOIN runtime_origin o USING(scope,goal,revision)
     WHERE a.scope=? AND a.sending=1 AND a.reply IS NULL AND substr(a.sender,1,16)='orca_session_id:'
     AND NOT EXISTS (SELECT 1 FROM runtime_uncollected_reply w WHERE w.scope=a.scope AND w.goal=a.goal AND w.revision=a.revision
@@ -1459,12 +1479,15 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     AND NOT EXISTS (SELECT 1 FROM runtime_assignment newer WHERE newer.scope=a.scope AND newer.goal=a.goal
       AND newer.revision=a.revision AND newer.supersedes=a.assignment)
     AND NOT EXISTS (SELECT 1 FROM core_goal newer WHERE newer.owner=? AND newer.project=?
-      AND newer.goal=a.goal AND newer.revision>a.revision) ORDER BY a.rowid DESC LIMIT 8`);
-  let nextUncollected=0;
+      AND newer.goal=a.goal AND newer.revision>a.revision) AND a.rowid<? ORDER BY a.rowid DESC LIMIT 8`);
+  // 한 번에 8건씩 확인하고 다음 확인은 그보다 오래된 배정부터 본다. 끝까지 보면 최신부터 다시 시작한다.
+  let nextUncollected=0, uncollectedBelow=Number.MAX_SAFE_INTEGER;
   async function wakeUncollected(now=Date.now()) {
     if (now<nextUncollected) return;
     nextUncollected=now+uncollectedAfter;
-    for (const row of uncollected.all(scope,producer.ownerId,producer.projectId)) {
+    const rows=uncollected.all(scope,producer.ownerId,producer.projectId,uncollectedBelow);
+    uncollectedBelow=rows.length===8 ? rows.at(-1).position : Number.MAX_SAFE_INTEGER;
+    for (const row of rows) {
       try {
         if (row.secretary!==binding("secretary").botId) continue;
         const chat=await findChat(row), reply=chat && await mailboxReply(row,chat);

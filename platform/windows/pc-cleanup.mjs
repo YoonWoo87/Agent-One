@@ -1,10 +1,13 @@
 // NAS가 있는 Windows 소유자만 켜는 정리: 끝난 프로젝트 작업 사본과 작업물을 NAS에 보관·전체 복원 검증한 뒤 PC에서 지운다.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, statfsSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { compatibleOrca } from "../../packages/orca-adapter/cli.mts";
+import { nasBusy } from "../../packages/runtime/update-drain.mjs";
 
 const hour = 3600_000;
 const day = 24 * hour;
@@ -14,9 +17,10 @@ const skippedPrefix = ".pytest_tmp";
 const isSkipped = (name) => skipped.includes(name) || name.startsWith(skippedPrefix);
 
 // 설정이 완전할 때만 켠다. NAS가 없는 사용자와 Mac에는 아무 일도 하지 않는다.
-export function cleanupSettings(config, platform = process.platform) {
+// 미리 보기와 사람이 직접 한 번 돌리는 실행은 매일 도는 기능이 꺼져 있어도 된다.
+export function cleanupSettings(config, platform = process.platform, byHand = false) {
   const settings = config.pcCleanup;
-  if (platform !== "win32" || !config.nas || settings?.enabled !== true) return undefined;
+  if (platform !== "win32" || !config.nas || !settings || (settings.enabled !== true && !byHand)) return undefined;
   if (typeof settings.archiveRoot !== "string" || !settings.archiveRoot.startsWith("\\\\")) return undefined;
   const projects = (Array.isArray(settings.projects) ? settings.projects : []).filter((project) =>
     /^[\p{L}\p{N}._-]{1,64}$/u.test(project?.name ?? "") && typeof project.path === "string" && existsSync(project.path));
@@ -218,7 +222,7 @@ export function restoreArchive(partial, lengths, restore) {
 }
 
 // 보관 → 다른 폴더에 전체 복원 → 모든 파일 해시 대조. 하나라도 다르면 보관본을 남기지 않고 실패한다.
-export function archiveFolder(source, destination) {
+export function archiveFolder(source, destination, written = () => {}) {
   const manifest = [];
   const dirs = folders(source);
   walk(source, (path, name) => manifest.push({ path: name, bytes: statSync(path).size, sha256: sha256(path) }));
@@ -230,14 +234,20 @@ export function archiveFolder(source, destination) {
   rmSync(partial, { force: true });
   const restore = mkdtempSync(join(tmpdir(), "ao-restore-"));
   try {
-    restoreArchive(partial, writeArchive(source, dirs, manifest, partial), restore);
+    const lengths = writeArchive(source, dirs, manifest, partial);
+    written(partial);
+    // 다시 읽다가 나는 오류는 NAS 사본이 온전하지 않다는 뜻이다. 푸는 PC의 디스크가 찬 것만 그 폴더의 실패로 둔다.
+    try { restoreArchive(partial, lengths, restore); } catch (error) { if (error.code === "ENOSPC") throw error; throw Object.assign(new Error(`the copy could not be read back: ${error.message}`), { code: "RESTORE_MISMATCH" }); }
     const bad = manifest.filter((file) => {
       const restored = join(restore, ...file.path.split("/"));
       return !existsSync(restored) || sha256(restored) !== file.sha256;
     }).concat(dirs.filter((dir) => !existsSync(join(restore, ...dir.split("/")))).map((dir) => ({ path: dir })));
-    if (bad.length) { rmSync(partial, { force: true }); throw new Error(`restore check failed for ${bad.length} of ${manifest.length} files`); }
-  } catch (error) { rmSync(partial, { force: true }); throw error; }
-  finally { rmSync(restore, { recursive: true, force: true }); }
+    if (bad.length) throw Object.assign(new Error(`restore check failed for ${bad.length} of ${manifest.length} files`), { code: "RESTORE_MISMATCH" });
+  } catch (error) {
+    // 치우다가 나는 오류가 원래 오류를 가리지 않게 한다. 비어 있지 않은 폴더는 둔다.
+    try { rmSync(partial, { force: true }); rmdirSync(destination); } catch { /* 남은 것은 다음 보관 이름과 겹치지 않는다. */ }
+    throw error;
+  } finally { try { rmSync(restore, { recursive: true, force: true }); } catch { /* 임시 폴더가 남아도 결과는 그대로다. */ } }
   renameSync(partial, archive);
   writeFileSync(join(destination, "MANIFEST.json"), JSON.stringify(manifest));
   const receipt = { state: "full_restore_verified", source, archive, files: manifest.length,
@@ -247,12 +257,12 @@ export function archiveFolder(source, destination) {
 }
 
 // 안에 git 저장소(.git 폴더나 파일)가 있으면 보관본에 .git이 빠지므로 지우면 커밋하지 않은 기록을 잃는다.
-// 읽다가 실패하면 있는 것으로 보고 건드리지 않는다.
-function containsGit(root) {
+// git이 무시하는 폴더와 캐시 폴더 안도 본다. 작업 사본은 맨 위 .git만 자기 것이다. 읽다가 실패하면 있는 것으로 보고 건드리지 않는다.
+function containsGit(root, ownGit = false) {
   try {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (entry.name.toLowerCase() === ".git") return true;
-      if (entry.isSymbolicLink() || !entry.isDirectory() || isSkipped(entry.name)) continue;
+      if (entry.name.toLowerCase() === ".git") { if (ownGit) continue; return true; }
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
       if (containsGit(join(root, entry.name))) return true;
     }
     return false;
@@ -266,36 +276,174 @@ function freeDestination(destination) {
   return candidate;
 }
 
-// 끝난 것만 고른다: 작업 사본은 변경이 없고 main에 들어갔으며, 둘 다 보관 기간 동안 손대지 않은 것.
-export function findCandidates(project, retentionDays, now = Date.now()) {
-  const cutoff = now - retentionDays * day;
+// 배포 승인·기록·되돌리기가 가리키는 경로를 모은다. 파일이 없으면 기록도 없는 것이고, 읽을 수 없으면 던져서 정리를 멈춘다.
+export function referencedPaths(directory) {
+  const path = join(directory, "nas-deployment.json");
+  if (!existsSync(path)) return [];
   const found = [];
+  const collect = (value) => {
+    if (typeof value === "string") { if (/^[a-z]:[\\/]/iu.test(value)) found.push(existingFolder(value)); }
+    else if (value && typeof value === "object") Object.values(value).forEach(collect);
+  };
+  collect(JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/u, "")));
+  return found;
+}
+
+// 기록된 경로는 정션을 거치거나 이미 없는 파일일 수 있다. 남아 있는 가장 가까운 윗폴더의 실제 경로에 나머지를 붙인다.
+function existingFolder(path) {
+  const rest = [];
+  for (let at = resolve(path); ; at = dirname(at)) {
+    try { return join(realpathSync.native(at), ...rest); } catch { /* 윗폴더에서 다시 본다. */ }
+    if (dirname(at) === at) return resolve(path);
+    rest.unshift(basename(at));
+  }
+}
+const inside = (path, folder) => (path + sep).toLowerCase().startsWith((realFolder(folder) + sep).toLowerCase());
+
+// 비밀값이 들었을 만한 파일 경로다. 내용은 읽지 않는다. .env.example 같은 견본과 소스 코드는 뺀다.
+const dataFile = /^[^.]*(\..*)?\.(json|txt|env|ya?ml|ini|toml|cfg|conf|xml|properties)$|^[^.]+$/iu;
+function looksSecret(path) {
+  const name = basename(path).replace(/(\.(bak|backup|old|orig|save|copy)|~)+$/iu, "");
+  return (/^\.env([._-].+)?$|\.env$/iu.test(name) && !/\.(example|sample|template)$/iu.test(name))
+    || /\.(pem|key|p12|pfx|jks|keystore|ppk)$/iu.test(name)
+    || /^(id_(rsa|dsa|ecdsa|ed25519)([._-].*)?(?<!\.pub)|\.npmrc|\.netrc|\.pgpass|kubeconfig|auth\.json|cookies(\..+)?)$/iu.test(name)
+    || /^client_secret/iu.test(name)
+    || /(token|secret|credential|password|service[-_]?account)[^.]*$/iu.test(name)
+    || (dataFile.test(name) && (/token|secret|credential|password|service[-_]?account|(api|private)[-_]?key/iu.test(name)
+      || /(^|\/)\.?(secrets?|credentials?|ssh|aws)\//iu.test(path)));
+}
+
+// 작업 사본의 파일이 HEAD에 저장된 것과 내용까지 같은지 본다. git에 없거나 바뀌었거나 확인하지 못하면 아니라고 한다.
+// git은 넣을 때 내용을 바꾸는 설정(암호화, ident)이 있을 수 있어 바이트로 견주고, 줄 끝 차이만 같은 것으로 본다.
+function sameInGit(root, name) {
+  const plain = (bytes) => bytes.toString("latin1").replaceAll("\r\n", "\n");
+  try {
+    const saved = execFileSync("git", ["-C", root, "cat-file", "blob", `HEAD:${name}`], { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+    return plain(saved) === plain(readFileSync(join(root, ...name.split("/"))));
+  } catch { return false; }
+}
+
+// 배정 폴더(AO-<프로젝트>-<번호>-…)와 작업 사본(<프로젝트>-<번호>-…)의 이름에서 Item 번호를 읽는다.
+function itemNumber(project, name) {
+  const lower = name.toLowerCase().replace(/^ao-/u, ""), prefix = project.name.toLowerCase() + "-";
+  return lower.startsWith(prefix) ? Number(/^(\d{1,6})(?=-|$)/u.exec(lower.slice(prefix.length))?.[1]) || undefined : undefined;
+}
+
+// 이 PC에 남겨야 하는 까닭을 돌려준다. 까닭이 없을 때만 정리 대상이다. 모르거나 확인하지 못하면 남긴다.
+function keepReason(project, { kind, path, locked }, cutoff, guard) {
+  if (guard) {
+    const item = itemNumber(project, basename(path));
+    if (!item) return { reason: "item_unknown" };
+    if (!guard.closed.has(item)) return { reason: "item_not_closed" };
+    if (guard.referenced.some((reference) => inside(reference, path))) return { reason: "deployment_record" };
+  }
+  if (kind === "worktree") {
+    if (locked) return { reason: "locked" };
+    if (git(path, ["status", "--porcelain"]).trim()) return { reason: "uncommitted_changes" };
+    if (!gitOk(path, ["merge-base", "--is-ancestor", "HEAD", project.mainRef])) return { reason: "not_in_main" };
+    // 끝나지 않은 rebase·merge는 상태가 깨끗해 보여도 따로 치워 둔 변경을 갖고 있을 수 있다.
+    const own = git(path, ["rev-parse", "--absolute-git-dir"]).trim();
+    if (["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"].some((name) => existsSync(join(own, name)))) return { reason: "git_in_progress" };
+  }
+  if (newestChange(path) > cutoff) return { reason: "recently_changed" };
+  if (containsGit(path, kind === "worktree")) return { reason: "contains_git" };
+  const files = [];
+  walk(path, (_, name) => { if (looksSecret(name) && !(kind === "worktree" && sameInGit(path, name))) files.push(name); });
+  return files.length ? { reason: "looks_secret", files } : undefined;
+}
+
+// 끝난 것만 고른다: 작업 사본은 변경이 없고 main에 들어갔으며, 둘 다 보관 기간 동안 손대지 않은 것.
+// guard를 주면 닫힌 Item의 것인지와 배포 기록이 가리키는지도 본다. 실제 실행과 미리 보기는 항상 준다.
+export function sortFolders(project, retentionDays, now = Date.now(), guard) {
+  const cutoff = now - retentionDays * day;
+  const move = [], keep = [], all = [];
   const worktrees = join(project.path, ".worktrees");
   if (existsSync(worktrees)) {
     const listed = git(project.path, ["worktree", "list", "--porcelain"]).split(/\r?\n\r?\n/u);
     for (const block of listed) {
       const path = /^worktree (.+)$/mu.exec(block)?.[1];
-      if (!path || /^locked/mu.test(block) || !sameFolder(dirname(path), worktrees)) continue;
-      if (git(path, ["status", "--porcelain"]).trim()) continue;
-      if (!gitOk(path, ["merge-base", "--is-ancestor", "HEAD", project.mainRef])) continue;
-      if (newestChange(path) > cutoff) continue;
-      found.push({ kind: "worktree", path: resolve(path) });
+      if (path && existsSync(path) && sameFolder(dirname(path), worktrees)) all.push({ kind: "worktree", path: resolve(path), locked: /^locked/mu.test(block) });
+    }
+    for (const entry of readdirSync(worktrees, { withFileTypes: true })) {
+      const path = join(worktrees, entry.name);
+      if (entry.isDirectory() && !all.some((known) => sameFolder(known.path, path))) keep.push({ kind: "worktree", path, reason: "not_a_worktree" });
     }
   }
   const work = join(project.path, ".agent-one");
   if (existsSync(work)) for (const entry of readdirSync(work, { withFileTypes: true })) {
-    const path = join(work, entry.name);
-    if (entry.isDirectory() && newestChange(path) <= cutoff && !containsGit(path)) found.push({ kind: "work", path });
+    if (entry.isDirectory()) all.push({ kind: "work", path: join(work, entry.name) });
   }
-  return found;
+  for (const folder of all) {
+    let kept;
+    try { kept = keepReason(project, folder, cutoff, guard); } catch { kept = { reason: "unreadable" }; }
+    if (kept) keep.push({ kind: folder.kind, path: folder.path, ...kept }); else move.push({ kind: folder.kind, path: folder.path });
+  }
+  return { move, keep };
+}
+export const findCandidates = (project, retentionDays, now) => sortFolders(project, retentionDays, now).move;
+
+// 배포나 NAS 관리 스크립트가 도는 중인지 원장으로 본다. 원장을 읽을 수 없으면 도는 중으로 본다.
+export function nasInUse(dbPath, now = Date.now()) {
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    for (const table of ["runtime_nas_script_run", "runtime_nas_operation_run"])
+      if (db.prepare(`SELECT 1 FROM ${table} WHERE state IN ('running','still_running') AND started_at>? LIMIT 1`).get(now - 2 * hour)) return true;
+    db.prepare("SELECT 1 FROM runtime_nas_request LIMIT 1").get();
+  } catch { return true; } finally { db?.close(); }
+  return nasBusy(dbPath, now);
 }
 
-export function openPcCleanup(config, directory, { now = () => Date.now(), freeGb, log = console.error } = {}) {
-  const settings = cleanupSettings(config);
+const local = ["--environment", "local", "--json"];
+// 닫힌 Item 번호를 끝까지 읽는다. 한 쪽이라도 못 읽으면 던진다.
+async function closedItems(call, bot) {
+  const numbers = new Set();
+  for (let cursor, page = 0; page < 200; page++) {
+    const reply = await call(["bot", "item", "list", "--bot", bot, "--status", "done", "--limit", "100", ...(cursor ? ["--cursor", cursor] : []), ...local]);
+    if (!reply?.ok || reply.result?.botId !== bot || !Array.isArray(reply.result.items)) break;
+    for (const item of reply.result.items) if (item.status === "done") numbers.add(item.number);
+    const next = reply.result.nextCursor;
+    if (!next) return numbers;
+    if (next === cursor) break;
+    cursor = next;
+  }
+  throw new Error("closed Items could not be read");
+}
+
+// 폴더와 파일의 경로·크기·시각 목록이다. 보관하는 사이에 하나라도 생기거나 바뀌었는지 볼 때 쓴다.
+function contents(root) {
+  const list = folders(root);
+  walk(root, (path, name) => { const { size, mtimeMs } = statSync(path); list.push(`${name}\t${size}\t${mtimeMs}`); });
+  return list.join("\n");
+}
+
+// 폴더 크기를 보관할 자료와 버리는 캐시로 나눠 재고 마지막 변경 시각을 본다. 링크는 따라가지 않는다.
+function folderFacts(root) {
+  let bytes = 0, cacheBytes = 0;
+  const add = (at, cached) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name), cache = cached || isSkipped(entry.name);
+      if (entry.isDirectory()) add(path, cache);
+      else if (entry.isFile()) { const { size } = statSync(path); if (cache) cacheBytes += size; else bytes += size; }
+    }
+  };
+  try { add(root, false); return { bytes, cacheBytes, changedAt: new Date(newestChange(root)).toISOString() }; } catch { return {}; }
+}
+
+export function openPcCleanup(config, directory, { now = () => Date.now(), freeGb, log = console.error, call, previewOnly = false, once, archive = archiveFolder,
+  nasBusy: busy = () => nasInUse(join(directory, "runtime.sqlite")) } = {}) {
+  const settings = cleanupSettings(config, process.platform, previewOnly || Boolean(once));
   if (!settings) return undefined;
-  const statePath = join(directory, "pc-cleanup-state.json");
+  // 한 번만 돌리는 실행은 미리 본 목록 안에서만 옮기고, 결과를 따로 적어 매일 도는 기능의 기록과 섞지 않는다.
+  const agreed = once && new Set(once.list.map((path) => resolve(path).toLowerCase()));
+  const statePath = once?.resultPath ?? join(directory, "pc-cleanup-state.json");
   const read = () => { try { return JSON.parse(readFileSync(statePath, "utf8")); } catch { return {}; } };
   const free = freeGb ?? ((path) => { const fs = statfsSync(path); return fs.bavail * fs.bsize / 1024 ** 3; });
+  const readGuard = async () => ({ closed: await closedItems(call, config.producerId), referenced: referencedPaths(directory) });
+  const stillClosed = async (number) => {
+    const item = (await call(["bot", "item", "show", String(number), ...local]))?.result?.item;
+    return item?.number === number && item.status === "done";
+  };
   return {
     settings,
     // 하루 한 번, 또는 여유 공간이 기준보다 작으면 한 시간에 한 번까지 돈다.
@@ -304,27 +452,61 @@ export function openPcCleanup(config, directory, { now = () => Date.now(), freeG
       if (at - last >= day) return true;
       return at - last >= hour && settings.projects.some((project) => { try { return free(project.path) < settings.minFreeGb; } catch (error) { log(`PC cleanup free-space check failed for ${project.name}: ${error?.code ?? error?.message}`); return false; } });
     },
-    run(at = now()) {
-      const date = new Date(at).toISOString().slice(0, 10).replaceAll("-", "");
-      const result = { archived: 0, removed: 0, bytes: 0, failed: [] };
+    // 옮길 것과 남길 것, 크기만 돌려준다. PC와 NAS의 파일도, 마지막 실행 기록도 바꾸지 않는다.
+    async preview(at = now()) {
+      const guard = await readGuard();
+      const result = { move: [], keep: [] };
       for (const project of settings.projects) {
-        let candidates;
-        try { candidates = findCandidates(project, settings.retentionDays, at); }
+        const sorted = sortFolders(project, settings.retentionDays, at, guard);
+        for (const list of ["move", "keep"]) result[list].push(...sorted[list].map((entry) => ({ project: project.name, item: itemNumber(project, basename(entry.path)), ...entry, ...folderFacts(entry.path) })));
+      }
+      return result;
+    },
+    async run(at = now()) {
+      if (previewOnly) throw new Error("opened for preview only");
+      if (once && existsSync(statePath) && !read().last?.stopped) throw new Error(`this single run already ran: ${statePath}`);
+      const date = new Date(at).toISOString().slice(0, 10).replaceAll("-", "");
+      const result = { archived: 0, removed: 0, bytes: 0, failed: [], looksSecret: [] };
+      // 끝까지 돌지 못하면 마지막 실행 시각을 새로 적지 않아 다음 확인(한 시간 뒤) 때 다시 시도한다.
+      const finish = (stopped) => {
+        if (stopped) result.stopped = stopped;
+        writeFileSync(statePath, JSON.stringify({ lastRun: stopped ? read().lastRun : at, last: result }, null, 2));
+        log(`PC cleanup: archived ${result.archived}, removed ${result.removed}, failed ${result.failed.length}${stopped ? `, stopped: ${stopped}` : ""}`);
+        return result;
+      };
+      if (busy()) return finish("nas_in_use");
+      let guard;
+      try { guard = await readGuard(); } catch (error) { result.failed.push(error.message); return finish("not_checked"); }
+      for (const project of settings.projects) {
+        let sorted;
+        try { sorted = sortFolders(project, settings.retentionDays, at, guard); }
         catch (error) { result.failed.push(`${project.name}: ${error.message}`); continue; }
-        for (const candidate of candidates) {
+        result.looksSecret.push(...sorted.keep.filter((entry) => entry.reason === "looks_secret").map(({ path, files }) => ({ path, files })));
+        for (const candidate of sorted.move) {
+          if (agreed && !agreed.has(candidate.path.toLowerCase())) continue;
+          if (busy()) return finish("nas_in_use");
           try {
             const destination = freeDestination(join(settings.archiveRoot, project.name, `pc-cleanup-${date}`, candidate.kind === "worktree" ? "worktrees" : "work", basename(candidate.path)));
-            const receipt = archiveFolder(candidate.path, destination);
+            const before = contents(candidate.path);
+            const receipt = archive(candidate.path, destination);
             result.archived++; result.bytes += receipt.bytes;
-            if (candidate.kind === "worktree") git(project.path, ["worktree", "remove", "--force", candidate.path]);
+            // 보관하는 동안 Item이 다시 열렸거나 폴더·배포 기록이 바뀌었으면 PC의 것을 지우지 않는다.
+            const changed = keepReason(project, candidate, at - settings.retentionDays * day, { ...guard, referenced: referencedPaths(directory) })?.reason
+              ?? (await stillClosed(itemNumber(project, basename(candidate.path))) ? undefined : "item_not_closed")
+              ?? (contents(candidate.path) === before ? undefined : "changed_while_archiving");
+            if (changed) throw new Error(`kept on this PC after archiving: ${changed}`);
+            if (busy()) return finish("nas_in_use");
+            if (candidate.kind === "worktree") git(project.path, ["-c", "core.longpaths=true", "worktree", "remove", "--force", candidate.path]);
             if (existsSync(candidate.path)) rmSync(candidate.path, { recursive: true, force: true });
             result.removed++;
-          } catch (error) { result.failed.push(`${candidate.path}: ${error.message}`); }
+          } catch (error) {
+            result.failed.push(`${candidate.path}: ${error.message}`);
+            // NAS에 쓴 사본이 원본과 다르면 다음 폴더도 믿을 수 없으므로 멈춘다.
+            if (error.code === "RESTORE_MISMATCH") return finish("restore_mismatch");
+          }
         }
       }
-      writeFileSync(statePath, JSON.stringify({ lastRun: at, last: result }, null, 2));
-      log(`PC cleanup: archived ${result.archived}, removed ${result.removed}, failed ${result.failed.length}`);
-      return result;
+      return finish();
     },
   };
 }
@@ -340,7 +522,7 @@ export function startPcCleanup(config, configPath, { every = hour, start = spawn
   const check = () => {
     try {
       if (child || !cleanup.due()) return;
-      const started = start(process.execPath, [import.meta.filename, configPath], { stdio: "ignore", windowsHide: true });
+      const started = start(process.execPath, [import.meta.filename, configPath, config.orcaExecutable], { stdio: "ignore", windowsHide: true });
       child = started;
       started.once("exit", () => { child = undefined; });
       started.once("error", () => { child = undefined; });
@@ -352,9 +534,22 @@ export function startPcCleanup(config, configPath, { every = hour, start = spawn
   return () => clearInterval(timer);
 }
 
+// 매일: node pc-cleanup.mjs <설정> <orca.exe>
+// 미리 보기: … --preview <pcCleanup 내용만 담은 JSON> <결과를 쓸 파일>
+// 한 번만: … --once <같은 JSON> <미리 보기 결과 파일>. 결과는 그 옆 <미리 보기 결과 파일>.result.json에 남고, 다시 부르면 거절한다.
 if (import.meta.main) {
-  const configPath = process.argv[2];
-  const config = JSON.parse(readFileSync(configPath, "utf8").replace(/^﻿/u, ""));
-  const cleanup = openPcCleanup(config, dirname(configPath));
-  if (cleanup?.due()) cleanup.run();
+  const [configPath, orca, mode, settingsPath, previewPath] = process.argv.slice(2);
+  // 잘못 적은 방식이 실제 정리로 이어지지 않게, 정해진 모양이 아니면 바로 멈춘다.
+  const given = process.argv.length - 2;
+  if (!(given === 2 || given === 5 && ["--preview", "--once"].includes(mode))) throw new Error("usage: pc-cleanup.mjs <config> <orca> [--preview|--once <settings.json> <preview.json>]");
+  const load = (path) => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/u, ""));
+  const config = load(configPath);
+  const previewOnly = mode === "--preview";
+  if (settingsPath) config.pcCleanup = load(settingsPath);
+  const once = mode === "--once" ? { list: load(previewPath).move.map((entry) => entry.path), resultPath: previewPath + ".result.json" } : undefined;
+  const cleanup = openPcCleanup(config, dirname(configPath), { call: compatibleOrca(orca), previewOnly, once });
+  if ((previewOnly || once) && !cleanup) throw new Error("pcCleanup settings are missing or incomplete");
+  if (previewOnly) writeFileSync(previewPath, JSON.stringify(await cleanup.preview(), null, 2));
+  else if (once) await cleanup.run();
+  else if (cleanup?.due()) await cleanup.run();
 }

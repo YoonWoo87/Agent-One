@@ -6,13 +6,15 @@ import { sendLocal } from "./receive-github-review.mjs";
 
 const local = ["--environment", "local", "--json"];
 // Every Claude bot shares one Claude Max account. The secretary is not counted.
-// items는 한꺼번에 진행하는 Item 수다. 이만큼 진행 중이면 새 Item은 앞의 Item이 끝나거나 답만 기다릴 때까지 시작하지 않는다.
+// items는 PC 여유와 관계없이 한꺼번에 진행하는 Item 수다. 이보다 많으면 PC에 여유(pcLimits.roomy)가 있을 때만 전체 자리(total)까지 새 Item을 시작한다.
 export const capacityLimits = Object.freeze({total:5, deep:2, items:3});
 // 배포를 마치지 못한 Item의 배정은 다른 Item이 자리를 다 써도 이만큼 더 보낸다. 배포가 멈추면 뒤의 Item도 모두 기다리기 때문이다.
 const releaseExtra = 1;
 // PC가 이보다 바쁘면 자리가 있어도 새 배정을 미룬다. 일하는 배정이 하나도 없으면 보낸다.
 // 무거운 명령은 heavy-command-gate가 따로 줄을 세우므로, CPU만 바쁠 때는 일하는 배정이 cpuFrom개 이상일 때만 미루고 독립 검수(ot)는 미루지 않는다.
-export const pcLimits = Object.freeze({cpu:0.85, cpuFrom:3, freeMemory:1.5 * 1024 ** 3});
+export const pcLimits = Object.freeze({cpu:0.85, cpuFrom:3, freeMemory:1.5 * 1024 ** 3,
+  // 이만큼 비어 있으면 여유가 있다고 본다. 막는 기준보다 넉넉하게 두어 새 Item이 들어와도 바로 막히지 않게 한다.
+  roomy:Object.freeze({cpu:0.6, freeMemory:2.5 * 1024 ** 3})});
 // CPU는 1~4분 전 기록과 비교한 평균으로 본다. 잠깐 튀는 값으로 배정을 막지 않는다.
 const loadWindow = {newest:60_000, oldest:240_000};
 // 부하 조절의 효과를 나중에 비교할 수 있게 기록은 이틀 동안 남긴다.
@@ -137,16 +139,17 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     db.prepare("INSERT OR REPLACE INTO runtime_pc_load VALUES(?,?,?)").run(at, idle, total);
   }
 
-  // PC가 바쁘면 그 값을, 아니면 undefined를 돌려준다. 기록이 없는 값은 막는 이유로 쓰지 않는다.
-  function pcBusy() {
-    if (!pc) return undefined;
+  // PC가 바쁘면 busy에 그 값을 담고, 새 Item을 더 시작할 여유가 있으면 roomy가 참이다. CPU 기록이 아직 없으면 바쁜 것으로도, 여유 있는 것으로도 보지 않는다. 메모리는 Windows에서만 본다.
+  function readLoad() {
+    if (!pc) return {};
     const at = now(), {idle, total, freeMemory} = pc();
     const past = db.prepare("SELECT idle,total FROM runtime_pc_load WHERE at BETWEEN ? AND ? ORDER BY at DESC LIMIT 1")
       .get(at - loadWindow.oldest, at - loadWindow.newest);
     const cpu = past && total > past.total && idle >= past.idle ? 1 - (idle - past.idle) / (total - past.total) : undefined;
     const lowMemory = freeMemory < pcLimits.freeMemory;
-    if (!(cpu > pcLimits.cpu) && !lowMemory) return undefined;
-    return {lowMemory, ...(cpu !== undefined && {cpuPercent:Math.round(cpu * 100)}), ...(freeMemory !== undefined && {freeMemoryMB:Math.round(freeMemory / 1024 ** 2)})};
+    const roomy = cpu <= pcLimits.roomy.cpu && !(freeMemory < pcLimits.roomy.freeMemory);
+    if (!(cpu > pcLimits.cpu) && !lowMemory) return {roomy};
+    return {roomy, busy:{lowMemory, ...(cpu !== undefined && {cpuPercent:Math.round(cpu * 100)}), ...(freeMemory !== undefined && {freeMemoryMB:Math.round(freeMemory / 1024 ** 2)})}};
   }
 
   // 깨워 두기만 한 대화는 아직 PC를 쓰지 않으므로 CPU 기준에서는 세지 않는다.
@@ -160,9 +163,9 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
   };
 
   // 이 배정을 막는 이유를 돌려준다. 막지 않으면 undefined다.
-  const blocked = (use, row, busy) => {
+  const blocked = (use, row, {busy, roomy}) => {
     if (!fits(use, row.tier, row.urgent)) return "slots";
-    if (!row.urgent && row.first === Infinity && !use.items.has(row.item) && use.items.size >= limits.items) return "items";
+    if (!row.urgent && row.first === Infinity && !use.items.has(row.item) && use.items.size >= limits.items && !roomy) return "items";
     return heldByPc(busy, use, row.role, row.urgent) ? "pc" : undefined;
   };
 
@@ -195,13 +198,13 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       const started = startedItems(), waiting = db.prepare("SELECT *,rowid FROM runtime_capacity_wait").all();
       const mine = row => row.scope === scope && row.goal === goalId && row.revision === revision && row.assignment === assignmentId;
       const own = rank({scope, goal:goalId, tier, role, requested_at:at, rowid:Infinity, ...waiting.find(mine), tier, role}, started);
-      const pcState = pcBusy();
+      const pcState = readLoad();
       counted = withHolds(use, key);
       // 앞선 순서의 배정이 지금 쓸 수 있는 자리는 남겨 둔다. 깨운 지 오래됐거나 지금 보낼 수 없는 배정은 자리를 잡지 않는다.
       for (const row of waiting.filter(row=>!mine(row) && (row.woken_at === null || row.woken_at >= at - reserveFor)).map(row=>rank(row, started)).sort(inOrder))
         if (inOrder(row, own) < 0 && (row.woken_at !== null || !blocked(counted, row, pcState))) take(counted, row, "woken");
       reason = blocked(counted, own, pcState);
-      if (reason === "pc") { const {lowMemory, ...shown} = pcState; busy = shown; }
+      if (reason === "pc") { const {lowMemory, ...shown} = pcState.busy; busy = shown; }
       if (!reason) {
         db.prepare("DELETE FROM runtime_capacity_wait WHERE scope=? AND goal=? AND revision=? AND assignment=?").run(...key);
         db.prepare("INSERT INTO runtime_capacity_hold VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET held_at=excluded.held_at").run(...key, tier, at);
@@ -215,7 +218,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
       next:chat ? "PC의 CPU나 메모리에 여유가 없어 배정을 보내지 않았습니다. 다른 독립 단계를 이어가세요. 여유가 생기면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
         : "PC의 CPU나 메모리에 여유가 없어 배정을 보내지 않았습니다. 이 대화는 등록된 원래 대화가 아니어서 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요."};
     if (reason === "items") return {state:"capacity_full", reason:"finish_started_items", assignmentId, tier, running:use.total, activeItems:counted.items.size, limits:{...limits},
-      next:`이미 시작한 Item ${counted.items.size}개를 먼저 끝내야 해서 새 Item의 배정을 보내지 않았습니다. 시작한 Item의 남은 일을 이어가세요. ` + (chat
+      next:`이미 Item ${counted.items.size}개가 진행 중이고 PC에 여유가 넉넉하지 않아 새 Item의 배정을 보내지 않았습니다. 시작한 Item의 남은 일을 이어가세요. ` + (chat
         ? "차례가 오면 Agent-One이 이 대화를 깨우니 같은 배정 ID로 다시 보내세요."
         : "이 대화는 등록된 원래 대화가 아니어서 알림을 받을 수 없으니 나중에 같은 배정 ID로 다시 보내세요.")};
     // running은 지금 일하는 대화 수이고, 방금 보낸 배정(3분)과 순서가 앞선 배정은 자리를 예약해 counted에 더해진다.
@@ -257,9 +260,9 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     const started = startedItems(), rows = db.prepare("SELECT *,rowid FROM runtime_capacity_wait").all().map(row=>rank(row, started)).sort(inOrder);
     const planned = withHolds(use);
     for (const row of rows) if (row.woken_at !== null && row.woken_at >= at - reserveFor) take(planned, row, "woken");
-    const busy = pcBusy();
+    const load = readLoad();
     for (const row of rows) {
-      if (row.woken_at !== null || blocked(planned, row, busy)) continue;
+      if (row.woken_at !== null || blocked(planned, row, load)) continue;
       const key = [row.scope, row.goal, row.revision, row.assignment];
       const text = [row.timed_out ? "Agent-One: Orca 응답이 늦어 보내지 못한 배정이 남아 있습니다." : "Agent-One: 동시 실행 자리가 생겼습니다.",
         `보류했던 배정 ${row.assignment}(목표 ${row.goal} r${row.revision})를 같은 배정 ID로 다시 보내세요.`,
@@ -278,5 +281,11 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     return goals.flatMap(({goal, revision}) => find.all(scope, goal, revision, chat, now() - forgetAfter).map(row=>row.assignment));
   }
 
-  return {admit, resendLater, recordLoad, reconcile, running, waitingFor};
+  // 이 대화에 다시 보내라고 알렸지만 아직 보내지 않은 배정이다. 알림은 대화의 차례가 끝나야 전달되므로 일하는 중인 대화는 도구 결과로 안다.
+  function announced(chat) {
+    return db.prepare("SELECT goal AS goalId,revision,assignment AS assignmentId FROM runtime_capacity_wait WHERE chat=? AND woken_at>=? ORDER BY woken_at,rowid")
+      .all(chat, now() - rewakeAfter).map(row=>({...row}));
+  }
+
+  return {admit, resendLater, recordLoad, reconcile, running, waitingFor, announced};
 }

@@ -68,7 +68,7 @@ function lateCheckIn(command,now) {
   const at=by===undefined ? NaN : Date.parse(by);
   if(!Number.isFinite(at) || at-now<=maxCheckInMs)return null;
   return "확인 예약은 지금부터 2시간 안으로 잡으세요. PM 회신과 NAS 배포 결과는 Agent-One이 확인해 이 대화를 깨웁니다. "+
-    "사용자 결정을 기다릴 때는 예약하지 말고, 외부 일정 때문에 더 기다려야 하면 advance_item에 차단 사유와 재개 조건을 남기세요.";
+    "사용자 결정을 기다릴 때는 예약하지 말고, 외부 일정이나 소유자가 편한 때까지 더 기다려야 하면 advance_item의 waitUntil에 다시 볼 시각과 이유를 적으세요.";
 }
 
 // 검수·도서관·조사 봇만 회신을 마친 자기 Item을 직접 닫는다. 비서와 목록에 없는 역할은 정식 완료 경로를 쓴다.
@@ -89,6 +89,8 @@ export function secretaryPolicy(input,home,now=Date.now()) {
   if(helper!==undefined)return helper;
   if(/(?:^|[._/])(?:spawn_agent|invoke_subagent)$|^(?:Agent|Task|Workflow)$/iu.test(tool))
     return "정식 업무는 운영비서가 assign_role로 등록된 PM에게 배정합니다. 보조 워커는 담당 PM에게 요청하세요.";
+  // Codex has no matcher, and an apply_patch body is file content, not a shell command.
+  if(/(?:^|[._/])apply_patch$/u.test(tool))return null;
   const command=input.tool_input?.command ?? input.tool_input?.cmd ?? input.toolCall?.args?.CommandLine;
   if(typeof command!=="string")return null;
   if(deniesDirectItemWait(command))return "Agent-One handles Item waiting through advance_item after checking a registered wake event.";
@@ -187,7 +189,12 @@ function install(workspace,stopArgs,provider,gate) {
     if(entries.length>1||entries.some(hook=>hook.type!=="command"||!text(hook).startsWith(prefix)))
       throw Error(`An Agent-One ${event} hook was registered with a different command`);
     if(!entries.length)groups.push(flat?next:{...(matcher&&{matcher}),hooks:[next]});
-    else if(text(entries[0])===text(next))return;
+    else if(text(entries[0])===text(next)) {
+      // 새 판이 살필 도구를 바꾸면 이미 등록한 항목의 matcher도 맞춘다.
+      const group=!flat&&groups.find(group=>group.hooks?.includes(entries[0]));
+      if(!gate||!matcher||group.matcher===matcher||group.hooks.length>1)return;
+      group.matcher=matcher;
+    }
     else if(event==="Stop")Object.assign(entries[0],launch([...base,...args]));
     else throw Error(`An Agent-One ${event} hook was registered with a different command`);
     changed=true;

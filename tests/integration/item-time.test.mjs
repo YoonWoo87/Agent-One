@@ -9,7 +9,7 @@ const minute=60_000;
 function ledger(t) {
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
-  const state={items:[],working:[],assignees:{},slot:new Set(),bundle:new Set(),held:new Set(),listed:0,fail:false};
+  const state={items:[],working:[],assignees:{},slot:new Set(),bundle:new Set(),held:new Set(),reasons:{},listed:0,fail:false};
   const call=async args=>{
     if (args[0]==="agent") return {ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId}))}};
     state.listed++;
@@ -19,7 +19,8 @@ function ledger(t) {
     return {ok:true,result:{botId:"bot",items:state.items.slice(from,from+2),...(from+2<state.items.length && {nextCursor:String(from+2)})}};
   };
   const time=openItemTime({db,scope:"s",call,bot:()=>"bot",readers:{assignees:({uid})=>state.assignees[uid] ?? [],
-    waitedItem:item=>item.waits,slot:item=>state.slot.has(item.uid),bundle:uid=>state.bundle.has(uid),held:item=>state.held.has(item.uid),background:()=>false}});
+    waitedItem:item=>item.waits,slot:item=>state.slot.has(item.uid),bundle:uid=>state.bundle.has(uid),held:item=>state.held.has(item.uid),background:()=>false,
+    scheduled:item=>Boolean(item.scheduled),idle:item=>Boolean(item.idle),waitReason:uid=>state.reasons[uid]}});
   const item=(number,status="in_progress",extra={})=>({uid:"i"+number,number,status,chat:{id:"secretary"},...extra});
   const states=()=>Object.fromEntries(db.prepare("SELECT item_number,state,detail FROM runtime_item_time WHERE ended_at IS NULL").all()
     .map(row=>[row.item_number,row.detail ? row.state+":"+row.detail : row.state]));
@@ -35,6 +36,15 @@ test("each open Item is recorded under the one thing it is waiting for",async t=
   assert.equal((await time.sample(0)).state,"recorded");
   // 답을 기다리는 중에도 담당이 일하고 있으면(9) 일하는 시간이다.
   assert.deepEqual(states(),{1:"work",2:"owner",3:"item:9",4:"slot",5:"bundle",6:"planned",7:"empty",8:"assigned",9:"work"});
+});
+
+test("an old unanswered assignment does not hide a wait the secretary set",async t=>{
+  const {state,time,item,states}=ledger(t);
+  // 2026-12-31 Item 180: 소유자가 편한 때를 기다리는데 열이틀 전 배정의 회신이 없어 사흘째 움직임 없음으로 적혔다.
+  state.items=[item(1,"waiting"),item(2,"waiting",{idle:true})];
+  state.assignees={i1:["old"],i2:["old"]};
+  await time.sample(0);
+  assert.deepEqual(states(),{1:"hold",2:"assigned"});
 });
 
 test("time is added per state, unseen host time is not guessed, and a closed Item stops counting",async t=>{
@@ -94,4 +104,24 @@ test("the daily report counts only its own window and names waits that stay open
   for (let at=0;at<=300;at+=5) await time.sample(at*minute);
   // 마지막 두 시간만 본다.
   assert.deepEqual(time.report(180*minute,300*minute),{spent:["작업 2시간","앞 Item 차례 2시간"],stuck:["Item 3 · 앞 Item 차례(Item 1) · 5시간째"]});
+});
+
+// 확인하고 다시 기다리면 기록이 나뉘어 20시간을 기다려도 짧아 보였다(2026-12-28 Item 253).
+test("a wait renewed for the same Item is reported by its whole length and reason",async t=>{
+  const {state,time,item}=ledger(t);
+  state.reasons.i3="운영 주소";
+  for (let at=0;at<300;at+=5) {
+    state.items=[at%120===60 ? item(3) : item(3,"waiting",{waits:"1"})];
+    await time.sample(at*minute);
+  }
+  assert.deepEqual(time.report(0,300*minute).stuck,["Item 3 · 앞 Item 차례(Item 1) · 4.8시간째 · 까닭: 운영 주소"]);
+  assert.equal(time.waitedFor("i3",1),285);
+  assert.equal(time.waitedFor("i3",2),0);
+});
+
+test("an Item with a scheduled wake is waiting, not left without work",async t=>{
+  const {state,time,item,states}=ledger(t);
+  state.items=[item(1,"in_progress",{scheduled:true}),item(2),item(3,"waiting",{idle:true}),item(4,"waiting")];
+  await time.sample(0);
+  assert.deepEqual(states(),{1:"hold",2:"empty",3:"empty",4:"hold"});
 });

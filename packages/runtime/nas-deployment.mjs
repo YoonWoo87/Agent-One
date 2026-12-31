@@ -1,11 +1,14 @@
 // 기존 프로젝트별 NAS 직접 배포 명령과 원본 요청 검증을 제공한다.
 import {execFile} from "node:child_process";
 import {createHash,createPublicKey,randomUUID,verify} from "node:crypto";
+import {createReadStream} from "node:fs";
 import {readFile} from "node:fs/promises";
 import {isAbsolute, join, parse} from "node:path";
+import {pipeline} from "node:stream/promises";
 import {promisify} from "node:util";
 
 import {readTrialTurns} from "./trial-turns.mjs";
+import {isPaused} from "./item-wait.mjs";
 import {findOwnerApproval,readAround} from "./owner-approval.mjs";
 import {wakeChat} from "./work-capacity.mjs";
 
@@ -18,8 +21,12 @@ const routeId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const local = ["--environment","local","--json"];
 // One NAS takes one deployment at a time, whichever project or Item sends it.
 const submittingWindow = 15*60_000;
+// 이미지 파일은 1GB를 넘을 수 있어 보내는 시간을 더 준다. 끊긴 접수로 보는 시간(submittingWindow)보다는 짧아야 한다.
+const imageSubmitTimeout = 14*60_000;
 const staleRunningWindow = 2*60*60_000;
 const queueTurnWindow = 30*60_000;
+// 관리 스크립트 실행 기록이 running이어도 이 시간이 지나면 끊긴 것으로 본다(nas-script.mjs의 runWindow와 같은 값).
+const scriptRunWindow = 13*60_000;
 const queueForgetWindow = 24*60*60_000;
 export const trialSource="travel-signed-admin";
 const trialOperation="travel-item129-test-controller";
@@ -219,6 +226,15 @@ export function presendRejection(project, error) {
   return redactConnection(line ?? "exit "+error.exitCode).slice(0,300).toWellFormed();
 }
 
+export function submitArguments({project}, input) {
+  const args = ["submit","--sha",input.candidate,"--request",input.requestId,"--local-report",input.localReport,
+    "--expect-main",input.main,"--expect-active",input.active];
+  if (project === "travel") args.push("--bundle",input.bundle);
+  if (project === "travel" && input.artifact) args.push("--artifact",input.artifact.path,"--artifact-sha256",input.artifact.sha256);
+  if (input.image) args.push("--image",input.image.path,"--image-sha256",input.image.sha256);
+  return args;
+}
+
 export async function runDeploymentCommand(route, action, input={}) {
   const adapter = adapterFor(route.project);
   if (!adapter || !isAbsolute(route.readerRoot)) throw Error("Invalid deployment adapter binding");
@@ -237,18 +253,17 @@ export async function runDeploymentCommand(route, action, input={}) {
   if (action === "status") return cliOutput(python,[...command,"status","--request",input.requestId],readerRoot,45000);
   if (action !== "submit" || !matchesPattern(shaPattern,input.candidate)) throw Error("Unsupported deployment action");
   if (![input.main,input.active].every(value => matchesPattern(shaPattern,value))) throw Error("Both expected NAS baseline SHAs are required");
-  const args = [...command,"submit","--sha",input.candidate,"--request",input.requestId,"--local-report",input.localReport,
-    "--expect-main",input.main,"--expect-active",input.active];
-  if (route.project === "travel") args.push("--bundle",input.bundle);
-  if (route.project === "travel" && input.artifact) args.push("--artifact",input.artifact.path,"--artifact-sha256",input.artifact.sha256);
+  const args = [...command,...submitArguments(route,input)];
   if (!isAbsolute(input.checkout ?? "")) throw Error("An exact registered candidate checkout is required");
   return cliOutput(python,["-I","-B","-c",trustedCli,adapter.module,readerRoot,...args.slice(safe.length+2)],
-    input.checkout,360000);
+    input.checkout,input.image ? imageSubmitTimeout : 360000);
 }
 
 async function artifactMatches(artifact) {
   if (!isAbsolute(artifact?.path ?? "") || !matchesPattern(sha256Pattern,artifact.sha256)) return false;
-  try { return digest(await readFile(artifact.path))===artifact.sha256; }
+  // 이미지 파일은 1GB를 넘을 수 있으므로 메모리에 한꺼번에 올리지 않는다.
+  const hash=createHash("sha256");
+  try { await pipeline(createReadStream(artifact.path),hash); return hash.digest("hex")===artifact.sha256; }
   catch { return false; }
 }
 
@@ -304,10 +319,21 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
       const submitting=row.last_state===null && (row.updated_at ?? 0)>at-submittingWindow;
       if (running || submitting) return row;
     }
+    // 같은 NAS에서 실행 중인 관리 스크립트(nas_script_run, nas_operation_run)와도 겹치지 않는다.
+    // still_running은 NAS에서 긴 단계가 따로 도는 중이므로 진행 중인 배포와 같은 시간 동안 점유로 본다.
+    for (const table of ["runtime_nas_script_run","runtime_nas_operation_run"]) {
+      let rows=[];
+      try { rows=db.prepare(`SELECT project,item FROM ${table} WHERE (state='running' AND started_at>?) OR (state='still_running' AND started_at>?)`)
+        .all(at-scriptRunWindow,at-staleRunningWindow); }
+      catch { /* 스크립트 기록 표가 아직 없으면 실행 중인 것이 없다. */ }
+      const script=rows.find(row=>nasOf(config,row.project)===nasOf(config,route.project));
+      if (script) return {...script,script:true};
+    }
   }
   // Refreshes another request's state through its own registered route before trusting a stored one.
   async function busyElsewhere(config,route,item) {
     for (let row=storedBusy(config,route,item), seen=new Set(); row && !seen.has(row.rowid); row=storedBusy(config,route,item)) {
+      if (row.script) return row;
       seen.add(row.rowid);
       const other=Object.hasOwn(config,row.project) && config[row.project];
       if (!other || !isAbsolute(other.readerRoot ?? "")) return row;
@@ -454,13 +480,22 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     return undefined;
   }
 
-  // 되풀이된 실패로 막힌 접수는 원인을 고친 뒤 소유자가 승인하면 한 번 연다. 승인 요청 글에 후보와 마지막 실패 요청 ID가
-  // 있어야 하므로, 다시 실패하면 마지막 ID가 바뀌어 같은 승인으로는 열리지 않는다.
+  // 되풀이된 실패로 막힌 접수는 원인을 고쳤다는 PM 회신이나 소유자 승인으로 한 번 연다. 같은 목적의 재시도는 소유자에게 다시 묻지 않는다(2026-12-27). 그 회신이나 승인 요청 글에 후보와 마지막 실패 요청 ID가
+  // 있어야 하므로, 다시 실패하면 마지막 ID가 바뀌어 같은 근거로는 열리지 않는다.
   const breaker=guard=>({state:"circuit_breaker_open",...guard,
-    next:"같은 실패가 되풀이돼 접수를 막았습니다. 새 Item으로 우회하지 마세요. 원인을 고치고 확인한 뒤 advance_item의 approvalQuestion(approvalKind operation)으로 한 번 묻고, "+
-      "prerequisite에 접수할 후보 커밋 40자 전체와 마지막 실패 요청 ID "+guard.requestIds.at(-1)+", 고친 원인을 적으세요. 승인 답의 이벤트 ID를 approvalEventId로 넣어 접수하면 한 번 접수합니다."});
+    next:"같은 실패가 되풀이돼 접수를 막았습니다. 새 Item으로 우회하지 마세요. 소유자에게 묻지 않습니다. PM에게 원인을 고치고 확인하게 한 뒤, "+
+      "회신에 접수할 후보 커밋 40자 전체와 마지막 실패 요청 ID "+guard.requestIds.at(-1)+", 고친 원인을 적게 하세요. 그 배정 ID를 fixAssignmentId로 넣어 접수하면 한 번 접수합니다."});
   async function releasedFailure(item,input,guard) {
-    if (guard?.state!=="circuit_breaker_open" || input.approvalEventId===undefined) return undefined;
+    if (guard?.state!=="circuit_breaker_open") return undefined;
+    if (input.fixAssignmentId!==undefined) {
+      const failure=guard.requestIds.at(-1);
+      try {
+        const row=db.prepare("SELECT reply FROM runtime_assignment WHERE scope=? AND assignment=? AND reply IS NOT NULL AND instr(reply,?)>0 AND instr(reply,?)>0")
+          .get(scope,input.fixAssignmentId,input.candidate,failure);
+        return row && JSON.parse(row.reply).disposition==="ready" ? failure : undefined;
+      } catch { return undefined; }
+    }
+    if (input.approvalEventId===undefined) return undefined;
     const show=async(number,after)=>{
       const response=await orca(["bot","item","show",String(number),...(after ? ["--after",after] : []),...local]);
       if (!response?.ok || response.result?.item?.number!==number) throw Error("Orca Item is unreadable");
@@ -520,7 +555,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     const {item,route,reason} = await binding(input);
     if (reason) return {state:reason};
     if (item.version !== input.expectedVersion) return {state:"item_changed",version:item.version};
-    if (!["in_progress","working"].includes(item.status) || !matchesPattern(shaPattern,input.candidate))
+    if (!["in_progress","working"].includes(item.status) && !isPaused(item) || !matchesPattern(shaPattern,input.candidate))
       throw Error("An active Item and an exact candidate are required");
     let row = byCandidate.get(scope,route.project,item.uid,input.candidate);
     let resending, retrying, released;
@@ -566,6 +601,9 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     if (proof.artifact !== undefined && (route.project !== "travel" || !await artifactMatches(proof.artifact)))
       return {state:"artifact_mismatch",candidate:input.candidate,
         next:"등록한 PC 빌드 결과물이 없거나 해시가 다릅니다. 같은 커밋을 PC에서 다시 빌드하고 새 경로와 SHA-256을 등록한 뒤 접수하세요."};
+    if (proof.image !== undefined && !await artifactMatches(proof.image))
+      return {state:"artifact_mismatch",file:"image",candidate:input.candidate,
+        next:"등록한 PC 이미지 파일이 없거나 해시가 다릅니다. 이미지를 PC에서 다시 파일로 저장하고 새 경로와 SHA-256을 등록한 뒤 접수하세요."};
     // Only a registered candidate takes a place in line. Its turn is used up by this attempt, whatever its result.
     const config = await registration();
     const busy = await busyElsewhere(config,route,item);
@@ -615,7 +653,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
         }
         if (resend) {
           // byCandidate는 rowid를 돌려주지 않으므로 고유 키(request_id 포함)로 지정한다. 갱신된 행이 하나가 아니면 다시 보내지 않는다.
-          const claimed=db.prepare("UPDATE runtime_nas_request SET last_state=NULL, baseline=?, updated_at=? WHERE scope=? AND project=? AND request_id=? AND last_state='absent' AND nas_request_id IS NULL")
+          const claimed=db.prepare("UPDATE runtime_nas_request SET rowid=(SELECT max(rowid)+1 FROM runtime_nas_request), last_state=NULL, baseline=?, updated_at=? WHERE scope=? AND project=? AND request_id=? AND last_state='absent' AND nas_request_id IS NULL")
             .run(JSON.stringify(current),now(),scope,route.project,resending);
           if (claimed.changes===1) existing=undefined;
         } else {
@@ -629,7 +667,7 @@ export function openNasDeployment({dir, db, scope, orca, nativeSession, command=
     } catch (error) { db.exec("ROLLBACK"); throw error; }
     if (existing) return inspect(route,row);
     try {
-      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,artifact:proof.artifact,checkout:proof.checkout,...current});
+      const raw = await command(route,"submit",{requestId,candidate:input.candidate,localReport:proof.localReport,bundle:proof.bundle,artifact:proof.artifact,image:proof.image,checkout:proof.checkout,...current});
       const official = raw?.request_id;
       if (route.project === "v3" && official !== requestId && matchesPattern(requestPattern,official) && raw.sha === input.candidate) {
         parseDeploymentReply({...route,requestId:official,candidate:input.candidate},raw);

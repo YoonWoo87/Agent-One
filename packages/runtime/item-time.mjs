@@ -16,8 +16,9 @@ export const timeStates = {
 };
 
 // readers는 Item 모듈이 이미 아는 것을 읽는 함수다.
-// waitedItem(item): 기다리는 앞 Item 번호, assignees(item): 회신 전 배정의 대화 목록, slot(item), bundle(uid), held(item), background(chat): 참·거짓
-export function openItemTime({ db, scope, call, bot, readers }) {
+// waitedItem(item): 기다리는 앞 Item 번호, assignees(item): 회신 전 배정의 대화 목록, slot(item), bundle(uid), held(item), background(chat), scheduled(item), idle(item)(담당이 없어 저절로 대기가 됨): 참·거짓, waitReason(uid): 기다리는 까닭
+// onSample(items, workingOf, now): 목록을 끝까지 읽은 확인마다 같은 트랜잭션에서 불러, 화면이 보일 Item을 남긴다.
+export function openItemTime({ db, scope, call, bot, readers, onSample }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_time(
     scope TEXT NOT NULL, item TEXT NOT NULL, item_number INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
     started_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, ended_at INTEGER, PRIMARY KEY(scope,item,started_at)) STRICT;
@@ -37,11 +38,14 @@ export function openItemTime({ db, scope, call, bot, readers }) {
     if (waited) return ["item", String(waited)];
     if (readers.slot(item)) return ["slot"];
     if (readers.held(item)) return ["hold"];
+    // 비서가 시각이나 까닭을 정해 기다리는 Item은, 회신 없이 남은 옛 배정이 있어도 기다리는 것이다(2026-12-31 Item 180이 사흘째 움직임 없음으로 적혔다).
+    if (item.status === "waiting" && !readers.idle?.(item)) return ["hold"];
     if (assignees.length) return ["assigned"];
     if (readers.bundle(item.uid)) return ["bundle"];
-    if (item.status === "waiting") return ["hold"];
     if (item.status === "planned") return ["planned"];
-    return working.has(item.chat?.id) || readers.background(item.chat?.id) ? ["work"] : ["empty"];
+    if (working.has(item.chat?.id) || readers.background(item.chat?.id)) return ["work"];
+    // 정해 둔 시각이나 사건에 다시 깨어날 Item은 할 일이 없는 것이 아니다.
+    return readers.scheduled?.(item) ? ["hold"] : ["empty"];
   }
 
   async function listOpen(botId) {
@@ -78,6 +82,7 @@ export function openItemTime({ db, scope, call, bot, readers }) {
         if (next && !lost && next.state === row.state && next.detail === row.detail) { seen.run(now, row.rowid); current.delete(row.item); }
         else end.run(lost ? row.seen_at : now, row.rowid);
       }
+      onSample?.(items.filter((item) => item?.uid && Number.isSafeInteger(item.number)), (item) => readers.assignees(item).filter((chat) => working.has(chat)), now);
       for (const [uid, next] of current) start.run(scope, uid, next.number, next.state, next.detail, now, now);
       db.prepare("DELETE FROM runtime_item_time WHERE ended_at<?").run(now - kept);
       db.exec("COMMIT");
@@ -113,18 +118,27 @@ export function openItemTime({ db, scope, call, bot, readers }) {
     return { chain, loop: false, moving: !chain.length || ["work", "assigned", "slot"].includes(chain.at(-1).state) };
   }
 
+  // 같은 앞 Item을 기다린 시간의 합. 비서가 확인하고 다시 기다리면 구간이 나뉘므로 이어진 한 구간만 보면 짧아 보인다.
+  const waitedMs = (uid, number) => db.prepare("SELECT * FROM runtime_item_time WHERE scope=? AND item=? AND state='item' AND detail=?").all(scope, uid, String(number))
+    .reduce((sum, row) => sum + (row.ended_at ?? row.seen_at) - row.started_at, 0);
+  const waitedFor = (uid, number) => Math.round(waitedMs(uid, number) / 60_000);
+
   // 하루 요약에 싣는 줄. 어디서 시간을 썼는지와, 오래 이어져 아직 풀리지 않은 대기를 보인다.
   function report(since, now = Date.now()) {
     const rows = db.prepare("SELECT * FROM runtime_item_time WHERE scope=? AND coalesce(ended_at,seen_at)>? AND started_at<?").all(scope, since, now);
     const total = {};
     for (const row of rows) total[row.state] = (total[row.state] ?? 0) + (Math.min(row.ended_at ?? row.seen_at, now) - Math.max(row.started_at, since));
     const spent = Object.entries(total).filter(([, ms]) => ms >= hour / 2).sort((a, b) => b[1] - a[1]).map(([state, ms]) => `${timeStates[state]} ${hours(ms)}`);
-    const stuck = rows.filter((row) => row.ended_at === null && !["work", "planned", "bundle"].includes(row.state) && row.seen_at - row.started_at >= stuckAfter)
-      .sort((a, b) => a.started_at - b.started_at).slice(0, 8)
-      .map((row) => `Item ${row.item_number} · ${timeStates[row.state]}${row.detail ? `(Item ${row.detail})` : ""} · ${hours(row.seen_at - row.started_at)}째`);
+    const stuck = rows.filter((row) => row.ended_at === null && !["work", "planned", "bundle"].includes(row.state))
+      .map((row) => ({ row, ms: row.state === "item" ? waitedMs(row.item, row.detail) : row.seen_at - row.started_at })).filter(({ ms }) => ms >= stuckAfter)
+      .sort((a, b) => b.ms - a.ms).slice(0, 8)
+      .map(({ row, ms }) => {
+        const reason = row.state === "item" && readers.waitReason?.(row.item);
+        return `Item ${row.item_number} · ${timeStates[row.state]}${row.detail ? `(Item ${row.detail})` : ""} · ${hours(ms)}째${reason ? ` · 까닭: ${reason}` : ""}`;
+      });
     return { spent, stuck };
   }
   const spent = (uid, since, states) => Math.round(db.prepare("SELECT * FROM runtime_item_time WHERE scope=? AND item=? AND coalesce(ended_at,seen_at)>?").all(scope, uid, since)
     .filter((row) => states.includes(row.state)).reduce((sum, row) => sum + (row.ended_at ?? row.seen_at) - Math.max(row.started_at, since), 0) / 60_000);
-  return { sample, view, front, report, spent };
+  return { sample, view, front, report, spent, waitedFor };
 }

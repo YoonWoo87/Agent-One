@@ -8,7 +8,7 @@ import test from "node:test";
 import {CHECK_EVERY,execute,findClaude,keepLatest} from "../../packages/runtime/claude-models.mjs";
 
 // 봇 이름은 폴더 이름이다. chats는 열린 대화의 저장된 모델이고, role이 false면 Agent-One 봇이 아니다.
-function world(t,bots,{working=[],updateFails=false,aliases=["opus","sonnet","haiku","fable"],versions=["2.1.346","2.1.354"],refuseChats=false}={}) {
+function world(t,bots,{working=[],updateFails=false,aliases=["opus","sonnet","haiku","fable"],versions=["2.1.346","2.1.354"],refuseChats=false,refuseValues=[]}={}) {
   const folder=mkdtempDisposableSync(join(tmpdir(),"claude-models-"));
   t.after(()=>folder.remove());
   const dataDir=join(folder.path,"orca"), botsRoot=join(folder.path,"bots");
@@ -36,7 +36,7 @@ function world(t,bots,{working=[],updateFails=false,aliases=["opus","sonnet","ha
     } db.close(); };
   const setOption=async({chat,fence,key,value})=>{
     calls.push(`chat ${chat} fence=${fence} ${key}=${value}`);
-    if (refuseChats) throw new Error("not supported");
+    if (refuseChats || refuseValues.includes(value)) throw new Error("not supported");
     store({[key]:value},id=>id===chat);
   };
   const chat=id=>{ const db=new DatabaseSync(join(dataDir,"agent-session-domain.db"),{readOnly:true});
@@ -108,6 +108,19 @@ test("bots on an alias, on the default, on another agent or outside Agent-One ar
     {name:"mine",role:false,launch:{model:"claude-sonnet-5-5"}}]);
   assert.deepEqual((await w.check()).bots,{state:"following",changed:[],kept:[]});
   assert.deepEqual(w.sets(),[]);
+});
+
+test("a chat whose model names no family keeps its own value when the bot is moved",async t=>{
+  const w=world(t,[{name:"pm",launch:{model:"claude-sonnet-5-5",options:{effort:"high"}},
+    chats:[{model:"opus[1m]",effort:"low"},{model:"default",effort:"medium"}]}]);
+  assert.equal((await w.check()).bots.changed[0].to,"sonnet");
+  assert.deepEqual(["pm-0","pm-1"].map(w.chat),["opus[1m]/low","default/medium"]);
+});
+
+test("the bot is not reset when Orca cannot write such a value back",async t=>{
+  const w=world(t,[{name:"pm",launch:{model:"claude-sonnet-5-5"},chats:[{model:"opus[1m]",effort:"low"}]}],{refuseValues:["opus[1m]"]});
+  assert.match((await w.check()).bots.kept[0].reason,/^chat pm-0 model=opus\[1m\]: not supported$/u);
+  assert.deepEqual([w.sets(),w.chat("pm-0")],[[],"opus[1m]/low"]);
 });
 
 test("a failed update or a missing claude is recorded and the bots are still moved; an unlisted alias is not used",async t=>{

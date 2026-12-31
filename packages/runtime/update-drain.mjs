@@ -63,7 +63,11 @@ export function nasBusy(dbPath,now=Date.now()) {
   let db;
   try {
     db=new DatabaseSync(dbPath,{readOnly:true});
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runtime_nas_request'").get()) return false;
+    const has=table=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+    // 접수 도구 대신 스크립트로 배포하는 프로젝트가 있어 도는 스크립트도 배포로 본다.
+    if (["runtime_nas_script_run","runtime_nas_operation_run"].some(table=>has(table) &&
+      db.prepare(`SELECT 1 FROM ${table} WHERE state IN ('running','still_running') AND started_at>? LIMIT 1`).get(now-NAS_RUNNING_MS))) return true;
+    if (!has("runtime_nas_request")) return false;
     return Boolean(db.prepare(`SELECT 1 FROM runtime_nas_request WHERE
       (last_state IS NULL AND updated_at>?) OR (last_state IN (${NAS_PENDING.map(()=>"?").join(",")}) AND updated_at>?) LIMIT 1`)
       .get(now-NAS_SUBMITTING_MS,...NAS_PENDING,now-NAS_RUNNING_MS));
