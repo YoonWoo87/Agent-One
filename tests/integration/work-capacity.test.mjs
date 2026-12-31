@@ -221,7 +221,7 @@ test("an assignment's own earlier hold is not counted when it is sent again, but
 
 // 2026-12-19 완화: 기본 상한은 배정 대화 5개, 어려운 일(deep·critical) 2개다.
 test("default limits admit a fifth assignment and a second heavy one, and hold the sixth",async t=>{
-  assert.deepEqual({...capacityLimits},{total:5,deep:2,items:3});
+  assert.deepEqual({...capacityLimits},{total:5,deep:2,items:4});
   const f=fixture(t,capacityLimits);
   f.assign("a1","pm-1"); f.assign("a2","pm-2"); f.assign("a3","pm-3"); f.assign("d1","pm-d1","deep");
   f.state.working=["pm-1","pm-2","pm-3","pm-d1"];
@@ -408,16 +408,16 @@ test("a woken assignment keeps its slot for five minutes, then the next one may 
   assert.equal(await f.admit("b","b2"),undefined);
 });
 
-test("a new Item waits while three started Items are being worked on, but their own work goes on",async t=>{
+test("a new Item waits while four started Items are being worked on, but their own work goes on",async t=>{
   const f=itemFixture(t);
-  for(const goal of ["a","b","c"])f.start(goal,goal+"1");
-  f.state.working=["pm-a1","pm-b1","pm-c1"];
+  for(const goal of ["a","b","c","e"])f.start(goal,goal+"1");
+  f.state.working=["pm-a1","pm-b1","pm-c1","pm-e1"];
   const held=await f.admit("d","d1");
-  assert.deepEqual([held.state,held.reason,held.activeItems],["capacity_full","finish_started_items",3]);
+  assert.deepEqual([held.state,held.reason,held.activeItems],["capacity_full","finish_started_items",4]);
   await f.capacity.reconcile();
   assert.deepEqual(f.state.sent,[]);
   assert.equal(await f.admit("c-fix","c2"),undefined);
-  f.state.working=["pm-a1","pm-b1"];
+  f.state.working=["pm-a1","pm-b1","pm-e1"];
   f.state.clock+=4*60_000;
   await f.capacity.reconcile();
   assert.deepEqual(f.state.sent,["d1"]);

@@ -7,7 +7,7 @@ import { sendLocal } from "./receive-github-review.mjs";
 const local = ["--environment", "local", "--json"];
 // Every Claude bot shares one Claude Max account. The secretary is not counted.
 // items는 한꺼번에 진행하는 Item 수다. 이만큼 진행 중이면 새 Item은 앞의 Item이 끝나거나 답만 기다릴 때까지 시작하지 않는다.
-export const capacityLimits = Object.freeze({total:5, deep:2, items:3});
+export const capacityLimits = Object.freeze({total:5, deep:2, items:4});
 // 배포를 마치지 못한 Item의 배정은 다른 Item이 자리를 다 써도 이만큼 더 보낸다. 배포가 멈추면 뒤의 Item도 모두 기다리기 때문이다.
 const releaseExtra = 1;
 // PC가 이보다 바쁘면 자리가 있어도 새 배정을 미룬다. 일하는 배정이 하나도 없으면 보낸다.
