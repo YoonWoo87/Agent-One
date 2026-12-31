@@ -28,7 +28,7 @@ function ownerConfirmation(item,owner,request=noWake) {
   return JSON.stringify({state:"external_block_confirmed",itemUid:item.uid,owner,missing:request.missing,prerequisite:request.prerequisite});
 }
 
-function fixture(t,legacyItemCompletions,workerRole="software_pm") {
+function fixture(t,legacyItemCompletions,workerRole="software_pm",extra={}) {
   const root = mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-item-"));
   const item = {uid:"synthetic-item",number:itemNumber,version:8,lastEventId:"e8",status:"in_progress",
     owner:{botId},assignee:{kind:"bot",botId},chat:{id:chatId},links:[],wait:null};
@@ -156,7 +156,7 @@ function fixture(t,legacyItemCompletions,workerRole="software_pm") {
     roleProfiles:[{...profile,roleId:"secretary",botId,displayName:"Secretary"},
       {...profile,roleId:workerRole,botId:workerBot,displayName:"Repair",skills:{[workerRole==="wiki" ? "obsidian-markdown" : "tdd"]:{path:skillPath,sha256:sha256(skill)}}}]};
   const archive = createFilesystemArchivePort({ownerId:"owner",kind:"owner-nas",sinkId:"sink",root:root.path},"owner");
-  const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca,sendItemRecovery,updatePending:()=>state.update};
+  const deps = {archive,environment:"windows-native",nativeSession:chatId,callOrca,sendItemRecovery,updatePending:()=>state.update,...extra};
   let runtime = openRuntime(config,root.path,deps);
   t.after(() => { runtime.close(); root.remove(); });
   return Object.assign(state,{
@@ -1836,6 +1836,18 @@ test("A recovery starts one turn, recovers a lost receipt after restart, and doe
   assert.equal(f.calls.filter(args=>args.includes("--retry-request")).length,1);
   assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,
     missing:"The same dependency still has no official read"})).state,"next_check_scheduled");
+  await f.reconcile();
+  assert.equal(f.deliveries.length,1);
+});
+
+test("A recovery for a chat stopped by a usage limit waits unsent and goes out once the limit clears",async t => {
+  let stopped=true;
+  const f=fixture(t,undefined,undefined,{chatStopped:chat=>{ assert.equal(chat,f.item.chat.id); return stopped; }});
+  assert.equal((await f.call("advance_item",noWake)).state,"recovery_queued");
+  for (let n=0; n<3; n++) { f.recoveryDue(); await f.reconcile(); }
+  assert.equal(f.deliveries.length,0);
+  stopped=false;
+  f.recoveryDue();
   await f.reconcile();
   assert.equal(f.deliveries.length,1);
 });

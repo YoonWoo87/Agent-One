@@ -11,6 +11,7 @@ import { openOwnerAnswers } from "./owner-answers.mjs";
 import { openItemTime } from "./item-time.mjs";
 import { openFinishTrack, reviewRoles, saidByOwner } from "./finish-track.mjs";
 import { deploymentAdapters } from "./nas-deployment.mjs";
+import { stoppedByLimit } from "./limit-resume.mjs";
 
 const safeId = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
 const itemEventId = /^e\d+$/u;
@@ -141,7 +142,7 @@ function normalizeAsk(input) {
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
   repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,capacityWaits=()=>[],nasQueued=()=>undefined,unfinishedAssignments=()=>[],canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
-  recordDecision=()=>{},reviewOperationAsk=()=>undefined,sendRecovery = input => sendLocal(input,call)}) {
+  recordDecision=()=>{},reviewOperationAsk=()=>undefined,sendRecovery = input => sendLocal(input,call),chatStopped=stoppedByLimit}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
     !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
@@ -1653,6 +1654,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         }
         if (job.submitted ? !activeRecoveryRoute(job,item) || (formal && formalWakeCheckpoint(job)!==job.checkpoint)
             : !canStartRecovery(job,item)) continue;
+        // 사용 한도로 멈춘 대화는 보내도 실패만 쌓인다. 요청은 그대로 두고 한도가 풀린 뒤 보낸다.
+        if (!job.submitted && chatStopped(job.chat)) continue;
         const target = "orca_session_id:" + job.chat;
         // 예정 Item은 막힌 작업이나 실패한 후속 요청이 없으므로 복구·대조 안내 없이 전용 전달문만 보낸다.
         const stalePlanned=job.checkpoint.startsWith(followupPrefix+"stale:");
