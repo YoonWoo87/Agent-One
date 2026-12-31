@@ -341,9 +341,9 @@ test("the comparison point can be a commit, and work it does not contain is kept
 
 test("a folder with files that look like secrets stays and only their names are listed", windowsOnly, async (t) => {
   const at = fixture(t), { repo } = at;
-  const secret = [".env", ".env.local", "server.pem", "id_ed25519", "sign.key", "app.keystore", "client_secret_1.json", "nas-token.txt", "credentials.json", "prod.env", "service_account.json", "api_key.txt", "apikeys.json", "auth.json", "id_rsa.bak", "server.pem.bak", "kubeconfig", "cookies.txt", "secrets.prod.json", "secrets/prod.json"];
+  const secret = [".env", ".env.local", "server.pem", "id_ed25519", "sign.key", "app.keystore", "client_secret_1.json", "nas-token.txt", "credentials.json", "prod.env", "service_account.json", "api_key.txt", "apikeys.json", "auth.json", "id_rsa.bak", "server.pem.bak", "kubeconfig", "cookies.txt", "secrets.prod.json", "secrets/prod.json", ".git-credentials", ".token", ".secrets", "nas.token", "app.secret", "prod.credentials", "secrets/nas.token", "id_ed25519_nas", ".env-prod"];
   for (const [index, file] of secret.entries()) addWork(repo, `AO-P-7-SECRET-${index}`, { [join("a", file)]: "do-not-print" });
-  addWork(repo, "AO-P-7-FIX-1", { ".env.example": "x", "token.ts": "x", "secrets_check.py": "x", "secrets/index.ts": "x", "keyboard.json": "x" });
+  addWork(repo, "AO-P-7-FIX-1", { ".env.example": "x", "token.ts": "x", "secrets_check.py": "x", "secrets/index.ts": "x", "keyboard.json": "x", "id_rsa.pub": "x" });
   const seen = await openFor(at).preview();
   assert.deepEqual(names(seen.move), ["AO-P-7-FIX-1"]);
   assert.deepEqual(seen.keep.map((entry) => [entry.reason, ...entry.files]).sort(), secret.map((file) => ["looks_secret", `a/${file}`]).sort());

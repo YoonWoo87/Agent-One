@@ -298,10 +298,11 @@ const inside = (path, folder) => (path + sep).toLowerCase().startsWith((realFold
 const dataFile = /^[^.]*(\..*)?\.(json|txt|env|ya?ml|ini|toml|cfg|conf|xml|properties)$|^[^.]+$/iu;
 function looksSecret(path) {
   const name = basename(path).replace(/(\.(bak|backup|old|orig|save|copy)|~)+$/iu, "");
-  return (/^\.env(\..+)?$|\.env$/iu.test(name) && !/\.(example|sample|template)$/iu.test(name))
+  return (/^\.env([._-].+)?$|\.env$/iu.test(name) && !/\.(example|sample|template)$/iu.test(name))
     || /\.(pem|key|p12|pfx|jks|keystore|ppk)$/iu.test(name)
-    || /^(id_(rsa|dsa|ecdsa|ed25519)|\.npmrc|\.netrc|\.pgpass|kubeconfig|auth\.json|cookies(\..+)?)$/iu.test(name)
+    || /^(id_(rsa|dsa|ecdsa|ed25519)([._-].*)?(?<!\.pub)|\.npmrc|\.netrc|\.pgpass|kubeconfig|auth\.json|cookies(\..+)?)$/iu.test(name)
     || /^client_secret/iu.test(name)
+    || /(token|secret|credential|password|service[-_]?account)[^.]*$/iu.test(name)
     || (dataFile.test(name) && (/token|secret|credential|password|service[-_]?account|(api|private)[-_]?key/iu.test(name)
       || /(^|\/)\.?(secrets?|credentials?|ssh|aws)\//iu.test(path)));
 }
