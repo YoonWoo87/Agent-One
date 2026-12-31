@@ -64,6 +64,20 @@ test("a busy secretary chat is not proof that each of its Items is moving",async
   assert.deepEqual([view(now+7*minute)[1].group,view(now+7*minute)[1].text],["go","개발 PM의 회신을 확인할 차례"]);
 });
 
+test("the secretary's turn starts at the last reply, and a postponed Item is not called unassigned",async t=>{
+  const {state,time,item,send,view}=setup(t);
+  state.items=[item(1),item(2,"planned"),item(3,"planned")]; state.working=["secretary-1"];
+  send("i1","ot","ot-1",now-30*minute,now+3*minute); send("i2","software_pm","pm-2",now-90*minute,now-80*minute);
+  state.items[2].status="needs_you";
+  for (let at=now-24*60*minute; at<now; at+=15*minute) await time.sample(at);
+  state.items[2].status="planned";
+  await time.sample(now); await time.sample(now+5*minute);
+  const seen=view(now+5*minute);
+  assert.equal(seen[1].text,"처리 중 · 2분째");
+  assert.deepEqual([seen[2].text,seen[3].text],["뒤로 미룸","아직 맡기지 않음"]);
+  assert.deepEqual(seen[3].history[0],{time:"12월 30일 16:45~오늘 16:45",text:"내 답을 기다림"});
+});
+
 test("only the owner can open the page",async()=>{
   const page=itemBoardPage({authenticate:async request=>request.headers.get("who"),allows:who=>who==="owner",read:()=>({groups:[]})});
   const ask=(who,method="GET")=>page(new Request("https://example.invalid/items",{method,headers:who ? {who} : {}}));
