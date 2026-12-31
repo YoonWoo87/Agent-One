@@ -236,18 +236,18 @@ export function archiveFolder(source, destination, written = () => {}) {
   try {
     const lengths = writeArchive(source, dirs, manifest, partial);
     written(partial);
-    // 다시 읽다가 나는 오류는 모두 NAS 사본이 온전하지 않다는 뜻이다.
-    try { restoreArchive(partial, lengths, restore); } catch (error) { throw Object.assign(new Error(`the copy could not be read back: ${error.message}`), { code: "RESTORE_MISMATCH" }); }
+    // 다시 읽다가 나는 오류는 NAS 사본이 온전하지 않다는 뜻이다. 푸는 PC의 디스크가 찬 것만 그 폴더의 실패로 둔다.
+    try { restoreArchive(partial, lengths, restore); } catch (error) { if (error.code === "ENOSPC") throw error; throw Object.assign(new Error(`the copy could not be read back: ${error.message}`), { code: "RESTORE_MISMATCH" }); }
     const bad = manifest.filter((file) => {
       const restored = join(restore, ...file.path.split("/"));
       return !existsSync(restored) || sha256(restored) !== file.sha256;
     }).concat(dirs.filter((dir) => !existsSync(join(restore, ...dir.split("/")))).map((dir) => ({ path: dir })));
-    if (bad.length) { rmSync(partial, { force: true }); throw Object.assign(new Error(`restore check failed for ${bad.length} of ${manifest.length} files`), { code: "RESTORE_MISMATCH" }); }
+    if (bad.length) throw Object.assign(new Error(`restore check failed for ${bad.length} of ${manifest.length} files`), { code: "RESTORE_MISMATCH" });
   } catch (error) {
-    rmSync(partial, { force: true });
-    try { rmdirSync(destination); } catch { /* 비어 있지 않으면 둔다. */ }
+    // 치우다가 나는 오류가 원래 오류를 가리지 않게 한다. 비어 있지 않은 폴더는 둔다.
+    try { rmSync(partial, { force: true }); rmdirSync(destination); } catch { /* 남은 것은 다음 보관 이름과 겹치지 않는다. */ }
     throw error;
-  } finally { rmSync(restore, { recursive: true, force: true }); }
+  } finally { try { rmSync(restore, { recursive: true, force: true }); } catch { /* 임시 폴더가 남아도 결과는 그대로다. */ } }
   renameSync(partial, archive);
   writeFileSync(join(destination, "MANIFEST.json"), JSON.stringify(manifest));
   const receipt = { state: "full_restore_verified", source, archive, files: manifest.length,

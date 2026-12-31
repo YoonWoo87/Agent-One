@@ -508,3 +508,11 @@ test("a file whose content git changes on the way in still counts as a secret, b
   const { keep } = await openFor(at).preview();
   assert.deepEqual(keep.map((entry) => [entry.reason, ...(entry.files ?? [])]), [["looks_secret", "ident.env"]]);
 });
+
+test("a damaged copy that cannot be removed from the NAS still stops the run", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at;
+  addWork(repo, "AO-P-7-FIX-1"); addWork(repo, "AO-P-7-FIX-2");
+  const archive = (source, destination) => archiveFolder(source, destination, (path) => { rmSync(path); mkdirSync(join(path, "stuck"), { recursive: true }); });
+  const result = await openFor(at, { archive }).run();
+  assert.deepEqual([result.removed, result.stopped], [0, "restore_mismatch"]);
+});
