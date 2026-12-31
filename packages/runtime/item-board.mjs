@@ -174,8 +174,8 @@ export function renderItemBoard({ checkedAt, groups: shown }, now = Date.now(), 
   const card = (item) => `<details id="i${item.number}"><summary><div><div class="t"><span>${item.number}</span>${escapeHtml(item.title)}</div><div class="w">${item.who ? `<mark>${escapeHtml(item.who)}</mark> ` : ""}${escapeHtml(item.text)}${item.where ? ` (지금 ${escapeHtml(item.where)})` : ""}</div></div>
 <ol>${steps.map((step, index) => `<li${index < item.step ? ' class="d"' : index === item.step ? ' class="n" aria-current="step"' : ""}>${step}</li>`).join("")}</ol></summary>${item.question ? `<p class="q">${escapeHtml(item.question)}</p>` : ""}
 <ul>${item.history.map((entry) => `<li><time>${escapeHtml(entry.time)}</time><span>${escapeHtml(entry.text)}</span></li>`).join("") || "<li><span></span><span>최근 이틀 동안 바뀐 것이 없습니다.</span></li>"}</ul></details>`;
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Item 진행 단계</title><style nonce="${nonce}">${style}</style></head><body><div id="page">
-<header><div class="in"><h1>Item 진행 단계</h1><p id="checked"${stale ? ' class="old"' : ""}>${checked}</p><nav>${listed.map((group) => `<a href="#${group.id}"><b>${group.items.length}</b>${group.name}</a>`).join("")}</nav></div></header>
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>아이템 대시보드</title><style nonce="${nonce}">${style}</style></head><body><div id="page">
+<header><div class="in"><h1>아이템 대시보드</h1><p id="checked"${stale ? ' class="old"' : ""}>${checked}</p><nav>${listed.map((group) => `<a href="#${group.id}"><b>${group.items.length}</b>${group.name}</a>`).join("")}</nav></div></header>
 <main>${listed.filter((group) => group.items.length).map((group) => `<section id="${group.id}"><div class="in"><h2>${group.name}</h2><p>${group.about}</p>${group.items.map(card).join("")}</div></section>`).join("")}</main>
 <div class="in"><footer>Item을 누르면 최근 이틀의 경과가 펴집니다. 단계는 마지막에 맡긴 봇과 배포 기록으로 정합니다.</footer></div></div><script nonce="${nonce}">${refresh}</script></body></html>`;
 }

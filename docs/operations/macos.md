@@ -137,7 +137,7 @@ orca bot tools add "$LAUNCHERS/evaluator" --name agent-one-ot --bot "$OT_BOT"
 tailscale serve --https=10443 http://127.0.0.1:18443
 ```
 
-같은 주소의 `/items`는 열린 Item의 단계와 일하는 봇을 보여 주는 읽기 전용 화면이다. 뷰어가 5분마다 남기는 기록만 읽는다.
+같은 주소의 `/items`는 아이템 대시보드다. 열린 Item의 단계와 일하는 봇을 보여 주는 읽기 전용 화면이다. 뷰어가 5분마다 남기는 기록만 읽는다.
 
 휴대폰은 Tailscale에 로그인하고 Orca 보고에 표시된 링크를 연다. HTTP Basic 이름은 agent-one이다. 뷰어는 Serve가 전달한 소유자 로그인과 별도 비밀번호를 모두 확인한다. 계속 실행할 운영 환경에는 준비 단계에서 생성한 viewer LaunchAgent plist가 있다. 지속 등록과 경로 상시화는 운영 활성화 때 해당 Mac 소유자가 승인한 범위에 적용한다.
 
