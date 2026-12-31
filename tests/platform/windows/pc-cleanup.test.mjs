@@ -1,7 +1,7 @@
 // NAS 소유자용 PC 정리가 켜는 조건, 고르는 대상, 보관 검증 뒤 삭제를 임시 저장소로 확인한다.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -38,7 +38,8 @@ const closed = (...numbers) => async (args) => args[2] === "list"
 function openLedger(root) {
   const db = new DatabaseSync(join(root, "runtime.sqlite"));
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_nas_request(last_state TEXT, updated_at INTEGER);
-    CREATE TABLE IF NOT EXISTS runtime_nas_script_run(state TEXT, started_at INTEGER);`);
+    CREATE TABLE IF NOT EXISTS runtime_nas_script_run(state TEXT, started_at INTEGER);
+    CREATE TABLE IF NOT EXISTS runtime_nas_operation_run(state TEXT, started_at INTEGER);`);
   return db;
 }
 
@@ -340,9 +341,9 @@ test("the comparison point can be a commit, and work it does not contain is kept
 
 test("a folder with files that look like secrets stays and only their names are listed", windowsOnly, async (t) => {
   const at = fixture(t), { repo } = at;
-  const secret = [".env", ".env.local", "server.pem", "id_ed25519", "sign.key", "app.keystore", "client_secret_1.json", "nas-token.txt", "credentials.json"];
+  const secret = [".env", ".env.local", "server.pem", "id_ed25519", "sign.key", "app.keystore", "client_secret_1.json", "nas-token.txt", "credentials.json", "prod.env", "service_account.json", "api_key.txt", "apikeys.json", "auth.json", "id_rsa.bak", "server.pem.bak", "kubeconfig", "cookies.txt", "secrets.prod.json", "secrets/prod.json"];
   for (const [index, file] of secret.entries()) addWork(repo, `AO-P-7-SECRET-${index}`, { [join("a", file)]: "do-not-print" });
-  addWork(repo, "AO-P-7-FIX-1", { ".env.example": "x", "token.ts": "x", "secrets_check.py": "x" });
+  addWork(repo, "AO-P-7-FIX-1", { ".env.example": "x", "token.ts": "x", "secrets_check.py": "x", "secrets/index.ts": "x", "keyboard.json": "x" });
   const seen = await openFor(at).preview();
   assert.deepEqual(names(seen.move), ["AO-P-7-FIX-1"]);
   assert.deepEqual(seen.keep.map((entry) => [entry.reason, ...entry.files]).sort(), secret.map((file) => ["looks_secret", `a/${file}`]).sort());
@@ -353,8 +354,8 @@ test("it does not start, or go on to the next folder, while a deployment or NAS 
   const at = fixture(t), { root, repo } = at, now = Date.now();
   addWork(repo, "AO-P-7-FIX-1"); addWork(repo, "AO-P-7-FIX-2");
   const db = openLedger(root);
-  for (const [table, state] of [["runtime_nas_request(last_state,updated_at)", "building"], ["runtime_nas_script_run(state,started_at)", "running"], ["runtime_nas_script_run(state,started_at)", "still_running"]]) {
-    db.exec("DELETE FROM runtime_nas_request; DELETE FROM runtime_nas_script_run");
+  for (const [table, state] of [["runtime_nas_request(last_state,updated_at)", "building"], ["runtime_nas_script_run(state,started_at)", "running"], ["runtime_nas_script_run(state,started_at)", "still_running"], ["runtime_nas_operation_run(state,started_at)", "running"]]) {
+    db.exec("DELETE FROM runtime_nas_request; DELETE FROM runtime_nas_script_run; DELETE FROM runtime_nas_operation_run");
     db.prepare(`INSERT INTO ${table} VALUES(?,?)`).run(state, now);
     assert.equal(nasInUse(join(root, "runtime.sqlite")), true);
     const cleanup = openFor(at);
@@ -362,12 +363,12 @@ test("it does not start, or go on to the next folder, while a deployment or NAS 
     assert.equal(cleanup.due(), true);
   }
   // 며칠 전에 멈춘 채 남은 기록은 막지 않는다.
-  db.exec("DELETE FROM runtime_nas_script_run");
+  db.exec("DELETE FROM runtime_nas_script_run; DELETE FROM runtime_nas_operation_run");
   db.prepare("INSERT INTO runtime_nas_script_run VALUES(?,?)").run("still_running", now - 2 * day);
   assert.equal(nasInUse(join(root, "runtime.sqlite")), false);
   db.close();
   let checks = 0;
-  const result = await openFor(at, { nasBusy: () => ++checks > 2 }).run();
+  const result = await openFor(at, { nasBusy: () => ++checks > 3 }).run();
   assert.deepEqual([result.removed, result.stopped], [1, "nas_in_use"]);
   assert.equal(nasInUse(join(root, "missing.sqlite")), true);
 });
@@ -405,5 +406,54 @@ test("a single run works while the feature is off, touches only the agreed list,
   assert.equal((await once().run()).removed, 1);
   assert.deepEqual([existsSync(agreed), existsSync(later), existsSync(touched)], [false, true, true]);
   await assert.rejects(once().run(), /already ran/u);
+  assert.equal(existsSync(join(root, "pc-cleanup-state.json")), false);
+});
+
+test("a git repository hidden inside a folder keeps it, also under ignored and cache folders", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at;
+  writeFileSync(join(repo, ".git", "info", "exclude"), "clones/\n.venv/\n");
+  const inner = (path) => { mkdirSync(path, { recursive: true }); git(path, "init", "-q"); };
+  inner(join(addWorktree(repo, "p-7-ignored"), "clones", "c"));
+  inner(join(addWorktree(repo, "p-7-cache"), ".venv", "src", "lib"));
+  inner(join(addWork(repo, "AO-P-7-FIX-1"), ".venv", "src", "lib"));
+  addWorktree(repo, "p-7-plain");
+  const seen = await openFor(at).preview();
+  assert.deepEqual(names(seen.move), ["p-7-plain"]);
+  assert.deepEqual(seen.keep.map((entry) => entry.reason), ["contains_git", "contains_git", "contains_git"]);
+});
+
+test("a worktree with an unfinished rebase or merge is kept", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at;
+  for (const [name, mark] of [["p-7-rebase", "rebase-merge"], ["p-7-merge", "MERGE_HEAD"]])
+    mkdirSync(join(git(addWorktree(repo, name), "rev-parse", "--absolute-git-dir").trim(), mark));
+  assert.deepEqual((await openFor(at).preview()).keep.map((entry) => entry.reason), ["git_in_progress", "git_in_progress"]);
+});
+
+test("a file that arrives with an old time while its folder is being archived keeps the folder", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at, path = addWork(repo, "AO-P-7-FIX-1"), answer = closed(7);
+  const result = await openFor(at, { call: (args) => {
+    if (args[2] === "show") { writeFileSync(join(path, "late.md"), "late"); old(join(path, "late.md")); }
+    return answer(args);
+  } }).run();
+  assert.equal(result.removed, 0);
+  assert.ok(existsSync(join(path, "late.md")));
+});
+
+test("a deployment that starts while a folder is being archived stops the removal", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at, path = addWork(repo, "AO-P-7-FIX-1");
+  let checks = 0;
+  const result = await openFor(at, { nasBusy: () => ++checks > 2 }).run();
+  assert.deepEqual([result.archived, result.removed, result.stopped], [1, 0, "nas_in_use"]);
+  assert.ok(existsSync(path));
+});
+
+test("the command line refuses an unknown mode instead of starting a real run", windowsOnly, (t) => {
+  const { root } = fixture(t), config = join(root, "config.json"), settings = join(root, "cleanup.json");
+  writeFileSync(config, "{}"); writeFileSync(settings, "{}");
+  for (const args of [["--Preview", settings, join(root, "out.json")], ["-preview", settings], ["--once", settings], ["--preview"], ["", settings]]) {
+    const done = spawnSync(process.execPath, [join(import.meta.dirname, "../../../platform/windows/pc-cleanup.mjs"), config, "missing-orca.exe", ...args], { encoding: "utf8" });
+    assert.notEqual(done.status, 0);
+    assert.match(done.stderr, /usage/u);
+  }
   assert.equal(existsSync(join(root, "pc-cleanup-state.json")), false);
 });
