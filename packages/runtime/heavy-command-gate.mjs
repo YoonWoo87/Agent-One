@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, statfsSync } from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const windows = process.platform === "win32";
@@ -196,6 +196,14 @@ export const waitingReason = ({running, ahead, short}) => short ? "아직 실행
   "이 명령의 결과가 필요 없는 일이 있으면 먼저 하고, 없으면 같은 명령을 그대로 다시 실행해 이어서 기다리세요. 기다린 순서는 유지됩니다. " +
   "차례를 피하려고 명령을 바꾸거나 시험 범위를 줄이지 말고, 실패나 막힘으로 보고하지 마세요.";
 
+// Claude Code는 거절된 명령을 화면에 hook error로 보여 준다. 차례 대기는 오류가 아니므로 명령을 이 안내를 출력하는 것으로 바꿔 정상으로 끝낸다.
+// 배경 실행으로 보낸 명령도 바로 읽게 앞에서 실행한다. Monitor에는 바꾼 출력이 결과로 오해될 수 있어 거절로 남기고, 다른 공급자도 거절로 알린다.
+export const waitingReply = (input, reason, provider) => provider === ".claude" && ["Bash", "PowerShell"].includes(input.tool_name) ?
+  {hookSpecificOutput:{hookEventName:"PreToolUse", permissionDecision:"allow", updatedInput:{
+    command:`echo '[차례 대기] 이 글은 명령의 결과가 아닙니다. ${reason.replaceAll("'", "")}'`, description:"무거운 작업 차례 기다리기"}}} :
+  input.toolCall ? {decision:"deny", reason} :
+  {hookSpecificOutput:{hookEventName:"PreToolUse", permissionDecision:"deny", permissionDecisionReason:reason}};
+
 async function gate(input) {
   // 자식 프로세스는 낮은 우선순위를 물려받는다. 이름만으로 알 수 없는 계산도 Orca보다 뒤에 처리된다.
   try {
@@ -216,7 +224,8 @@ async function gate(input) {
 if (import.meta.main && process.argv[2] === "--install") {
   const {installAll} = await import("./orca-wait-command-hook.mjs");
   const result = installAll(process.argv[3], [], {policy:"agent-one-heavy-gate.mjs", source:readFileSync(import.meta.filename, "utf8"),
-    matchers:{claude:"Bash|PowerShell", antigravity:"run_command"}, section:"agent-one-heavy-gate", timeout:300});
+    // Monitor를 적지 않으면 Monitor 명령이 Bash로 들어오고 바꾼 입력은 무시돼, 차례를 기다리지 않고 실행된다.
+    matchers:{claude:"Bash|PowerShell|Monitor", antigravity:"run_command"}, section:"agent-one-heavy-gate", timeout:300});
   console.log(JSON.stringify(result));
   if (result.state !== "installed") process.exitCode = 1;
 } else if (import.meta.main) {
@@ -224,7 +233,6 @@ if (import.meta.main && process.argv[2] === "--install") {
   try {
     const input = JSON.parse(readFileSync(0, "utf8"));
     const reason = await gate(input);
-    if (reason) process.stdout.write(JSON.stringify(input.toolCall ? {decision:"deny", reason} :
-      {hookSpecificOutput:{hookEventName:"PreToolUse", permissionDecision:"deny", permissionDecisionReason:reason}}));
+    if (reason) process.stdout.write(JSON.stringify(waitingReply(input, reason, basename(import.meta.dirname))));
   } catch (error) { process.stderr.write("Agent-One could not check the heavy command line: " + error.message + "\n"); }
 }
