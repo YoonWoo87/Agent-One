@@ -1,7 +1,7 @@
 // 봇이 회신에 적은 이의와 제안, 소유자의 불만 한마디를 안건으로 모으고 비서의 답과 함께 하루 요약에 싣는다.
 const day = 24 * 60 * 60_000;
 // 안건이 답 없이 쌓이지 않게 최근 것만 다룬다.
-const kept = 14 * day, perReply = 3, perDigest = 40;
+const kept = 14 * day, perReply = 3, perDigest = 40, proposalsPerDigest = 100;
 const flat = (value, size) => typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, size).toWellFormed() : "";
 const parsed = (value) => { try { return JSON.parse(value); } catch { return undefined; } };
 const kinds = { objection: "이의", proposal: "제안", owner: "소유자의 말" };
@@ -17,6 +17,7 @@ export function openIssueBoard({ db, scope, chat = null }) {
     role TEXT, text TEXT NOT NULL, evidence TEXT, at INTEGER NOT NULL, verdict TEXT, reason TEXT, answered_at INTEGER, owner_said TEXT,
     UNIQUE(scope,kind,source,text)) STRICT`);
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_issue') WHERE name='chat'").get()) db.exec("ALTER TABLE runtime_issue ADD COLUMN chat TEXT");
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_issue') WHERE name='shown_at'").get()) db.exec("ALTER TABLE runtime_issue ADD COLUMN shown_at INTEGER");
   const insert = db.prepare("INSERT INTO runtime_issue(scope,kind,source,role,text,evidence,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
   const recent = db.prepare("SELECT * FROM runtime_issue WHERE scope=? AND at>? ORDER BY id");
   const open = (row) => row.kind !== "proposal" && row.verdict === null;
@@ -70,14 +71,19 @@ export function openIssueBoard({ db, scope, chat = null }) {
   }
 
   // 지난 요약 뒤 새로 올라왔거나 답이 달린 안건. 답하지 않은 이의는 답할 때까지 매번 싣는다.
+  // 한 번에 다 싣지 못한 제안은 다음 요약에 이어 싣는다(2026-12-31: 224건 중 179건이 한 번도 실리지 않음). 실은 시각이 지난 전송보다 뒤면 아직 보내지 못한 것이다.
   function report(since, now = Date.now()) {
     scan(now);
-    const rows = recent.all(scope, now - kept).filter((row) => open(row) || row.at > since || row.answered_at > since);
+    const rows = recent.all(scope, now - kept).filter((row) => open(row) || row.answered_at > since ||
+      (row.kind === "proposal" ? row.shown_at === null || row.shown_at > since : row.at > since));
     const line = (row) => `${kinds[row.kind]} ${row.id}${row.role ? ` · ${row.role}` : ""} · ${row.text}` + (row.evidence ? ` (근거: ${row.evidence})` : "") +
       (row.owner_said ? ` · 소유자 결정: ${row.owner_said}` : row.verdict ? ` · 비서: ${verdicts[row.verdict]}, ${row.reason}` : row.kind === "proposal" ? "" : " · 비서가 아직 답하지 않음");
     const issues = rows.filter((row) => row.kind !== "proposal"), proposals = rows.filter((row) => row.kind === "proposal");
-    return [...issues.slice(0, perDigest), ...proposals.slice(0, perDigest)].map(line)
-      .concat(issues.length > perDigest || proposals.length > perDigest ? [`그 밖에 이의 ${Math.max(0, issues.length - perDigest)}건, 제안 ${Math.max(0, proposals.length - perDigest)}건`] : []);
+    const shown = proposals.slice(0, proposalsPerDigest), mark = db.prepare("UPDATE runtime_issue SET shown_at=? WHERE id=?");
+    for (const row of shown) mark.run(now, row.id);
+    return [...issues.slice(0, perDigest), ...shown].map(line)
+      .concat(issues.length > perDigest ? [`그 밖에 이의 ${issues.length - perDigest}건`] : [],
+        proposals.length > shown.length ? [`제안 ${proposals.length - shown.length}건은 다음 요약에 이어서 싣는다`] : []);
   }
   return { scan, raisedBy, board, report };
 }
