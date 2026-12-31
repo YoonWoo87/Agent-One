@@ -1971,7 +1971,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (turn==="working" && !ending) return {state:item.status,...summary(item)};
     // 확인하지 못했거나 이어질 근거가 없으면 상태는 그대로 두고 다시 볼 시각만 정한다. 근거가 보이면 그 시각을 지운다.
     const until=pausedUntil(item.paused), resting=until>Date.now();
-    const later=state=>({state,nextCheckAt:resting ? new Date(until).toISOString() : noteQuiet(item.uid),...summary(item)});
+    // 이미 쉬는 Item의 시각은 미루지 않는다. 같은 대화가 다른 Item을 처리할 때마다 미루면 다시 볼 차례가 오지 않는다(2026-12-31 Item 279).
+    const planned=item.paused && getQuiet(item.uid)?.until;
+    const later=state=>({state,nextCheckAt:resting || planned ? new Date(resting ? until : planned).toISOString() : noteQuiet(item.uid),...summary(item)});
     // '진행 중'은 실제로 일하는 동안만이다. 일하는 담당이 없으면 차례가 끝날 때 대기로 바꾸고, 담당이 보이면 되돌린다.
     const display=async(result,why)=>{
       if (!ending || (why ? item.paused && (resting || item.paused.text===pauseNote(why)) || unsent(item) : !item.paused)) return result;
