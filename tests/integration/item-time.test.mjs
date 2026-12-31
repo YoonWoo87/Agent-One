@@ -38,6 +38,15 @@ test("each open Item is recorded under the one thing it is waiting for",async t=
   assert.deepEqual(states(),{1:"work",2:"owner",3:"item:9",4:"slot",5:"bundle",6:"planned",7:"empty",8:"assigned",9:"work"});
 });
 
+test("an old unanswered assignment does not hide a wait the secretary set",async t=>{
+  const {state,time,item,states}=ledger(t);
+  // 2026-12-31 Item 180: 소유자가 편한 때를 기다리는데 열이틀 전 배정의 회신이 없어 사흘째 움직임 없음으로 적혔다.
+  state.items=[item(1,"waiting"),item(2,"waiting",{idle:true})];
+  state.assignees={i1:["old"],i2:["old"]};
+  await time.sample(0);
+  assert.deepEqual(states(),{1:"hold",2:"assigned"});
+});
+
 test("time is added per state, unseen host time is not guessed, and a closed Item stops counting",async t=>{
   const {state,time,item,db}=ledger(t);
   state.items=[item(1)]; state.assignees={i1:["pm-1"]}; state.working=["pm-1"];
