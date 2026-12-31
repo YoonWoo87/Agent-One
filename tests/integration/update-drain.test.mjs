@@ -131,3 +131,12 @@ test("drain waits within one run and returns as soon as the chats are quiet",asy
   const waiting=await drain({...f.base,settle:0,clock:()=>clock});
   assert.equal(waiting.state,"draining");
 });
+
+test("a deployment run as a script also holds the forced install, but an old mark does not",t=>{
+  const f=fixture(t), db=new DatabaseSync(f.base.dbPath);
+  db.exec("CREATE TABLE runtime_nas_script_run(state TEXT, started_at INTEGER)");
+  db.prepare("INSERT INTO runtime_nas_script_run VALUES('running',?)").run(GRACE_MS-1000);
+  db.close();
+  assert.equal(nasBusy(f.base.dbPath,GRACE_MS),true);
+  assert.equal(nasBusy(f.base.dbPath,GRACE_MS+3*60*60_000),false);
+});
