@@ -96,7 +96,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const writeProgress = progress => updateProjectProgress(briefDirectory,ownerId,projectId,
     {...progress,projectRef:workNotes.canonical(items.formalProjectFor(progress.goalId))});
   const experiences = new ExperienceLedger(path,ledger);
-  const sharedMemory = openSharedMemory({db,scope,wiki:()=>librarian && archive.wiki && !libraryPaused()
+  const sharedMemory = openSharedMemory({db,scope,projectNames:workNotes.names,wiki:()=>librarian && archive.wiki && !libraryPaused()
     ? {list:async()=>(await wikiFor().list({libraryId})).files,read:path=>wikiFor().read({libraryId,path})} : undefined});
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,sendWake:dependencies.sendWake,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
