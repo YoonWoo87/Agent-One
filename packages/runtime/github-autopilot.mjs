@@ -31,8 +31,11 @@ export const CHECK_EVERY=20*60_000;
 // 취소된 검사를 다시 돌리는 횟수와 간격.
 export const RERUN_LIMIT=3, RERUN_GAP=30*60*1000;
 export const JOBS_FAIL_LIMIT=3;
-export const LABELS_VERSION=2;
-export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip",dev:"release:dev"});
+export const LABELS_VERSION=3;
+export const LABELS=Object.freeze({paused:"auto:paused",release:"auto:release",now:"release:now",skip:"auto:skip",dev:"release:dev",owner:"owner:approved"});
+// 봇이 스스로 고치는 PR은 dev라도 독립 검수를 거친다. 자기를 검사하는 기준과 비서의 지침을 바꾸는 것은 소유자가 정한 뒤에만 병합한다.
+const selfImprovement=pr=>/^improve\//u.test(pr.branch);
+const LOCKED=/^(?:profiles\/roles\/(?:secretary|ot|audit_pm)\/|packages\/core\/(?:assessment|assignment-purpose|goal-ledger)\.mts$|packages\/runtime\/(?:github-autopilot|improvement-cycle|owner-approval|nas-script|nas-deployment|review-scope)\.mjs$|\.github\/)/u;
 const CLAIM=/<!-- agent-one-autopilot claim side=(windows|mac) -->/u;
 const REVIEW=/<!-- agent-one-review verdict=(APPROVE|REQUEST_CHANGES) head=([0-9a-f]{40}) -->/u;
 // 표식이 둘 이상인 댓글은 안내문을 옮긴 것이므로 판정으로 세지 않는다.
@@ -60,6 +63,7 @@ export const SNAPSHOT_QUERY=`query($owner:String!,$name:String!){repository(owne
     number title url isDraft isCrossRepository baseRefName headRefName headRefOid mergeable createdAt updatedAt
     author{login} labels(first:20){nodes{name}}
     comments(last:50){nodes{author{login} body createdAt}}
+    files(first:100){totalCount nodes{path}}
     commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:40){nodes{__typename
       ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state}}}}}}}}}
   merged:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
@@ -105,7 +109,9 @@ export function normalize(raw,jobs={},dev=null) {
     // main...dev 비교. ahead는 dev에만 있는(출시되지 않은) 커밋 수, behind는 dev에 아직 없는 main 커밋 수다. dev 브랜치가 없거나 읽지 못하면 null이다.
     dev,
     pulls:repo.open.nodes.map(node=>({number:node.number,title:node.title,url:node.url,draft:node.isDraft,fork:node.isCrossRepository,
-      base:node.baseRefName,branch:node.headRefName,head:node.headRefOid,mergeable:node.mergeable,createdAt:Date.parse(node.createdAt),updatedAt:Date.parse(node.updatedAt),
+      base:node.baseRefName,branch:node.headRefName,
+      // 파일이 100개를 넘으면 다 보지 못하므로 잠긴 파일이 있는 것으로 본다.
+      locked:Boolean(node.files && (node.files.totalCount>100 || node.files.nodes.some(({path})=>LOCKED.test(path)))),head:node.headRefOid,mergeable:node.mergeable,createdAt:Date.parse(node.createdAt),updatedAt:Date.parse(node.updatedAt),
       author:node.author?.login||"",labels:labelNames(node),comments:comments(node),
       checks:checkState(node.commits?.nodes?.[0]?.commit?.oid===node.headRefOid ? node.commits.nodes[0].commit.statusCheckRollup?.contexts?.nodes : [],jobs,requiredChecks(node.baseRefName))})),
     merged:repo.merged.nodes.map(node=>({number:node.number,title:node.title,mergedAt:Date.parse(node.mergedAt),base:node.baseRefName||"main",author:node.author?.login||"",
@@ -183,7 +189,7 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
     if (!turn) continue;
     // dev 대상 PR은 개발 중 수정이라 검수 없이 Windows 검사만 통과하면 병합한다. 검수와 Mac 검사는 dev를 main으로 묶는 출시 PR에서 한 번에 한다.
     const toDev=pr.base===DEV;
-    if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). ${toDev ?
+    if (turn==="claim") actions.push({type:"comment",claim:true,target:pr.number,body:`Agent-One 자동 처리가 이 PR을 맡았습니다(${side}). ${toDev && !selfImprovement(pr) ?
       "Windows 검사가 통과하고 충돌이 없으면 dev에 병합합니다. 검수와 Mac 검사는 묶음 출시 때 합니다." : "독립 검수와 양 OS 검사가 같은 커밋에서 통과하면 병합합니다."}\n\n${claimMarker(side)}`});
     const head=pr.head, ref=`PR #${pr.number} (${pr.url}) head ${head}`;
     const reviews=pr.comments.filter(c=>allowed(c.author) && (c.body.match(REVIEW_ALL)||[]).length===1).map(c=>c.body.match(REVIEW)).filter(m=>m && m[2]===head);
@@ -212,13 +218,19 @@ export function decide(snapshot,state,{side,now,repoPath,me}) {
           "코드를 고칠 일이 아니므로 브랜치에 커밋하지 마세요. GitHub가 실행기를 잡지 못한 것일 수 있으니 소유자에게 실행 목록을 확인해 수동으로 다시 돌리거나 GitHub 상태를 살펴 달라고 알리세요.",repoLine].join("\n"),pr.number);
       if (live.length) actions.push({type:"rerun",target:pr.number,head,runs:live});
     }
-    if (toDev) {
+    if (selfImprovement(pr) && pr.locked && !pr.labels.includes(LABELS.owner)) {
+      once(`pr:${pr.number}:${head}:locked`,"locked_change",[`${ref}가 자기 개선에서 바꾸지 못하는 파일(합격 기준, 검수·승인 규칙, 판정 코드, 비서 지침, 개선 절차)을 고칩니다. 병합하지 않고 둡니다.`,
+        `그 파일을 빼고도 되면 빼세요. 꼭 필요하면 무엇이 달라지는지 소유자에게 묻고, 소유자가 승인한 뒤에만 ${LABELS.owner} 라벨을 붙이세요.`,repoLine].join("\n"),pr.number);
+      continue;
+    }
+    if (toDev && !selfImprovement(pr)) {
       if (pr.checks.state==="passed" && pr.mergeable==="MERGEABLE") actions.push({type:"merge",target:pr.number,head,branch:pr.branch,release:false});
       continue;
     }
     if (!pr.checks.reviewable) continue;
     if (verdict!=="APPROVE") {
-      once(`pr:${pr.number}:${head}:review`,"review",[pr.checks.state==="passed" ? `${ref}의 양 OS 검사가 통과했습니다. 독립 검수가 필요합니다.` :
+      once(`pr:${pr.number}:${head}:review`,"review",[toDev ? `${ref}는 봇이 스스로 일하는 방식을 고치는 변경이라 dev라도 독립 검수가 필요합니다. 고치려는 증상에 맞는지, 검사나 확인을 줄여 숫자만 좋게 만들지 않는지도 보세요.` :
+        pr.checks.state==="passed" ? `${ref}의 양 OS 검사가 통과했습니다. 독립 검수가 필요합니다.` :
         `${ref}의 Windows 검사가 통과했습니다. Mac 검사는 아직 진행 중이지만 독립 검수를 지금 시작하세요. 병합은 Mac 검사까지 통과한 뒤에 합니다.`,
         "이 변경을 만들지 않은 검수 봇에게 정확히 이 커밋의 검수를 맡기세요. 검수 봇은 PR 댓글에 확인한 내용과 함께 아래 표식 중 하나를 그대로 남겨야 합니다.",
         reviewMarker("APPROVE",head),reviewMarker("REQUEST_CHANGES",head),
@@ -459,6 +471,7 @@ export function ensureLabels({gh,run}) {
   label(gh,run,LABELS.now,"0e8a16","다음 확인 때 바로 출시합니다");
   label(gh,run,LABELS.skip,"cccccc","Agent-One 자동 처리에서 제외합니다");
   label(gh,run,LABELS.dev,"1d76db","dev를 묶어 낸 출시 PR입니다");
+  label(gh,run,LABELS.owner,"d93f0b","소유자가 승인한 자기 개선 변경입니다");
 }
 
 // 출시를 GitHub 게시판(Discussions)에 알릴 분류를 고른다. "업데이트 소식"이 있으면 그것, 없으면 기본 Announcements다.
