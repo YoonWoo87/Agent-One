@@ -73,6 +73,9 @@ function stillRunning(result) {
   if (result?.state!=="completed" || !Number.isInteger(result.exit_code) || result.exit_code===0) return false;
   try { return JSON.parse(String(result.output).trim().split(/\r?\n/u).at(-1))?.state==="running"; } catch { return false; }
 }
+// 스스로 바꾸지 않았다고 알린 실행은 점유로 남기지 않는다.
+const goingOn=result=>stillRunning(result) && !statedUnchanged(result);
+const stillRunningBlocked="NAS에서 긴 단계가 아직 도는 중입니다. 쓰는 스크립트는 다시 실행하지 않습니다. PM에게 읽기 확인으로 실제 상태를 보게 하세요.";
 const stillRunningNext="NAS에서 긴 단계가 아직 도는 중입니다. 실패가 아니므로 되돌리지 않았습니다. 예상 시간이 지난 뒤 같은 값으로 다시 부르면 적용은 건너뛰고 확인만 합니다. 횟수 제한은 없습니다.";
 function runEffect({state,result,readOnly=false}) {
   if (readOnly) return "unchanged";
@@ -90,7 +93,7 @@ function rerun(row,readOnly,at,fresh,waiting=false) {
   const allowed=!running && (readOnly || waiting || (effect==="unchanged" || effect==="undone") && row.attempts<runLimit);
   const next=running ? "아직 실행 중입니다. 끝난 뒤 결과를 확인하세요."
     : effect==="applied" ? "이미 적용됐으므로 다시 실행하지 않습니다. 바꿔야 하면 "+fresh
-    : row.state==="still_running" ? "긴 단계가 아직 도는 중입니다. 시작한 Item에서 같은 값으로 다시 불러 확인하세요."
+    : row.state==="still_running" ? "긴 단계가 아직 도는 중입니다. 비서가 정한 실행은 시작한 Item에서 같은 값으로 다시 불러 확인하고, 그 밖의 쓰는 스크립트는 다시 실행하지 말고 PM에게 실제 상태를 읽어 확인하게 하세요."
     : effect==="unknown" ? "운영이 바뀌었는지 확인되지 않아 다시 실행하지 않습니다. PM에게 실제 상태를 읽어 확인하게 하고, 다시 실행해야 하면 "+fresh
     : `운영은 바뀌지 않았지만 같은 스크립트를 ${runLimit}번 실행했습니다. PM에게 원인을 고치게 하고 `+fresh;
   return {allowed,stopped:{state:"already_run",runState:row.state,effect,attempts:row.attempts,...(result ? {result} : {}),next}};
@@ -300,12 +303,14 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
 
     const key=[scope,project,item.uid,approvalEventId,scriptSha256];
     const stored=()=>db.prepare("SELECT * FROM runtime_nas_script_run WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").get(...key);
-    let resumed;
+    let resumed, held;
     db.exec("BEGIN IMMEDIATE");
     try {
       const done=stored();
       if (plan?.rollback && done?.state==="still_running") resumed=JSON.parse(done.result).applied;
-      const waiting=Boolean(resumed) || checks && Boolean(done?.result) && stillRunning(JSON.parse(done.result));
+      // 도는 중이라고 알린 확인 스크립트만 다시 부를 수 있다. 다시 부르다 끝을 확인하지 못해도 점유 표시는 남긴다.
+      held=!plan && checks && done?.state==="still_running";
+      const waiting=Boolean(resumed) || held || checks && Boolean(done?.result) && stillRunning(JSON.parse(done.result));
       const again=done && rerun(done,readOnly,now(),own ? "PM에게 새 스크립트를 받으세요." : "새 스크립트를 받거나 소유자에게 새로 승인받으세요.",waiting);
       if (again && !again.allowed) { db.exec("COMMIT"); return again.stopped; }
       // 비서가 정한 실행은 Item을 바꿔도 새로 세지 않는다. 이미 적용했거나 결과를 모르는 스크립트는 다시 실행하지 않는다.
@@ -338,12 +343,13 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       catch { /* 표시가 오래돼 웹 배포가 일찍 풀릴 수 있을 뿐이다. */ }
       return runCopy(runner,script.name,script.bytes,`${label} (${step})`,timeout);
     },Boolean(resumed));
+    if (!plan && (goingOn(result) || held && result?.state!=="completed")) result={...result,state:"still_running"};
     db.prepare("UPDATE runtime_nas_script_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?")
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
     // 실행은 이미 끝났으므로 요약 기록이 실패해도 결과는 그대로 돌려준다.
     // 도는 중인 단계를 이어 보기만 한 것은 하루 요약에 다시 싣지 않는다.
     if (own && !(resumed && result.state==="still_running")) try { recordDecision({item:item.number,kind:"decision",text:`운영 작업 실행 — ${purpose.trim()} (결과: ${stoppedUnchanged(result) ? "바꾸지 않고 멈춤" : ownOutcome[result.state] ?? "확인 필요"})`}); } catch { /* 요약에서만 빠진다. */ }
-    return {...result,...(stoppedUnchanged(result) ? {next:unchangedNext} : checks && stillRunning(result) ? {next:stillRunningNext} : {}),scriptSha256,...(own ? {decidedBy:"secretary"} : {approvalEventId})};
+    return {...result,...(stoppedUnchanged(result) ? {next:unchangedNext} : !plan && result.state==="still_running" ? {next:checks ? stillRunningNext : stillRunningBlocked} : checks && stillRunning(result) ? {next:stillRunningNext} : {}),scriptSha256,...(own ? {decidedBy:"secretary"} : {approvalEventId})};
   }
   const ownOutcome={completed:"성공",rolled_back:"실패해 되돌림",rollback_failed:"되돌리기 실패",still_running:"아직 진행 중"};
   // 적용이 실패했거나 적용 뒤 확인이 실패하면 되돌린다. 실행 여부를 모르면 되돌리지 않고 실제 상태부터 보게 한다.
@@ -445,6 +451,9 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       const done=db.prepare("SELECT * FROM runtime_nas_operation_run WHERE scope=? AND project=? AND operation=? AND template_sha256=? AND candidate=? AND item_uid=?").get(...key);
       const again=done && rerun(done,readsOnly(registered.writes===1,bytes),now(),"PM이 고친 템플릿을 다시 등록하세요.");
       if (again && !again.allowed) { db.exec("COMMIT"); return again.stopped; }
+      // 다른 Item에서 시작한 같은 단계가 도는 중이면 겹쳐 적용하지 않는다.
+      const other=!readsOnly(registered.writes===1,bytes) && db.prepare("SELECT * FROM runtime_nas_operation_run WHERE scope=? AND project=? AND operation=? AND candidate=? AND state='still_running'").get(scope,project,operation,candidate);
+      if (other) { db.exec("COMMIT"); return {...rerun(other,false,now(),"PM에게 실제 상태를 확인하게 하세요.").stopped,item:other.item}; }
       const busy=nasBusy(config,project);
       if (busy) {
         const position=queue?.queueScript(config,project,item,renderedSha256);
@@ -458,7 +467,8 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
         .run(...key,item.number,"running",now());
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
-    const result=await runCopy(runner,registered.file_name,bytes,`Agent-One Item ${item.number} ${operation} ${candidate.slice(0,8)}`,timeout);
+    let result=await runCopy(runner,registered.file_name,bytes,`Agent-One Item ${item.number} ${operation} ${candidate.slice(0,8)}`,timeout);
+    if (goingOn(result)) result={...result,state:"still_running",next:stillRunningBlocked};
     db.prepare("UPDATE runtime_nas_operation_run SET state=?, result=?, finished_at=? WHERE scope=? AND project=? AND operation=? AND template_sha256=? AND candidate=? AND item_uid=?")
       .run(String(result?.state ?? "unknown"),JSON.stringify(result),now(),...key);
     return {...result,...(stoppedUnchanged(result) ? {next:unchangedNext} : {}),operation,candidate,templateSha256:registered.template_sha256,renderedSha256,writes:registered.writes===1};

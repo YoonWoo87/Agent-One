@@ -808,6 +808,46 @@ test("scripts named together in one approval each still run",async t=>{
   assert.equal((await f.nas.execute({...f.approved,scriptPath:f.scriptFile,scriptSha256:scriptSha})).state,"completed");
 });
 
+// 종료 3과 running은 NAS에서 긴 단계가 따로 도는 중이라는 뜻이라, 승인 실행과 등록 운영도 NAS를 점유한 것으로 남긴다.
+test("an approved script still running on the NAS is stored as still_running and only a reported check repeats",async t=>{
+  for (const [name,entry,expected] of [["a writing script",{},1],["a reported check",{writes:false},3]]) {
+    const outcomes={apply:{...going}}, f=ownFixture(t,{entry,outcomes});
+    f.events[0].data.text="승인이 필요한 범위 — apply.py sha256 "+f.files.apply.sha256;
+    const input={...f.input,ownDecision:undefined,approvalEventId:"e11"};
+    const stored=()=>f.db.prepare("SELECT state FROM runtime_nas_script_run").get().state;
+    assert.equal((await f.nas.execute(input)).state,"still_running",name);
+    assert.equal(stored(),"still_running",name);
+    await f.nas.execute(input); await f.nas.execute(input);
+    assert.equal(f.runs.length,expected,name);
+    assert.equal(stored(),"still_running",name);
+    // 비서 결정으로 바꿔 불러도 쓰는 스크립트는 다시 적용하지 않는다.
+    if (!entry.writes && expected===1) { await f.nas.execute(f.input); assert.equal(f.runs.length,1,name); }
+    if (expected===1) continue;
+    // 이어 보다가 실행기가 실패해도 도는 중 표시는 남고, 끝나면 완료로 바뀐다.
+    outcomes.apply={state:"runner_failed"};
+    await f.nas.execute(input);
+    assert.equal(stored(),"still_running",name);
+    outcomes.apply={};
+    assert.equal((await f.nas.execute(input)).state,"completed",name);
+    assert.equal(stored(),"completed",name);
+  }
+});
+
+test("a registered operation still running is stored as still_running and is not applied again",async t=>{
+  const f=operationFixture(t), runs=[];
+  assert.equal((await f.openShared().registerOperation(f.registration)).state,"registered");
+  const nas=openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,
+    runScript:async()=>{ runs.push(1); return {state:"completed",...going}; }});
+  assert.equal((await nas.runOperation(f.run)).state,"still_running");
+  const stored=f.shared.prepare("SELECT * FROM runtime_nas_operation_run").get();
+  assert.equal(stored.state,"still_running");
+  assert.equal((await nas.runOperation(f.run)).state,"already_run");
+  // 다른 Item에서 시작한 같은 단계가 도는 중이면 겹쳐 적용하지 않는다.
+  f.shared.exec("UPDATE runtime_nas_operation_run SET item_uid='item-other', item=99");
+  assert.equal((await nas.runOperation(f.run)).state,"already_run");
+  assert.equal(runs.length,1);
+});
+
 test("a question whose scripts are all the secretary's to decide is not put to the owner",async t=>{
   const own=ownFixture(t), {apply,rollback,check}=own.files;
   const text=`apply ${apply.sha256} / check ${check.sha256} / rollback ${rollback.sha256}`;
