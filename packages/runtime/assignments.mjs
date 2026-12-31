@@ -9,6 +9,7 @@ import { formatRoleSubject, formatSessionName, readProjectBrief } from "./projec
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
 import { handoffFile, handoffRule, workspaceRule, tempRule, operationRule, releaseRule, itemRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { wakeChat } from "./work-capacity.mjs";
+import { closest, libraryRule } from "./shared-memory.mjs";
 import { voiceRule } from "./issue-board.mjs";
 import { teamRule } from "../profile-binding/team-agents.mts";
 import { againCommitRule, againReviewRule, changedSinceReview, firstReviewRule, reviewedCommit, reviewedCommitRule } from "./review-scope.mjs";
@@ -39,7 +40,7 @@ export function validateAssignmentInput(a) {
 }
 
 export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, terminalHandle,
-  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake}) {
+  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake, memoryFor, libraryChat}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -521,9 +522,10 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     if (memories.kind!=="ok") throw Error("Verified experience lookup unavailable");
     // Orca reports the bot's provider here. The model and effort are unproven until a native receipt.
     const observed={provider:await observedProvider(b),model:null,effort:null};
-    // 계획의 기본값대로 검증 경험은 최대 5개, 글자 합 6000자(약 2000토큰) 안에서만 넣는다.
+    const wording=[a.taskTitle,JSON.parse(goal).objective,a.instructions].filter(Boolean).join(" ");
+    // 계획의 기본값대로 검증 경험은 이 배정과 관련 있는 것부터 최대 5개, 글자 합 6000자(약 2000토큰) 안에서만 넣는다.
     let budget=6000;
-    const injected=memories.value.slice(-5).reverse().filter(record=>(budget-=record.statement.length)>=0).reverse();
+    const injected=closest(memories.value,record=>record.statement,wording,5).filter(record=>(budget-=record.statement.length)>=0);
     const snapshot=JSON.stringify({lock,observed,experiences:injected});
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
@@ -580,10 +582,12 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const reviewed=a.role==="ot" && !otEvaluation ? reviewedCommit(db,scope,a) : undefined;
     const team=teamRule(a.role), timeAllotted=allotTime(db,scope,a);
     const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectRef,a.role) : [];
-    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier,askRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
+    const library=formalPmRoles.includes(a.role) ? libraryChat?.() : undefined;
+    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier}),...((earlier.length || library) && {askRule}),...(library && {libraryChat:library,libraryRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,tempRule,
+      ...memoryFor?.({role:a.role,goalId:a.goalId,projectRef,text:wording}),
       ...(timeAllotted && {timeAllotted,timeRule}),
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
       ...(a.role==="ot" && {reviewRule:sinceReview ? againReviewRule : (reviewed ? againCommitRule : firstReviewRule)+(otEvaluation ? "" : " "+reviewedCommitRule),...(reviewed && {reviewedCommit:reviewed})}),...(sinceReview && {changedSinceReview:sinceReview}),

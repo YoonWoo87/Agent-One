@@ -203,11 +203,16 @@ test("secretary resumes one goal, routes rework and accepts only the retested re
     await evaluator("verify_experience",{...lesson,evidenceId:"ot:reopen"});
     const next={...goal,goalId:"next"};
     await producer("register_goal",next);
-    await producer("assign_role",{...job,goalId:next.goalId});
+    // 관련 없는 배정에는 경험을 싣지 않고, 같은 일을 다시 할 때만 싣는다.
+    await producer("register_goal",{...goal,goalId:"unrelated"});
+    await producer("assign_role",{...job,goalId:"unrelated",instructions:"Rename one label."});
+    assert.deepEqual(JSON.parse(chats.at(-1).body).profile.experiences,[]);
+    const related="Reload saved state before accepting. 시험 ot:reopen에서 실패했던 점을 고친 뒤 통과하는지 확인";
+    await producer("assign_role",{...job,goalId:next.goalId,instructions:related});
     assert.deepEqual(JSON.parse(chats.at(-1).body).profile.experiences.map(e=>e.id).sort(),[autoLesson,"reopen"].sort());
     assert.match(JSON.parse(chats.at(-1).body).profile.experiences.find(e=>e.id===autoLesson).statement,/^시험 ot:reopen에서 실패했던 점: .* 고친 뒤 통과: /);
     await producer("withdraw_experience",{...lesson,reason:"Superseded by a new contract"});
-    await producer("assign_role",{...job,goalId:next.goalId,assignmentId:"again"});
+    await producer("assign_role",{...job,goalId:next.goalId,assignmentId:"again",instructions:related});
     assert.equal(handoffs.at(-1).id,chats.at(-1).id);
     assert.deepEqual(JSON.parse(handoffs.at(-1).body).profile.experiences.map(e=>e.id),[autoLesson]);
     // 소유자가 기억을 볼 때는 철회한 경험도 상태와 함께 보인다.
