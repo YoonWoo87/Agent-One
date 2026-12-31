@@ -33,6 +33,13 @@ export function closest(rows, wording, target, { limit = perAssignment, backgrou
     .filter(({ row, score }) => score >= least(row)).sort((a, b) => b.score - a.score || (b.row.at ?? 0) - (a.row.at ?? 0)).slice(0, limit).map(({ row }) => row);
 }
 
+// 파일이나 도구의 고유한 이름(design-tokens, schedule.py). 교훈은 문장이 길어 낱말 비율로는 잘 안 걸리지만, 이런 이름이 배정 글에 나오면 관련이 있다.
+const properNames = (value) => new Set(String(value).toLowerCase().match(/[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)+/gu));
+// 최근 배정의 이만큼보다 자주 나오는 이름은 어느 일에나 나오는 것으로 본다.
+const usual = 0.1;
+const sharesName = (text, target, background) => [...properNames(text)].some((name) => target.toLowerCase().includes(name)
+  && background.filter((other) => other.toLowerCase().includes(name)).length <= Math.max(1, background.length * usual));
+
 // 제목에 다른 프로젝트의 이름만 적힌 노트. 도서관 한 곳에 여러 프로젝트의 노트가 섞여 있다. 여러 낱말로 된 이름은 흔한 낱말이 섞이므로 다른 프로젝트를 가리는 데 쓰지 않는다.
 const names = (value) => new Set(String(value ?? "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu));
 // 배정의 프로젝트 이름은 비거나 다른 말(travel과 여행)로 적히기도 하므로, 배정 글에 가장 많이 나온 프로젝트 이름도 자기 것으로 본다. 한두 번 빗대어 적은 다른 프로젝트는 자기 것이 아니다.
@@ -87,8 +94,9 @@ export function openSharedMemory({ db, scope, wiki = () => undefined, projectNam
     scan();
     const review = role === "ot", ownerProfile = profileFor(projectRef);
     const background = recentWording(db, scope);
+    const mine = (row) => projectRef && row.project === projectRef;
     const learned = closest(lessons.all(scope).filter((row) => row.role === role && !(review && row.goal === goalId)), (row) => row.text, text,
-      { background, least: (row) => projectRef && row.project === projectRef ? near : related });
+      { background, least: (row) => !mine(row) ? related : sharesName(row.text, text, background) ? 0 : near });
     const projects = db.prepare("SELECT DISTINCT json_extract(body,'$.projectRef') AS name FROM runtime_assignment WHERE scope=?").all(scope).map(({ name }) => name).filter(Boolean);
     const notes = review ? [] : closest(db.prepare("SELECT * FROM runtime_library_note WHERE scope=?").all(scope).filter(({ title }) => !title.startsWith("기능 기록장") && !foreign(title, projectRef, projects, text, projectNames)), (row) => row.title, text, { background });
     return { ...(ownerProfile.length && { ownerProfile }), ...(learned.length && { lessons: learned.map((row) => ({ what: row.text, evidence: row.evidence, from: row.source })) }),

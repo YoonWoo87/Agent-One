@@ -34,6 +34,15 @@ test("a lesson reaches only a related assignment of the same role", () => {
   assert.equal(f.memory.profile().lessons.length, 1);
 });
 
+test("a lesson of the same project is found by a file or tool name it shares", () => {
+  const f = setup(), what = "design-tokens 원본을 바꾸면 PC에서 만들어 바로 올리는 길이 막히므로 따로 나누어 먼저 올린다";
+  f.reply("a1", [{ what, evidence: "기록 1" }]);
+  for (let index = 0; index < 20; index++) f.reply("b" + index, []);
+  assert.deepEqual(f.assign("앨범 단추 색을 design-tokens에서 고친다").lessons?.map(({ from }) => from), ["a1"]);
+  assert.equal(f.assign("앨범 단추 색을 고친다").lessons, undefined);
+  assert.equal(f.assign("앨범 단추 색을 design-tokens에서 고친다", { projectRef: "V3" }).lessons, undefined);
+});
+
 test("among equally related records the newest comes first", () => {
   const rows = [{ id: "old", at: 1, text: "배포 순서 확인" }, { id: "new", at: 2, text: "배포 순서 확인" }];
   assert.deepEqual(closest(rows, (row) => row.text, "배포 순서 확인", { limit: 1 }).map(({ id }) => id), ["new"]);
