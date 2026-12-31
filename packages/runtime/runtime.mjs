@@ -13,6 +13,8 @@ import { openUsageMeter } from "./usage-meter.mjs";
 import { openLibraryCuration } from "./library-curation.mjs";
 import { screenNext } from "./release-bundle.mjs";
 import { openDecisionDigest } from "./decision-digest.mjs";
+import { openSharedMemory } from "./shared-memory.mjs";
+import { openImprovementCycle } from "./improvement-cycle.mjs";
 import { openIssueBoard } from "./issue-board.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
@@ -92,9 +94,11 @@ export function openRuntime(config, directory, dependencies = {}) {
   const writeProgress = progress => updateProjectProgress(briefDirectory,ownerId,projectId,
     {...progress,projectRef:items.formalProjectFor(progress.goalId)});
   const experiences = new ExperienceLedger(path,ledger);
+  const sharedMemory = openSharedMemory({db,scope,wiki:()=>librarian && archive.wiki && !libraryPaused()
+    ? {list:async()=>(await wikiFor().list({libraryId})).files,read:path=>wikiFor().read({libraryId,path})} : undefined});
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,sendWake:dependencies.sendWake,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
-    nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction});
+    nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction,memoryFor:sharedMemory.forAssignment,libraryChat:()=>libraryCuration.askAddress()});
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
   const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending,
@@ -113,9 +117,10 @@ export function openRuntime(config, directory, dependencies = {}) {
     return result;
   };
   const issueBoard = openIssueBoard({db,scope,chat:nativeSession});
+  const improvement = openImprovementCycle({db,scope,wayProposals:issueBoard.wayProposals,settleProposals:issueBoard.settleProposals});
   // 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약한다.
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
-    timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,
+    timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,memoryReport:sharedMemory.report,cycleReport:improvement.report,
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,reviewOperationAsk:nasScript.reviewAsk,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
@@ -340,7 +345,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const usageMeter = openUsageMeter({db, scope, ...(dependencies.callOrca && {files:dependencies.transcriptFiles ?? (()=>[])})});
   // 공식 수락이 드물어도 닫힌 Item과 체크포인트가 위키에 들어가도록 하루 한 번 도서관봇에게 정리를 맡긴다.
   const libraryCuration = openLibraryCuration({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
-    enabled:()=>checkpointCapture && !libraryPaused() && Boolean(librarian && archive.wiki),
+    enabled:()=>checkpointCapture && !libraryPaused() && Boolean(librarian && archive.wiki),lessonsFor:sharedMemory.forCuration,
     librarianBot:()=>{ try { const wiki=assignments.binding("wiki"); return Object.keys(wiki.skills ?? {}).includes("library-wiki") ? wiki.botId : undefined; } catch { return undefined; } }});
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
@@ -607,7 +612,9 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="record_decision") return items.recordOwnDecision(input);
       if (action==="finish_track") return items.finishTrack(input);
       if (action==="issue_board") return issueBoard.board(input);
-      if (action==="owner_answers") return items.searchAnswers(input.query);
+      if (action==="owner_answers") { const ownerProfile=sharedMemory.profileFor(); return {...await items.searchAnswers(input.query),...(ownerProfile.length && {ownerProfile})}; }
+      if (action==="improvement_cycle") return improvement.cycle(input);
+      if (action==="owner_profile") return sharedMemory.profile(input);
       if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
@@ -728,7 +735,8 @@ export function openRuntime(config, directory, dependencies = {}) {
       }
       const registered=await registerChatBaseline({goalId,revision,objective,requiredTestIds},origin,input.approvalEventId);
       writeLink?.();
-      return {...registered,...(input.itemNumber!==undefined && {itemNumber:input.itemNumber}),...items.noteProject(goalId,input.projectRef)};
+      const ownerProfile=sharedMemory.profileFor(input.projectRef);
+      return {...registered,...(input.itemNumber!==undefined && {itemNumber:input.itemNumber}),...items.noteProject(goalId,input.projectRef),...(ownerProfile.length && {ownerProfile})};
     }
     if (action==="register_goal" && role==="producer") return registerGoal(input);
     if (action==="goal_status" && role==="producer") {
@@ -895,6 +903,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     await itemArchive.sweep().catch(() => console.error("Closed Items could not be archived"));
     if (checkpointCapture && !libraryPaused()) await checkpoints.resend().catch(() => console.error("Waiting checkpoints could not be archived"));
     await usageMeter.measure().catch(() => console.error("Assignment token usage could not be read"));
+    sharedMemory.refresh()?.catch(() => console.error("Library notes could not be read"));
     await libraryCuration.tick().catch(() => console.error("Library wiki curation could not be requested"));
     await decisionDigest.tick().catch(() => console.error("The secretary's decision digest could not be sent"));
   }

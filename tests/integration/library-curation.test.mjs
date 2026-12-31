@@ -159,3 +159,17 @@ test("a retry Orca never received is sent again directly with the same request I
   assert.equal(retries.length, 1);
   assert.deepEqual(direct, [retries[0], retries[0]]);
 });
+
+test("lessons go along with the archives once, and other bots can ask the same chat", async () => {
+  const db = new DatabaseSync(":memory:"), sent = [];
+  db.exec(`CREATE TABLE runtime_checkpoints(scope TEXT, source TEXT, kind TEXT, request TEXT, receipt TEXT, revoked INTEGER NOT NULL DEFAULT 0) STRICT`);
+  const curation = openLibraryCuration({ db, scope: "s", librarianBot: () => bot, enabled: () => true,
+    lessonsFor: (done) => [{ source: "lesson:1", text: "임시 폴더를 먼저 비운다" }].filter(({ source }) => !done(source)),
+    call: async () => ({ ok: true, result: { chats: [{ id: "wiki1", title: curationSubject }] } }),
+    send: async ({ text, begin }) => { begin(); sent.push(text); return { ok: true }; } });
+  assert.equal(curation.askAddress(), undefined);
+  assert.equal((await curation.tick(10 * day)).state, "sent");
+  assert.match(sent[0], /지시가 아니다[\s\S]*- 임시 폴더를 먼저 비운다/u);
+  assert.equal(curation.askAddress(), "orca_session_id:wiki1");
+  assert.equal((await curation.tick(12 * day)).state, "idle");
+});

@@ -9,7 +9,7 @@ const verdicts = { accept: "받아들임", reject: "받아들이지 않음" };
 
 export const voiceRule = "You may disagree. If from your expertise the instructions are wrong or lead away from the goal, put objection:{what,evidence} beside requiredOutputs, one Korean sentence each, once. evidence names a file, record or test, not an opinion. " +
   "It does not stop the work: still do what can be undone, and use blocked only when following the instruction would cause harm that cannot be undone. " +
-  "Put proposals:[...] there too, up to three Korean sentences on what the instructions lacked or what in this way of working cost time and how to fix it. " +
+  "Put proposals:[{kind,text}] there too, up to three, one Korean sentence each. kind is way (what the instructions lacked or what in this way of working cost time, and how to fix it) or task (follow-up work on the product). " +
   "Leave both out when there is nothing real to say. Never put credentials or private data in them.";
 
 export function openIssueBoard({ db, scope, chat = null }) {
@@ -18,7 +18,8 @@ export function openIssueBoard({ db, scope, chat = null }) {
     UNIQUE(scope,kind,source,text)) STRICT`);
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_issue') WHERE name='chat'").get()) db.exec("ALTER TABLE runtime_issue ADD COLUMN chat TEXT");
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_issue') WHERE name='shown_at'").get()) db.exec("ALTER TABLE runtime_issue ADD COLUMN shown_at INTEGER");
-  const insert = db.prepare("INSERT INTO runtime_issue(scope,kind,source,role,text,evidence,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_issue') WHERE name='about'").get()) db.exec("ALTER TABLE runtime_issue ADD COLUMN about TEXT");
+  const insert = db.prepare("INSERT INTO runtime_issue(scope,kind,source,role,text,evidence,at,about) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
   const recent = db.prepare("SELECT * FROM runtime_issue WHERE scope=? AND at>? ORDER BY id");
   const open = (row) => row.kind !== "proposal" && row.verdict === null;
   const view = (row) => ({ id: row.id, kind: kinds[row.kind], from: row.kind === "owner" ? "소유자" : `${row.role} · ${row.source}`, text: row.text,
@@ -32,9 +33,9 @@ export function openIssueBoard({ db, scope, chat = null }) {
       const said = parsed(reply);
       const what = flat(said?.objection?.what, 500), evidence = flat(said?.objection?.evidence, 500);
       // 근거가 없는 이의는 제안으로 남긴다.
-      if (what) insert.run(scope, evidence ? "objection" : "proposal", assignment, role, what, evidence || null, replied_at);
+      if (what) insert.run(scope, evidence ? "objection" : "proposal", assignment, role, what, evidence || null, replied_at, null);
       for (const text of Array.isArray(said?.proposals) ? said.proposals.slice(0, perReply) : [])
-        if (flat(text, 300)) insert.run(scope, "proposal", assignment, role, flat(text, 300), null, replied_at);
+        if (flat(text?.text ?? text, 300)) insert.run(scope, "proposal", assignment, role, flat(text?.text ?? text, 300), null, replied_at, ["way", "task"].includes(text?.kind) ? text.kind : null);
     }
   }
 
@@ -52,7 +53,7 @@ export function openIssueBoard({ db, scope, chat = null }) {
   function board({ add, answer }) {
     if (add !== undefined) {
       if (!flat(add, 500)) throw Error("add needs the owner's words, one to 500 characters");
-      insert.run(scope, "owner", "owner", null, flat(add, 500), null, Date.now());
+      insert.run(scope, "owner", "owner", null, flat(add, 500), null, Date.now(), null);
       db.prepare("UPDATE runtime_issue SET chat=? WHERE scope=? AND kind='owner' AND text=? AND chat IS NULL").run(chat, scope, flat(add, 500));
     }
     if (answer !== undefined) {
@@ -85,5 +86,10 @@ export function openIssueBoard({ db, scope, chat = null }) {
       .concat(issues.length > perDigest ? [`그 밖에 이의 ${issues.length - perDigest}건`] : [],
         proposals.length > shown.length ? [`제안 ${proposals.length - shown.length}건은 다음 요약에 이어서 싣는다`] : []);
   }
-  return { scan, raisedBy, board, report };
+  // 매주 고칠 것을 고를 때 보는, 아직 판정하지 않은 일하는 방식의 제안. 종류를 적지 않은 예전 제안도 함께 보인다.
+  const openWay = (row) => row.kind === "proposal" && !row.verdict && row.about !== "task";
+  const wayProposals = () => { scan(); return recent.all(scope, Date.now() - kept).filter(openWay).slice(-100).map(({ id, role, text }) => ({ id, role, text })); };
+  const settleProposals = (ids, verdict, reason) => (Array.isArray(ids) ? ids : []).filter((id) =>
+    db.prepare("UPDATE runtime_issue SET verdict=?,reason=?,answered_at=? WHERE scope=? AND id=? AND kind='proposal' AND verdict IS NULL").run(verdict, reason, Date.now(), scope, id).changes).length;
+  return { scan, raisedBy, board, report, wayProposals, settleProposals };
 }

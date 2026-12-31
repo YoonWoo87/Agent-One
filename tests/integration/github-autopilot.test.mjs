@@ -252,9 +252,9 @@ test("tick reads one snapshot, saves state and labels once",()=>{
   assert.deepEqual(result.actions.map(a=>a.type),["comment","merge"]);
   assert.ok(calls.includes("pr merge"));
   assert.ok(calls.includes("api user"));
-  assert.equal(calls.filter(c=>c==="label create").length,5);
+  assert.equal(calls.filter(c=>c==="label create").length,6);
   const saved=JSON.parse(readFileSync(join(dir,"autopilot.json"),"utf8"));
-  assert.equal(saved.labels,2);
+  assert.equal(saved.labels,3);
   assert.equal(saved.claims["7"],NOW);
   assert.equal(saved.active,true);
 });
@@ -812,4 +812,24 @@ test("a dev release lists every PR merged into dev, not only the recent ones",()
   const create=calls.find(c=>c[0]==="gh" && c[2]==="create");
   assert.match(create[create.indexOf("--body")+1],/^포함한 PR: #12, #15, #40$/mu);
   assert.ok(calls.some(c=>c.includes("origin/main..origin/dev")));
+});
+
+test("a bot's own improvement needs a review even on dev, and locked files wait for the owner",()=>{
+  const own=(extra={})=>pr({base:"dev",branch:"improve/faster-tests",checks:checkState([{__typename:"CheckRun",name:"windows",status:"COMPLETED",conclusion:"SUCCESS"}],{},["windows"]),...extra});
+  const plan=extra=>decide(snap({pulls:[own(extra)]}),state,{side:"windows",now:NOW}).actions[0];
+  assert.equal(plan().kind,"review");
+  assert.match(plan().text,/dev라도 독립 검수/u);
+  assert.equal(plan({comments:[approve]}).type,"merge");
+  assert.equal(plan({comments:[approve],locked:true}).kind,"locked_change");
+  assert.equal(plan({comments:[approve],locked:true,labels:[LABELS.owner]}).type,"merge");
+  // 사람이 올린 다른 dev PR은 그대로 병합한다.
+  assert.equal(plan({branch:"fix/x",locked:true}).type,"merge");
+});
+
+test("locked files are read from the pull request, and more files than were read count as locked",()=>{
+  const read=files=>normalize({data:{repository:{defaultBranchRef:{target:{oid:"m"}},open:{nodes:[{number:1,files,createdAt:"2026-12-12T00:00:00Z",updatedAt:"2026-12-12T00:00:00Z",comments:{nodes:[]},labels:{nodes:[]},headRefOid:HEAD,commits:{nodes:[{commit:{oid:HEAD}}]}}]},merged:{nodes:[]},issues:{nodes:[]},releases:{nodes:[]}}}}).pulls[0].locked;
+  const paths=(...list)=>({totalCount:list.length,nodes:list.map(path=>({path}))});
+  assert.equal(read(paths("packages/runtime/assignments.mjs","profiles/roles/software_pm/SOUL.template.md")),false);
+  for (const path of ["profiles/roles/secretary/SOUL.template.md","packages/core/assessment.mts","packages/runtime/improvement-cycle.mjs"]) assert.equal(read(paths(path)),true);
+  assert.equal(read({totalCount:101,nodes:[]}),true);
 });
