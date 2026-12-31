@@ -20,7 +20,7 @@ function ledger(t) {
   };
   const time=openItemTime({db,scope:"s",call,bot:()=>"bot",readers:{assignees:({uid})=>state.assignees[uid] ?? [],
     waitedItem:item=>item.waits,slot:item=>state.slot.has(item.uid),bundle:uid=>state.bundle.has(uid),held:item=>state.held.has(item.uid),background:()=>false,
-    scheduled:item=>Boolean(item.scheduled),waitReason:uid=>state.reasons[uid]}});
+    scheduled:item=>Boolean(item.scheduled),idle:item=>Boolean(item.idle),waitReason:uid=>state.reasons[uid]}});
   const item=(number,status="in_progress",extra={})=>({uid:"i"+number,number,status,chat:{id:"secretary"},...extra});
   const states=()=>Object.fromEntries(db.prepare("SELECT item_number,state,detail FROM runtime_item_time WHERE ended_at IS NULL").all()
     .map(row=>[row.item_number,row.detail ? row.state+":"+row.detail : row.state]));
@@ -112,7 +112,7 @@ test("a wait renewed for the same Item is reported by its whole length and reaso
 
 test("an Item with a scheduled wake is waiting, not left without work",async t=>{
   const {state,time,item,states}=ledger(t);
-  state.items=[item(1,"in_progress",{scheduled:true}),item(2)];
+  state.items=[item(1,"in_progress",{scheduled:true}),item(2),item(3,"waiting",{idle:true}),item(4,"waiting")];
   await time.sample(0);
-  assert.deepEqual(states(),{1:"hold",2:"empty"});
+  assert.deepEqual(states(),{1:"hold",2:"empty",3:"empty",4:"hold"});
 });

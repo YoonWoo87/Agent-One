@@ -68,7 +68,7 @@ function lateCheckIn(command,now) {
   const at=by===undefined ? NaN : Date.parse(by);
   if(!Number.isFinite(at) || at-now<=maxCheckInMs)return null;
   return "확인 예약은 지금부터 2시간 안으로 잡으세요. PM 회신과 NAS 배포 결과는 Agent-One이 확인해 이 대화를 깨웁니다. "+
-    "사용자 결정을 기다릴 때는 예약하지 말고, 외부 일정 때문에 더 기다려야 하면 advance_item에 차단 사유와 재개 조건을 남기세요.";
+    "사용자 결정을 기다릴 때는 예약하지 말고, 외부 일정이나 소유자가 편한 때까지 더 기다려야 하면 advance_item의 waitUntil에 다시 볼 시각과 이유를 적으세요.";
 }
 
 // 검수·도서관·조사 봇만 회신을 마친 자기 Item을 직접 닫는다. 비서와 목록에 없는 역할은 정식 완료 경로를 쓴다.

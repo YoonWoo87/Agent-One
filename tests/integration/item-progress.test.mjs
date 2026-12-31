@@ -62,7 +62,7 @@ function fixture(t,legacyItemCompletions,workerRole="software_pm") {
         return ok(structuredClone({item:state.items.find(entry=>entry.number===Number(args[3]) || entry.uid===args[3]),events}));
       }
       case "bot item list": if (state.page) return ok(state.page(args));
-        return ok({botId,items:structuredClone(state.items.filter(entry=>entry.status==="in_progress"))});
+        return ok({botId,items:structuredClone(state.items.filter(entry=>entry.status==="in_progress" || /^Agent-One 대기 · /u.test(entry.wait?.text ?? "")))});
       case "bot chats --environment": return ok({chats:arg("--bot")===botId ? [{id:chatId,title:"Demo"}] :
         handoff ? [{id:workerChat,title:handoff.subject}] : []});
       case "orchestration run-current": return ok({run:{id:nativeRun,objective:state.nativeObjective ?? "Agent-One project"}});
@@ -248,6 +248,13 @@ function assertQuiet(f) {
   using db=f.openDatabase();
   assert.ok(db.prepare("SELECT until FROM runtime_item_quiet WHERE item=?").get(f.item.uid)?.until>Date.now());
 }
+// 차례가 끝났는데 일하는 담당이 없으면 Orca에서는 막힘이 아닌 대기로 보인다.
+function assertPaused(f,why=/지금 일하는 담당이 없음/u) {
+  assert.equal(f.item.status,"waiting");
+  assert.match(f.item.wait.text,/^Agent-One 대기 · /u);
+  assert.match(f.item.wait.text,why);
+  assert.ok(!f.writes.some(write=>/차단됨|막힘 ·/u.test(write.body ?? "")));
+}
 // 확인된 막힘만 Orca에서 Agent-One 막힘 메모가 달린 대기로 보인다.
 function assertParked(item) {
   assert.equal(item.status,"waiting");
@@ -282,15 +289,17 @@ test("An ending turn preserves a current worker and an open question",async t =>
   assert.deepEqual(f.writes,[]);
 });
 
-test("An ending turn keeps an in-progress Item that a timed or event wake will resume",async t => {
+test("An ending turn shows as waiting an Item that a timed or event wake will resume",async t => {
   for (const on of [undefined,[{source:"github",event:"workflow_run.completed"}]]) {
     const f=fixture(t);
     f.link();
     f.automation.on=on;
-    assert.deepEqual(await f.finishTurn(),[{state:"in_progress",wakeId,itemNumber,version:8}]);
+    assert.equal((await f.finishTurn())[0].wakeId,wakeId);
+    assertPaused(f,/예약해 둔 확인을 기다림/u);
     f.turn="done";
     assert.equal((await f.call("item_progress",{itemNumber})).wakeId,wakeId);
-    assert.deepEqual(f.writes,[]);
+    await f.finishTurn();
+    assert.equal(f.writes.length,1);
   }
 });
 
@@ -308,7 +317,7 @@ for (const [name,change] of Object.entries({
   delete f.automation.on;
   change(f);
   assert.equal((await f.finishTurn())[0].state,"in_progress");
-  assertQuiet(f);
+  assertPaused(f);
 });
 
 // 비서가 배경 명령으로 NAS 회복을 기다리는데 "막힘"으로 표시됐다(2026-12-23 Item 225).
@@ -319,7 +328,7 @@ test("배경 작업을 돌려 두고 끝난 차례는 배경 작업으로, 없�
   assert.equal(kept.backgroundWork,true);
   assert.deepEqual(f.writes,[]);
   assert.equal((await f.finishTurn())[0].state,"in_progress");
-  assertQuiet(f);
+  assertPaused(f);
 });
 
 test("An ending turn leaves the Item unchanged when its wake cannot be read",async t => {
@@ -400,7 +409,7 @@ for (const pm of ["working","waiting-on-own-wake","idle"]) test("An ending turn 
   const [result]=await f.finishTurn();
   if (pm==="idle") {
     assert.equal(result.state,"in_progress");
-    assertQuiet(f);
+    assertPaused(f);
     return;
   }
   assert.equal(result.state,"in_progress");
@@ -510,7 +519,7 @@ test("An ending turn checks whether a finished PM turn awaits its helper: "+name
   f.chatDetails={[workerChat]:{updatedAt:updatedAt()}};
   const [result]=await f.finishTurn();
   assert.equal(result.state,"in_progress");
-  if (!working) { assertQuiet(f); return; }
+  if (!working) { assertPaused(f); return; }
   assert.deepEqual(result.activeWorkers,["build-1"]);
   assert.equal(f.writes.length,0);
   // 쉬는 Item을 찾는 확인도 비서를 깨우지 않는다.
@@ -557,7 +566,7 @@ test("An ending turn keeps an Item that waits in the NAS line in progress and do
   const [result]=await f.finishTurn();
   assert.equal(result.state,"in_progress");
   assert.equal(result.nasQueued,"travel");
-  assert.equal(f.writes.length,0);
+  assertPaused(f,/NAS 차례가 오면/u);
   f.item.updatedAt=Date.now()-10*60_000;
   await f.reconcile();
   f.recoveryDue();
@@ -568,6 +577,7 @@ test("An ending turn keeps an Item that waits in the NAS line in progress and do
   again.exec("DELETE FROM runtime_nas_queue");
   again.close();
   assert.equal((await f.finishTurn())[0].state,"in_progress");
+  assertPaused(f);
 });
 
 test("A registration that fails on bad input leaves no link behind",async t => {
@@ -592,7 +602,7 @@ test("An ending turn keeps a formal Item whose next assignment waits for a slot"
   const [result]=await f.finishTurn();
   assert.equal(result.state,"in_progress");
   assert.deepEqual(result.waitingAssignments,["build-1"]);
-  assert.equal(f.writes.length,0);
+  assertPaused(f,/동시 실행 자리가 나면/u);
   // 할 일이 없는 Item으로 보고 먼저 깨우지도 않는다.
   f.item.updatedAt=Date.now()-10*60_000;
   await f.reconcile();
@@ -604,7 +614,7 @@ test("An ending turn keeps a formal Item whose next assignment waits for a slot"
   db.exec("DELETE FROM runtime_capacity_wait");
   db.close();
   assert.equal((await f.finishTurn())[0].state,"in_progress");
-  assertQuiet(f);
+  assertPaused(f);
 });
 
 // 비서가 한 차례를 오래 이어가면 자리 알림이 전달되지 않는다. 그동안 부른 도구의 결과로 알린다(2026-12-27 Item 286).
@@ -645,7 +655,7 @@ test("A slot wait older than twenty-four hours no longer keeps the Item in progr
   assert.equal((await f.finishTurn())[0].state,"in_progress");
   age(24*60*60_000+60_000);
   assert.equal((await f.finishTurn())[0].state,"in_progress");
-  assertQuiet(f);
+  assertPaused(f);
 });
 
 // Item이 다른 대화로 옮겨지면 이 대화는 그 Item을 판정하지 않는다. 옛 대화 앞으로 쌓인 자리 대기가 새 대화의 Item 판정에 끼어들지 않는다(PR 185 검수 권고).
@@ -691,7 +701,7 @@ test("A slot wait left on an earlier goal revision does not keep the Item in pro
   const [result]=await f.finishTurn();
   assert.equal(result.state,"in_progress");
   assert.equal(result.waitingAssignments,undefined);
-  assertQuiet(f);
+  assertPaused(f);
 });
 
 test("An ending turn parks work mentioned only in a plan",async t => {
@@ -700,7 +710,7 @@ test("An ending turn parks work mentioned only in a plan",async t => {
   assert.equal((await f.call("advance_item",{...noWake,nextActions:["Perform the authorized read"]})).state,"continue");
   assert.equal(f.item.status,"in_progress");
   assert.equal((await f.finishTurn())[0].state,"in_progress");
-  assertQuiet(f);
+  assertPaused(f);
 });
 
 for (const outcome of ["verified-reply","native-collection","ended-without-reply"]) test("The runtime reconciles a recovery assignment after "+outcome,async t => {
@@ -3418,7 +3428,9 @@ for (const [name,prepare,wakes] of [
     at.push(Date.now());
     await f.finishTurn(); // 깨어난 비서가 아무것도 바꾸지 못하고 차례를 끝낸 경우
   }
-  assert.equal(f.item.status,"in_progress");
+  if (/a PM that is still working|cannot describe/u.test(name)) assert.equal(f.item.status,"in_progress");
+  else assertPaused(f,/./u);
+  assert.ok(f.writes.length<=2,"상태를 되풀이해 바꾸지 않는다");
   assert.ok(!f.writes.some(write=>/차단됨|막힘/u.test(write.body ?? "")));
   if (!wakes) { assert.equal(f.deliveries.length,0); return; }
   const gaps=at.slice(1).map((time,index)=>(time-at[index])/60_000);
@@ -3426,6 +3438,70 @@ for (const [name,prepare,wakes] of [
   assert.ok(gaps[0]<=90,String(gaps));
   assert.ok(gaps.every(gap=>gap<=250),String(gaps));
   assert.ok(Date.now()-at.at(-1)<=250*60_000,"A next wake is still due: "+gaps);
+});
+
+// 2026-12-28: 진행 중 10개 가운데 8개가 휴대폰 확인이나 내일 아침 자동 작업을 기다리고 있었고, 비서는 30분에서 4시간마다 헛되이 깨어났다.
+const lookAgain=(hours,what,work=[{work:"결과를 확인하고 닫기",needsResult:true}])=>({...noWake,waitResult:undefined,
+  waitUntil:{at:new Date(Date.now()+hours*60*60_000).toISOString(),what},remainingWork:work});
+test("An Item that waits for tomorrow's job or the owner's phone check shows as waiting and wakes once at that time",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  f.item.updatedAt=Date.now();
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  const result=await f.call("advance_item",lookAgain(16,"병일 님 휴대폰에서 1.38 확인"));
+  assert.equal(result.state,"waiting",JSON.stringify(result));
+  assert.match(f.item.wait.text,/^Agent-One 대기 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}까지 · 병일 님 휴대폰에서 1\.38 확인$/u);
+  f.turn="done";
+  await f.finishTurn();
+  // 기다리는 동안의 차례와 결정 기록은 정한 시각도 표시도 바꾸지 않는다.
+  await f.call("record_decision",{itemNumber,expectedVersion:f.item.version,decision:"내일 다시 봅니다",reason:"오늘은 어려움"});
+  assert.match((await f.call("item_progress",{itemNumber})).shownAs,/휴대폰에서/u);
+  for (let step=0; step<15*6; step++) { t.mock.timers.tick(10*60_000); await f.reconcile(); await f.finishTurn(); }
+  assert.equal(f.deliveries.length,0);
+  assertPaused(f,/까지 · 병일 님/u);
+  for (let step=0; step<8; step++) { t.mock.timers.tick(10*60_000); await f.reconcile(); }
+  assert.equal(f.deliveries.length,1);
+  assert.match(f.deliveries[0].text,/기다리기로 한 시각이 됐습니다\(".*휴대폰에서 1\.38 확인"\)/u);
+  // 시각이 지났는데 아무것도 정하지 않으면 지난 시각을 남겨 두지 않는다.
+  await f.finishTurn();
+  assertPaused(f);
+});
+
+test("A timed wait is refused while work can start now, for an unusable time and while a worker is active",async t=>{
+  const f=fixture(t);
+  const work=[{work:"다음 수정 구현",needsResult:false},{work:"확인",needsResult:true}];
+  const early=await f.call("advance_item",lookAgain(16,"V3 자동 작업",work));
+  assert.equal(early.reason,"independent_work_first");
+  assert.deepEqual(early.startNow,["다음 수정 구현"]);
+  for (const hours of [-1,24*8]) assert.equal((await f.call("advance_item",lookAgain(hours,"V3 자동 작업"))).reason,"wait_until_required");
+  assert.equal((await f.call("advance_item",{...lookAgain(1,"V3"),waitUntil:{at:"2026-12-29 09:05",what:"V3"}})).reason,"wait_until_required");
+  assert.equal((await f.call("advance_item",{...lookAgain(1,"V3"),waitForItem:212})).reason,"invalid_wait_until");
+  f.item.links.push({kind:"dispatch",ref:"live",state:"working"});
+  f.workers.set("live",{});
+  assert.equal((await f.call("advance_item",lookAgain(1,"V3 자동 작업"))).reason,"active_work");
+  assert.deepEqual(f.writes,[]);
+});
+
+test("A waiting Item returns to in progress when work is sent or continued, and still closes",async t=>{
+  for (const next of ["assign","continue","close","ask"]) {
+    const f=fixture(t);
+    if (next==="assign") await f.call("register_chat_goal",staleGoal);
+    await f.finishTurn();
+    assertPaused(f);
+    if (next==="assign") {
+      await f.call("assign_role",{goalId:"stale-goal",revision:1,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build"});
+      assert.equal(f.item.status,"in_progress");
+      f.trace=[{role:"user",text:f.handoff().subject+"\n"+f.handoff().body}];
+      f.chatStates={[workerChat]:"working"};
+      await f.finishTurn();
+      assert.equal(f.item.status,"in_progress");
+    } else if (next==="continue") {
+      assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,nextActions:["운영 확인"]})).state,"continue");
+      assert.equal(f.item.status,"in_progress");
+    } else if (next==="close") {
+      assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:f.item.version,basis:"운영에서 확인함"})).state,"completed");
+    } else assert.equal((await f.call("advance_item",{...noWake,expectedVersion:f.item.version,approvalQuestion:"기록을 줄까요?",approvalKind:"owner_action"})).state,"needs_you");
+  }
 });
 
 // 과거에 끝난 일인데 닫히지 않던 배정 기록을 한 표로 다시 돌린다. 지금 일하는 담당과 읽지 않은 회신만 닫기를 막는다.
@@ -3760,7 +3836,7 @@ test("The exhausted reason is shown on the Item once without asking the owner or
   await f.finishTurn();
   await f.finishTurn();
   assert.equal(noted().length,1);
-  assert.equal(f.item.status,"in_progress");
+  assertPaused(f);
   await f.spin(3);
   assert.equal(f.deliveries.length,3);
 });

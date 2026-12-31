@@ -2,6 +2,7 @@
 import {execFileSync} from "node:child_process";
 import {existsSync,readFileSync,realpathSync,renameSync,writeFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
+import {isPaused} from "./item-wait.mjs";
 
 const REPO="YoonWoo87/Agent-One";
 const HOUR=3600_000, DAY=24*HOUR;
@@ -71,8 +72,8 @@ export function findIssues({items,secretary,tag,lastTag,prs=new Map(),asks=new M
   const next=successors(items), issues=[], owner=[];
   for (const item of items) {
     const quiet=now-(item.updatedAt||now), automations=(item.links||[]).filter(checkLink);
-    // 다른 Item을 기다리는 대기는 런타임이 그 Item이 끝날 때 깨우므로 확인 예약 없는 대기로 보지 않는다.
-    const waiting=active(item,"automation").length>0 || active(item,"dispatch").length>0 || /^Agent-One \[item:\d+:/u.test(item.wait?.text ?? "");
+    // 다른 Item을 기다리거나 담당 없이 쉬는 대기는 런타임이 때가 되면 깨우므로 확인 예약 없는 대기로 보지 않는다.
+    const waiting=active(item,"automation").length>0 || active(item,"dispatch").length>0 || isPaused(item) || /^Agent-One \[item:\d+:/u.test(item.wait?.text ?? "");
     const done=prNumbers(item,item.chat?.title).map(n=>[n,prs.get(n)]).find(([,pr])=>pr && pr.state==="closed");
     let issue;
     if (item.status==="needs_you") { if (quiet>=LIMITS.needsOwner) owner.push(item); continue; }
