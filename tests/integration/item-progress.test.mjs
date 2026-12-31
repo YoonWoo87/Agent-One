@@ -3509,6 +3509,21 @@ test("An Item that waits for tomorrow's job or the owner's phone check shows as 
   assertPaused(f);
 });
 
+// 여행 비서가 한 Item의 일로 보조 작업을 돌리자, 같은 대화에서 쉬던 Item 6개가 모두 진행 중으로 바뀌고 기다리던 시각을 잃었다(2026-12-31).
+test("A background job in the chat does not turn its resting Items into in-progress ones",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  f.turn="done";
+  await f.call("advance_item",lookAgain(16,"병일 님 휴대폰에서 1.38 확인"));
+  const {text}=f.item.wait, [{nextCheckAt}]=await f.finishTurn(), writes=f.writes.length;
+  await f.finishTurn({background:true});
+  assert.equal(f.item.wait?.text,text);
+  assert.equal(f.writes.length,writes);
+  assert.equal((await f.finishTurn())[0].nextCheckAt,nextCheckAt);
+  assert.equal(f.item.wait.text,text);
+});
+
 test("A timed wait is refused while work can start now, for an unusable time and while a worker is active",async t=>{
   const f=fixture(t);
   const work=[{work:"다음 수정 구현",needsResult:false},{work:"확인",needsResult:true}];
