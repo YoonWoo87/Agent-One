@@ -750,15 +750,17 @@ test("an owner-approved check may repeat while it reports running; any other scr
   const cases=[
     ["PM이 적은 확인 스크립트",sha=>({path:"C:/a.py",sha256:"0".repeat(64),writes:true,checkScript:{path:"C:/c.py",sha256:sha}}),5],
     ["읽기로 적은 스크립트",sha=>({path:"C:/c.py",sha256:sha,writes:false}),5],
+    ["읽기로 잘못 적은 쓰는 스크립트",sha=>({path:"C:/c.py",sha256:sha,writes:false}),1,"docker restart app\n"],
+    ["쓰는 명령이 든 확인 스크립트",sha=>({path:"C:/a.py",sha256:"0".repeat(64),writes:true,checkScript:{path:"C:/c.py",sha256:sha}}),1,"docker restart app\n"],
     ["쓰는 스크립트",sha=>({path:"C:/c.py",sha256:sha,writes:true}),1],
     ["되돌리기 스크립트",sha=>({path:"C:/a.py",sha256:"0".repeat(64),rollbackScript:{path:"C:/c.py",sha256:sha}}),1],
     ["회신에 없는 스크립트",()=>({}),1],
   ];
-  for (const [name,entry,expected] of cases) {
+  for (const [name,entry,expected,body="print('state')\n"] of cases) {
     const f=fixture(t), db=new DatabaseSync(":memory:"); let runs=0;
     t.after(()=>db.close());
-    // 되돌리기·적용과 코드를 함께 담은 확인 파일은 쓰는 명령이 보여 읽기 스크립트로 인정되지 않는다.
-    const source=Buffer.from("docker('volume','rm'); sh('docker run x')\n"); writeFileSync(f.scriptFile,source);
+    // 쓰는 명령이 보이는 파일은 회신에 읽기나 확인으로 적혀 있어도 다시 실행하지 않는다.
+    const source=Buffer.from(body); writeFileSync(f.scriptFile,source);
     f.events[0].data.text=f.events[0].data.text.replace(scriptSha,sha(source));
     db.exec("CREATE TABLE runtime_assignment (scope TEXT, reply TEXT)");
     db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationScripts:[entry(sha(source))]}}));
@@ -770,7 +772,8 @@ test("an owner-approved check may repeat while it reports running; any other scr
     // 끝난 뒤에는 원래 규칙대로 되풀이하지 않는다.
     outcome={state:"completed",exit_code:0,output:'{"state":"ok"}'};
     await nas.execute(input); await nas.execute(input);
-    assert.equal(runs,expected===1 ? 1 : expected+1,name);
+    // 읽기만 하는 스크립트는 끝난 뒤에도 다시 읽을 수 있다.
+    assert.equal(runs,expected===1 ? 1 : expected+(name==="읽기로 적은 스크립트" ? 2 : 1),name);
   }
 });
 
@@ -810,8 +813,8 @@ test("scripts named together in one approval each still run",async t=>{
 
 // 종료 3과 running은 NAS에서 긴 단계가 따로 도는 중이라는 뜻이라, 승인 실행과 등록 운영도 NAS를 점유한 것으로 남긴다.
 test("an approved script still running on the NAS is stored as still_running and only a reported check repeats",async t=>{
-  for (const [name,entry,expected] of [["a writing script",{},1],["a reported check",{writes:false},3]]) {
-    const outcomes={apply:{...going}}, f=ownFixture(t,{entry,outcomes});
+  for (const [name,entry,expected,source] of [["a writing script",{},1],["a reported check",{writes:false},3,"SELECT 1;"]]) {
+    const outcomes={apply:{...going}}, f=ownFixture(t,{source,entry,outcomes});
     f.events[0].data.text="승인이 필요한 범위 — apply.py sha256 "+f.files.apply.sha256;
     const input={...f.input,ownDecision:undefined,approvalEventId:"e11"};
     const stored=()=>f.db.prepare("SELECT state FROM runtime_nas_script_run").get().state;

@@ -299,7 +299,8 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     const plan=own ? ownPlan(reported,scriptSha256,bytes) : undefined;
     if (plan?.stop) return plan.stop;
     const readOnly=readsOnly(reported?.writes,bytes);
-    const checks=reported?.checks===true || reported?.writes===false;
+    // 쓰는 명령이 보이면 확인이나 읽기로 적혀 있어도 도는 중이라는 말로 다시 실행하지 않는다.
+    const checks=(reported?.checks===true || reported?.writes===false) && !writing.test(bytes.toString("utf8"));
 
     const key=[scope,project,item.uid,approvalEventId,scriptSha256];
     const stored=()=>db.prepare("SELECT * FROM runtime_nas_script_run WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").get(...key);
