@@ -35,11 +35,12 @@ export function closest(rows, wording, target, { limit = perAssignment, backgrou
 
 // 제목에 다른 프로젝트의 이름만 적힌 노트. 도서관 한 곳에 여러 프로젝트의 노트가 섞여 있다. 여러 낱말로 된 이름은 흔한 낱말이 섞이므로 다른 프로젝트를 가리는 데 쓰지 않는다.
 const names = (value) => new Set(String(value ?? "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu));
-// 배정의 프로젝트 이름은 비거나 다른 말(travel과 여행)로 적히기도 하므로, 배정 글에 나온 프로젝트 이름도 자기 것으로 본다.
+// 배정의 프로젝트 이름은 비거나 다른 말(travel과 여행)로 적히기도 하므로, 배정 글에 가장 많이 나온 프로젝트 이름도 자기 것으로 본다. 한두 번 빗대어 적은 다른 프로젝트는 자기 것이 아니다.
 export function foreign(title, project, projects, text = "") {
   const single = projects.flatMap((other) => { const all = [...names(other)]; return all.length === 1 ? all : []; });
-  const mentioned = (value) => single.filter((name) => String(value).toLowerCase().includes(name));
-  const own = new Set([...names(project), ...mentioned(text)]), said = mentioned(title);
+  const times = (name, value) => String(value).toLowerCase().split(name).length - 1;
+  const most = Math.max(1, ...single.map((name) => times(name, text)));
+  const own = new Set([...names(project), ...single.filter((name) => times(name, text) === most)]), said = single.filter((name) => times(name, title));
   return own.size > 0 && said.length > 0 && !said.some((name) => own.has(name));
 }
 

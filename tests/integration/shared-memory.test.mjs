@@ -50,6 +50,7 @@ test("a note that names only another project is left out", () => {
   // 같은 프로젝트를 다른 말로 적거나 비워 둔 배정은 글에 나온 이름으로 가린다.
   assert.equal(foreign("여행 배포", "travel", [...projects, "travel"], "여행 첫 화면을 고친다"), false);
   assert.equal(foreign("여행 PC 서버", undefined, projects, "V3 실현손익을 고친다"), true);
+  assert.equal(foreign("여행 PC 서버", undefined, projects, "V3 실현손익을 고친다. V3 화면은 여행과 같은 방식으로 확인한다"), true);
 });
 
 test("library notes are copied ahead, so a paused library never holds an assignment", async () => {
