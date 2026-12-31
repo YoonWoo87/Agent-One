@@ -2,18 +2,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {DatabaseSync} from "node:sqlite";
-import {openItemBoard,itemBoardPage,renderItemBoard} from "../../packages/runtime/item-board.mjs";
+import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {openItemBoard,itemBoardPage,readRoom,renderItemBoard} from "../../packages/runtime/item-board.mjs";
 import {openItemTime} from "../../packages/runtime/item-time.mjs";
 
 const minute=60_000, now=new Date(2026,11,31,16,45).getTime();
-function setup(t) {
+function setup(t,room=()=>({usage:[]})) {
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
   db.exec(`CREATE TABLE runtime_assignment(scope TEXT,goal TEXT,revision INTEGER,assignment TEXT,role TEXT,title TEXT,chat TEXT,sending INTEGER,sending_at INTEGER,reply TEXT,replied_at INTEGER);
     CREATE TABLE runtime_nas_request(scope TEXT,item_uid TEXT,last_state TEXT,updated_at INTEGER);
     CREATE TABLE runtime_item_repair(scope TEXT,item TEXT,assignment TEXT,plan TEXT,assigned INTEGER)`);
   const state={items:[],working:[]};
-  const board=openItemBoard({db,scope:"s",itemGoals:uid=>[{goal:uid,revision:1}]});
+  const board=openItemBoard({db,scope:"s",room,itemGoals:uid=>[{goal:uid,revision:1}]});
   const open=uid=>db.prepare("SELECT chat FROM runtime_assignment WHERE goal=? AND reply IS NULL").all(uid).map(row=>row.chat);
   const time=openItemTime({db,scope:"s",bot:()=>"bot",onSample:board.save,call:async args=>args[0]==="agent"
     ? {ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId}))}} : {ok:true,result:{botId:"bot",items:state.items}},
@@ -85,4 +88,37 @@ test("only the owner can open the page",async()=>{
   const reply=await ask("owner"), nonce=/script-src 'nonce-([^']+)'/u.exec(reply.headers.get("content-security-policy"))[1];
   assert.equal(reply.status,200);
   assert.ok((await reply.text()).includes(`<script nonce="${nonce}">`));
+});
+
+test("Items the owner can clear at once share one card, and a question leads with its choices",async t=>{
+  const {db,state,time,item,send,view,board}=setup(t);
+  const wait=(day,why)=>({wait:{text:`Agent-One 대기 · 2027-01-0${day} 10:00까지 · ${why}`}}), phone="소유자가 휴대폰을 비울 수 있는 때";
+  state.items=[item(1,"waiting",wait(2,phone)),item(2,"waiting",wait(3,phone)),item(3,"waiting",wait(2,"소유자가 결제를 확인할 때")),
+    item(4,"needs_you",{doneMeans:"두 화면이 <같은> 값을 보인다",question:{text:"긴 설명 ".repeat(300),decisions:[{question:"어느 쪽으로 할까요?",replies:[{label:"그대로 둔다"},{label:"새로 만든다",recommended:true}]}]}}),
+    item(5,"waiting",wait(2,"첫 백업 사본")),item(6,"waiting",wait(2,"첫 백업 사본"))];
+  send("i4","software_pm","pm-4",now-9*minute,now-5*minute); send("other","ot","ot-9",now-9*minute);
+  state.working=["ot-9","secretary-7"];
+  await time.sample(now);
+  assert.deepEqual([view()[1].group,view()[5].group],["me","wait"]);
+  const html=renderItemBoard(board.read(now),now);
+  assert.match(html,/<a href="#me"><b>3<\/b>내 차례/u);
+  assert.match(html,/<a href="#wait"><b>2<\/b>/u);
+  assert.match(html,/<details class="same" id="g1">.*Item 2개가 같은 이유로 기다림 · 1, 2.*<details id="i1">.*<details id="i2">.*<\/details><\/details><details id="i3">/su);
+  assert.match(html,/어느 쪽으로 할까요\?<\/b><ul><li>그대로 둔다<\/li><li class="r">새로 만든다 \(추천\)<\/li><\/ul><\/div><p class="q">긴 설명/u);
+  assert.match(html,/이해한 목표<\/b>두 화면이 &lt;같은&gt; 값을/u);
+  assert.match(html,/봇 자리 5개 중 1개 사용/u);
+});
+
+test("the top line shows usage with its reading time and drops what it cannot read",t=>{
+  const dataDir=mkdtempSync(join(tmpdir(),"item-board-")); t.after(()=>rmSync(dataDir,{recursive:true,force:true}));
+  const show=room=>renderItemBoard({checkedAt:now,room,groups:[]},now), at=offset=>(now+offset*minute)/1000;
+  assert.deepEqual(readRoom({dataDir,pc:()=>({})}),{usage:[],freeMemory:undefined});
+  assert.doesNotMatch(show(readRoom({dataDir,pc:()=>({})})),/class="room"/u);
+  const write=(session,weekly)=>writeFileSync(join(dataDir,"orca-usage-readings.json"),JSON.stringify({series:{
+    "local|claude|default|session":{points:[[at(-99),1,at(9)],session]},"local|claude|default|weekly":{points:[weekly]}}}));
+  write([at(-5),42.4,at(60)],[at(-5),83,at(120)]);
+  const html=show(readRoom({dataDir,pc:()=>({freeMemory:1024**3})}));
+  assert.match(html,/Claude 사용량 5시간 42%, <b class="old">주간 83% \(18:45 초기화\)<\/b> · 16:40에 읽음 · <b class="old">PC 메모리 1\.0GB 남음/u);
+  write([at(-90),97,at(-30)],[at(-90),50,at(120)]);
+  assert.match(show(readRoom({dataDir,pc:()=>({})})),/5시간 한도는 16:15에 초기화됨, 주간 50% · 15:15에 읽음<\/p>/u);
 });

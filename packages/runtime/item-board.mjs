@@ -1,5 +1,9 @@
-// 열린 Item이 어느 단계에 있고 누가 일하는지 5분마다 남긴 기록으로 보여 주는 읽기 전용 화면. 모델과 Orca를 부르지 않는다.
+// 열린 Item이 어느 단계에 있고 누가 일하는지 5분마다 남긴 기록으로 보여 주는 읽기 전용 화면. Claude 사용량과 메모리만 열 때 읽는다. 모델과 Orca를 부르지 않는다.
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { orcaData } from "./claude-models.mjs";
+import { capacityLimits, pcLimits, readPc } from "./work-capacity.mjs";
 
 const minute = 60_000, hour = 60 * minute;
 // 5분마다 새로 확인하므로, 이만큼 지나면 화면의 상태를 지금 상태로 믿지 않게 알린다.
@@ -26,20 +30,39 @@ const lasting = (ms) => ms < hour ? `${Math.max(1, Math.round(ms / minute))}분�
 const topic = (title) => String(title ?? "").replace(/^\[[^\]]*\]\s*/u, "").split(" · ")
   .filter((part) => part && !/^[0-9a-f]{8}$/u.test(part) && !/^(?:비서|개발|디자인|퀀트|감사|검수|조사|도서관)(?: PM| 봇)?$|^UI\/UX PM$/u.test(part)).at(-1) ?? "";
 
-export function openItemBoard({ db, scope, itemGoals }) {
+const cut = (text, most) => typeof text !== "string" ? "" : text.length > most ? `${text.slice(0, most).toWellFormed()}…` : text;
+
+// Orca가 창이 앞에 있을 때 적어 두는 Claude 사용량과 이 PC의 메모리. 읽지 못한 값은 화면에서 뺀다.
+export function readRoom({ dataDir = orcaData(), pc = readPc } = {}) {
+  let series;
+  try { series = JSON.parse(readFileSync(join(dataDir, "orca-usage-readings.json"), "utf8")).series; } catch { /* Orca가 아직 적지 않았다. */ }
+  const usage = [["session", "5시간"], ["weekly", "주간"]].flatMap(([id, name]) => {
+    const point = series?.[`local|claude|default|${id}`]?.points?.at(-1);
+    return point ? [{ name, readAt: point[0] * 1000, percent: Math.round(point[1]), resetAt: point[2] * 1000 }] : [];
+  });
+  return { usage, freeMemory: pc().freeMemory };
+}
+
+export function openItemBoard({ db, scope, itemGoals, room = readRoom }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_board(
     scope TEXT NOT NULL, item TEXT NOT NULL, item_number INTEGER NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL,
-    wait TEXT NOT NULL, question TEXT NOT NULL, chat TEXT NOT NULL, working TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(scope,item)) STRICT`);
+    wait TEXT NOT NULL, question TEXT NOT NULL, chat TEXT NOT NULL, working TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(scope,item)) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_item_board_more(scope TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT`);
 
   // 시간 장부가 Item 목록을 끝까지 읽었을 때 같은 트랜잭션에서 부른다.
-  function save(items, workingOf, now) {
+  function save(items, workingOf, now, working = new Set()) {
     db.prepare("DELETE FROM runtime_item_board WHERE scope=?").run(scope);
     const add = db.prepare("INSERT OR REPLACE INTO runtime_item_board VALUES(?,?,?,?,?,?,?,?,?,?)");
     for (const item of items) {
-      const question = item.question ? item.question.text ?? item.question.decisions?.[0]?.question : "";
       add.run(scope, item.uid, item.number, String(item.title ?? ""), String(item.status ?? ""), String(item.wait?.text ?? ""),
-        typeof question === "string" ? (question.length > 600 ? `${question.slice(0, 600).toWellFormed()}…` : question) : "", String(item.chat?.id ?? ""), JSON.stringify(workingOf(item)), now);
+        cut(item.question?.text, 3000), String(item.chat?.id ?? ""), JSON.stringify(workingOf(item)), now);
     }
+    // 실행 자리는 work-capacity와 같이 PC 전체에서 배정을 맡아 일하는 대화로 센다.
+    const seats = new Set(query("SELECT chat FROM runtime_assignment WHERE sending=1").map((row) => row.chat).filter((chat) => working.has(chat))).size;
+    db.prepare("INSERT OR REPLACE INTO runtime_item_board_more VALUES(?,?)").run(scope, JSON.stringify({ seats, items: Object.fromEntries(items.map((item) => [item.uid, {
+      goal: cut(item.doneMeans, 2000),
+      asks: (item.question?.decisions ?? []).map(({ question, replies }) => ({ question: cut(question, 600),
+        replies: (replies ?? []).map(({ label, recommended }) => ({ label: cut(label, 200), recommended: recommended === true })) })) }])) }));
   }
 
   function query(sql, ...values) {
@@ -70,6 +93,7 @@ export function openItemBoard({ db, scope, itemGoals }) {
 
   function read(now = Date.now()) {
     const board = query("SELECT * FROM runtime_item_board WHERE scope=? ORDER BY item_number", scope);
+    const more = JSON.parse(query("SELECT body FROM runtime_item_board_more WHERE scope=?", scope)[0]?.body ?? "{}");
     const open = new Map(query("SELECT * FROM runtime_item_time WHERE scope=? AND ended_at IS NULL", scope).map((row) => [row.item, row]));
     const cards = board.map((row) => {
       const time = open.get(row.item), state = time?.state, sent = assignmentsOf(row.item), working = JSON.parse(row.working);
@@ -91,7 +115,7 @@ export function openItemBoard({ db, scope, itemGoals }) {
       if (other) return { note: `${other[1]}번${other[2]}`, where: groupByNumber.get(Number(other[1])) };
       const paused = /^Agent-One 대기 · (?:(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})까지 · )?(.*)$/su.exec(text);
       if (!paused) return { note: text };
-      return { note: (paused[1] ? `${when(new Date(`${paused[1]}T${paused[2]}`).getTime(), now)} · ` : "") + paused[3] };
+      return { note: (paused[1] ? `${when(new Date(`${paused[1]}T${paused[2]}`).getTime(), now)} · ` : "") + paused[3], reason: paused[3].trim() };
     }
 
     function line(card) {
@@ -126,10 +150,17 @@ export function openItemBoard({ db, scope, itemGoals }) {
         .map(({ at, to, text }) => ({ time: when(at, now) + (to === undefined ? "" : to === null ? "부터" : `~${sameDay(at, to) ? clock(to) : sameDay(to, now) ? `오늘 ${clock(to)}` : when(to, now)}`), text }));
     }
 
-    return { checkedAt: board.length ? Math.max(...board.map((row) => row.seen_at))
+    function detail(card) {
+      const { goal = "", asks = [] } = more.items?.[card.row.item] ?? {}, owner = card.state === "owner";
+      return { goal, asks: owner ? asks : [], question: owner && !asks.some((ask) => ask.question === card.row.question) ? card.row.question : "",
+        // 날짜만 다르고 이유가 같으면 소유자가 한 번에 풀 수 있다.
+        reason: groupOf.get(card) === "me" && !owner ? waitText(card).reason : undefined };
+    }
+
+    return { room: { ...room(), seats: more.seats }, checkedAt: board.length ? Math.max(...board.map((row) => row.seen_at))
         : query("SELECT at FROM runtime_item_time_check WHERE scope=?", scope)[0]?.at,
       groups: groups.map(([id, name, about]) => ({ id, name, about, items: cards.filter((card) => groupOf.get(card) === id)
-        .map((card) => ({ number: card.row.item_number, title: card.row.title, step: card.step, ...line(card), question: card.state === "owner" ? card.row.question : "", history: history(card) })) })) };
+        .map((card) => ({ number: card.row.item_number, title: card.row.title, step: card.step, ...line(card), ...detail(card), history: history(card) })) })) };
   }
   return { save, read };
 }
@@ -156,7 +187,9 @@ ol li::before{content:"";display:block;height:8px;background:var(--off);margin-b
 ol .d::before{background:var(--sub)}ol .n{color:var(--ink);font-weight:700}ol .n::before{background:var(--ink)}#go .n::before{background:light-dark(#19a35b,#4fe093)}
 #me{background:light-dark(#111,#f2f4f2);color:light-dark(#fff,#111);padding:1px 0 22px;--sub:light-dark(#c4c9c6,#4c524f);--line:light-dark(#444,#c5cac7);--off:light-dark(#3c3f3d,#d3d7d5);--ink:light-dark(#fff,#111)}
 ul{margin:0 0 14px;padding:0;list-style:none;font-size:15px}ul li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;padding:3px 0}time{color:var(--sub)}
-.q{white-space:pre-wrap;margin:0 0 10px;font-size:15px}footer{color:var(--sub);font-size:14px;padding:24px 0 40px}
+.q{white-space:pre-wrap;margin:0 0 10px;font-size:15px}.q b{display:block}.room{font-size:14px;margin-top:4px}
+.ask{margin:0 0 12px}.ask ul{margin:4px 0 0}.ask li{display:block;padding:5px 0 5px 12px;border-left:3px solid var(--line)}.ask .r{border-color:var(--ink);font-weight:700}
+.same>summary{grid-template-columns:minmax(0,1fr)}.same>details{margin-left:16px}.same>details:last-child{border-bottom:0}footer{color:var(--sub);font-size:14px;padding:24px 0 40px}
 @media(max-width:700px){summary{grid-template-columns:minmax(0,1fr)}ul li{grid-template-columns:112px minmax(0,1fr)}}`;
 
 // 1분마다, 그리고 화면을 다시 볼 때 내용만 바꾼다. 펴 둔 Item과 보던 자리는 그대로 둔다.
@@ -167,17 +200,35 @@ const open=new Set([...document.querySelectorAll("details[open]")].map(d=>d.id))
 document.getElementById("page").replaceWith(next)}catch{const p=document.getElementById("checked");p.textContent="연결이 끊겨 예전 상태를 보여 주고 있습니다.";p.className="old"}};
 setInterval(load,60000);document.addEventListener("visibilitychange",load);`;
 
-export function renderItemBoard({ checkedAt, groups: shown }, now = Date.now(), nonce = "") {
+function roomLine({ usage = [], freeMemory, seats } = {}, now) {
+  const mark = (text, low) => low ? `<b class="old">${text}</b>` : text;
+  const parts = usage.map(({ name, percent, resetAt }) => resetAt <= now ? `${name} 한도는 ${when(resetAt, now)}에 초기화됨`
+    : mark(`${name} ${percent}%${percent >= 80 ? ` (${when(resetAt, now)} 초기화)` : ""}`, percent >= 80));
+  return [...(parts.length ? [`Claude 사용량 ${parts.join(", ")} · ${when(Math.min(...usage.map((entry) => entry.readAt)), now)}에 읽음`] : []),
+    ...(freeMemory === undefined ? [] : [mark(`PC 메모리 ${(freeMemory / 1024 ** 3).toFixed(1)}GB 남음`, freeMemory < pcLimits.freeMemory)]),
+    ...(seats === undefined ? [] : [`봇 자리 ${capacityLimits.total}개 중 ${seats}개 사용`])].join(" · ");
+}
+
+// 이유가 같은 Item을 처음 나온 자리에 한 장으로 모은다.
+function together(items) {
+  const sets = new Map();
+  for (const item of items) sets.set(item.reason ?? item, [...(sets.get(item.reason ?? item) ?? []), item]);
+  return [...sets.values()];
+}
+
+export function renderItemBoard({ checkedAt, room, groups: shown }, now = Date.now(), nonce = "") {
   const listed = shown.filter((group) => group.items.length || group.id !== "still");
   const stale = !checkedAt || now - checkedAt > staleAfter;
   const checked = !checkedAt ? "아직 확인한 기록이 없습니다." : stale ? `${when(checkedAt, now)} 뒤로 새로 확인하지 못했습니다. 지금 상태와 다를 수 있습니다.` : `${clock(checkedAt)}에 확인한 상태 · 5분마다 새로 확인`;
   const card = (item) => `<details id="i${item.number}"><summary><div><div class="t"><span>${item.number}</span>${escapeHtml(item.title)}</div><div class="w">${item.who ? `<mark>${escapeHtml(item.who)}</mark> ` : ""}${escapeHtml(item.text)}${item.where ? ` (지금 ${escapeHtml(item.where)})` : ""}</div></div>
-<ol>${steps.map((step, index) => `<li${index < item.step ? ' class="d"' : index === item.step ? ' class="n" aria-current="step"' : ""}>${step}</li>`).join("")}</ol></summary>${item.question ? `<p class="q">${escapeHtml(item.question)}</p>` : ""}
+<ol>${steps.map((step, index) => `<li${index < item.step ? ' class="d"' : index === item.step ? ' class="n" aria-current="step"' : ""}>${step}</li>`).join("")}</ol></summary>${(item.asks ?? []).map((ask) => `<div class="ask"><b>${escapeHtml(ask.question)}</b><ul>${ask.replies.map((reply) => `<li${reply.recommended ? ' class="r"' : ""}>${escapeHtml(reply.label)}${reply.recommended ? " (추천)" : ""}</li>`).join("")}</ul></div>`).join("")}${item.question ? `<p class="q">${escapeHtml(item.question)}</p>` : ""}${item.goal ? `<p class="q"><b>이해한 목표</b>${escapeHtml(item.goal)}</p>` : ""}
 <ul>${item.history.map((entry) => `<li><time>${escapeHtml(entry.time)}</time><span>${escapeHtml(entry.text)}</span></li>`).join("") || "<li><span></span><span>최근 이틀 동안 바뀐 것이 없습니다.</span></li>"}</ul></details>`;
+  const set = (items) => items.length === 1 ? card(items[0]) : `<details class="same" id="g${items[0].number}"><summary><div><div class="t">${escapeHtml(items[0].reason)}</div><div class="w">Item ${items.length}개가 같은 이유로 기다림 · ${items.map((item) => item.number).join(", ")}</div></div></summary>${items.map(card).join("")}</details>`;
+  const spare = roomLine(room, now);
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>아이템 대시보드</title><style nonce="${nonce}">${style}</style></head><body><div id="page">
-<header><div class="in"><h1>아이템 대시보드</h1><p id="checked"${stale ? ' class="old"' : ""}>${checked}</p><nav>${listed.map((group) => `<a href="#${group.id}"><b>${group.items.length}</b>${group.name}</a>`).join("")}</nav></div></header>
-<main>${listed.filter((group) => group.items.length).map((group) => `<section id="${group.id}"><div class="in"><h2>${group.name}</h2><p>${group.about}</p>${group.items.map(card).join("")}</div></section>`).join("")}</main>
-<div class="in"><footer>Item을 누르면 최근 이틀의 경과가 펴집니다. 단계는 마지막에 맡긴 봇과 배포 기록으로 정합니다.</footer></div></div><script nonce="${nonce}">${refresh}</script></body></html>`;
+<header><div class="in"><h1>아이템 대시보드</h1><p id="checked"${stale ? ' class="old"' : ""}>${checked}</p>${spare ? `<p class="room">${spare}</p>` : ""}<nav>${listed.map((group) => `<a href="#${group.id}"><b>${together(group.items).length}</b>${group.name}</a>`).join("")}</nav></div></header>
+<main>${listed.filter((group) => group.items.length).map((group) => `<section id="${group.id}"><div class="in"><h2>${group.name}</h2><p>${group.about}</p>${together(group.items).map(set).join("")}</div></section>`).join("")}</main>
+<div class="in"><footer>Item을 누르면 목표와 최근 이틀의 경과가 펴집니다. 이유가 같은 내 차례는 한 장으로 묶어 셉니다. 단계는 마지막에 맡긴 봇과 배포 기록으로 정합니다.</footer></div></div><script nonce="${nonce}">${refresh}</script></body></html>`;
 }
 
 // 원문 뷰어와 같은 소유자 확인을 거친 요청에만 답한다.

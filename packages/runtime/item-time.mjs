@@ -17,7 +17,7 @@ export const timeStates = {
 
 // readers는 Item 모듈이 이미 아는 것을 읽는 함수다.
 // waitedItem(item): 기다리는 앞 Item 번호, assignees(item): 회신 전 배정의 대화 목록, slot(item), bundle(uid), held(item), background(chat), scheduled(item), idle(item)(담당이 없어 저절로 대기가 됨): 참·거짓, waitReason(uid): 기다리는 까닭
-// onSample(items, workingOf, now): 목록을 끝까지 읽은 확인마다 같은 트랜잭션에서 불러, 화면이 보일 Item을 남긴다.
+// onSample(items, workingOf, now, working): 목록을 끝까지 읽은 확인마다 같은 트랜잭션에서 불러, 화면이 보일 Item을 남긴다.
 export function openItemTime({ db, scope, call, bot, readers, onSample }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_time(
     scope TEXT NOT NULL, item TEXT NOT NULL, item_number INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
@@ -82,7 +82,7 @@ export function openItemTime({ db, scope, call, bot, readers, onSample }) {
         if (next && !lost && next.state === row.state && next.detail === row.detail) { seen.run(now, row.rowid); current.delete(row.item); }
         else end.run(lost ? row.seen_at : now, row.rowid);
       }
-      onSample?.(items.filter((item) => item?.uid && Number.isSafeInteger(item.number)), (item) => readers.assignees(item).filter((chat) => working.has(chat)), now);
+      onSample?.(items.filter((item) => item?.uid && Number.isSafeInteger(item.number)), (item) => readers.assignees(item).filter((chat) => working.has(chat)), now, working);
       for (const [uid, next] of current) start.run(scope, uid, next.number, next.state, next.detail, now, now);
       db.prepare("DELETE FROM runtime_item_time WHERE ended_at<?").run(now - kept);
       db.exec("COMMIT");
