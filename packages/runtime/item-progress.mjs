@@ -9,6 +9,7 @@ import { isPaused,openItemWait,pausedUntil,pauseNote } from "./item-wait.mjs";
 import { overNames, timeOver } from "./time-allotment.mjs";
 import { openOwnerAnswers } from "./owner-answers.mjs";
 import { openItemTime } from "./item-time.mjs";
+import { openItemBoard } from "./item-board.mjs";
 import { openFinishTrack, reviewRoles, saidByOwner } from "./finish-track.mjs";
 import { deploymentAdapters } from "./nas-deployment.mjs";
 import { stoppedByLimit } from "./limit-resume.mjs";
@@ -360,7 +361,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           .all(scope,goalId,revision,assignment).map(row=>row.chat))];
     } catch { return []; }
   };
-  const itemTime=openItemTime({db,scope,call,bot:()=>secretary().botId,readers:{assignees:openAssignees,
+  const board=openItemBoard({db,scope,itemGoals});
+  const itemTime=openItemTime({db,scope,call,onSample:board.save,bot:()=>secretary().botId,readers:{assignees:openAssignees,
     waitedItem:item=>item.status==="waiting" ? itemWait.exec(item.wait?.text ?? "")?.[1] : undefined,
     slot:item=>Boolean(capacityWaits(itemGoals(item.uid),item.chat?.id).length || nasQueued(item)),
     bundle:uid=>releases.get(uid)?.state==="open",
@@ -2781,6 +2783,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.find,sampleTime:itemTime.sample,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.find,sampleTime:itemTime.sample,readBoard:board.read,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,noteProject,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }
