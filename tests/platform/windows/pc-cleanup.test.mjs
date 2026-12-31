@@ -281,6 +281,21 @@ test("restoring refuses entry names with a backslash or a colon, so nothing is w
 const names = (list) => list.map((entry) => entry.path.split(/[\\/]/u).at(-1)).sort();
 const windowsOnly = { skip: process.platform !== "win32" };
 
+test("a worktree with paths longer than 260 characters is removed whole, also when git's own long path setting is off", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at;
+  git(repo, "config", "core.longpaths", "false");
+  const path = addWorktree(repo, "p-7-long");
+  const deep = join(path, "node_modules", ...Array.from({ length: 6 }, (_, index) => `${index}`.repeat(50)));
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, "big.js"), "cache");
+  assert.ok(join(deep, "big.js").length > 300);
+  const result = await openFor(at).run();
+  assert.deepEqual([result.archived, result.removed, result.failed], [1, 1, []]);
+  assert.equal(existsSync(path), false);
+  assert.doesNotMatch(git(repo, "worktree", "list"), /p-7-long/u);
+  assert.equal(git(repo, "config", "core.longpaths").trim(), "false");
+});
+
 test("folders of an open Item, or with no known Item, stay on the PC", windowsOnly, async (t) => {
   const at = fixture(t), { repo } = at;
   addWork(repo, "AO-P-7-FIX-1"); addWork(repo, "AO-P-8-FIX-1"); addWork(repo, "AO-OTHER-7-FIX-1"); addWork(repo, "handoff"); addWork(repo, "AO-P-7R2-PM-1");
