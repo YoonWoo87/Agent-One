@@ -110,5 +110,6 @@ export function openItemWait({db,scope,releases,deployedSince,repliedSince,worke
   const waitedBy=(uid,now=Date.now())=>db.prepare(`SELECT item_number AS itemNumber,result,what FROM runtime_item_wait WHERE scope=? AND other=?
     UNION ALL SELECT item_number,result,what FROM runtime_item_source WHERE scope=? AND other=? AND ended=0 AND until>? ORDER BY 1`).all(scope,uid,scope,uid,now).map(row=>({...row}));
   const reason=uid=>get.get(scope,uid)?.what;
-  return {saveSource,endSource,source,sourceReady,refuse,refuseUntil,note,save,clear,ready,waitedBy,reason};
+  const live=uid=>Boolean(liveSince(uid));
+  return {live,saveSource,endSource,source,sourceReady,refuse,refuseUntil,note,save,clear,ready,waitedBy,reason};
 }
