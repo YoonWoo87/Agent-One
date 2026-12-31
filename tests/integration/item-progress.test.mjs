@@ -1275,6 +1275,21 @@ for (const marked of [false,true]) test("A planned Item stays planned once its f
   assert.equal(f.deliveries.length,sent+1);
 });
 
+test("Turns spent on other Items do not postpone the next check of a resting Item",async t => {
+  const f=await idleLoop(t);
+  const [first]=await f.finishTurn();
+  assert.match(f.item.wait.text,/^Agent-One 대기 · 지금 일하는 담당이 없음/u);
+  // 같은 대화가 10분마다 다른 일로 차례를 끝내도 처음 정한 시각이 그대로다.
+  for (let step=0; step<4; step++) {
+    t.mock.timers.tick(10*60_000);
+    assert.equal((await f.finishTurn())[0].nextCheckAt,first.nextCheckAt);
+  }
+  await f.reconcile();
+  assert.equal(f.deliveries.filter(delivery=>delivery.text.includes("no_active_work_or_wake")).length,1);
+  // 깨운 뒤에는 다음 시각이 새로 정해진다.
+  assert.ok(Date.parse((await f.finishTurn())[0].nextCheckAt)>Date.now());
+});
+
 test("A planned Item untouched for a day is shown to the secretary once",async t => {
   const f=fixture(t);
   f.item.status="planned"; f.item.updatedAt=Date.now()-25*60*60_000;
