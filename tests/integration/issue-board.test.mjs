@@ -65,6 +65,21 @@ test("the owner's words are shown in the chat that heard them", () => {
   assert.match(v3.report(0)[0], /비서가 아직 답하지 않음$/u);
 });
 
+// 하루에 싣는 수를 넘은 제안은 다음 날로 넘어가지 않고 사라졌다(2026-12-31: 224건 중 179건).
+test("proposals beyond one digest go into the next, and an unsent digest loses none", () => {
+  const f = setup(), now = Date.now(), first = now - 2 * day;
+  for (let index = 0; index < 50; index++) f.reply("a" + index, { proposals: [1, 2, 3].map((each) => `제안 ${index}-${each}`) }, first - day);
+  const shown = (since, at) => f.issues.report(since, at).filter((line) => line.startsWith("제안 ") && !line.includes("다음 요약에"));
+  const one = shown(0, first);
+  assert.equal(one.length, 100);
+  assert.match(f.issues.report(0, first).at(-1), /제안 50건은 다음 요약에/u);
+  assert.deepEqual(shown(0, first + 600_000), one, "not sent yet");
+  const two = shown(first + 600_000, first + day);
+  assert.equal(two.length, 50);
+  assert.equal(new Set([...one, ...two]).size, 150);
+  assert.deepEqual(shown(first + day, now), []);
+});
+
 test("a finished fix without a place to see it asks the secretary to name one", () => {
   const next = (release) => screenNext(JSON.stringify({ disposition: "ready", requiredOutputs: { release } })).screenNext;
   assert.match(next({ commit: "a" }), /까닭도 없습니다.*whereToSee/u);
