@@ -129,3 +129,15 @@ export function updateProjectProgress(directory,ownerId,projectId,{goalId,revisi
     return notes+separator+[(preserved ?? entry)+statusLine,...records.filter(item=>item!==prior)].slice(0,12).join("");
   });
 }
+
+// 같은 프로젝트를 다른 이름으로 적어 갈라진 진행현황을 한 파일로 모은다. 옛 파일은 그대로 두고, 이미 있는 목표는 옮기지 않는다.
+export function mergeProjectBrief(directory,ownerId,projectId,from,to) {
+  const old=readProjectBrief(directory,ownerId,projectId,from);
+  const records=old.slice(old.indexOf(separator)+separator.length).split(/(?=^<!-- goal )/m).filter(item=>item.startsWith("<!-- goal "));
+  if (!records.length) return;
+  withBrief(directory,ownerId,projectId,to,body=>{
+    const goalOf=item=>item.split(" ")[2], at=body.indexOf(separator)+separator.length;
+    const kept=body.slice(at).split(/(?=^<!-- goal )/m).filter(item=>item.trim()), known=new Set(kept.map(goalOf));
+    return body.slice(0,at)+[...kept,...records.filter(item=>!known.has(goalOf(item)))].slice(0,12).map(item=>item.trimEnd()+"\n").join("");
+  });
+}

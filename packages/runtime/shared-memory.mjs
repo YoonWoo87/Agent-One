@@ -84,7 +84,7 @@ export function openSharedMemory({ db, scope, wiki = () => undefined }) {
     const learned = closest(lessons.all(scope).filter((row) => row.role === role && !(review && row.goal === goalId)), (row) => row.text, text,
       { background, least: (row) => projectRef && row.project === projectRef ? near : related });
     const projects = db.prepare("SELECT DISTINCT json_extract(body,'$.projectRef') AS name FROM runtime_assignment WHERE scope=?").all(scope).map(({ name }) => name).filter(Boolean);
-    const notes = review ? [] : closest(db.prepare("SELECT * FROM runtime_library_note WHERE scope=?").all(scope).filter(({ title }) => !foreign(title, projectRef, projects, text)), (row) => row.title, text, { background });
+    const notes = review ? [] : closest(db.prepare("SELECT * FROM runtime_library_note WHERE scope=?").all(scope).filter(({ title }) => !title.startsWith("기능 기록장") && !foreign(title, projectRef, projects, text)), (row) => row.title, text, { background });
     return { ...(ownerProfile.length && { ownerProfile }), ...(learned.length && { lessons: learned.map((row) => ({ what: row.text, evidence: row.evidence, from: row.source })) }),
       ...(notes.length && { libraryNotes: notes.map(({ path, title, excerpt }) => ({ path, title, excerpt })) }), memoryRule };
   }
