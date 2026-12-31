@@ -1,1 +1,0 @@
-- **새 기능** 맡긴 Item이 어느 봇의 어느 단계에 있고 실제로 일하는 중인지 한눈에 보는 **아이템 대시보드**를 더했습니다. 따로 설치할 것 없이 PC와 휴대폰(Tailscale 켜기)에서 엽니다. Windows는 `https://<내 PC의 Tailscale 이름>/agent-one-i02/items`, Mac은 뷰어에 연결한 사설 HTTPS 주소 뒤에 `/items`를 붙입니다. 각자 자기 Item만 보입니다.
