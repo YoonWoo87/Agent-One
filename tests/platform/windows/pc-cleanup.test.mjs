@@ -457,3 +457,30 @@ test("the command line refuses an unknown mode instead of starting a real run", 
   }
   assert.equal(existsSync(join(root, "pc-cleanup-state.json")), false);
 });
+
+test("in a worktree, a secret-looking file is allowed only when git holds exactly the same content", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at;
+  mkdirSync(join(repo, "docker"));
+  writeFileSync(join(repo, "docker", "empty.env"), "# none\n"); writeFileSync(join(repo, ".gitignore"), readFileSync(join(repo, ".gitignore"), "utf8") + "\n*.key\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "env");
+  const settle = (path) => { for (const file of [".gitignore", "docker/empty.env"]) old(join(path, file)); return path; };
+  settle(addWorktree(repo, "p-7-same"));
+  // 무시된 파일은 상태에 나오지 않고, 표시를 꺼 둔 파일은 바뀌어도 깨끗해 보인다.
+  const ignored = settle(addWorktree(repo, "p-7-ignored")), hidden = settle(addWorktree(repo, "p-7-hidden"));
+  writeFileSync(join(ignored, "nas.key"), "x"); old(join(ignored, "nas.key"));
+  git(hidden, "update-index", "--assume-unchanged", "docker/empty.env");
+  writeFileSync(join(hidden, "docker", "empty.env"), "KEY=1\n"); old(join(hidden, "docker", "empty.env"));
+  addWork(repo, "AO-P-7-FIX-1", { "empty.env": "# none\n" });
+  const seen = await openFor(at).preview();
+  assert.deepEqual(names(seen.move), ["p-7-same"]);
+  const files = Object.fromEntries(seen.keep.map((entry) => [entry.path.split(/[\\/]/u).at(-1), [entry.reason, ...entry.files]]));
+  assert.deepEqual(files, { "p-7-ignored": ["looks_secret", "nas.key"], "p-7-hidden": ["looks_secret", "docker/empty.env"], "AO-P-7-FIX-1": ["looks_secret", "empty.env"] });
+});
+
+test("a copy that does not match after the full restore keeps its folder and stops the run", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at;
+  const first = addWork(repo, "AO-P-7-FIX-1"), second = addWork(repo, "AO-P-7-FIX-2");
+  const result = await openFor(at, { archive: () => { throw Object.assign(new Error("restore check failed for 1 of 1 files"), { code: "RESTORE_MISMATCH" }); } }).run();
+  assert.deepEqual([result.removed, result.stopped, result.failed.length], [0, "restore_mismatch", 1]);
+  assert.deepEqual([existsSync(first), existsSync(second)], [true, true]);
+});

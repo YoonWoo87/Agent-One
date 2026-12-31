@@ -239,7 +239,7 @@ export function archiveFolder(source, destination) {
       const restored = join(restore, ...file.path.split("/"));
       return !existsSync(restored) || sha256(restored) !== file.sha256;
     }).concat(dirs.filter((dir) => !existsSync(join(restore, ...dir.split("/")))).map((dir) => ({ path: dir })));
-    if (bad.length) { rmSync(partial, { force: true }); throw new Error(`restore check failed for ${bad.length} of ${manifest.length} files`); }
+    if (bad.length) { rmSync(partial, { force: true }); throw Object.assign(new Error(`restore check failed for ${bad.length} of ${manifest.length} files`), { code: "RESTORE_MISMATCH" }); }
   } catch (error) { rmSync(partial, { force: true }); throw error; }
   finally { rmSync(restore, { recursive: true, force: true }); }
   renameSync(partial, archive);
@@ -307,6 +307,11 @@ function looksSecret(path) {
       || /(^|\/)\.?(secrets?|credentials?|ssh|aws)\//iu.test(path)));
 }
 
+// 작업 사본의 파일이 HEAD에 저장된 것과 내용까지 같은지 본다. git에 없거나 바뀌었거나 확인하지 못하면 아니라고 한다.
+function sameInGit(root, name) {
+  try { return git(root, ["rev-parse", "--verify", `HEAD:${name}`]).trim() === git(root, ["hash-object", "--", name]).trim(); } catch { return false; }
+}
+
 // 배정 폴더(AO-<프로젝트>-<번호>-…)와 작업 사본(<프로젝트>-<번호>-…)의 이름에서 Item 번호를 읽는다.
 function itemNumber(project, name) {
   const lower = name.toLowerCase().replace(/^ao-/u, ""), prefix = project.name.toLowerCase() + "-";
@@ -332,7 +337,7 @@ function keepReason(project, { kind, path, locked }, cutoff, guard) {
   if (newestChange(path) > cutoff) return { reason: "recently_changed" };
   if (containsGit(path, kind === "worktree")) return { reason: "contains_git" };
   const files = [];
-  walk(path, (_, name) => { if (looksSecret(name)) files.push(name); });
+  walk(path, (_, name) => { if (looksSecret(name) && !(kind === "worktree" && sameInGit(path, name))) files.push(name); });
   return files.length ? { reason: "looks_secret", files } : undefined;
 }
 
@@ -414,7 +419,7 @@ function folderFacts(root) {
   try { add(root, false); return { bytes, cacheBytes, changedAt: new Date(newestChange(root)).toISOString() }; } catch { return {}; }
 }
 
-export function openPcCleanup(config, directory, { now = () => Date.now(), freeGb, log = console.error, call, previewOnly = false, once,
+export function openPcCleanup(config, directory, { now = () => Date.now(), freeGb, log = console.error, call, previewOnly = false, once, archive = archiveFolder,
   nasBusy: busy = () => nasInUse(join(directory, "runtime.sqlite")) } = {}) {
   const settings = cleanupSettings(config, process.platform, previewOnly || Boolean(once));
   if (!settings) return undefined;
@@ -472,7 +477,7 @@ export function openPcCleanup(config, directory, { now = () => Date.now(), freeG
           try {
             const destination = freeDestination(join(settings.archiveRoot, project.name, `pc-cleanup-${date}`, candidate.kind === "worktree" ? "worktrees" : "work", basename(candidate.path)));
             const before = contents(candidate.path);
-            const receipt = archiveFolder(candidate.path, destination);
+            const receipt = archive(candidate.path, destination);
             result.archived++; result.bytes += receipt.bytes;
             // 보관하는 동안 Item이 다시 열렸거나 폴더·배포 기록이 바뀌었으면 PC의 것을 지우지 않는다.
             const changed = keepReason(project, candidate, at - settings.retentionDays * day, { ...guard, referenced: referencedPaths(directory) })?.reason
@@ -483,7 +488,11 @@ export function openPcCleanup(config, directory, { now = () => Date.now(), freeG
             if (candidate.kind === "worktree") git(project.path, ["worktree", "remove", "--force", candidate.path]);
             if (existsSync(candidate.path)) rmSync(candidate.path, { recursive: true, force: true });
             result.removed++;
-          } catch (error) { result.failed.push(`${candidate.path}: ${error.message}`); }
+          } catch (error) {
+            result.failed.push(`${candidate.path}: ${error.message}`);
+            // NAS에 쓴 사본이 원본과 다르면 다음 폴더도 믿을 수 없으므로 멈춘다.
+            if (error.code === "RESTORE_MISMATCH") return finish("restore_mismatch");
+          }
         }
       }
       return finish();
