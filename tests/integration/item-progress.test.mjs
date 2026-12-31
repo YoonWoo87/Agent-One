@@ -3769,6 +3769,35 @@ test("A release Item closes only after it is locked and every fix has a producti
   assert.equal((await finish()).state,"completed");
 });
 
+// 2027-01-01: 운영에 켜지고 휴대폰 확인만 남은 여행 배포 Item 5개가 저마다 사흘 뒤까지 기다렸다.
+test("A live release that only awaits a phone check hands it to the newer live release and closes",async t => {
+  const f=await bundleFixture(t);
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  await f.manage("open",{project:"여행"});
+  await f.close();
+  await f.manage("lock",{candidate:f.commit});
+  const phone=()=>f.call("advance_item",{...lookAgain(48,"소유자의 휴대폰 확인"),itemNumber:300,expectedVersion:f.bundle.version});
+  const carry=followUpItem=>f.manage("record",{results:[{itemNumber,outcome:"carried",note:"휴대폰에서 겹침 표시",...(followUpItem ? {followUpItem} : {})}]});
+  const newer=f.add(301,"in_progress");
+  assert.equal((await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"})).state,"open");
+  f.sql("INSERT INTO runtime_release_entry SELECT scope,?,'fix-303',303,commit_id,change,post_check,extra,'loaded',loaded_at,NULL,NULL,NULL FROM runtime_release_entry RETURNING item",newer.uid);
+  assert.equal((await f.call("release_bundle",{action:"lock",itemNumber:301,candidate:f.commit})).state,"locked");
+  // 새 배포가 운영에 켜지기 전에는 넘기지 않고, 따로 기다리는 것도 막지 않는다.
+  assert.equal((await carry(301)).reason,"carry_target_required");
+  assert.equal((await phone()).state,"waiting");
+
+  const live=await f.call("release_bundle",{action:"record",itemNumber:301,results:[{itemNumber:303,outcome:"applied",note:"운영에서 확인"}]});
+  assert.deepEqual(live.olderReleases,[{releaseItem:300,items:[itemNumber]}]);
+  const refused=await phone();
+  assert.deepEqual([refused.reason,refused.releaseItem],["carry_to_newer_release",301]);
+  for (const wrong of [undefined,300,303]) assert.equal((await carry(wrong)).reason,"carry_target_required");
+  assert.equal((await carry(301)).state,"recorded");
+  assert.equal((await f.call("complete_existing_item",{itemNumber:300,expectedVersion:f.bundle.version,basis:"남은 확인을 301로 넘김"})).state,"completed");
+  const kept=(await f.call("item_progress",{itemNumber:301})).release.items.find(entry=>entry.itemNumber===itemNumber);
+  assert.deepEqual([kept.state,kept.postDeployCheck],["loaded","배포 Item 300에서 넘어온 확인: 휴대폰에서 겹침 표시"]);
+  assert.equal((await f.call("complete_existing_item",{itemNumber:301,expectedVersion:newer.version,basis:"끝"})).reason,"release_unfinished");
+});
+
 // 배포가 하루 넘게 밀린 사이 끝난 수정이 다음 묶음으로만 가서 한 번 더 배포해야 했다(2026-12-27 Item 270·276).
 test("Fixes finished after the lock ship with a release that has not gone out or is redeployed, and its first live fix wakes waiting Items",async t => {
   const f=await bundleFixture(t), later="e".repeat(40);

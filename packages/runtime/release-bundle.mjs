@@ -2,7 +2,7 @@
 const day=24*60*60_000;
 const commitPattern=/^[a-f0-9]{40}$/u;
 const line=(value,max)=>typeof value==="string" && value.trim()!=="" && value.isWellFormed() && value.length<=max;
-const outcomes=new Set(["applied","excluded","rolled_back"]);
+const outcomes=new Set(["applied","excluded","rolled_back","carried"]);
 
 // 화면이 바뀐 수정인데 소유자가 볼 곳이 회신에 없으면 비서에게 그 자리에서 적게 한다. 일은 막지 않는다.
 export function screenNext(reply) {
@@ -109,10 +109,20 @@ export function openReleaseBundle({db,scope,transaction}) {
     });
   }
 
-  function record(uid,results) {
+  // 배포는 끝났고 휴대폰 확인 같은 것만 남은 묶음은, 같은 프로젝트에서 뒤에 나가 이미 켜진 배포가 그 확인을 이어받는다.
+  // 확인은 가장 새 판에서 한 번만 하면 되는데 지난 묶음마다 따로 열려 있었다(2027-01-01 Item 270·280·290·303·310).
+  const later=uid=>db.prepare(`SELECT n.item,n.item_number FROM runtime_release_bundle o JOIN runtime_release_bundle n ON n.scope=o.scope AND n.project=o.project
+    WHERE o.scope=? AND o.item=? AND o.state='locked' AND n.state='locked' AND n.rowid>o.rowid ORDER BY n.rowid DESC`).all(scope,uid);
+  const unchecked=uid=>entries(uid).filter(row=>row.state==="loaded").map(row=>row.item_number);
+  const carryTo=(uid,isLive)=>unchecked(uid).length ? later(uid).find(row=>isLive(row.item))?.item_number : undefined;
+  const carryFrom=uid=>db.prepare(`SELECT o.item,o.item_number FROM runtime_release_bundle o JOIN runtime_release_bundle n ON n.scope=o.scope AND n.project=o.project
+    WHERE n.scope=? AND n.item=? AND n.state='locked' AND o.state='locked' AND o.rowid<n.rowid ORDER BY o.rowid`).all(scope,uid)
+    .map(row=>({releaseItem:row.item_number,items:unchecked(row.item)})).filter(row=>row.items.length);
+
+  function record(uid,results,isLive=()=>false) {
     if (!Array.isArray(results) || !results.length || results.length>50 || results.some(result=>!Number.isSafeInteger(result?.itemNumber) ||
         !outcomes.has(result.outcome) || !line(result.note,300) || result.followUpItem!==undefined && !(Number.isSafeInteger(result.followUpItem) && result.followUpItem>0)))
-      throw Error("results lists up to 50 of itemNumber, outcome (applied, excluded or rolled_back), note and optional followUpItem");
+      throw Error("results lists up to 50 of itemNumber, outcome (applied, excluded, rolled_back or carried), note and optional followUpItem");
     return transaction(()=>{
       const bundle=get(uid);
       if (!bundle) return {state:"rejected",reason:"not_open_bundle"};
@@ -121,14 +131,21 @@ export function openReleaseBundle({db,scope,transaction}) {
         const row=rows.get(itemNumber);
         const reason=!row ? "not_in_bundle" : outcome!=="excluded" && bundle.state==="open" ? "bundle_not_locked" :
           outcome!=="excluded" && row.state==="pending" ? "load_unconfirmed" :
+          outcome==="carried" && (row.state!=="loaded" || !later(uid).some(next=>next.item_number===followUpItem && isLive(next.item) &&
+            !entries(next.item).some(entry=>entry.item===row.item))) ? "carry_target_required" :
           outcome==="excluded" && row.state!=="pending" && (followUpItem===undefined || followUpItem===itemNumber) ? "follow_up_required" : undefined;
         if (reason) return {state:"rejected",reason,item:itemNumber,
-          ...(reason==="follow_up_required" ? {next:"뺀 수정은 원래 번호를 적은 새 Item으로 이어서 고치고 그 번호를 followUpItem에 넣으세요."} : {})};
+          ...(reason==="follow_up_required" ? {next:"뺀 수정은 원래 번호를 적은 새 Item으로 이어서 고치고 그 번호를 followUpItem에 넣으세요."} : {}),
+          ...(reason==="carry_target_required" ? {next:"아직 확인하지 못한 수정만, 같은 프로젝트에서 이 묶음 뒤에 배포돼 이미 운영에 켜진 배포 Item으로 넘깁니다. 그 번호를 followUpItem에, 남은 확인을 note에 적으세요."} : {})};
       }
-      for (const {itemNumber,outcome,note,followUpItem} of results)
+      for (const {itemNumber,outcome,note,followUpItem} of results) {
+        if (outcome==="carried") db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,state,loaded_at)
+          SELECT scope,?,item,item_number,commit_id,change,?,extra,'loaded',loaded_at FROM runtime_release_entry WHERE scope=? AND bundle=? AND item_number=?`)
+          .run(later(uid).find(next=>next.item_number===followUpItem).item,`배포 Item ${bundle.item_number}에서 넘어온 확인: ${note.trim()}`,scope,uid,itemNumber);
         db.prepare(`UPDATE runtime_release_entry SET applied_at=CASE WHEN ?<>'applied' THEN NULL WHEN state='applied' THEN applied_at ELSE ? END,
           state=?,note=?,follow_up=? WHERE scope=? AND bundle=? AND item_number=?`)
           .run(outcome,Date.now(),outcome,note.trim(),followUpItem ?? null,scope,uid,itemNumber);
+      }
       return {state:"recorded"};
     });
   }
@@ -137,8 +154,8 @@ export function openReleaseBundle({db,scope,transaction}) {
   function closeBlocked(uid) {
     const bundle=get(uid);
     if (!bundle || bundle.state==="done") return;
-    const waiting=entries(uid).filter(row=>!["applied","excluded"].includes(row.state)).map(row=>row.item_number);
-    if (waiting.length) return {items:waiting,next:"실린 수정마다 운영에서 확인하고 release_bundle의 record로 결과를 적은 뒤 닫으세요."};
+    const waiting=entries(uid).filter(row=>!["applied","excluded","carried"].includes(row.state)).map(row=>row.item_number);
+    if (waiting.length) return {items:waiting,next:"실린 수정마다 운영에서 확인하고 release_bundle의 record로 결과를 적은 뒤 닫으세요. 확인만 남았고 뒤에 나간 배포가 이미 켜졌으면 carried로 그 배포 Item에 넘기고 닫으세요."};
   }
 
   // 첫 수정이 실린 지 하루가 지났거나 지금 배포하기로 했으면 배포 Item의 대화를 깨운다. 잠그지 않으면 하루에 한 번 다시 알린다.
@@ -176,5 +193,5 @@ export function openReleaseBundle({db,scope,transaction}) {
   // 어떤 방법으로 배포했든, 그 시각 뒤에 운영에서 확인된 첫 수정의 시각.
   const appliedSince=(uid,at)=>db.prepare("SELECT min(applied_at) AS at FROM runtime_release_entry WHERE scope=? AND bundle=? AND state='applied' AND applied_at>?").get(scope,uid,at).at;
 
-  return {lockedFor,appliedSince,get,openFor,validate,ready,reserve,cancelPending,settle,open,lock,record,closeBlocked,due,request,view,waitingIn};
+  return {lockedFor,appliedSince,get,openFor,validate,ready,reserve,cancelPending,settle,open,lock,record,carryTo,carryFrom,closeBlocked,due,request,view,waitingIn};
 }

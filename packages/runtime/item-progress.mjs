@@ -836,7 +836,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     }
     const {item}=await show(itemNumber);
     const reply=result=>({...summary(item),...result,...(releases.get(item.uid) ? {release:releases.view(item.uid)} : {})});
-    if (action==="record") return reply(releases.record(item.uid,results));
+    if (action==="record") {
+      const recorded=releases.record(item.uid,results,waits.live), older=recorded.state==="recorded" && waits.live(item.uid) ? releases.carryFrom(item.uid) : [];
+      return reply({...recorded,...(older.length ? {olderReleases:older,
+        next:"이 프로젝트의 지난 배포 Item이 확인만 남은 채 열려 있습니다(olderReleases). 새 판에서 한 번에 확인하도록, 그 Item의 대화에서 record의 carried로 남은 확인을 이 Item에 넘기고 닫으세요."} : {})});
+    }
     if (closedItem(item.status)) return rejected(item,"item_state_changed");
     if (action==="open") {
       if (formalItem.get(item.uid)) return rejected(item,"formal_binding_exists");
@@ -2297,6 +2301,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (!isWorking(item.status) || waitForItem!==undefined || wakeId || nextActions.length || externalBlock!==undefined || remediation!==undefined ||
           approvalQuestion!==undefined || failedFollowupId!==undefined || undeliveredLinks!==undefined || resumeBlockedTask!==undefined)
         return rejected(item,"invalid_wait_until");
+      // 휴대폰 확인만 남은 지난 배포는 따로 기다리지 않고 더 새 배포가 이어받는다.
+      const newer=waitUntil.source?.producer==="owner" && releases.carryTo(item.uid,waits.live);
+      if (newer) return {...rejected(item,"carry_to_newer_release"),releaseItem:newer,
+        next:`더 새 배포(Item ${newer})가 이미 운영에 켜져 있습니다. 따로 기다리지 말고 release_bundle의 record에서 아직 확인하지 못한 수정을 carried로 적어(followUpItem은 ${newer}, note는 남은 확인) 넘긴 뒤 이 Item을 닫으세요. 확인은 새 판에서 한 번만 합니다.`};
       const refusal=waits.refuseUntil(input,capacityWaits(itemGoals(item.uid),item.chat?.id).length>0,item.uid);
       if (refusal) return {...rejected(item,refusal.reason),...refusal};
       const {activeWorkers,unknown}=await observeDispatches(item);
