@@ -1,6 +1,5 @@
 // 열린 Item이 어느 단계에 있고 누가 일하는지 5분마다 남긴 기록으로 보여 주는 읽기 전용 화면. 모델과 Orca를 부르지 않는다.
 import { randomBytes } from "node:crypto";
-import { timeStates } from "./item-time.mjs";
 
 const minute = 60_000, hour = 60 * minute;
 // 5분마다 새로 확인하므로, 이만큼 지나면 화면의 상태를 지금 상태로 믿지 않게 알린다.
@@ -8,13 +7,14 @@ const staleAfter = 15 * minute;
 const historySince = 48 * hour, historyRows = 12;
 const deployed = new Set(["succeeded", "deployed"]), deployEnded = new Set([...deployed, "failed", "prepared", "needs_rebase", "recovery_required"]);
 const roles = { secretary: "비서", software_pm: "개발 PM", ui_ux_pm: "디자인 PM", quant_pm: "퀀트 PM", audit_pm: "감사 PM", ot: "검수 봇", technical_research: "기술조사 봇", wiki: "도서관 봇" };
+const spanNames = { assigned: "맡긴 봇이 움직이지 않음", owner: "내 답을 기다림", slot: "실행 자리나 NAS 차례를 기다림", bundle: "실을 수정을 모음", hold: "정한 시각이나 외부 일을 기다림", planned: "시작 전", empty: "맡긴 봇 없음" };
 export const steps = ["접수", "작업", "검수", "배포", "확인"];
 const groups = [
   ["me", "내 차례", "답하거나 확인하시면 이어집니다."],
   ["still", "움직임 없음", "맡긴 봇이 없거나, 맡긴 뒤 움직임이 보이지 않습니다. 비서가 다시 확인합니다."],
   ["go", "일하는 중", "Orca에서 봇이 실제로 움직이는 것을 본 Item입니다."],
   ["wait", "기다리는 중", "순서나 정해 둔 시각이 오면 이어집니다."],
-  ["plan", "시작 전", "아직 시작하지 않은 Item입니다."],
+  ["plan", "시작 전", "아직 시작하지 않았거나 뒤로 미룬 Item입니다."],
 ];
 
 const two = (value) => String(value).padStart(2, "0");
@@ -38,7 +38,7 @@ export function openItemBoard({ db, scope, itemGoals }) {
     for (const item of items) {
       const question = item.question ? item.question.text ?? item.question.decisions?.[0]?.question : "";
       add.run(scope, item.uid, item.number, String(item.title ?? ""), String(item.status ?? ""), String(item.wait?.text ?? ""),
-        typeof question === "string" ? question.slice(0, 600).toWellFormed() : "", String(item.chat?.id ?? ""), JSON.stringify(workingOf(item)), now);
+        typeof question === "string" ? (question.length > 600 ? `${question.slice(0, 600).toWellFormed()}…` : question) : "", String(item.chat?.id ?? ""), JSON.stringify(workingOf(item)), now);
     }
   }
 
@@ -100,7 +100,7 @@ export function openItemBoard({ db, scope, itemGoals }) {
         text: `${topic(active.at(-1).title)} · ${lasting(now - (active.at(-1).sending_at ?? time.started_at))}` };
       // 확인한 뒤에 회신이 왔다. 다음 확인 전까지는 비서가 받을 차례다.
       if (state === "work" && card.working.length) return { who: "비서", text: `${roles[card.sent.at(-1)?.role] ?? "담당 봇"}의 회신을 확인할 차례` };
-      if (secretaryOnly(card)) return groupOf.get(card) === "go" ? { who: "비서", text: `처리 중 · ${since}` } : { text: "비서 대화는 일하는 중이지만 이 Item의 일인지는 알 수 없음" };
+      if (secretaryOnly(card)) return groupOf.get(card) === "go" ? { who: "비서", text: `처리 중 · ${lasting(now - Math.max(time.started_at, ...card.sent.map((entry) => entry.replied_at ?? 0)))}` } : { text: "비서 대화는 일하는 중이지만 이 Item의 일인지는 알 수 없음" };
       if (state === "owner") return { text: `질문에 답을 기다림 · ${since}` };
       if (state === "assigned") {
         const last = card.sent.filter((entry) => !entry.replied).at(-1);
@@ -108,7 +108,7 @@ export function openItemBoard({ db, scope, itemGoals }) {
       }
       if (state === "slot") return { text: `실행 자리나 NAS 차례를 기다림 · ${since}` };
       if (state === "bundle") return { text: "실을 수정을 모으는 중" };
-      if (state === "planned") return { text: "아직 맡기지 않음" };
+      if (state === "planned") return { text: card.sent.length ? "뒤로 미룸" : "아직 맡기지 않음" };
       if (row.wait && ["item", "hold"].includes(state)) { const { note, where } = waitText(card); return { text: note, where }; }
       if (state === "hold") return { text: `외부 문제나 예약된 시각을 기다림 · ${since}` };
       return { text: `지금 맡긴 봇 없음 · ${since}` };
@@ -118,12 +118,12 @@ export function openItemBoard({ db, scope, itemGoals }) {
       const from = now - historySince;
       const spans = query("SELECT * FROM runtime_item_time WHERE scope=? AND item=? AND coalesce(ended_at,seen_at)>? ORDER BY started_at", scope, card.row.item, from)
         .filter((span) => span.state !== "work" && (span.ended_at === null || span.ended_at - span.started_at > 6 * minute))
-        .map((span) => ({ at: span.started_at, to: span.ended_at, text: span.state === "item" ? `${span.detail}번을 기다림` : timeStates[span.state] }));
+        .map((span) => ({ at: span.started_at, to: span.ended_at, text: span.state === "item" ? `${span.detail}번을 기다림` : spanNames[span.state] }));
       const events = card.sent.flatMap((entry) => [
         ...(entry.sending_at > from ? [{ at: entry.sending_at, text: `${roles[entry.role] ?? "담당 봇"}에게 맡김 · ${topic(entry.title)}` }] : []),
         ...(entry.replied_at > from ? [{ at: entry.replied_at, text: `${roles[entry.role] ?? "담당 봇"}이 회신함` }] : [])]);
       return [...spans, ...events].sort((a, b) => a.at - b.at).slice(-historyRows)
-        .map(({ at, to, text }) => ({ time: when(at, now) + (to === undefined ? "" : to === null ? "부터" : `~${sameDay(at, to) ? clock(to) : when(to, now)}`), text }));
+        .map(({ at, to, text }) => ({ time: when(at, now) + (to === undefined ? "" : to === null ? "부터" : `~${sameDay(at, to) ? clock(to) : sameDay(to, now) ? `오늘 ${clock(to)}` : when(to, now)}`), text }));
     }
 
     return { checkedAt: board.length ? Math.max(...board.map((row) => row.seen_at))
