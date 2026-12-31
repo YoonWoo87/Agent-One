@@ -1248,6 +1248,33 @@ for (const marked of [false,true]) test("A failed chat that runs again, for exam
   assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
 });
 
+// 예정 Item은 차례 끝에 훑는 목록(진행 중·대기)에 없어, 한도가 풀려 대화가 돌아온 뒤에도 실패 기록이 남았고 다른 대화가 막힘으로 표시했다(2026-12-31 Item 305).
+for (const marked of [false,true]) test("A planned Item stays planned once its failed chat finishes a turn again: "+(marked ? "visible blocker" : "ledger only"),async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  f.item.status="planned"; f.item.updatedAt=Date.now()-25*60*60_000;
+  f.page=()=>({botId,items:structuredClone(f.items)});
+  f.recoveryOutcome=()=>({status:"done",outcome:"failure"});
+  const pass=async()=>{ for (let step=0; step<12; step++) { t.mock.timers.tick(60*60_000); await f.reconcile(); } };
+  await pass();
+  const sent=f.deliveries.length;
+  assert.equal(sent,4);
+  if (marked) { fromAnotherChat(f); await f.finishTurn(); assert.match(f.item.wait.text,/^Agent-One 막힘/u); }
+  // 이 Item을 읽지 않고 다른 일만 한 차례도 대화가 돌아왔다는 증거다.
+  f.item.chat={id:chatId};
+  await f.finishTurn();
+  assert.equal(f.item.status,"planned");
+  fromAnotherChat(f);
+  await f.finishTurn();
+  assert.equal(f.item.status,"planned");
+  assert.deepEqual((await f.call("list_stuck_item_chats",{})).items,[]);
+  // 실패해 보지 못한 안내를 한 번 더 받는다.
+  f.item.chat={id:chatId}; f.recoveryOutcome=undefined;
+  t.mock.timers.tick(60*60_000); await f.reconcile();
+  assert.match(f.deliveries.at(-1).text,/planned_stale/u);
+  assert.equal(f.deliveries.length,sent+1);
+});
+
 test("A planned Item untouched for a day is shown to the secretary once",async t => {
   const f=fixture(t);
   f.item.status="planned"; f.item.updatedAt=Date.now()-25*60*60_000;
