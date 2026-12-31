@@ -6,13 +6,14 @@ import { openNasScript } from "./nas-script.mjs";
 import { openWorkCapacity, readPc } from "./work-capacity.mjs";
 import { activeDrain } from "./update-drain.mjs";
 import { watchRegisteredItemReplies } from "./registered-item-replies.mjs";
-import { readProjectBrief, updateProjectProgress } from "./project-session.mjs";
+import { mergeProjectBrief, readProjectBrief, updateProjectProgress } from "./project-session.mjs";
 import { openLibraryWiki } from "./library-wiki.mjs";
 import { openItemArchive } from "./item-archive.mjs";
 import { openUsageMeter } from "./usage-meter.mjs";
 import { openLibraryCuration } from "./library-curation.mjs";
 import { screenNext } from "./release-bundle.mjs";
 import { openDecisionDigest } from "./decision-digest.mjs";
+import { openWorkNotes } from "./work-notes.mjs";
 import { openSharedMemory } from "./shared-memory.mjs";
 import { openImprovementCycle } from "./improvement-cycle.mjs";
 import { openIssueBoard } from "./issue-board.mjs";
@@ -87,18 +88,19 @@ export function openRuntime(config, directory, dependencies = {}) {
     ...(dependencies.runNasScript ? {runScript:dependencies.runNasScript} : {})});
   const terminalHandle = dependencies.callOrca ? dependencies.terminalHandle : process.env.ORCA_TERMINAL_HANDLE?.trim();
   const briefDirectory = config.projectBriefDirectory ?? directory;
+  const workNotes = openWorkNotes({db,scope});
   const originFor = (goalId, revision) => db.prepare("SELECT bot AS botId, chat AS chatId FROM runtime_origin WHERE scope=? AND goal=? AND revision=?")
     .get(scope, goalId, revision);
   const latestGoal = goalId => db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
     .get(ownerId,projectId,goalId);
   const writeProgress = progress => updateProjectProgress(briefDirectory,ownerId,projectId,
-    {...progress,projectRef:items.formalProjectFor(progress.goalId)});
+    {...progress,projectRef:workNotes.canonical(items.formalProjectFor(progress.goalId))});
   const experiences = new ExperienceLedger(path,ledger);
   const sharedMemory = openSharedMemory({db,scope,wiki:()=>librarian && archive.wiki && !libraryPaused()
     ? {list:async()=>(await wikiFor().list({libraryId})).files,read:path=>wikiFor().read({libraryId,path})} : undefined});
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,sendWake:dependencies.sendWake,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
-    nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction,memoryFor:sharedMemory.forAssignment,libraryChat:()=>libraryCuration.askAddress()});
+    nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction,memoryFor:sharedMemory.forAssignment,notesFor:workNotes.forAssignment,projectNames:workNotes.names,libraryChat:()=>libraryCuration.askAddress()});
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
   const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending,
@@ -345,7 +347,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const usageMeter = openUsageMeter({db, scope, ...(dependencies.callOrca && {files:dependencies.transcriptFiles ?? (()=>[])})});
   // 공식 수락이 드물어도 닫힌 Item과 체크포인트가 위키에 들어가도록 하루 한 번 도서관봇에게 정리를 맡긴다.
   const libraryCuration = openLibraryCuration({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
-    enabled:()=>checkpointCapture && !libraryPaused() && Boolean(librarian && archive.wiki),lessonsFor:sharedMemory.forCuration,
+    enabled:()=>checkpointCapture && !libraryPaused() && Boolean(librarian && archive.wiki),lessonsFor:sharedMemory.forCuration,cardsFor:workNotes.forCuration,
     librarianBot:()=>{ try { const wiki=assignments.binding("wiki"); return Object.keys(wiki.skills ?? {}).includes("library-wiki") ? wiki.botId : undefined; } catch { return undefined; } }});
   const eventFor = (goal, revision) => db.prepare(
     "SELECT producer,event FROM runtime_archive_events WHERE scope=? AND goal=? AND revision=?"
@@ -615,6 +617,11 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="owner_answers") { const ownerProfile=sharedMemory.profileFor(); return {...await items.searchAnswers(input.query),...(ownerProfile.length && {ownerProfile})}; }
       if (action==="improvement_cycle") return improvement.cycle(input);
       if (action==="owner_profile") return sharedMemory.profile(input);
+      if (action==="work_notes") {
+        const {joined,...result}=workNotes.manage(input);
+        for (const {from,to} of joined) mergeProjectBrief(briefDirectory,ownerId,projectId,from,to);
+        return result;
+      }
       if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
@@ -651,7 +658,7 @@ export function openRuntime(config, directory, dependencies = {}) {
         if (items.formalProjectFor(goal.goalId)===projectRef)
           recordRevocationProgress(goal.goalId,goal.revision,JSON.parse(goal.value).objective);
       }
-      return {projectId,...(projectRef && {projectRef}),brief:readProjectBrief(briefDirectory,ownerId,projectId,projectRef)};
+      return {projectId,...(projectRef && {projectRef}),brief:readProjectBrief(briefDirectory,ownerId,projectId,workNotes.canonical(projectRef))};
     }
     if (action==="record_project_progress") {
       if (role!=="producer") throw Error("Only the secretary can record project progress");
@@ -688,7 +695,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
       if (!assignments.isHistoricalStalePm(input)) await items.noteRepairCollected(input,result);
       const ownerScripts=result.reply ? nasScript.ownerScripts(result.reply) : [];
-      if (result.reply) Object.assign(result,issueBoard.raisedBy(input.assignmentId),screenNext(result.reply));
+      if (result.reply) Object.assign(result,issueBoard.raisedBy(input.assignmentId),screenNext(result.reply),await workNotes.check(input.assignmentId,result.reply));
       return ownerScripts.length ? {...result,ownerScripts,
         ownerScriptsNext:"이 스크립트들은 소유자 승인이 필요합니다. 배포 승인을 물을 때 prerequisite에 함께 적어 한 번에 물으세요."} : result;
     }
@@ -730,13 +737,13 @@ export function openRuntime(config, directory, dependencies = {}) {
         const prior=originFor(goalId,revision);
         if (latest?.revision===revision && prior?.botId===bot && prior.chatId===chatId) {
           writeLink?.();
-          return {goalId,revision,state:"linked",chatId,...(input.itemNumber!==undefined && {itemNumber:input.itemNumber}),...items.noteProject(goalId,input.projectRef)};
+          return {goalId,revision,state:"linked",chatId,...(input.itemNumber!==undefined && {itemNumber:input.itemNumber}),...items.noteProject(goalId,workNotes.canonical(input.projectRef))};
         }
       }
       const registered=await registerChatBaseline({goalId,revision,objective,requiredTestIds},origin,input.approvalEventId);
       writeLink?.();
       const ownerProfile=sharedMemory.profileFor(input.projectRef);
-      return {...registered,...(input.itemNumber!==undefined && {itemNumber:input.itemNumber}),...items.noteProject(goalId,input.projectRef),...(ownerProfile.length && {ownerProfile})};
+      return {...registered,...(input.itemNumber!==undefined && {itemNumber:input.itemNumber}),...items.noteProject(goalId,workNotes.canonical(input.projectRef)),...(ownerProfile.length && {ownerProfile})};
     }
     if (action==="register_goal" && role==="producer") return registerGoal(input);
     if (action==="goal_status" && role==="producer") {

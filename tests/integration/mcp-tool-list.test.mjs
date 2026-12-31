@@ -46,7 +46,7 @@ test("evaluator tools/list never carries the secretary's Item chat transfer", ()
 const producerTools = ["advance_item", "assign_rework", "assign_role", "bind_formal_item", "collect_role", "complete_existing_item", "complete_formal_item",
   "evidence", "finish", "finish_track", "goal_status", "improvement_cycle", "issue_board", "item_progress", "link_followup", "list_experiences", "list_stuck_item_chats", "nas_deploy_preflight", "nas_deploy_status", "nas_deploy_submit", "nas_operation_list", "nas_operation_run", "nas_script_run", "owner_answers", "owner_checks", "owner_profile",
   "propose_experience", "read_project_progress", "reassign_role", "record_decision", "record_project_progress", "register_chat_goal", "register_goal", "register_nas_operation", "release_bundle", "replace_candidate",
-  "replay_archive", "resume_item_wait", "search", "submit", "transfer_item_chat", "wait_role", "withdraw_experience"];
+  "replay_archive", "resume_item_wait", "search", "submit", "transfer_item_chat", "wait_role", "withdraw_experience", "work_notes"];
 const evaluatorTools = ["evidence", "inspect", "ot", "read_project_progress", "verify_experience"];
 const names = (role, checkpointCapture) => listTools(role, checkpointCapture).map((tool) => tool.name).sort();
 

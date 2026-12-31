@@ -4,7 +4,7 @@ import {mkdtempDisposableSync,readFileSync,realpathSync,writeFileSync} from "nod
 import {homedir,tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import {installTeam,readTiers,renderTeam,teamRule,teams} from "../../packages/profile-binding/team-agents.mts";
+import {installTeam,readTiers,renderTeam,compactTeamRule,teamRule,teams} from "../../packages/profile-binding/team-agents.mts";
 import {secretaryPolicy} from "../../packages/runtime/orca-wait-command-hook.mjs";
 
 const scratch=()=>{
@@ -84,9 +84,9 @@ test("every PM team has one member of each grade and the rule names them by grad
     assert.deepEqual(Object.keys(byTier).sort(),["critical","deep","light","standard"],role);
     assert.equal(byTier.deep!.length,1);
     assert.equal(byTier.critical!.length,1);
-    assert.equal(teams[role].filter(({writes})=>writes).length,1,role);
+    assert.equal(teams[role].filter(({writes,turns})=>writes && !turns).length,1,role);
     const rule=teamRule(role)!;
-    for (const {name} of teams[role]) assert.ok(rule.includes(name),role+" "+name);
+    for (const {name} of teams[role].filter(({turns})=>!turns)) assert.ok(rule.includes(name),role+" "+name);
     assert.match(rule,/You plan, assign and check[\s\S]*수석연구원[\s\S]*model line/u);
   }
   assert.match(renderTeam("audit_pm",readTiers()).find(({path})=>path.endsWith("audit-chief.md"))!.text,/수석연구원, critical/u);
@@ -140,4 +140,19 @@ test("secretary close rule matches what complete_existing_item refuses",()=>{
   assert.doesNotMatch(text,/끝나지 않은 배정이 있으면 닫지 않는다/u);
   assert.match(text,/담당이 지금 일하고 있거나 아직 읽지 않은 회신이 있으면 닫지 않는다/u);
   assert.match(text,/회신 없이 남은 배정 기록은 닫기를 막지 않고/u);
+});
+
+test("a project with shared notes has the runner merge and test, and uses the reviewer only for sensitive changes",()=>{
+  const rule=compactTeamRule("software_pm")!;
+  for (const name of ["dev-scout","dev-builder","dev-runner","dev-reviewer","dev-investigator","dev-chief"]) assert.ok(rule.includes(name),name);
+  assert.match(rule,/dev-reviewer only when release\.sensitive is not empty/u);
+  assert.doesNotMatch(rule,/before you reply/u);
+  assert.ok(compactTeamRule("quant_pm")!.endsWith(teamRule("quant_pm")!));
+  assert.equal(compactTeamRule("wiki"),undefined);
+  // 쪽지를 읽으라는 말은 모든 공급자의 팀원 파일에 같게 들어간다.
+  const files=renderTeam("software_pm",readTiers());
+  for (const {path,text} of files) assert.match(text,/작업 쪽지\(handoff 폴더의 \.md\) 경로가 있으면 가장 먼저 읽고/u,path);
+  const runner=files.find(({path})=>path.endsWith("dev-runner.md"))!.text;
+  assert.match(runner,/model: haiku\n[\s\S]*maxTurns: 40/u);
+  assert.doesNotMatch(runner,/실패한 시험만 다시 돌려 고치고/u);
 });

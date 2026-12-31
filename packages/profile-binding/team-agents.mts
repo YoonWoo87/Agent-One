@@ -7,7 +7,7 @@ type Tier="light"|"standard"|"deep"|"critical";
 const tierNames=["light","standard","deep","critical"] as const;
 type Setting={model:string;effort:string};
 type Tiers=Record<"claude"|"codex",Record<Tier,Setting>>;
-type Member={name:string;tier:Tier;effort?:string;writes?:boolean;tools:string;use:string;work:string};
+type Member={name:string;tier:Tier;effort?:string;turns?:number;writes?:boolean;tools:string;use:string;work:string};
 
 // Role instructions name tiers only. This table is the one place with model names.
 const defaults:Tiers={
@@ -33,6 +33,8 @@ export const teams:Record<string,Member[]>={
       work:"관련 파일과 줄 번호를 찾는다. 원인을 단정하지 않는다."},
     {name:"dev-builder",tier:"standard",writes:true,tools:build,use:"원인과 변경 범위가 정해진 구현, 수정, 시험 작성에 쓴다.",
       work:"실패하는 시험을 먼저 확인하고 최소 범위로 고친 뒤 관련 시험을 실행한다."},
+    {name:"dev-runner",tier:"light",turns:40,writes:true,tools:build,use:"끝난 수정을 묶음 브랜치에 합치고, 정해 준 시험과 타입 검사를 돌리고, 화면을 캡처할 때 쓴다. 코드를 고치지 않는다.",
+      work:"정해 준 순서대로 합치고 시험하고 캡처한다. 충돌이 나거나 시험이 실패하면 고치지 말고 합치기를 취소한 뒤 충돌한 파일이나 실패한 시험 이름과 원문 경로를 돌려준다. 결과는 작업 쪽지에 커밋, 명령, 통과 수, 캡처 경로로 적는다."},
     {name:"dev-reviewer",tier:"standard",tools:run,use:"구현을 만들지 않은 시각에서 변경분의 결함을 찾을 때 쓴다. 공식 독립 검수를 대신하지 않는다.",
       work:"파일을 바꾸지 않는다. 변경분과 기준을 대조해 재현 조건이 있는 결함만 적는다."},
     {name:"dev-investigator",tier:"deep",tools:run,use:"deep 배정이거나 선임연구원이 원인을 찾지 못한 문제 하나에 쓴다. 풀 질문 한 줄과 앞선 시도의 결과를 함께 준다.",
@@ -78,6 +80,9 @@ export const teams:Record<string,Member[]>={
   ],
 };
 
+// 배정마다 하나인 작업 쪽지를 팀원이 함께 읽고 쓴다. 지시에 경로가 없으면 지금처럼 일한다.
+const sharedNote="지시에 작업 쪽지(handoff 폴더의 .md) 경로가 있으면 가장 먼저 읽고, 거기 적힌 위치와 결정은 다시 찾지 않는다.";
+const noteBack="끝나면 새로 찾은 파일과 줄, 정한 것과 이유, 시험 명령과 결과를 그 쪽지의 맞는 자리에 고쳐 적는다. 쪽지는 60줄을 넘기지 않는다.";
 const answer="마지막 답은 한국어로 10줄 이내로 쓴다. 결과, 근거 파일 경로, 확인하지 못한 점을 적고 긴 로그나 원문은 붙이지 않는다. 받은 지시가 틀렸다고 보면 이견과 근거를 한 줄을 더한다. 받은 범위를 벗어난 일이 필요하면 하지 말고 이유를 적는다. 키, 토큰, 인증 파일은 읽거나 출력하지 않는다.";
 // 팀원 대화의 저장된 문맥은 5분 동안 요청이 없으면 사라져 다음 요청에서 전체를 다시 쓴다(2026-12-22 측정: 팀원 사용량의 약 13%).
 const waiting="명령 하나를 3분 넘게 기다리지 않는다. 더 걸리는 시험이나 빌드는 백그라운드로 실행해 출력을 파일에 남기고, 한 번에 3분 안쪽으로 나눠 끝났는지 확인한다. 실행한 명령이 끝난 결과를 확인하기 전에는 마지막 답을 쓰지 않는다. 몇 분 넘게 걸리거나 메모리를 1GB 넘게 쓸 계산은 명령 첫 줄에 `# agent-one:heavy`를 적어 PC 전체에서 차례로 돌게 한다.";
@@ -104,6 +109,26 @@ export function teamRule(role:string) {
     "답변, 진행 안내, 인계는 팀원 결과가 영어여도 한국어로 쓴다.";
 }
 
+// 켜진 프로젝트의 짧은 분담. 작업 쪽지를 함께 읽고 쓰며, 독립 검토는 민감한 변경에서만 한다. 합치는 팀원이 없는 역할은 지금 방식에 쪽지만 더한다.
+export function compactTeamRule(role:string) {
+  const members=Object.hasOwn(teams,role) ? teams[role] : [], full=teamRule(role);
+  if (!full) return undefined;
+  const note="handoffFile is the shared note of this assignment. Write in it which files and lines were found, what was decided and why, what not to touch, and test commands with their results. "+
+    "Start every instruction to a member with its absolute path and tell the member to read it first, not to search again for what it holds, and to add what it found. Never paste the same background into several instructions. ";
+  const runner=members.find(m=>m.turns)?.name;
+  if (!runner) return note+full;
+  const [scout,builder,reviewer]=[members.find(m=>m.tier==="light"),members.find(m=>m.writes),members.find(m=>!m.writes && m.tier==="standard")].map(m=>m!.name);
+  const [investigator,chief]=(["deep","critical"] as const).map(tier=>members.find(m=>m.tier===tier)!.name);
+  return note+"You split the work and answer; members do it. "+
+    `1) Read featureCards and repositoryState first, and send ${scout} only for what they do not answer. `+
+    `2) Give each independent fix to one ${builder}, at most three at the same time and never two on one file. When that fix needs another change, continue the same member (SendMessage, or this chat's own way to continue a subagent) instead of starting a new one. `+
+    `3) Have ${runner} merge the finished fixes into the bundle branch, run the related tests and the type check once, and capture changed screens. It does not repair: send a conflict or failure to the ${builder} who made that fix. `+
+    "4) Fill in the result table from the note and reply. Do not open the files again to confirm what a member already showed with a commit and a test result. "+
+    `Use ${reviewer} only when release.sensitive is not empty. Use ${investigator} for one question the ${builder} could not settle, or when the assignment tier is deep, and ${chief} only when the tier is critical or ${investigator} could not settle it. `+
+    "An instruction to finish the work in this chat means no extra Orca worker; subagents stay in this chat. In the handoff, name each member you used and what it returned in one line. If a member returns 이견과 근거, check it, and put what holds in objection. "+
+    "답변, 진행 안내, 인계는 팀원 결과가 영어여도 한국어로 쓴다.";
+}
+
 export function readTiers(file?:string):Tiers {
   const tiers=structuredClone(defaults);
   if (!file) return tiers;
@@ -127,12 +152,12 @@ export function explicitClaudeTiers(file?:string):Set<Tier> {
 
 export function renderTeam(role:string,tiers:Tiers) {
   return (Object.hasOwn(teams,role) ? teams[role] : []).flatMap(member=>{
-    const description=`${member.use} (${grades[member.tier]}, ${member.tier})`, prompt=[member.work,...(member.tools.includes("Bash") ? [waiting] : []),...(member.writes && role!=="audit_pm" ? [testScope] : []),answer].join("\n");
+    const description=`${member.use} (${grades[member.tier]}, ${member.tier})`, prompt=[member.work,...(role==="secretary" ? [] : [sharedNote+(member.writes ? " "+noteBack : " 새로 찾은 위치는 마지막 답에 적는다.")]),...(member.tools.includes("Bash") ? [waiting] : []),...(member.writes && !member.turns && role!=="audit_pm" ? [testScope] : []),answer].join("\n");
     const claude={...tiers.claude[member.tier],...(member.effort && {effort:member.effort})};
     const codex={...tiers.codex[member.tier],...(member.effort && {effort:member.effort})};
     return [
       {provider:"claude",path:`.claude/agents/${member.name}.md`,text:`---\n${seal([`name: ${member.name}`,`description: ${JSON.stringify(description)}`,
-        `model: ${claude.model}`,`effort: ${claude.effort}`,`maxTurns: ${maxTurns[member.tier]}`,`tools: ${member.tools}`,"---",prompt,""].join("\n"))}`},
+        `model: ${claude.model}`,`effort: ${claude.effort}`,`maxTurns: ${member.turns ?? maxTurns[member.tier]}`,`tools: ${member.tools}`,"---",prompt,""].join("\n"))}`},
       {provider:"codex",path:`.codex/agents/${member.name}.toml`,text:seal([`name = ${JSON.stringify(member.name)}`,`description = ${JSON.stringify(description)}`,
         `model = ${JSON.stringify(codex.model)}`,`model_reasoning_effort = ${JSON.stringify(codex.effort)}`,
         `sandbox_mode = "${member.writes ? "workspace-write" : "read-only"}"`,`developer_instructions = ${JSON.stringify(prompt)}`,""].join("\n"))},

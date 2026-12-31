@@ -19,11 +19,11 @@ test("earlier work lists one entry per chat, this goal first, without reviews or
   add("g2", "newer", "software_pm", "chat-3", "app");
   add("g3", "elsewhere", "software_pm", "chat-4", "other");
   add("g1", "unanswered", "software_pm", "chat-5", "app", null);
-  const found = earlierWork(db, "s", "g1", "app", "software_pm");
+  const found = earlierWork(db, "s", "g1", ["app"], "software_pm");
   assert.deepEqual(found.map(({ assignmentId, to }) => [assignmentId, to]), [["design", "orca_session_id:chat-1"], ["newer", "orca_session_id:chat-3"]]);
   assert.equal(found[1].about, "지시 newer");
-  assert.deepEqual(earlierWork(db, "s", "g1", undefined, "software_pm").map(({ assignmentId }) => assignmentId), ["design"]);
-  assert.deepEqual(earlierWork(db, "s", "g1", undefined, "ui_ux_pm"), []);
+  assert.deepEqual(earlierWork(db, "s", "g1", [], "software_pm").map(({ assignmentId }) => assignmentId), ["design"]);
+  assert.deepEqual(earlierWork(db, "s", "g1", [], "ui_ux_pm"), []);
 });
 
 test("the next stage is told whom to ask, and the first stage is not", async () => {

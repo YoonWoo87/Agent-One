@@ -11,7 +11,7 @@ import { handoffFile, handoffRule, workspaceRule, tempRule, operationRule, relea
 import { wakeChat } from "./work-capacity.mjs";
 import { closest, libraryRule, recentWording } from "./shared-memory.mjs";
 import { voiceRule } from "./issue-board.mjs";
-import { teamRule } from "../profile-binding/team-agents.mts";
+import { compactTeamRule, teamRule } from "../profile-binding/team-agents.mts";
 import { againCommitRule, againReviewRule, changedSinceReview, firstReviewRule, reviewedCommit, reviewedCommitRule } from "./review-scope.mjs";
 import { allotTime, timeRule } from "./time-allotment.mjs";
 // 회신이 온 뒤 이만큼 지나도 수집되지 않으면 비서를 깨운다. 수집은 보통 1분 안에 끝난다. 오래된 회신은 이미 다른 방법으로 끝난 일일 수 있어 깨우지 않는다.
@@ -19,6 +19,7 @@ const uncollectedAfter=10*60_000, uncollectedUntil=3*24*60*60_000;
 // 한 PM 대화가 이어서 맡는 배정 수. 넘으면 새 대화가 인계 카드로 이어받는다.
 export const assignmentsPerChat=5;
 
+export const notedRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm"]);
 export const formalPmRoles=Object.freeze(["software_pm","ui_ux_pm","quant_pm","audit_pm"]);
 
 // 하위 팀원에게 일을 맡기거나 이어 시키는 도구 이름(Claude, Codex, Gemini).
@@ -40,7 +41,8 @@ export function validateAssignmentInput(a) {
 }
 
 export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, terminalHandle,
-  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake, memoryFor, libraryChat}) {
+  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake, memoryFor, libraryChat,
+  notesFor, projectNames=ref=>[ref].filter(Boolean)}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
     input TEXT, snapshot TEXT, run TEXT, sender TEXT, message TEXT, chat TEXT, reply TEXT, native_task TEXT, sending INTEGER DEFAULT 0, task_settled INTEGER DEFAULT 0, defect TEXT, supersedes TEXT,
@@ -580,11 +582,13 @@ export function openAssignments({db, config, scope, call, producer, experiences,
       ].join(" ")
       : "Answer the original Orca handoff with one JSON object containing disposition (ready, blocked or needs_owner), requiredOutputs, and reason for a blocker. For small deliverables return files as [{path,base64}] inline from the produced bytes; Do not guess a project or NAS write path. Wiki: record the supplied stage facts and query authorized originals; distinguish a pre-submission lookup from a verified post-archive source.")+jsonTransport;
     const reviewed=a.role==="ot" && !otEvaluation ? reviewedCommit(db,scope,a) : undefined;
-    const team=teamRule(a.role), timeAllotted=allotTime(db,scope,a);
-    const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectRef,a.role) : [];
+    // 켜진 프로젝트에서는 짧은 분담과 기능 기록장을 쓴다. 감사와 독립 검수에는 앞선 판단이 섞이지 않게 싣지 않는다.
+    const notes=notedRoles.includes(a.role) ? await notesFor?.({projectRef,text:wording}) : undefined;
+    const team=notes ? compactTeamRule(a.role) : teamRule(a.role), timeAllotted=allotTime(db,scope,a);
+    const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectNames(projectRef),a.role) : [];
     const library=formalPmRoles.includes(a.role) ? libraryChat?.() : undefined;
-    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier}),...((earlier.length || library) && {askRule}),...(library && {libraryChat:library,libraryRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team})} : {};
-    const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectRef),
+    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier}),...((earlier.length || library) && {askRule}),...(library && {libraryChat:library,libraryRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team}),...(notes && {teamNote:handoffFile(a.assignmentId),...notes})} : {};
+    const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectNames(projectRef)[0]),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,tempRule,
       ...memoryFor?.({role:a.role,goalId:a.goalId,projectRef,text:wording}),
