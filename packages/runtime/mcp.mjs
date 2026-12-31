@@ -1,6 +1,6 @@
 // 양쪽 설치물에서 동일한 역할별 MCP 표준입출력 인터페이스를 제공한다.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { formalPmRoles } from "./assignments.mjs";
@@ -193,7 +193,9 @@ export function releaseSwitch({packageRoot=resolve(import.meta.dirname,"../.."),
     // 설치 관리자가 받아 둔 판본만 쓴다(판본 폴더 이름이 그 판본 설명 파일의 해시와 같아야 함).
     if (installedViewerRelease(target,platform)!==next) return;
     // Windows는 판본 안의 operate.mjs를 직접 실행하고, Mac은 설치 폴더의 manage.mjs가 새 판본을 고른다.
-    const entry=argv[1].startsWith(packageRoot+sep) ? join(target,relative(packageRoot,argv[1])) : argv[1];
+    // Node는 packageRoot의 링크를 풀지만 argv[1]은 실행한 경로 그대로라, 둘 다 실제 경로로 비교한다.
+    const script=realpathSync(argv[1]), running=realpathSync(packageRoot);
+    const entry=script.startsWith(running+sep) ? join(target,relative(running,script)) : argv[1];
     if (!existsSync(entry)) return;
     return Object.assign(start(argv[0],[...execArgv,entry,...argv.slice(2)],{stdio:["pipe","pipe","inherit"],windowsHide:true,
       env:{...env,AGENT_ONE_RELEASE_CHILD:"1"}}),{release:next});

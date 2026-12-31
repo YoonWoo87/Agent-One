@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -102,7 +102,10 @@ await serveTools({ hasLibrarian: true, execute }, "librarian", { checkEvery: 0,
   };
   const releases = ["one", "two", "three", "four"].map(add);
   activate(releases[0].hash);
-  const main = spawn(process.execPath, [join(releases[0].dir, "platform", "windows", "operate.mjs")], { stdio: ["pipe", "pipe", "inherit"] });
+  // 설치 경로에 링크가 끼어도(macOS 임시 폴더 /var, Windows junction) 새 판본을 띄워야 한다.
+  const link = join(root, "link");
+  symlinkSync(root, link, "junction");
+  const main = spawn(process.execPath, [join(link, "releases", releases[0].hash, "platform", "windows", "operate.mjs")], { stdio: ["pipe", "pipe", "inherit"] });
   const ended = new Promise((done) => main.once("exit", done));
   t.after(async () => { main.stdin.end(); await ended; });
   const answers = new Map();
@@ -124,7 +127,7 @@ await serveTools({ hasLibrarian: true, execute }, "librarian", { checkEvery: 0,
   activate(releases[1].hash);
   search(3);
   const second = await answer(3);
-  assert.ok(second.release.startsWith(releases[1].dir));
+  assert.ok(second.release.startsWith(realpathSync(releases[1].dir)));
   // 답을 기다리는 요청이 있으면 넘기지 않고, 답이 온 뒤의 요청부터 새 판본이 받는다.
   search(4, "slow");
   await new Promise((r) => setTimeout(r, 200));
@@ -134,12 +137,12 @@ await serveTools({ hasLibrarian: true, execute }, "librarian", { checkEvery: 0,
   assert.equal((await answer(5)).pid, second.pid);
   search(6);
   const third = await answer(6);
-  assert.ok(third.release.startsWith(releases[2].dir));
+  assert.ok(third.release.startsWith(realpathSync(releases[2].dir)));
   await until(() => !alive(second.pid));
   activate(releases[3].hash);
   search(7);
   const fourth = await answer(7);
-  assert.ok(fourth.release.startsWith(releases[3].dir));
+  assert.ok(fourth.release.startsWith(realpathSync(releases[3].dir)));
   await until(() => !alive(third.pid));
   assert.equal(main.exitCode, null, "the conversation's own connection stays open");
   main.stdin.end();
