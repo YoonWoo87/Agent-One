@@ -5,8 +5,9 @@ const hour = 3600_000;
 // 노트는 정해진 간격으로 원장에 옮겨 두고 배정은 원장만 읽는다. 자료실이 꺼져 있어도 배정이 기다리지 않는다.
 const refreshEvery = 6 * hour;
 const perReply = 2, perAssignment = 3, perCuration = 20, excerptSize = 500, profileSize = 1500, kept = 90 * 24 * hour;
-// 이만큼 닮은 교훈은 이미 있는 것으로 본다. 배정 글에 교훈이나 노트 제목의 낱말이 이만큼 들어 있어야 관련이 있다고 본다.
-const same = 0.8, related = 0.35;
+// 이만큼 닮은 교훈은 이미 있는 것으로 본다. 배정 글에 노트 제목이나 교훈의 낱말이 이만큼 들어 있어야 관련이 있다고 본다.
+// 값은 실제 배정 150건과 노트 59개로 맞췄다(2026-12-31). 같은 프로젝트의 같은 역할이 남긴 교훈은 문장이 길고 이미 가까우므로 느슨하게 본다.
+const same = 0.8, related = 0.5, near = 0.35;
 const flat = (value, size) => typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, size).toWellFormed() : "";
 const parsed = (value) => { try { return JSON.parse(value); } catch { return undefined; } };
 
@@ -18,13 +19,26 @@ export const libraryRule = "For more than libraryNotes shows, ask libraryChat th
 // 한글은 조사가 붙으므로 낱말 안의 두 글자 묶음으로, 영어는 낱말 그대로 견준다. 영어를 두 글자로 쪼개면 긴 글과는 무엇이든 맞는다.
 const terms = (value) => new Set((String(value).toLowerCase().match(/\p{Script=Hangul}{2,}|[a-z]{3,}/gu) ?? [])
   .flatMap((word) => /[a-z]/u.test(word) ? word : [...word].slice(1).map((letter, index) => word[index] + letter)));
-// 여러 글에 흔한 낱말은 가볍게, 드문 낱말은 무겁게 보아 배정과 관련 있는 것부터 고른다. 점수가 같으면 새것이 먼저다.
-export function closest(rows, wording, target, limit = perAssignment) {
+// 배정 글에 늘 나오는 낱말은 관련이 있다는 표시가 아니므로 최근 배정 글을 견줄 바탕으로 쓴다.
+export const recentWording = (db, scope) => db.prepare("SELECT json_extract(body,'$.instructions') AS text FROM runtime_assignment WHERE scope=? ORDER BY rowid DESC LIMIT 150").all(scope).map(({ text }) => text ?? "");
+
+// 흔한 낱말은 가볍게, 드문 낱말은 무겁게 보아 배정과 관련 있는 것부터 고른다. 점수가 같으면 새것이 먼저다.
+export function closest(rows, wording, target, { limit = perAssignment, background = [], least = () => related } = {}) {
+  if (!rows.length) return [];
   const entries = rows.map((row) => ({ row, words: terms(wording(row)) })), wanted = terms(target), seen = new Map();
-  for (const { words } of entries) for (const word of words) seen.set(word, (seen.get(word) ?? 0) + 1);
-  const weight = (words) => words.reduce((sum, word) => sum + Math.log(1 + rows.length / seen.get(word)), 0);
+  const texts = [...entries.map(({ words }) => words), ...background.map(terms)];
+  for (const words of texts) for (const word of words) seen.set(word, (seen.get(word) ?? 0) + 1);
+  const weight = (words) => words.reduce((sum, word) => sum + Math.log(1 + texts.length / seen.get(word)), 0);
   return entries.map(({ row, words }) => ({ row, score: words.size ? weight([...words].filter((word) => wanted.has(word))) / weight([...words]) : 0 }))
-    .filter(({ score }) => score >= related).sort((a, b) => b.score - a.score || (b.row.at ?? 0) - (a.row.at ?? 0)).slice(0, limit).map(({ row }) => row);
+    .filter(({ row, score }) => score >= least(row)).sort((a, b) => b.score - a.score || (b.row.at ?? 0) - (a.row.at ?? 0)).slice(0, limit).map(({ row }) => row);
+}
+
+// 제목에 다른 프로젝트의 이름만 적힌 노트. 도서관 한 곳에 여러 프로젝트의 노트가 섞여 있다. 두 프로젝트가 함께 쓰는 낱말은 이름으로 보지 않는다.
+const names = (value) => new Set(String(value ?? "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu));
+export function foreign(title, project, projects) {
+  const own = names(project), said = String(title).toLowerCase();
+  if (!own.size || [...own].some((name) => said.includes(name))) return false;
+  return projects.some((other) => [...names(other)].some((name) => !own.has(name) && said.includes(name)));
 }
 
 function noteOf(text) {
@@ -35,7 +49,7 @@ function noteOf(text) {
 }
 
 export function openSharedMemory({ db, scope, wiki = () => undefined }) {
-  db.exec(`CREATE TABLE IF NOT EXISTS runtime_lesson(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, role TEXT NOT NULL, goal TEXT NOT NULL, source TEXT NOT NULL,
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_lesson(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, role TEXT NOT NULL, goal TEXT NOT NULL, project TEXT, source TEXT NOT NULL,
     text TEXT NOT NULL, evidence TEXT NOT NULL, at INTEGER NOT NULL, withdrawn TEXT, UNIQUE(scope,source,text)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_library_note(scope TEXT NOT NULL, path TEXT NOT NULL, title TEXT NOT NULL, excerpt TEXT NOT NULL, PRIMARY KEY(scope,path)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_owner_rule(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, rule TEXT NOT NULL, said TEXT, project TEXT,
@@ -44,12 +58,12 @@ export function openSharedMemory({ db, scope, wiki = () => undefined }) {
 
   // 회신은 여러 길로 저장되므로 원장에서 읽는다. 근거가 없거나 이미 있는 교훈과 닮은 것은 남기지 않는다.
   function scan(now = Date.now()) {
-    const rows = db.prepare(`SELECT goal,assignment,role,reply,replied_at FROM runtime_assignment WHERE scope=? AND replied_at>? AND reply LIKE '%"lessons"%'
+    const rows = db.prepare(`SELECT goal,json_extract(body,'$.projectRef') AS project,assignment,role,reply,replied_at FROM runtime_assignment WHERE scope=? AND replied_at>? AND reply LIKE '%"lessons"%'
       AND assignment NOT IN (SELECT source FROM runtime_lesson WHERE scope=?)`).all(scope, now - kept, scope);
     for (const row of rows) for (const lesson of [parsed(row.reply)?.lessons].flat().slice(0, perReply)) {
       const text = flat(lesson?.what, 300), evidence = flat(lesson?.evidence, 300);
       if (!text || !evidence || db.prepare("SELECT text FROM runtime_lesson WHERE scope=? AND role=?").all(scope, row.role).some((known) => likeness(known.text, text) >= same)) continue;
-      db.prepare("INSERT INTO runtime_lesson(scope,role,goal,source,text,evidence,at) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING").run(scope, row.role, row.goal, row.assignment, text, evidence, row.replied_at);
+      db.prepare("INSERT INTO runtime_lesson(scope,role,goal,project,source,text,evidence,at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING").run(scope, row.role, row.goal, row.project, row.assignment, text, evidence, row.replied_at);
     }
   }
 
@@ -64,8 +78,11 @@ export function openSharedMemory({ db, scope, wiki = () => undefined }) {
   function forAssignment({ role, goalId, projectRef, text }) {
     scan();
     const review = role === "ot", ownerProfile = profileFor(projectRef);
-    const learned = closest(lessons.all(scope).filter((row) => row.role === role && !(review && row.goal === goalId)), (row) => row.text, text);
-    const notes = review ? [] : closest(db.prepare("SELECT * FROM runtime_library_note WHERE scope=?").all(scope), (row) => row.title, text);
+    const background = recentWording(db, scope);
+    const learned = closest(lessons.all(scope).filter((row) => row.role === role && !(review && row.goal === goalId)), (row) => row.text, text,
+      { background, least: (row) => projectRef && row.project === projectRef ? near : related });
+    const projects = db.prepare("SELECT DISTINCT json_extract(body,'$.projectRef') AS name FROM runtime_assignment WHERE scope=?").all(scope).map(({ name }) => name).filter(Boolean);
+    const notes = review ? [] : closest(db.prepare("SELECT * FROM runtime_library_note WHERE scope=?").all(scope).filter(({ title }) => !foreign(title, projectRef, projects)), (row) => row.title, text, { background });
     return { ...(ownerProfile.length && { ownerProfile }), ...(learned.length && { lessons: learned.map((row) => ({ what: row.text, evidence: row.evidence, from: row.source })) }),
       ...(notes.length && { libraryNotes: notes.map(({ path, title, excerpt }) => ({ path, title, excerpt })) }), memoryRule };
   }
@@ -130,8 +147,8 @@ export function openSharedMemory({ db, scope, wiki = () => undefined }) {
       lessons: lessons.all(scope).slice(-20).map((row) => ({ id: row.id, role: row.role, what: row.text, evidence: row.evidence })) };
   }
   // 지난 요약 뒤 바뀐 작업 방식. 봇들이 무엇을 기억하는지 소유자가 보고 고칠 수 있게 한다.
-  const names = { confirmed: "기억함", candidate: "확인 필요", withdrawn: "지움" };
+  const marks = { confirmed: "기억함", candidate: "확인 필요", withdrawn: "지움" };
   const report = (since) => db.prepare("SELECT * FROM runtime_owner_rule WHERE scope=? AND changed_at>? ORDER BY id").all(scope, since)
-    .map((row) => `${names[row.state]} ${row.id} · ${row.rule}` + (row.state === "withdrawn" ? ` (까닭: ${row.reason})` : row.said ? ` (소유자의 말: ${row.said})` : ""));
+    .map((row) => `${marks[row.state]} ${row.id} · ${row.rule}` + (row.state === "withdrawn" ? ` (까닭: ${row.reason})` : row.said ? ` (소유자의 말: ${row.said})` : ""));
   return { forAssignment, refresh, forCuration, profile, profileFor, report };
 }

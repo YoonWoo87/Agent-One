@@ -9,7 +9,7 @@ import { formatRoleSubject, formatSessionName, readProjectBrief } from "./projec
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
 import { handoffFile, handoffRule, workspaceRule, tempRule, operationRule, releaseRule, itemRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { wakeChat } from "./work-capacity.mjs";
-import { closest, libraryRule } from "./shared-memory.mjs";
+import { closest, libraryRule, recentWording } from "./shared-memory.mjs";
 import { voiceRule } from "./issue-board.mjs";
 import { teamRule } from "../profile-binding/team-agents.mts";
 import { againCommitRule, againReviewRule, changedSinceReview, firstReviewRule, reviewedCommit, reviewedCommitRule } from "./review-scope.mjs";
@@ -525,7 +525,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const wording=[a.taskTitle,JSON.parse(goal).objective,a.instructions].filter(Boolean).join(" ");
     // 계획의 기본값대로 검증 경험은 이 배정과 관련 있는 것부터 최대 5개, 글자 합 6000자(약 2000토큰) 안에서만 넣는다.
     let budget=6000;
-    const injected=closest(memories.value,record=>record.statement,wording,5).filter(record=>(budget-=record.statement.length)>=0);
+    const injected=closest(memories.value,record=>record.statement,wording,{limit:5,background:recentWording(db,scope)}).filter(record=>(budget-=record.statement.length)>=0);
     const snapshot=JSON.stringify({lock,observed,experiences:injected});
     const origin=originFor(a.goalId,a.revision);
     const registered=JSON.parse(goal);
