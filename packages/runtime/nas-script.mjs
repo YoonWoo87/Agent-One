@@ -54,49 +54,24 @@ function removesFiles(text) {
     return !paths.length || !paths.every(temporaryPath);
   });
 }
-// 소유자가 승인한 삭제·권한 문장과, 그 대상을 정하는 줄(값을 넣는 줄, 함수 선언과 부르는 줄)을 더 나올 것이 없을 때까지 모은다.
-// 고친 판의 모음이 승인받은 판 안에 있어야 같은 범위다. 외부 발송이 있거나 셸 인자($1)로 대상을 받으면 undefined이고 다시 묻는다.
-// 주석, 기다리는 시간(timeout), 바꾸지 않았다는 보고(production_unchanged)는 지우는 대상과 무관해 뺀다. 실행기는 스크립트에 인자를 주지 않으므로 파이썬의 argv는 대상을 바꾸지 못한다.
-function ownerParts(source) {
-  const text=source.replace(/\\\r?\n/gu," ").replace(/\r/gu,"").replace(/^[ \t]*(?:#.*|\w+\[["']production_unchanged["']\][ \t]*=.*)$/gmu,"")
-    .replace(/\btimeout[ \t]*=[ \t]*[^,)\n]*/gu,"timeout="), parts=new Set(), names=new Set();
-  if (ownerOnly.find(([name])=>name==="외부 발송")[1].test(text)) return;
-  const add=(from,end)=>{
-    const part=text.slice(from && text.lastIndexOf("\n",from-1)+1,end<0 ? undefined : end).trim();
-    if (!part || parts.has(part)) return;
-    parts.add(part);
-    // 값이 끼어들 자리가 없는 글자열과 객체의 속성 이름은 대상을 정하는 이름이 아니다.
-    for (const [word] of part.replace(/(?<![fF])(["'])[^"'${\n]*\1/gu,"''").matchAll(/(?<!\.)\b[A-Za-z_]\w*/gu)) names.add(word);
-  };
-  const lineEnd=at=>text.indexOf("\n",at);
-  const patterns=[...ownerOnly.map(([,pattern])=>new RegExp(pattern.source,"giu")),removals];
-  for (const {0:found,index} of patterns.flatMap(pattern=>[...text.matchAll(pattern)])) {
-    // SQL 문장은 조건이 다음 줄에 이어지므로 세미콜론이나 빈 줄까지 본다.
-    const rest=text.slice(index), length=/^(?:drop|truncate|delete|create|alter)/iu.test(found) ? rest.search(/;|\n[ \t]*\n/u) : rest.indexOf("\n");
-    add(index,length<0 ? -1 : index+length);
-  }
-  if (!parts.size) return;
-  for (const {index} of text.matchAll(/^.*(?:\bcd[ \t]|\bchdir\(|\bpsql\b|\bconnect\().*$/gmu)) add(index,lineEnd(index));
-  // 값이 여러 줄이면 빈 줄까지 본다.
-  const block=at=>{ const length=text.slice(at).search(/\n[ \t]*\n/u); return length<0 ? -1 : at+length; };
-  // 줄마다 값이 바뀌는 이름을 한 번만 뽑아 둔다. 대입의 왼쪽, for의 변수, with·import의 as, 메서드를 부른 객체다.
-  const sets=new Map(), words=part=>part.match(/[A-Za-z_]\w*/gu) ?? [];
-  let at=0;
-  for (const row of text.split("\n")) {
-    const left=/^([^=(]*)(?<![!<>])=(?!=)/u.exec(row)?.[1] ?? "", loop=/\bfor\s+([^=]*?)\s+in\b/u.exec(row)?.[1] ?? "";
-    for (const name of new Set([...words(left),...words(loop),...[...row.matchAll(/\bas[ \t]+(\w+)|\b(\w+)\.\w+\(/gu)].map(match=>match[1] ?? match[2])]))
-      (sets.get(name) ?? sets.set(name,[]).get(name)).push([at,/[([{]\s*$/u.test(row)]);
-    at+=row.length+1;
-  }
-  const functions=[...text.matchAll(/\bdef[ \t]+(\w+)\(([^)]*)\)/gu)].map(({1:called,2:args,index})=>({called,args:words(args),index}));
-  for (const name of names) {
-    for (const [index,open] of sets.get(name) ?? []) add(index,open ? block(index) : lineEnd(index));
-    for (const {called,index} of functions.filter(({args})=>args.includes(name))) {
-      add(index,lineEnd(index));
-      for (const call of text.matchAll(new RegExp(`\\b${called}\\b`,"gu"))) add(call.index,lineEnd(call.index));
-    }
-  }
-  return [...parts].some(part=>/\$[\d@*]|\$\{[\d@*]/u.test(part)) ? undefined : parts;
+// 승인을 잇는 고친 판에 허용하는 차이는 주석 줄과 sleep 숫자뿐이다. 삭제 범위는 글자 대조로 보장할 수 없어 나머지 바이트는 모두 같아야 한다.
+// 비교할 모양을 만든다. 문자열·heredoc 안인지 확실하지 않은 줄부터는 아무것도 빼지 않는다.
+const plainLine=/^(?:[^'"\\#]|'(?:[^'\\]|\\[^'])*'|"(?:[^"\\]|\\[^"'])*"|\\[^'"]|(?<![ \t;&|()<>])#)*(?:(?<![^ \t;&|()<>])#.*)?\r?$/u;
+const sleepLine=/^([ \t]*time\.sleep\()\d+(?:\.\d+)?(\)(?:[ \t]+#[^\r]*)?\r?)$|^([ \t]*sleep[ \t]+)\d+(?:\.\d+)?((?:[ \t]+#[^\r]*)?\r?)$/u;
+function approvedForm(bytes) {
+  const text=bytes.toString("latin1");
+  // 주석을 코드가 읽거나(자기 파일 읽기, 인코딩 선언) 주석 줄이 구문을 닫는 스크립트는 원문 그대로 비교한다.
+  if (/^[ \t\f]*#.*coding[:=]|__file__|\$\{?0\b|BASH_SOURCE|argv\[0\]|getsource|linecache|<#/mu.test(text)) return text;
+  // sleep이나 time을 새로 정한 스크립트의 숫자는 기다리는 시간이 아닐 수 있다.
+  const redefined=/\bsleep[ \t]*(?:\(\)|=)|\b(?:def|function|alias)[ \t]+sleep\b|\bas[ \t]+time\b|\btime[ \t]*=/u.test(text);
+  let open=false, continued=false;
+  return text.split("\n").flatMap(line=>{
+    const settled=!open && !continued;
+    continued=/\\\r?$/u.test(line);
+    if (settled && !continued && /^[ \t]*#(?!!)[^\r]*\r?$/u.test(line)) return [];
+    open||=!plainLine.test(line) || /<<|"""|'''|`/u.test(line);
+    return [settled && !redefined ? line.replace(sleepLine,"$1$3\0$2$4") : line];
+  }).join("\n");
 }
 // 읽기만 한다고 회신했는데 이 표시가 있으면 쓰는 스크립트로 보고 되돌리기를 요구한다.
 const writing=/\b(?:insert\s+into|update\s+["\w.]+\s+set|delete\s+from|alter\s+table|create\s+(?:table|index|schema)|drop\s+\w+|grant\s|revoke\s)|\bdocker\b[^\n]*\b(?:restart|stop|start|rm|run|up|down)\b/iu;
@@ -294,19 +269,13 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     if (main.length && main.every(({hash,reported,file})=>file && !ownPlan(reported,hash,file.bytes).stop)) return {reason:"decide_yourself",
       next:"적은 스크립트는 모두 되돌릴 수 있어 비서가 정하는 일입니다. 소유자에게 묻지 말고 nas_script_run에 ownDecision true로 실행하세요. 삭제, 외부 발송, 새 비용, 계정 권한처럼 따로 물을 것이 있으면 그 종류로 물으세요."};
   }
-  // 승인받은 스크립트를 고친 판이면 그 승인으로 이어 실행한다. 삭제·권한·발송 부분과 거기에 쓰인 값이 승인받은 판에 그대로 있을 때만이다.
-  function carriedApproval({around,approvalEventId,botId,bytes,key}) {
-    const wanted=bytes && ownerParts(bytes.toString("utf8"));
-    if (!wanted) return;
+  // 승인받은 스크립트와 주석 줄·sleep 숫자만 다른 판이면 그 승인으로 이어 실행한다.
+  function carriedApproval({around,approvalEventId,botId,bytes}) {
+    if (!bytes) return;
+    const wanted=approvedForm(bytes);
     for (const old of db.prepare("SELECT script_sha256 AS hash,script FROM runtime_nas_script_asked WHERE scope=?").all(scope)) {
       const approval=findOwnerApproval({events:around.events,approvalEventId,botId,mustInclude:[old.hash]});
-      if (!approval.approved) continue;
-      const approved=ownerParts(Buffer.from(old.script).toString("utf8"));
-      if (!approved || ![...wanted].every(part=>approved.has(part))) continue;
-      const run=db.prepare("SELECT state,result FROM runtime_nas_script_run WHERE scope=? AND project=? AND item_uid=? AND approval=? AND script_sha256=?").get(...key,old.hash);
-      // 승인받은 판이 이미 적용됐거나 결과를 모르면 삭제가 두 번 될 수 있어 잇지 않는다.
-      if (run && !["unchanged","undone"].includes(runEffect({state:run.state,result:run.result ? JSON.parse(run.result) : undefined}))) continue;
-      return old.hash;
+      if (approval.approved && approvedForm(Buffer.from(old.script))===wanted) return old.hash;
     }
   }
   const readHashed=(path,hash)=>{
@@ -342,12 +311,14 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
 
     // 승인은 사람의 답이다. 소유자가 이 비서의 요청 글(카드든 댓글이든)에 승인으로 답했고, 그 글에 이 스크립트의 sha256 전체가 적혀 있어야 한다.
     const around=own ? undefined : await readAround(show,itemNumber,approvalEventId).catch(()=>undefined);
-    const approval=around && findOwnerApproval({events:around.events,approvalEventId,botId:item.owner.botId,mustInclude:[scriptSha256]});
+    // 승인 글에 sha256이 적힌 스크립트인지 본다.
+    const approvalOf=hash=>findOwnerApproval({events:around.events,approvalEventId,botId:item.owner.botId,mustInclude:[hash]});
+    const approval=around && approvalOf(scriptSha256);
     const carried=around && !approval.approved ? carriedApproval({around,approvalEventId,botId:item.owner.botId,
-      bytes:readHashed(scriptPath,scriptSha256)?.bytes,key:[scope,project,item.uid,approvalEventId]}) : undefined;
+      bytes:readHashed(scriptPath,scriptSha256)?.bytes}) : undefined;
     if (!own && !approval?.approved && !carried)
       return {state:"approval_not_found",reason:approval?.reason ?? "approval_event_unreadable",
-        next:"advance_item의 approvalQuestion(approvalKind operation)으로 묻고, prerequisite에 스크립트마다 sha256 64자 전체와 효과·되돌리는 방법을 적으세요. 소유자가 그 질문 카드에 답하거나 Item 댓글로 \"승인\"이라고 답한 이벤트 ID를 approvalEventId로 넘기세요. 승인받은 스크립트를 고친 판은 PM 회신에 되돌리기·확인 스크립트가 있고 삭제·권한 부분이 그대로면 같은 승인 이벤트로 실행됩니다."};
+        next:"advance_item의 approvalQuestion(approvalKind operation)으로 묻고, prerequisite에 스크립트마다 sha256 64자 전체와 효과·되돌리는 방법을 적으세요. 소유자가 그 질문 카드에 답하거나 Item 댓글로 \"승인\"이라고 답한 이벤트 ID를 approvalEventId로 넘기세요. 승인받은 스크립트를 고친 판은 PM 회신에 되돌리기·확인 스크립트가 있고 주석 줄과 sleep 숫자만 달라졌으면 같은 승인 이벤트로 실행됩니다. 그 밖의 수정은 새로 승인받으세요."};
 
     let bytes;
     try { bytes=readFileSync(scriptPath); } catch { return {state:"script_unreadable"}; }
@@ -360,6 +331,10 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
     const reported=reportedOperation(scriptSha256,runner.chats);
     const plan=own || carried ? ownPlan(reported,scriptSha256,bytes,Boolean(carried)) : undefined;
     if (plan?.stop) return plan.stop;
+    // 이어 쓴 승인의 확인·되돌리기는 승인 글에 적힌 것이 아니면 삭제·권한·발송 검사를 통과해야 한다.
+    const unapproved=carried && [plan.check,plan.rollback].filter(Boolean)
+      .map(script=>!approvalOf(digest(script.bytes)).approved && ownerNeeded(script.bytes)).find(Boolean);
+    if (unapproved) return unapproved;
     const readOnly=readsOnly(reported?.writes,bytes);
     const checks=reported?.checks===true || reported?.writes===false;
 
@@ -373,6 +348,12 @@ export function openNasScript({dir,db,scope,orca,nativeSession,runScript=runRegi
       const waiting=Boolean(resumed) || checks && Boolean(done?.result) && stillRunning(JSON.parse(done.result));
       const again=done && rerun(done,readOnly,now(),own ? "PM에게 새 스크립트를 받으세요." : "새 스크립트를 받거나 소유자에게 새로 승인받으세요.",waiting);
       if (again && !again.allowed) { db.exec("COMMIT"); return again.stopped; }
+      // 한 승인으로 고친 판과 원본이 잇달아 적용되지 않게 한다. 고친 판은 다른 실행이 모두, 원본은 고친 판의 실행이 모두 운영에 남은 것이 없어야 한다.
+      const spent=!own && db.prepare("SELECT script_sha256 AS hash,state,result FROM runtime_nas_script_run WHERE scope=? AND item_uid=? AND approval=? AND script_sha256<>?")
+        .all(scope,item.uid,approvalEventId,scriptSha256).some(row=>(carried || !approvalOf(row.hash).approved) &&
+          !["unchanged","undone"].includes(runEffect({state:row.state,result:row.result ? JSON.parse(row.result) : undefined})));
+      if (spent) { db.exec("COMMIT"); return {state:"approval_not_found",reason:"approval_already_used",
+        next:"이 승인으로 실행한 다른 판이 적용됐거나 결과를 모릅니다. PM에게 실제 상태를 확인하게 하고, 다시 실행해야 하면 새 sha256으로 소유자에게 새로 승인받으세요."}; }
       // 비서가 정한 실행은 Item을 바꿔도 새로 세지 않는다. 이미 적용했거나 결과를 모르는 스크립트는 다시 실행하지 않는다.
       if (own) for (const row of db.prepare("SELECT * FROM runtime_nas_script_run WHERE scope=? AND project=? AND script_sha256=?").all(scope,project,scriptSha256)) {
         if (resumed && row.item_uid===item.uid && row.approval===approvalEventId) continue;
