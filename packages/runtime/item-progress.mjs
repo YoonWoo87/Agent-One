@@ -2023,7 +2023,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // NAS가 바빠 줄을 선 배포·관리 스크립트는 차례가 오면 이 대화를 깨우므로 막힘이 아니다.
       const queued=nasQueued(item);
       if (queued) return known({nasQueued:queued.project},"NAS 차례가 오면 이어감");
-      if (backgroundWork(item.chat.id)) return known({backgroundWork:true});
+      // 배경 작업은 대화의 것이라 어느 Item의 일인지 모른다. 쉬는 Item의 표시와 다시 볼 시각은 그대로 둔다(2026-12-31 진행 중 9개 중 6개).
+      if (backgroundWork(item.chat.id)) return item.paused ? {state:item.status,backgroundWork:true,...summary(item)} : known({backgroundWork:true});
       // A wake that will still return to this chat keeps the Item in progress.
       let wakeUnknown=false;
       for (const {kind,ref,active} of item.links) {
