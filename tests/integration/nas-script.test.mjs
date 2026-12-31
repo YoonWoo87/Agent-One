@@ -750,15 +750,17 @@ test("an owner-approved check may repeat while it reports running; any other scr
   const cases=[
     ["PM이 적은 확인 스크립트",sha=>({path:"C:/a.py",sha256:"0".repeat(64),writes:true,checkScript:{path:"C:/c.py",sha256:sha}}),5],
     ["읽기로 적은 스크립트",sha=>({path:"C:/c.py",sha256:sha,writes:false}),5],
+    ["읽기로 잘못 적은 쓰는 스크립트",sha=>({path:"C:/c.py",sha256:sha,writes:false}),1,"docker restart app\n"],
+    ["쓰는 명령이 든 확인 스크립트",sha=>({path:"C:/a.py",sha256:"0".repeat(64),writes:true,checkScript:{path:"C:/c.py",sha256:sha}}),1,"docker restart app\n"],
     ["쓰는 스크립트",sha=>({path:"C:/c.py",sha256:sha,writes:true}),1],
     ["되돌리기 스크립트",sha=>({path:"C:/a.py",sha256:"0".repeat(64),rollbackScript:{path:"C:/c.py",sha256:sha}}),1],
     ["회신에 없는 스크립트",()=>({}),1],
   ];
-  for (const [name,entry,expected] of cases) {
+  for (const [name,entry,expected,body="print('state')\n"] of cases) {
     const f=fixture(t), db=new DatabaseSync(":memory:"); let runs=0;
     t.after(()=>db.close());
-    // 되돌리기·적용과 코드를 함께 담은 확인 파일은 쓰는 명령이 보여 읽기 스크립트로 인정되지 않는다.
-    const source=Buffer.from("docker('volume','rm'); sh('docker run x')\n"); writeFileSync(f.scriptFile,source);
+    // 쓰는 명령이 보이는 파일은 회신에 읽기나 확인으로 적혀 있어도 다시 실행하지 않는다.
+    const source=Buffer.from(body); writeFileSync(f.scriptFile,source);
     f.events[0].data.text=f.events[0].data.text.replace(scriptSha,sha(source));
     db.exec("CREATE TABLE runtime_assignment (scope TEXT, reply TEXT)");
     db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationScripts:[entry(sha(source))]}}));
@@ -770,71 +772,83 @@ test("an owner-approved check may repeat while it reports running; any other scr
     // 끝난 뒤에는 원래 규칙대로 되풀이하지 않는다.
     outcome={state:"completed",exit_code:0,output:'{"state":"ok"}'};
     await nas.execute(input); await nas.execute(input);
-    assert.equal(runs,expected===1 ? 1 : expected+1,name);
+    // 읽기만 하는 스크립트는 끝난 뒤에도 다시 읽을 수 있다.
+    assert.equal(runs,expected===1 ? 1 : expected+(name==="읽기로 적은 스크립트" ? 2 : 1),name);
   }
 });
 
-// 2026-12-27 소유자 요청: 같은 목적과 범위 안에서 고친 스크립트는 다시 묻지 않는다.
-function carriedFixture(t,source,{outcomes={},entry={}}={}) {
-  const f=ownFixture(t,{source,outcomes,entry}), {apply}=f.files;
-  f.events[0].data.text=`승인이 필요한 범위 — apply.py sha256 ${apply.sha256}`;
-  assert.equal(f.nas.reviewAsk(f.events[0].data.text),undefined);
-  const revise=(body,extra={})=>{
-    const path=join(f.dir,"fixed.py"), hash=sha(Buffer.from(body));
-    writeFileSync(path,body);
-    const reported={path,sha256:hash,writes:true,rollbackScript:f.files.rollback,checkScript:f.files.check,...extra};
-    f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({disposition:"ready",requiredOutputs:{operationScripts:[reported]}}));
-    return f.nas.execute({...f.input,ownDecision:undefined,approvalEventId:"e11",scriptPath:path,scriptSha256:hash});
-  };
-  return {...f,revise};
+// 글자 대조로는 고친 판의 삭제 범위를 보장할 수 없어, 승인은 승인 글에 sha256이 적힌 스크립트에만 쓴다.
+function approvedFixture(t,source) {
+  const f=ownFixture(t,{source}), {apply}=f.files;
+  f.events[0].data.text="승인이 필요한 범위 — apply.py sha256 "+apply.sha256;
+  f.nas.reviewAsk(f.events[0].data.text);
+  f.approved={...f.input,ownDecision:undefined,approvalEventId:"e11"};
+  return f;
 }
-const approvedSource="def run(argv):\n  subprocess.run(argv,timeout=30)\ndef clean(path):\n  os.remove(path)\nOLD='/volume1/travel/a'\nMAP={'old':'/tmp/x'}\nLIST=['/tmp/y']\nresult={}\nclean(OLD)\nclean(MAP['old'])\nfor item in LIST:\n  clean(item)\nWAIT=10\nTARGET='/volume1/travel/old'\nrun('docker stop web')\nos.remove(TARGET)\nsql('''DELETE FROM sessions\nWHERE app='travel';''')\n";
-
-test("a corrected script keeps the owner's approval while its deletions and their targets stay the same",async t=>{
-  const f=carriedFixture(t,approvedSource);
-  const result=await f.revise(approvedSource.replace("WAIT=10","WAIT=20\nresult['production_unchanged']=True\nrun(['docker','start','web'])").replace("timeout=30","timeout=60"));
-  assert.deepEqual([result.state,result.approvalEventId,result.carriedFrom],["completed","e11",f.files.apply.sha256]);
-  assert.deepEqual(f.runs,["fixed","check"]);
-  // 같은 승인으로 두 번 적용하지 않는다.
-  assert.equal((await f.revise(approvedSource.replace("WAIT=10","WAIT=20\nresult['production_unchanged']=True\nrun(['docker','start','web'])").replace("timeout=30","timeout=60"))).state,"already_run");
-});
-
-test("a corrected script that fails is rolled back under the carried approval",async t=>{
-  const f=carriedFixture(t,approvedSource,{outcomes:{check:{exit_code:1}}});
-  assert.equal((await f.revise(approvedSource.replace("WAIT=10","WAIT=20"))).state,"rolled_back");
-  assert.deepEqual(f.runs,["fixed","check","rollback"]);
-});
-
-for (const [name,body,extra] of [
-  ["another deletion",approvedSource+"os.remove('/volume1/travel/photos')\n"],
-  ["another target in the same variable",approvedSource.replace("/travel/old","/travel/db")],
-  ["a wider condition on the next line",approvedSource.replace("WHERE app='travel'","WHERE true")],
-  ["a permission change",approvedSource+"sql('ALTER ROLE app SUPERUSER')\n"],
-  ["sending outside",approvedSource+"import smtplib\n"],
-  ["another call of the function that deletes",approvedSource+"clean('/volume1/travel/db')\n"],
-  ["another value for that call",approvedSource.replace("clean(OLD)","clean(NEXT)")],
-  ["a target from the command line",approvedSource.replace("OLD='/volume1/travel/a'","OLD=sys.argv[1]")],
-  ["another item in the list that is deleted",approvedSource.replace("clean(OLD)","clean(OLD)\nLIST.append('/volume1/travel/db')")],
-  ["another value in the map that is deleted",approvedSource.replace("clean(OLD)","clean(OLD)\nMAP['old']='/volume1/travel/db'")],
-  ["a target passed to a shell function",approvedSource+"sh('clean() { rm -f $1; }')\n"],
-  ["no rollback",approvedSource+"# fixed\n",{rollbackScript:undefined}],
-]) test("a corrected script needs the owner again for "+name,async t=>{
-  const f=carriedFixture(t,approvedSource);
-  assert.equal((await f.revise(body,extra)).state,extra ? "rollback_not_ready" : "approval_not_found");
+const removal="rm -rf /volume1/travel/old\n";
+for (const [name,source,from,to] of [
+  ["a comment line","# 이전 설명\n"+removal,"이전","새"],
+  ["a sleep number","sleep 5\n"+removal,"sleep 5","sleep 30"],
+  ["a # line in a multi-line string inside $( )","X=$(printf %s \"\n/volume1/travel/a\n\")\nrm -rf \"$X\"\n","\n/volume1/travel/a","\n#\n/volume1/travel/a"],
+  ["a string opened after an escaped space","printf a\\ #\"\n#keep\n\"\n"+removal,"#keep","#drop"],
+  ["a line number the script reads","rm -rf \"/volume1/travel/$LINENO\"\n","rm -rf","# 설명\nrm -rf"],
+  ["a redefined sleep","sleep ( ) { rm -rf \"/volume1/travel/$1\"; }\nsleep 1\n","sleep 1\n","sleep 2\n"],
+]) test("a corrected script is asked about again after "+name,async t=>{
+  const f=approvedFixture(t,source), path=join(f.dir,"fixed.py"), body=source.replace(from,to), hash=sha(Buffer.from(body));
+  assert.notEqual(body,source);
+  writeFileSync(path,body);
+  f.db.prepare("INSERT INTO runtime_assignment VALUES('scope',?)").run(JSON.stringify({requiredOutputs:{operationScripts:[
+    {path,sha256:hash,writes:true,rollbackScript:f.files.rollback,checkScript:f.files.check}]}}));
+  assert.equal((await f.nas.execute({...f.approved,scriptPath:path,scriptSha256:hash})).state,"approval_not_found");
   assert.deepEqual(f.runs,[]);
+  assert.equal((await f.nas.execute(f.approved)).state,"completed");
 });
 
-test("an approval is not carried once the approved script was applied, was withdrawn or belongs to an unseen script",async t=>{
-  const fixed=approvedSource.replace("WAIT=10","WAIT=20");
-  const applied=carriedFixture(t,approvedSource);
-  assert.equal((await applied.nas.execute({...applied.input,ownDecision:undefined,approvalEventId:"e11"})).state,"completed");
-  assert.equal((await applied.revise(fixed)).state,"approval_not_found");
-  const withdrawn=carriedFixture(t,approvedSource);
-  withdrawn.events.push({id:"e12",kind:"commented",actor:{kind:"owner"},data:{text:"보류"}});
-  assert.equal((await withdrawn.revise(fixed)).state,"approval_not_found");
-  const unseen=carriedFixture(t,approvedSource);
-  unseen.db.exec("DELETE FROM runtime_nas_script_asked");
-  assert.equal((await unseen.revise(fixed)).state,"approval_not_found");
+test("scripts named together in one approval each still run",async t=>{
+  const f=approvedFixture(t,removal);
+  f.events[0].data.text+=" / second.py sha256 "+scriptSha;
+  assert.equal((await f.nas.execute(f.approved)).state,"completed");
+  assert.equal((await f.nas.execute({...f.approved,scriptPath:f.scriptFile,scriptSha256:scriptSha})).state,"completed");
+});
+
+// 종료 3과 running은 NAS에서 긴 단계가 따로 도는 중이라는 뜻이라, 승인 실행과 등록 운영도 NAS를 점유한 것으로 남긴다.
+test("an approved script still running on the NAS is stored as still_running and only a reported check repeats",async t=>{
+  for (const [name,entry,expected,source] of [["a writing script",{},1],["a reported check",{writes:false},3,"SELECT 1;"]]) {
+    const outcomes={apply:{...going}}, f=ownFixture(t,{source,entry,outcomes});
+    f.events[0].data.text="승인이 필요한 범위 — apply.py sha256 "+f.files.apply.sha256;
+    const input={...f.input,ownDecision:undefined,approvalEventId:"e11"};
+    const stored=()=>f.db.prepare("SELECT state FROM runtime_nas_script_run").get().state;
+    assert.equal((await f.nas.execute(input)).state,"still_running",name);
+    assert.equal(stored(),"still_running",name);
+    await f.nas.execute(input); await f.nas.execute(input);
+    assert.equal(f.runs.length,expected,name);
+    assert.equal(stored(),"still_running",name);
+    // 비서 결정으로 바꿔 불러도 쓰는 스크립트는 다시 적용하지 않는다.
+    if (!entry.writes && expected===1) { await f.nas.execute(f.input); assert.equal(f.runs.length,1,name); }
+    if (expected===1) continue;
+    // 이어 보다가 실행기가 실패해도 도는 중 표시는 남고, 끝나면 완료로 바뀐다.
+    outcomes.apply={state:"runner_failed"};
+    await f.nas.execute(input);
+    assert.equal(stored(),"still_running",name);
+    outcomes.apply={};
+    assert.equal((await f.nas.execute(input)).state,"completed",name);
+    assert.equal(stored(),"completed",name);
+  }
+});
+
+test("a registered operation still running is stored as still_running and is not applied again",async t=>{
+  const f=operationFixture(t), runs=[];
+  assert.equal((await f.openShared().registerOperation(f.registration)).state,"registered");
+  const nas=openNasScript({dir:f.dir,db:f.shared,scope:"scope",nativeSession:"chat-travel",orca:f.orca,
+    runScript:async()=>{ runs.push(1); return {state:"completed",...going}; }});
+  assert.equal((await nas.runOperation(f.run)).state,"still_running");
+  const stored=f.shared.prepare("SELECT * FROM runtime_nas_operation_run").get();
+  assert.equal(stored.state,"still_running");
+  assert.equal((await nas.runOperation(f.run)).state,"already_run");
+  // 다른 Item에서 시작한 같은 단계가 도는 중이면 겹쳐 적용하지 않는다.
+  f.shared.exec("UPDATE runtime_nas_operation_run SET item_uid='item-other', item=99");
+  assert.equal((await nas.runOperation(f.run)).state,"already_run");
+  assert.equal(runs.length,1);
 });
 
 test("a question whose scripts are all the secretary's to decide is not put to the owner",async t=>{

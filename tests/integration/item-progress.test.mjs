@@ -3496,7 +3496,7 @@ for (const [name,prepare,wakes] of [
 
 // 2026-12-28: 진행 중 10개 가운데 8개가 휴대폰 확인이나 내일 아침 자동 작업을 기다리고 있었고, 비서는 30분에서 4시간마다 헛되이 깨어났다.
 const lookAgain=(hours,what,work=[{work:"결과를 확인하고 닫기",needsResult:true}])=>({...noWake,waitResult:undefined,
-  waitUntil:{at:new Date(Date.now()+hours*60*60_000).toISOString(),what},remainingWork:work});
+  waitUntil:{at:new Date(Date.now()+hours*60*60_000).toISOString(),what,source:{producer:"owner"}},remainingWork:work});
 test("An Item that waits for tomorrow's job or the owner's phone check shows as waiting and wakes once at that time",async t=>{
   t.mock.timers.enable({apis:["Date"],now:Date.now()});
   const f=fixture(t);
@@ -3519,6 +3519,73 @@ test("An Item that waits for tomorrow's job or the owner's phone check shows as 
   // 시각이 지났는데 아무것도 정하지 않으면 지난 시각을 남겨 두지 않는다.
   await f.finishTurn();
   assertPaused(f);
+});
+
+// 2026-12-31: 다섯 번째 배포를 1월 4일까지 기다리던 253은 그 배포가 그날 밤 끝났는데도 깨어나지 않았고, 네 Item은 이미 시작한 휴대폰 확인을 사흘 뒤로 기다렸다.
+for (const result of ["deployed","replied","closed","none"]) test("A timed wait ends as soon as the awaited result arrives: "+result,async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await assigned(f);
+  f.chatStates={[workerChat]:"done"};
+  f.item.updatedAt=Date.now();
+  const other={...structuredClone(f.item),uid:"synthetic-item-310",number:310,status:"waiting",wait:{text:"소유자 확인"},links:[]};
+  f.items.push(other);
+  f.page=()=>({botId,items:structuredClone(f.items.filter(entry=>entry.uid===f.item.uid))});
+  settle(f,"UPDATE runtime_assignment SET reply=?,replied_at=?",JSON.stringify({disposition:"ready",requiredOutputs:{}}),Date.now()-60_000);
+  settle(f,"UPDATE runtime_item_goal_link SET item=?",other.uid);
+  const wait=lookAgain(90,"다섯 번째 배포의 시간 기록");
+  wait.waitUntil.source=result==="none" ? {producer:"schedule"} : {producer:"item",itemNumber:310,result};
+  const set=await f.call("advance_item",{...wait,expectedVersion:f.item.version});
+  assert.equal(set.state,"waiting",JSON.stringify(set));
+  if (result!=="none") assert.deepEqual((await f.call("item_progress",{itemNumber:310})).waitedBy.map(row=>[row.itemNumber,row.what]),[[itemNumber,"다섯 번째 배포의 시간 기록"]]);
+  f.turn="done";
+  await f.finishTurn();
+  const before=f.deliveries.length;
+  for (let step=0; step<3; step++) { t.mock.timers.tick(10*60_000); await f.reconcile(); }
+  assert.equal(f.deliveries.length,before,"결과가 나오기 전에는 깨우지 않는다");
+  if (result==="closed") other.status="done";
+  else settle(f,"UPDATE runtime_assignment SET replied_at=?",Date.now());
+  if (result==="deployed") {
+    settle(f,`INSERT INTO runtime_nas_script_run(scope,project,item_uid,approval,script_sha256,item,purpose,state,result,started_at,finished_at)
+      SELECT scope,'travel',?,'e1','a',310,'deploy','completed','{"exit_code":0}',?,? FROM runtime_item_goal_link LIMIT 1`,other.uid,Date.now(),Date.now());
+  }
+  for (let step=0; step<5; step++) { t.mock.timers.tick(10*60_000); await f.reconcile(); }
+  assert.equal(f.deliveries.length,before+(result==="none" ? 0 : 1));
+  if (result!=="none") assert.match(f.deliveries.at(-1).text,/정한 시각보다 먼저 나온 것 같습니다\(Item 310/u);
+  // 기다릴 Item이 없거나 이미 닫혔으면 걸지 않는다.
+  if (result==="closed") assert.equal((await f.call("advance_item",{...wait,expectedVersion:f.item.version})).reason,"item_wait_target_closed");
+});
+
+// 2026-12-31: 292는 V3를 GitHub 이미지로 배포한 결과를 기다렸지만 그 배포는 아무에게도 맡겨지지 않았고, 비서는 날짜만 미뤘다.
+test("A timed wait needs someone who produces the result, and cannot be put off again and again",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture(t);
+  await assigned(f);
+  f.chatStates={[workerChat]:"done"};
+  settle(f,"UPDATE runtime_assignment SET reply=?,replied_at=?,sending_at=?",JSON.stringify({disposition:"ready",requiredOutputs:{}}),Date.now()-60_000,Date.now()-120_000);
+  const wait=source=>{ const input=lookAgain(48,"V3를 GitHub 이미지로 처음 배포한 결과"); input.waitUntil.source=source; return f.call("advance_item",{...input,expectedVersion:f.item.version}); };
+  for (const source of [undefined,{producer:"nobody"},{producer:"item"},{producer:"item",itemNumber:310}]) {
+    const refused=await wait(source);
+    assert.equal(refused.reason,"result_source_required");
+    assert.match(refused.next,/먼저 배정하거나/u);
+  }
+  assert.equal((await wait({producer:"item",itemNumber:999,result:"deployed"})).reason,"item_wait_unverified");
+  assert.deepEqual(f.writes.filter(write=>/대기/u.test(write.body ?? "")),[]);
+  f.items.push({...structuredClone(f.item),uid:"synthetic-item-310",number:310,links:[]});
+  const item={producer:"item",itemNumber:310,result:"deployed"};
+  const again=()=>{ t.mock.timers.tick(49*60*60_000); return wait(item); };
+  assert.equal((await wait(item)).state,"waiting");
+  // 시각만 고치는 것은 새로 기다리는 것으로 세지 않는다.
+  t.mock.timers.tick(60*60_000);
+  assert.equal((await wait(item)).state,"waiting");
+  assert.equal((await again()).state,"waiting");
+  assert.equal((await again()).reason,"result_never_came");
+  // 매일 도는 예약 작업은 며칠 더 이어서 볼 수 있다.
+  assert.equal((await wait({producer:"schedule"})).state,"waiting");
+  // 소유자가 편한 때는 여러 번 미룰 수 있고, 새로 한 일이 있으면 처음부터 센다.
+  settle(f,"UPDATE runtime_assignment SET replied_at=?",Date.now());
+  assert.equal((await wait({producer:"schedule"})).state,"waiting");
+  for (let step=0; step<4; step++) { t.mock.timers.tick(49*60*60_000); assert.equal((await wait({producer:"owner"})).state,"waiting"); }
 });
 
 // 여행 비서가 한 Item의 일로 보조 작업을 돌리자, 같은 대화에서 쉬던 Item 6개가 모두 진행 중으로 바뀌고 기다리던 시각을 잃었다(2026-12-31).
