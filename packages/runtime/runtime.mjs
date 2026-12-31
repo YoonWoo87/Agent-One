@@ -22,6 +22,7 @@ import { GoalLedger, goalBaselineValue } from "../../packages/core/goal-ledger.m
 import { ingestArchiveEvent } from "../../packages/library/archive-intake.mts";
 import { queryArchives } from "../../packages/library/archive-query.mts";
 import { checkpointPrefix, openCheckpoints } from "../../packages/library/checkpoints.mjs";
+import { itemBoardPage } from "./item-board.mjs";
 import { createOriginalViewer, sourceUrl } from "../../packages/viewer/original-viewer.mts";
 import { compatibleOrca } from "../../packages/orca-adapter/cli.mts";
 import { recoverNativeChatReport, recoverReportMail } from "../../packages/orca-adapter/report-mail.mts";
@@ -925,7 +926,10 @@ export function openRuntime(config, directory, dependencies = {}) {
       }
       return revoked.count;
     },
-    viewer(authenticate){return createOriginalViewer({authenticate,resolve:async (_,loc)=>published(loc.sourceId,loc.revision,loc.manifestSha256),
+    viewer(authenticate){
+      const itemPage=itemBoardPage({authenticate,read:items.readBoard,allows:actor=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId});
+      const original=createOriginalViewer({authenticate,resolve:async (_,loc)=>published(loc.sourceId,loc.revision,loc.manifestSha256),
       allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(published(e.sourceId,e.request.manifest.revision,e.request.manifest.manifestSha256)),
-      sourceArchive:()=>archive});}};
+      sourceArchive:()=>archive});
+      return request=>new URL(request.url).pathname==="/items" ? itemPage(request) : original(request);}};
 }
