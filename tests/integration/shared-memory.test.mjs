@@ -41,10 +41,11 @@ test("among equally related records the newest comes first", () => {
 
 // 도서관에 여러 프로젝트의 노트가 섞여 V3 배정에 여행 노트가 붙었다(2026-12-31 측정).
 test("a note that names only another project is left out", () => {
-  const projects = ["여행 앱", "V3 앱"];
-  assert.equal(foreign("여행 배포 묶음 시험", "V3 앱", projects), true);
-  assert.equal(foreign("V3 배포와 여행 배포", "V3 앱", projects), false);
-  assert.equal(foreign("앱 배포 순서", "V3 앱", projects), false);
+  const projects = ["여행", "V3", "Leverage_v3_Claude"];
+  assert.equal(foreign("여행 배포 묶음 시험", "V3", projects), true);
+  assert.equal(foreign("V3 배포와 여행 배포", "V3", projects), false);
+  assert.equal(foreign("앱 배포 순서", "V3", projects), false);
+  assert.equal(foreign("Claude 한도 뒤 다시 시작", "여행", projects), false);
   assert.equal(foreign("여행 배포", undefined, projects), false);
 });
 

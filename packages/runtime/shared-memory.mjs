@@ -33,12 +33,12 @@ export function closest(rows, wording, target, { limit = perAssignment, backgrou
     .filter(({ row, score }) => score >= least(row)).sort((a, b) => b.score - a.score || (b.row.at ?? 0) - (a.row.at ?? 0)).slice(0, limit).map(({ row }) => row);
 }
 
-// 제목에 다른 프로젝트의 이름만 적힌 노트. 도서관 한 곳에 여러 프로젝트의 노트가 섞여 있다. 두 프로젝트가 함께 쓰는 낱말은 이름으로 보지 않는다.
+// 제목에 다른 프로젝트의 이름만 적힌 노트. 도서관 한 곳에 여러 프로젝트의 노트가 섞여 있다. 여러 낱말로 된 이름은 흔한 낱말이 섞이므로 다른 프로젝트를 가리는 데 쓰지 않는다.
 const names = (value) => new Set(String(value ?? "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu));
 export function foreign(title, project, projects) {
   const own = names(project), said = String(title).toLowerCase();
   if (!own.size || [...own].some((name) => said.includes(name))) return false;
-  return projects.some((other) => [...names(other)].some((name) => !own.has(name) && said.includes(name)));
+  return projects.some((other) => { const [name, ...rest] = names(other); return name && !rest.length && !own.has(name) && said.includes(name); });
 }
 
 function noteOf(text) {
