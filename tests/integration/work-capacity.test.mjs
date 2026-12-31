@@ -221,7 +221,7 @@ test("an assignment's own earlier hold is not counted when it is sent again, but
 
 // 2026-12-19 완화: 기본 상한은 배정 대화 5개, 어려운 일(deep·critical) 2개다.
 test("default limits admit a fifth assignment and a second heavy one, and hold the sixth",async t=>{
-  assert.deepEqual({...capacityLimits},{total:5,deep:2,items:4});
+  assert.deepEqual({...capacityLimits},{total:5,deep:2,items:3});
   const f=fixture(t,capacityLimits);
   f.assign("a1","pm-1"); f.assign("a2","pm-2"); f.assign("a3","pm-3"); f.assign("d1","pm-d1","deep");
   f.state.working=["pm-1","pm-2","pm-3","pm-d1"];
@@ -366,12 +366,12 @@ test("an assignment for an unfinished release gets one extra slot, is woken firs
 });
 
 // 2026-12-23: 여러 Item이 자리를 나눠 써 모두 늦어졌고, 깨워 둔 배정이 30분 동안 빈자리를 잡았다.
-function itemFixture(t, limits) {
+function itemFixture(t, limits, pc) {
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
   db.exec("CREATE TABLE runtime_assignment(scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, chat TEXT, sending INTEGER, body TEXT)");
   const state={clock:1_000_000,working:[],sent:[]};
-  const capacity=openWorkCapacity({db,limits,now:()=>state.clock,itemOf:(scope,goal)=>goal.split("-")[0],
+  const capacity=openWorkCapacity({db,limits,pc,now:()=>state.clock,itemOf:(scope,goal)=>goal.split("-")[0],
     orca:async()=>({ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId}))}}),
     send:async({target,text,requestId,begin})=>{ if(!begin())return null; state.sent.push(text.match(/배정 (\S+?)\(/u)[1]); return {ok:true,result:{receipt:{orcaSessionId:target.slice(16),requestId}}}; }});
   const start=(goal,assignment)=>db.prepare("INSERT INTO runtime_assignment VALUES('s',?,1,?,?,1,'{}')").run(goal,assignment,"pm-"+assignment);
@@ -408,20 +408,45 @@ test("a woken assignment keeps its slot for five minutes, then the next one may 
   assert.equal(await f.admit("b","b2"),undefined);
 });
 
-test("a new Item waits while four started Items are being worked on, but their own work goes on",async t=>{
+test("a new Item waits while three started Items are being worked on, but their own work goes on",async t=>{
   const f=itemFixture(t);
-  for(const goal of ["a","b","c","e"])f.start(goal,goal+"1");
-  f.state.working=["pm-a1","pm-b1","pm-c1","pm-e1"];
+  for(const goal of ["a","b","c"])f.start(goal,goal+"1");
+  f.state.working=["pm-a1","pm-b1","pm-c1"];
   const held=await f.admit("d","d1");
-  assert.deepEqual([held.state,held.reason,held.activeItems],["capacity_full","finish_started_items",4]);
+  assert.deepEqual([held.state,held.reason,held.activeItems],["capacity_full","finish_started_items",3]);
   await f.capacity.reconcile();
   assert.deepEqual(f.state.sent,[]);
   assert.equal(await f.admit("c-fix","c2"),undefined);
-  f.state.working=["pm-a1","pm-b1","pm-e1"];
+  f.state.working=["pm-a1","pm-b1"];
   f.state.clock+=4*60_000;
   await f.capacity.reconcile();
   assert.deepEqual(f.state.sent,["d1"]);
   assert.equal(await f.admit("d","d1"),undefined);
+});
+
+// 2026-12-31: CPU 28~46%, 메모리 3.4GB가 남았는데도 새 Item 6개가 Item 3개 제한 때문에 32~71분을 기다렸다.
+test("with room on the PC new Items start up to the assignment slots, and without it a fourth waits",async t=>{
+  const GB=1024**3, load={idle:0,total:0,freeMemory:3.4*GB};
+  const f=itemFixture(t,undefined,()=>({...load}));
+  const pass=async(seconds,used)=>{ for(let i=0;i<seconds;i+=15){ f.state.clock+=15_000; load.total+=15_000; load.idle+=15_000*(1-used); f.capacity.recordLoad(); await f.capacity.reconcile(); } };
+  for(const goal of ["a","b","c"])f.start(goal,goal+"1");
+  f.state.working=["pm-a1","pm-b1","pm-c1"];
+  // CPU 기록이 없으면 여유가 있다고 보지 않는다. 바쁘지는 않지만 여유가 넉넉하지 않을 때도 기다린다.
+  assert.equal((await f.admit("d","d1")).reason,"finish_started_items");
+  await pass(300,0.7);
+  assert.equal((await f.admit("d","d1")).reason,"finish_started_items");
+  await pass(300,0.4);
+  assert.deepEqual(f.state.sent,["d1"]);
+  assert.equal(await f.admit("d","d1"),undefined);
+  f.start("d","d1"); f.state.working.push("pm-d1");
+  load.freeMemory=2*GB;
+  assert.equal((await f.admit("e","e1")).reason,"finish_started_items");
+  load.freeMemory=3*GB;
+  assert.equal(await f.admit("e","e1"),undefined);
+  f.start("e","e1"); f.state.working.push("pm-e1");
+  // 여유가 있어도 배정 자리 5개를 넘지는 않는다.
+  const full=await f.admit("g","g1");
+  assert.deepEqual([full.state,full.reason],["capacity_full",undefined]);
 });
 
 // 2026-12-27 Item 286: 비서가 일하는 중이라 23:36의 자리 알림이 23:52에야 전달됐고, 그 사이 자리가 찼다.
