@@ -220,7 +220,7 @@ node pc-cleanup.mjs $Config $Orca --once cleanup.json preview.json
 
 뷰어는 중앙 레지스트리의 `agent-one/i02-windows/viewer` 포트를 쓰고 IPv4 루프백에서만 수신합니다. 해당 포트가 이미 사용 중이면 실행을 거부합니다. 운영 승인 후 이 루프백 포트에 등록된 사설 Tailscale Serve `/agent-one-i02` 경로를 연결합니다. 발행된 원문 링크는 이 경로를 사용하며, 원문 요청은 Tailscale Serve가 전달하는 소유자 신원만 확인합니다. Serve는 외부 요청의 신원 헤더를 제거한 뒤 실제 로그인으로 채웁니다. 뷰어의 루프백 포트에는 같은 Windows 기기의 신뢰된 프로세스만 접근하는 구성을 사용합니다. [Tailscale Serve 신원 헤더](https://tailscale.com/docs/features/tailscale-serve#identity-headers)
 
-`https://<PC의 Tailscale 이름>/agent-one-i02/items`는 열린 Item의 단계와 일하는 봇을 보여 주는 읽기 전용 화면입니다. 뷰어가 5분마다 남기는 기록만 읽고 모델과 Orca를 부르지 않습니다. 단계는 마지막에 맡긴 역할과 배포 기록으로 정하므로, 배포 기록 없이 확인만 남은 Item은 작업이나 검수로 보일 수 있습니다.
+`https://<PC의 Tailscale 이름>/agent-one-i02/items`는 아이템 대시보드입니다. 열린 Item의 단계와 일하는 봇을 보여 주는 읽기 전용 화면입니다. 뷰어가 5분마다 남기는 기록만 읽고 모델과 Orca를 부르지 않습니다. 단계는 마지막에 맡긴 역할과 배포 기록으로 정하므로, 배포 기록 없이 확인만 남은 Item은 작업이나 검수로 보일 수 있습니다.
 
 ## 복귀와 회수
 
