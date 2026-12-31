@@ -153,6 +153,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const failedColumns=db.prepare("PRAGMA table_info(runtime_item_chat_failed)").all().map(column=>column.name);
   if (!failedColumns.includes("item_number")) db.exec("ALTER TABLE runtime_item_chat_failed ADD COLUMN item_number INTEGER");
   if (!failedColumns.includes("reason")) db.exec("ALTER TABLE runtime_item_chat_failed ADD COLUMN reason TEXT");
+  if (!failedColumns.includes("chat")) db.exec("ALTER TABLE runtime_item_chat_failed ADD COLUMN chat TEXT");
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_block (
     scope TEXT, item TEXT, version INTEGER, details TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT;
@@ -1125,8 +1126,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   const failedTurnLimit=4, failedResults=new Set(["failure","interruption","refused"]);
   // 되풀이 확인은 봇 대화 밖에서 돌아 Item을 바꿀 수 없으므로 원장에만 적는다. 이 기록만으로 list_stuck_item_chats와 transfer_item_chat이 동작한다.
   // Item에 보이는 막힘은 같은 봇의 다른 대화가 차례를 끝낼 때 markFailedChats가 남긴다.
-  const recordFailedChat=(item,reason)=>db.prepare("INSERT OR REPLACE INTO runtime_item_chat_failed(scope,item,version,item_number,reason) VALUES(?,?,?,?,?)")
-    .run(scope,item.uid,item.version,item.number,reason);
+  const recordFailedChat=(item,reason)=>db.prepare("INSERT OR REPLACE INTO runtime_item_chat_failed(scope,item,version,item_number,reason,chat) VALUES(?,?,?,?,?,?)")
+    .run(scope,item.uid,item.version,item.number,reason,item.chat.id);
   const clearFailedChat=(item,version)=>db.prepare("DELETE FROM runtime_item_chat_failed WHERE scope=? AND item=? AND version=?").run(scope,item,version);
   async function markFailedChats() {
     const bot=secretary().botId;
@@ -1146,7 +1147,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   async function stopFailingChat(item,reason) {
     const details={state:"blocked_no_wake",attempts:["이 Item 대화의 복구 실행이 연속 "+failedTurnLimit+"번 실패했습니다 ("+reason+")"],
       missing:"이 대화에서 실행이 시작되지 않음",prerequisite:"같은 봇의 쓸 수 있는 대화에서 list_stuck_item_chats로 이 Item을 찾아 transfer_item_chat으로 옮겨 이어간다. 옮긴 뒤 닫기는 소유자가 닫기로 답해야 한다. 소유자에게 모델·공급자 변경을 묻지 않는다",
-      userAction:"required",externalBlock:{owner:"사용자",reason:"chat_turn_failed"}};
+      userAction:"required",externalBlock:{owner:"사용자",reason:"chat_turn_failed"},from:item.status};
     const comment=["차단됨 (chat_turn_failed)",...details.attempts.map(value=>"- "+value),
       "확인되지 않은 근거 — "+details.missing,"필요한 선행 조건 — "+details.prerequisite].join("\n");
     const moved=await move(item,"planned","--comment-file",comment,undefined,undefined,"Agent-One 막힘 · 대화 실행이 연속 실패해 자동 복구를 멈춤 · 쓸 수 있는 비서 대화로 옮겨 이어가면 다시 진행");
@@ -1925,7 +1926,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (item.question) return;
     // 이 확인은 Item의 대화 안에서만 돈다. 여기까지 왔으면 연속 실패로 멈췄던 대화가 다시 실행된 것이므로 그 기록을 지운다.
     if (chatFailed(item)) {
-      const moved=item.blockedWait && await move(item,"in-progress","--comment-file","멈췄던 대화가 다시 실행돼 막힘 표시를 지우고 진행 중으로 되돌립니다.");
+      // 시작하지 않은 예정 Item은 진행 중이 아니라 예정으로 되돌린다.
+      const planned=item.blockedWait && JSON.parse(getBlock.get(scope,item.uid)?.details || "{}").from==="planned";
+      const moved=item.blockedWait && await move(item,planned ? "planned" : "in-progress","--comment-file",
+        `멈췄던 대화가 다시 실행돼 막힘 표시를 지우고 ${planned ? "예정으" : "진행 중으"}로 되돌립니다.`);
+      if (moved && !moved.error) clearBlock.run(scope,item.uid,item.version);
       if (!moved?.error) clearFailedChat(item.uid,item.version);
       if (moved) return moved;
     }
@@ -1958,6 +1963,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
 
   async function reconcileItem(item,{ending=false}={}) {
     const refreshed=ending && await refreshWait(item);
+    if (refreshed?.item?.status==="planned") showPlannedAgain(refreshed.item);
     if (refreshed) return refreshed.error ?? {state:refreshed.item.status,...summary(refreshed.item)};
     const waiting=item.status==="waiting" && protectedWait.test(item.wait?.text ?? "");
     if (!(isWorking(item.status) || waiting) || item.question?.decisions?.length) return {state:item.status,...summary(item)};
@@ -2029,6 +2035,22 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return moved.error ?? {state:moved.item.status,nextCheckAt:noteQuiet(item.uid),...summary(moved.item)};
   }
 
+  // 실패한 동안 보낸 예정 안내는 비서가 보지 못했으므로 한 번 더 보낸다.
+  const showPlannedAgain=item=>queueRecovery.run(scope,item.uid,followupPrefix+"returned:"+item.lastEventId,item.version,item.number,
+    secretary().botId,item.chat.id,JSON.stringify({itemEvent:item.lastEventId,reason:"planned_stale"}),randomUUID());
+
+  // 이 대화가 차례를 끝냈으면 다시 실행되는 대화다. 아래 목록에 나오지 않는 예정 Item까지, 이 대화에 남은 연속 실패 기록을 지운다.
+  // 기록이 남으면 다른 대화가 이미 돌아온 대화의 Item을 막힘으로 표시한다(2026-12-31 Item 305).
+  async function clearReturnedChat() {
+    for (const row of db.prepare("SELECT item,item_number,version FROM runtime_item_chat_failed WHERE scope=? AND chat=? AND item_number IS NOT NULL LIMIT 4").all(scope,nativeSession)) {
+      const seen=await show(row.item_number).catch(()=>undefined);
+      if (!seen) continue;
+      const {item}=seen;
+      clearFailedChat(row.item,row.version);
+      if (item.uid===row.item && item.version===row.version && item.status==="planned" && item.chat?.id===nativeSession && !item.question) showPlannedAgain(item);
+    }
+  }
+
   async function reconcileTurn({budget=25_000,background=false}={}) {
     if (!nativeSession) throw Error("Use the authenticated Orca secretary chat");
     noteBackground(nativeSession,background);
@@ -2036,6 +2058,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const until=Date.now()+budget;
     const results=[];
     for (const {item} of db.prepare("SELECT item FROM runtime_item_start WHERE scope=? AND chat=? LIMIT 3").all(scope,nativeSession)) await showStarted(item);
+    await clearReturnedChat().catch(()=>{});
     for (let pages=0; pages<4; pages++) {
       const page=db.prepare("SELECT cursor FROM runtime_item_turn_page WHERE scope=? AND chat=?").get(scope,nativeSession);
       const reply=await call(["bot","item","list","--here","--status","in-progress,waiting","--limit","2",
