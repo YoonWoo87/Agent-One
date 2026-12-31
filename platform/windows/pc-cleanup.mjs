@@ -1,7 +1,7 @@
 // NAS가 있는 Windows 소유자만 켜는 정리: 끝난 프로젝트 작업 사본과 작업물을 NAS에 보관·전체 복원 검증한 뒤 PC에서 지운다.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, statfsSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -222,7 +222,7 @@ export function restoreArchive(partial, lengths, restore) {
 }
 
 // 보관 → 다른 폴더에 전체 복원 → 모든 파일 해시 대조. 하나라도 다르면 보관본을 남기지 않고 실패한다.
-export function archiveFolder(source, destination) {
+export function archiveFolder(source, destination, written = () => {}) {
   const manifest = [];
   const dirs = folders(source);
   walk(source, (path, name) => manifest.push({ path: name, bytes: statSync(path).size, sha256: sha256(path) }));
@@ -234,14 +234,20 @@ export function archiveFolder(source, destination) {
   rmSync(partial, { force: true });
   const restore = mkdtempSync(join(tmpdir(), "ao-restore-"));
   try {
-    restoreArchive(partial, writeArchive(source, dirs, manifest, partial), restore);
+    const lengths = writeArchive(source, dirs, manifest, partial);
+    written(partial);
+    // 다시 읽다가 나는 오류는 모두 NAS 사본이 온전하지 않다는 뜻이다.
+    try { restoreArchive(partial, lengths, restore); } catch (error) { throw Object.assign(new Error(`the copy could not be read back: ${error.message}`), { code: "RESTORE_MISMATCH" }); }
     const bad = manifest.filter((file) => {
       const restored = join(restore, ...file.path.split("/"));
       return !existsSync(restored) || sha256(restored) !== file.sha256;
     }).concat(dirs.filter((dir) => !existsSync(join(restore, ...dir.split("/")))).map((dir) => ({ path: dir })));
     if (bad.length) { rmSync(partial, { force: true }); throw Object.assign(new Error(`restore check failed for ${bad.length} of ${manifest.length} files`), { code: "RESTORE_MISMATCH" }); }
-  } catch (error) { rmSync(partial, { force: true }); throw error; }
-  finally { rmSync(restore, { recursive: true, force: true }); }
+  } catch (error) {
+    rmSync(partial, { force: true });
+    try { rmdirSync(destination); } catch { /* 비어 있지 않으면 둔다. */ }
+    throw error;
+  } finally { rmSync(restore, { recursive: true, force: true }); }
   renameSync(partial, archive);
   writeFileSync(join(destination, "MANIFEST.json"), JSON.stringify(manifest));
   const receipt = { state: "full_restore_verified", source, archive, files: manifest.length,
@@ -308,8 +314,13 @@ function looksSecret(path) {
 }
 
 // 작업 사본의 파일이 HEAD에 저장된 것과 내용까지 같은지 본다. git에 없거나 바뀌었거나 확인하지 못하면 아니라고 한다.
+// git은 넣을 때 내용을 바꾸는 설정(암호화, ident)이 있을 수 있어 바이트로 견주고, 줄 끝 차이만 같은 것으로 본다.
 function sameInGit(root, name) {
-  try { return git(root, ["rev-parse", "--verify", `HEAD:${name}`]).trim() === git(root, ["hash-object", "--", name]).trim(); } catch { return false; }
+  const plain = (bytes) => bytes.toString("latin1").replaceAll("\r\n", "\n");
+  try {
+    const saved = execFileSync("git", ["-C", root, "cat-file", "blob", `HEAD:${name}`], { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+    return plain(saved) === plain(readFileSync(join(root, ...name.split("/"))));
+  } catch { return false; }
 }
 
 // 배정 폴더(AO-<프로젝트>-<번호>-…)와 작업 사본(<프로젝트>-<번호>-…)의 이름에서 Item 번호를 읽는다.

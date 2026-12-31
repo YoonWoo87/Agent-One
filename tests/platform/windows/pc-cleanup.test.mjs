@@ -477,10 +477,34 @@ test("in a worktree, a secret-looking file is allowed only when git holds exactl
   assert.deepEqual(files, { "p-7-ignored": ["looks_secret", "nas.key"], "p-7-hidden": ["looks_secret", "docker/empty.env"], "AO-P-7-FIX-1": ["looks_secret", "empty.env"] });
 });
 
-test("a copy that does not match after the full restore keeps its folder and stops the run", windowsOnly, async (t) => {
-  const at = fixture(t), { repo } = at;
+test("a damaged copy on the NAS keeps its folder, stops the run, and lets the same list go on later", windowsOnly, async (t) => {
+  const at = fixture(t), { root, repo, archiveRoot } = at;
   const first = addWork(repo, "AO-P-7-FIX-1"), second = addWork(repo, "AO-P-7-FIX-2");
-  const result = await openFor(at, { archive: () => { throw Object.assign(new Error("restore check failed for 1 of 1 files"), { code: "RESTORE_MISMATCH" }); } }).run();
+  let damage = true;
+  // NAS에 쓴 뒤 읽기 전에 실제 바이트를 망가뜨린다.
+  const archive = (source, destination) => archiveFolder(source, destination, (path) => {
+    if (!damage) return;
+    const bytes = readFileSync(path); bytes[bytes.length >> 1] ^= 0xff; writeFileSync(path, bytes);
+  });
+  const run = () => openFor(at, { archive, once: { list: [first, second], resultPath: join(root, "once.json") } }).run();
+  const result = await run();
   assert.deepEqual([result.removed, result.stopped, result.failed.length], [0, "restore_mismatch", 1]);
   assert.deepEqual([existsSync(first), existsSync(second)], [true, true]);
+  assert.deepEqual(readdirSync(archiveRoot, { recursive: true }).filter((name) => /FIX/u.test(name)), []);
+  damage = false;
+  assert.equal((await run()).removed, 2);
+});
+
+test("a file whose content git changes on the way in still counts as a secret, but line endings do not", windowsOnly, async (t) => {
+  const at = fixture(t), { repo } = at;
+  writeFileSync(join(repo, ".gitattributes"), "ident.env ident\nlines.env text eol=crlf\n");
+  writeFileSync(join(repo, "ident.env"), "$Id$\n"); writeFileSync(join(repo, "lines.env"), "# a\n# b\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "attributes");
+  const path = addWorktree(repo, "p-7-filter");
+  writeFileSync(join(path, "ident.env"), "$Id: realsecret $\n");
+  git(path, "add", "ident.env"); // git은 저장된 것과 같다고 보고 상태가 깨끗해진다.
+  assert.match(readFileSync(join(path, "lines.env"), "utf8"), /\r\n/u);
+  for (const file of [".gitattributes", "ident.env", "lines.env"]) old(join(path, file));
+  const { keep } = await openFor(at).preview();
+  assert.deepEqual(keep.map((entry) => [entry.reason, ...(entry.files ?? [])]), [["looks_secret", "ident.env"]]);
 });
