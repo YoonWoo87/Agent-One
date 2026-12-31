@@ -63,7 +63,7 @@ function noteOf(text) {
   return { title: flat(title, 200), excerpt: flat(body.replace(/^# .+$/mu, "").split(/^## Links$/mu)[0], excerptSize) };
 }
 
-export function openSharedMemory({ db, scope, wiki = () => undefined, projectNames }) {
+export function openSharedMemory({ db, scope, wiki = () => undefined, projectNames = (name) => [name] }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_lesson(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, role TEXT NOT NULL, goal TEXT NOT NULL, project TEXT, source TEXT NOT NULL,
     text TEXT NOT NULL, evidence TEXT NOT NULL, at INTEGER NOT NULL, withdrawn TEXT, UNIQUE(scope,source,text)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_library_note(scope TEXT NOT NULL, path TEXT NOT NULL, title TEXT NOT NULL, excerpt TEXT NOT NULL, PRIMARY KEY(scope,path)) STRICT;
@@ -94,7 +94,7 @@ export function openSharedMemory({ db, scope, wiki = () => undefined, projectNam
     scan();
     const review = role === "ot", ownerProfile = profileFor(projectRef);
     const background = recentWording(db, scope);
-    const mine = (row) => projectRef && row.project === projectRef;
+    const mine = (row) => projectRef && row.project && projectNames(row.project)[0] === projectNames(projectRef)[0];
     const learned = closest(lessons.all(scope).filter((row) => row.role === role && !(review && row.goal === goalId)), (row) => row.text, text,
       { background, least: (row) => !mine(row) ? related : sharesName(row.text, text, background) ? 0 : near });
     const projects = db.prepare("SELECT DISTINCT json_extract(body,'$.projectRef') AS name FROM runtime_assignment WHERE scope=?").all(scope).map(({ name }) => name).filter(Boolean);

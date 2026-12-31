@@ -14,7 +14,8 @@ function setup(files = {}) {
   db.exec("CREATE TABLE runtime_assignment(scope TEXT,goal TEXT,assignment TEXT,role TEXT,reply TEXT,replied_at INTEGER,body TEXT) STRICT");
   const reply = (assignment, lessons, { role = "software_pm", goal = "g1", at = now } = {}) =>
     db.prepare("INSERT INTO runtime_assignment VALUES('s',?,?,?,?,?,?)").run(goal, assignment, role, JSON.stringify({ disposition: "ready", lessons }), at, JSON.stringify({ projectRef: "Travel App", instructions: "일을 한다" }));
-  const memory = openSharedMemory({ db, scope: "s", wiki: () => library.on ? { list: async () => Object.keys(files), read: async (path) => { library.reads++; return { text: files[path] }; } } : undefined });
+  const memory = openSharedMemory({ db, scope: "s", wiki: () => library.on ? { list: async () => Object.keys(files), read: async (path) => { library.reads++; return { text: files[path] }; } } : undefined,
+    projectNames: (name) => name === "travel" ? ["Travel App", "travel"] : [name] });
   const assign = (text, extra = {}) => memory.forAssignment({ role: "software_pm", goalId: "g2", projectRef: "Travel App", text, ...extra });
   return { db, library, reply, memory, assign };
 }
@@ -39,6 +40,7 @@ test("a lesson of the same project is found by a file or tool name it shares", (
   f.reply("a1", [{ what, evidence: "기록 1" }]);
   for (let index = 0; index < 20; index++) f.reply("b" + index, []);
   assert.deepEqual(f.assign("앨범 단추 색을 design-tokens에서 고친다").lessons?.map(({ from }) => from), ["a1"]);
+  assert.equal(f.assign("앨범 단추 색을 design-tokens에서 고친다", { projectRef: "travel" }).lessons.length, 1);
   assert.equal(f.assign("앨범 단추 색을 고친다").lessons, undefined);
   assert.equal(f.assign("앨범 단추 색을 design-tokens에서 고친다", { projectRef: "V3" }).lessons, undefined);
 });
