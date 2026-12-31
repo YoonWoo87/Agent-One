@@ -28,11 +28,12 @@ function merged(rows) {
 // 정한 날을 적어 이미 끝난 일이 앞으로 할 일처럼 읽히지 않게 한다.
 const when = (at) => { const date = new Date(at); return at ? ` (${date.getMonth() + 1}월 ${date.getDate()}일에 정함)` : ""; };
 
-export function digestMessage(rows, date, checks = [], report = [], issues = [], memory = []) {
+export function digestMessage(rows, date, checks = [], report = [], issues = [], memory = [], cycle = []) {
   return [
     `[비서 자율 결정 요약 ${date}] 지난 요약 뒤 비서가 소유자에게 묻지 않고 정한 것입니다.`,
-    "이 목록을 소유자에게 짧게 그대로 보여 주세요. 바꾸고 싶은 것이 있으면 해당 Item에서 말해 달라고 한 줄 덧붙이고, 이 대화에서는 다른 일을 하지 마세요.",
+    "이 목록을 소유자에게 짧게 그대로 보여 주세요. 바꾸고 싶은 것이 있으면 해당 Item에서 말해 달라고 한 줄 덧붙이고, 이 대화에서는 아래에 적힌 것 말고 다른 일을 하지 마세요.",
     "",
+    ...(cycle.length ? ["매주 개선입니다. 소유자에게는 한 줄로만 알리고, 적힌 일은 비서가 이번 차례에 처리하세요.", ...cycle.map((line) => `- ${line}`), ""] : []),
     ...(rows.length > 20 ? ["많으므로 화면(먼저 만듦)은 하나씩 모두, 나머지는 Item마다 한 줄로 묶어 스무 줄 안으로 보여 주세요. 자세한 내용은 각 Item에 있다고 적으세요."] : []),
     ...(rows.length ? [] : ["- 새로 정한 것이 없습니다."]), ...merged(rows).map(({ row, count }) => `- Item ${row.item} · ${kinds[row.kind] ?? "결정"} · ${row.kind === "screen" || row.text.length <= lineSize ? row.text : row.text.slice(0, lineSize).toWellFormed() + "…"}${when(row.at)}${count > 1 ? ` (같은 결정 ${count}번)` : ""}`),
     ...(report.length ? ["", "지난 요약 뒤 Item의 시간이 간 곳입니다. 풀리지 않은 대기에 소유자의 답이나 조치가 필요한 것이 있으면 그 Item을 먼저 말해 주세요.",
@@ -47,7 +48,7 @@ export function digestMessage(rows, date, checks = [], report = [], issues = [],
   ].join("\n");
 }
 
-export function openDecisionDigest({ db, scope, call, secretaryBot, timeReport = () => [], issueReport = () => [], memoryReport = () => [], send = (input) => sendLocal(input, call) }) {
+export function openDecisionDigest({ db, scope, call, secretaryBot, timeReport = () => [], issueReport = () => [], memoryReport = () => [], cycleReport = () => [], send = (input) => sendLocal(input, call) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_self_decision(
     scope TEXT NOT NULL, at INTEGER NOT NULL, item INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_decision_digest(
@@ -99,8 +100,9 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, timeReport =
     // 오래 보내지 못했어도 최근 이틀만 본다.
     const report = pending ? [] : timeReport(Math.max(saved.sent_at, now - 2 * day), now);
     const issues = pending ? [] : issueReport(Math.max(saved.sent_at, now - 2 * day), now);
+    const cycle = pending ? [] : cycleReport(Math.max(saved.sent_at, now - 2 * day), now);
     const memory = pending ? [] : memoryReport(Math.max(saved.sent_at, now - 2 * day));
-    if ((!pending && !rows.length && !checks.length && !report.length && !issues.length && !memory.length) || now < nextCheck) return { state: "idle" };
+    if ((!pending && !rows.length && !checks.length && !report.length && !issues.length && !memory.length && !cycle.length) || now < nextCheck) return { state: "idle" };
     nextCheck = now + recheck;
     const list = await call(["bot", "chats", "--bot", bot, ...local]);
     if (!list?.ok || !Array.isArray(list.result?.chats)) return { state: "unavailable" };
@@ -110,7 +112,7 @@ export function openDecisionDigest({ db, scope, call, secretaryBot, timeReport =
       ?? open.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0];
     if (!chat || !safeId.test(chat.id ?? "")) return { state: "waiting_for_chat" };
     const sending = pending ?? {
-      request: randomUUID(), message: digestMessage(rows, new Date(now).toISOString().slice(0, 10), checks, report, issues, memory), upto: rows.at(-1)?.rowid ?? saved.upto,
+      request: randomUUID(), message: digestMessage(rows, new Date(now).toISOString().slice(0, 10), checks, report, issues, memory, cycle), upto: rows.at(-1)?.rowid ?? saved.upto,
     };
     if (!pending) update({ pending_request: sending.request, pending_message: sending.message, pending_upto: sending.upto, pending_submitted: 0 });
     const target = "orca_session_id:" + chat.id;

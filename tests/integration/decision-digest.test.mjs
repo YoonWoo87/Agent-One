@@ -134,3 +134,9 @@ test("a hundred decisions go out in one day", async () => {
   assert.match(f.sent()[0][3], /결정 100(?!\d)/u);
   assert.doesNotMatch(f.sent()[0][3], /결정 101/u);
 });
+
+test("the weekly fix and changed ways of working reach the digest only when there are any", () => {
+  const text = digestMessage([], "2027-01-04", [], [], [], ["확인 필요 3 · 결론부터 쓴다"], ["이번 주 고칠 원인 하나를 고를 차례입니다(1회)."]);
+  assert.match(text, /매주 개선입니다[\s\S]*1회[\s\S]*작업 방식[\s\S]*확인 필요 3/u);
+  assert.doesNotMatch(digestMessage([], "2027-01-04"), /매주 개선|작업 방식/u);
+});

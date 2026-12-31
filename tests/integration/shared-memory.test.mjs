@@ -5,15 +5,15 @@ import { mkdtempDisposableSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { closest, openSharedMemory } from "../../packages/runtime/shared-memory.mjs";
+import { closest, foreign, openSharedMemory } from "../../packages/runtime/shared-memory.mjs";
 import { createFormalWorkflowFixture } from "./formal-workflow-fixture.mjs";
 
 const now = Date.now();
 function setup(files = {}) {
   const db = new DatabaseSync(":memory:"), library = { on: true, reads: 0 };
-  db.exec("CREATE TABLE runtime_assignment(scope TEXT,goal TEXT,assignment TEXT,role TEXT,reply TEXT,replied_at INTEGER) STRICT");
+  db.exec("CREATE TABLE runtime_assignment(scope TEXT,goal TEXT,assignment TEXT,role TEXT,reply TEXT,replied_at INTEGER,body TEXT) STRICT");
   const reply = (assignment, lessons, { role = "software_pm", goal = "g1", at = now } = {}) =>
-    db.prepare("INSERT INTO runtime_assignment VALUES('s',?,?,?,?,?)").run(goal, assignment, role, JSON.stringify({ disposition: "ready", lessons }), at);
+    db.prepare("INSERT INTO runtime_assignment VALUES('s',?,?,?,?,?,?)").run(goal, assignment, role, JSON.stringify({ disposition: "ready", lessons }), at, JSON.stringify({ projectRef: "Travel App", instructions: "일을 한다" }));
   const memory = openSharedMemory({ db, scope: "s", wiki: () => library.on ? { list: async () => Object.keys(files), read: async (path) => { library.reads++; return { text: files[path] }; } } : undefined });
   const assign = (text, extra = {}) => memory.forAssignment({ role: "software_pm", goalId: "g2", projectRef: "Travel App", text, ...extra });
   return { db, library, reply, memory, assign };
@@ -36,7 +36,16 @@ test("a lesson reaches only a related assignment of the same role", () => {
 
 test("among equally related records the newest comes first", () => {
   const rows = [{ id: "old", at: 1, text: "배포 순서 확인" }, { id: "new", at: 2, text: "배포 순서 확인" }];
-  assert.deepEqual(closest(rows, (row) => row.text, "배포 순서 확인", 1).map(({ id }) => id), ["new"]);
+  assert.deepEqual(closest(rows, (row) => row.text, "배포 순서 확인", { limit: 1 }).map(({ id }) => id), ["new"]);
+});
+
+// 도서관에 여러 프로젝트의 노트가 섞여 V3 배정에 여행 노트가 붙었다(2026-12-31 측정).
+test("a note that names only another project is left out", () => {
+  const projects = ["여행 앱", "V3 앱"];
+  assert.equal(foreign("여행 배포 묶음 시험", "V3 앱", projects), true);
+  assert.equal(foreign("V3 배포와 여행 배포", "V3 앱", projects), false);
+  assert.equal(foreign("앱 배포 순서", "V3 앱", projects), false);
+  assert.equal(foreign("여행 배포", undefined, projects), false);
 });
 
 test("library notes are copied ahead, so a paused library never holds an assignment", async () => {
@@ -102,13 +111,15 @@ test("a real assignment carries the memory, and the secretary sees the owner's w
     await execute("assign_role", first);
     assert.match(fixture.handoff("first").spec.memoryRule, /lessons:\[\{what,evidence\}\]/);
     assert.equal(fixture.handoff("first").spec.libraryChat, undefined);
-    fixture.reply("first", {}, undefined, "ready", now - 60_000, { lessons: [{ what: "Check a synthetic marker before saving", evidence: "marker" }] });
+    fixture.reply("first", {}, undefined, "ready", now - 60_000, { lessons: [{ what: "Check the synthetic marker", evidence: "marker" }] });
     await execute("collect_role", first);
     await execute("register_chat_goal", { ...goal("m2"), chatId: fixture.origin });
     await execute("assign_role", fixture.job(goal("m2"), "software_pm", "second"));
     const { spec } = fixture.handoff("second");
     assert.deepEqual(spec.ownerProfile, ["결론부터 쓴다"]);
     assert.equal(spec.lessons[0].from, "first");
+    // 매주 개선은 같은 원장의 실제 표에서 센다.
+    assert.equal((await execute("improvement_cycle", {})).replies, 1);
   } finally {
     runtime.close();
   }

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { formalPmRoles } from "./assignments.mjs";
+import { symptomNames } from "./improvement-cycle.mjs";
 import { installedViewerRelease } from "./viewer-proof.mjs";
 const string={type:"string"}, integer={type:"integer"}, verdict={enum:["PASS","FAIL","UNPROVEN","NOT_RUN"]};
 const strings={type:"array",items:string};
@@ -85,6 +86,11 @@ const tools={
       properties:{id:integer,verdict:{enum:["accept","reject"]},reason:{type:"string",maxLength:500},ownerSaid:{type:"string",maxLength:500}}}}}],
   owner_answers:["producer","Find how the owner answered similar questions on any Item. Use it before you decide something the owner may have a preference on and before you ask. An earlier answer guides a choice you may make yourself; it never approves a new deletion, cost, outside message, permission or production script.",
     object({query:{type:"string",minLength:2,maxLength:300}})],
+  improvement_cycle:["producer","The weekly fix of one repeated cause in how the bots work. Without arguments it shows this week's symptom counts, open way-of-working proposals and earlier rounds. When the daily digest says a cause is due, choose one symptom with its cause, the change and the proposals it covers; the next field says how to hand it over. applied records the merged pull request or changed instruction, and four weeks later Agent-One counts the symptom again. conclude decides keep or revert when it did not drop, dismiss closes proposals not worth doing, and extend records the owner's words to go on after the four trial rounds.",
+    {...object({}),properties:{choose:{...object({symptom:{enum:Object.keys(symptomNames)},cause:{type:"string",maxLength:500},change:{type:"string",maxLength:500}}),
+        properties:{symptom:{enum:Object.keys(symptomNames)},cause:{type:"string",maxLength:500},change:{type:"string",maxLength:500},commonCause:{type:"string",maxLength:500},proposals:{type:"array",maxItems:100,items:integer}}},
+      applied:object({reference:{type:"string",maxLength:200}}),conclude:object({round:integer,decision:{type:"string",maxLength:300}}),
+      dismiss:object({proposals:{type:"array",minItems:1,maxItems:100,items:integer},reason:{type:"string",maxLength:300}}),extend:object({ownerWords:{type:"string",maxLength:500}})}}],
   owner_profile:["producer","How the owner wants work done. Confirmed rules go into every assignment, so the owner need not repeat them. When the owner says how they want work done from now on, add one short general rule with their exact words in ownerWords; project limits it to one project. A pattern you only noticed goes in without ownerWords and stays a candidate until the owner agrees (confirm). Not for one-off instructions, and a rule never approves a deletion, cost, outside message, permission or production change. withdraw a rule the owner changed and withdrawLesson a wrong lesson. Call it without arguments to list.",
     {...object({}),properties:{add:{...object({rule:{type:"string",maxLength:200}}),properties:{rule:{type:"string",maxLength:200},ownerWords:{type:"string",maxLength:500},project:{type:"string",maxLength:80}}},
       confirm:object({id:integer,ownerWords:{type:"string",maxLength:500}}),withdraw:object({id:integer,reason:{type:"string",maxLength:300}}),withdrawLesson:object({id:integer,reason:{type:"string",maxLength:300}})}}],

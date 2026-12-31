@@ -14,6 +14,7 @@ import { openLibraryCuration } from "./library-curation.mjs";
 import { screenNext } from "./release-bundle.mjs";
 import { openDecisionDigest } from "./decision-digest.mjs";
 import { openSharedMemory } from "./shared-memory.mjs";
+import { openImprovementCycle } from "./improvement-cycle.mjs";
 import { openIssueBoard } from "./issue-board.mjs";
 import { ExperienceLedger } from "../core/experience-ledger.mts";
 import { DatabaseSync } from "node:sqlite";
@@ -115,9 +116,10 @@ export function openRuntime(config, directory, dependencies = {}) {
     return result;
   };
   const issueBoard = openIssueBoard({db,scope,chat:nativeSession});
+  const improvement = openImprovementCycle({db,scope,wayProposals:issueBoard.wayProposals,settleProposals:issueBoard.settleProposals});
   // 비서가 묻지 않고 정한 것을 하루 한 번 소식 대화로 요약한다.
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
-    timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,memoryReport:sharedMemory.report,
+    timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,memoryReport:sharedMemory.report,cycleReport:improvement.report,
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,reviewOperationAsk:nasScript.reviewAsk,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
@@ -610,6 +612,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="finish_track") return items.finishTrack(input);
       if (action==="issue_board") return issueBoard.board(input);
       if (action==="owner_answers") { const ownerProfile=sharedMemory.profileFor(); return {...await items.searchAnswers(input.query),...(ownerProfile.length && {ownerProfile})}; }
+      if (action==="improvement_cycle") return improvement.cycle(input);
       if (action==="owner_profile") return sharedMemory.profile(input);
       if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
