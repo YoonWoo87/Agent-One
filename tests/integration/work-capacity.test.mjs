@@ -371,7 +371,7 @@ function itemFixture(t, limits, pc) {
   t.after(()=>db.close());
   db.exec("CREATE TABLE runtime_assignment(scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, chat TEXT, sending INTEGER, body TEXT)");
   const state={clock:1_000_000,working:[],sent:[]};
-  const capacity=openWorkCapacity({db,limits,pc,now:()=>state.clock,itemOf:(scope,goal)=>goal.split("-")[0],
+  const capacity=openWorkCapacity({db,limits,pc,now:()=>state.clock,itemOf:(scope,goal)=>goal.split("-")[0],requested:(scope,goal)=>goal.startsWith("asked"),
     orca:async()=>({ok:true,result:{agents:state.working.map(orcaSessionId=>({orcaSessionId}))}}),
     send:async({target,text,requestId,begin})=>{ if(!begin())return null; state.sent.push(text.match(/배정 (\S+?)\(/u)[1]); return {ok:true,result:{receipt:{orcaSessionId:target.slice(16),requestId}}}; }});
   const start=(goal,assignment)=>db.prepare("INSERT INTO runtime_assignment VALUES('s',?,1,?,?,1,'{}')").run(goal,assignment,"pm-"+assignment);
@@ -392,6 +392,19 @@ test("the Item that started first gets the next free slot, even when a newer Ite
   await f.capacity.reconcile();
   assert.deepEqual(f.state.sent,["old2"]);
   assert.equal(await f.admit("old-fix","old2"),undefined);
+});
+
+test("an Item a person asked for takes the next slot before older Items and does not wait for the started-Item limit",async t=>{
+  const f=itemFixture(t,{total:3,deep:1,items:2});
+  f.start("a","a1"); f.start("b","b1");
+  f.state.working=["pm-a1","pm-b1"];
+  assert.equal((await f.admit("new","new1")).reason,"finish_started_items");
+  assert.equal(await f.admit("asked","asked1"),undefined);
+  f.start("asked","asked1"); f.state.working.push("pm-asked1");
+  await f.admit("a","a2"); await f.admit("asked2","asked2");
+  f.state.working=["pm-a1","pm-b1"]; f.state.clock+=4*60_000;
+  await f.capacity.reconcile();
+  assert.deepEqual(f.state.sent,["asked2"]);
 });
 
 test("a woken assignment keeps its slot for five minutes, then the next one may use it",async t=>{

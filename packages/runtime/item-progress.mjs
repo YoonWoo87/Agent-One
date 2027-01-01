@@ -10,6 +10,7 @@ import { overNames, timeOver } from "./time-allotment.mjs";
 import { openOwnerAnswers } from "./owner-answers.mjs";
 import { openItemTime } from "./item-time.mjs";
 import { openItemBoard } from "./item-board.mjs";
+import { openOwnerRequests } from "./owner-requests.mjs";
 import { openFinishTrack, reviewRoles, saidByOwner } from "./finish-track.mjs";
 import { deploymentAdapters } from "./nas-deployment.mjs";
 import { stoppedByLimit } from "./limit-resume.mjs";
@@ -143,7 +144,7 @@ function normalizeAsk(input) {
 
 export function openItemProgress({db,scope,call,nativeSession,secretary,transaction,latestGoal,formalGoal,legacyItemCompletions=[],
   repairRoute,assignRepair,checkPurpose,observeRepair,pendingAssignments,observePending,capacityWaits=()=>[],nasQueued=()=>undefined,unfinishedAssignments=()=>[],canContinueRepair,observeProtectedWait,linkUndelivered,currentRecoveryCandidate,linkedBlockedOt,recoverSettledHandoff,resumeStoppedTask,recoverPreparedTask,
-  recordDecision=()=>{},reviewOperationAsk=()=>undefined,sendRecovery = input => sendLocal(input,call),chatStopped=stoppedByLimit}) {
+  canonicalProject=project=>project,recordDecision=()=>{},reviewOperationAsk=()=>undefined,sendRecovery = input => sendLocal(input,call),chatStopped=stoppedByLimit}) {
   if (!Array.isArray(legacyItemCompletions) || legacyItemCompletions.some(entry => !entry ||
     ![entry.itemUid,entry.botId,entry.chatId].every(value=>typeof value==="string" && safeId.test(value)) ||
     !positiveInteger(entry.itemNumber) || !positiveInteger(entry.version)))
@@ -368,7 +369,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
           .all(scope,goalId,revision,assignment).map(row=>row.chat))];
     } catch { return []; }
   };
-  const board=openItemBoard({db,scope,itemGoals});
+  const requests=openOwnerRequests({db,scope,chat:nativeSession,itemGoals,canonical:canonicalProject,readItem:async number=>{
+    const item=await recoveryItem({item_number:number}).catch(()=>undefined);
+    return item?.owner?.botId===secretary().botId ? item : undefined;
+  }});
+  const board=openItemBoard({db,scope,itemGoals,requests:requests.shown});
   const itemTime=openItemTime({db,scope,call,onSample:board.save,bot:()=>secretary().botId,readers:{assignees:openAssignees,
     waitedItem:item=>item.status==="waiting" ? itemWait.exec(item.wait?.text ?? "")?.[1] : undefined,
     slot:item=>Boolean(capacityWaits(itemGoals(item.uid),item.chat?.id).length || nasQueued(item)),
@@ -746,6 +751,8 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (tracks.running(item.uid)) return {...rejected(item,"finish_track_unreported"),next:"먼저 finish_track의 report로 소유자에게 보고할 내용을 받으세요. 보고한 뒤 닫습니다."};
     const unreleased=releases.closeBlocked(item.uid);
     if (unreleased) return {...rejected(item,"release_unfinished"),...unreleased};
+    // 봇이 찾은 일로 시작한 Item은 비서가 빠뜨려도 그렇게 싣는다.
+    if (release && release.foundByBots===undefined && !requests.linked(item.uid) && requests.foundByBots(item.uid)) release={...release,foundByBots:true};
     const bundle=release && await loadTarget(item,release);
     if (bundle?.state) return bundle;
     let approved=legacyItemCompletions.some(entry=>entry.itemUid===item.uid && entry.itemNumber===item.number
@@ -2822,6 +2829,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const moved = await move(item,"in-progress");
     return moved.error ?? {state:"resumed",wakeId:id,runId,...summary(moved.item)};
   }
-  return {collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.find,sampleTime:itemTime.sample,readBoard:board.read,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
+  return {requests,collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.find,sampleTime:itemTime.sample,readBoard:board.read,timeReport,finishTrack,trackHold,noteAssignmentSent,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,resume,reconcile,reconcileTurn,bindFormal,completeFormal,completeExisting,releaseBundle,transferChat,listStuckChats,formalPMFor,formalProjectFor,
     requireBoundGoalOrigin,requireGoalOpenForChange,checkGoalLink,noteProject,revisionRoute,verifyRevisionEvent,noteRepairCollected,verifyRepairSend};
 }

@@ -46,9 +46,10 @@ export const readPc = () => ({...cpuTimes(), freeMemory:process.platform === "wi
 
 // pc를 주면 새 배정 전에 CPU와 메모리도 확인한다.
 // releasing(목표)이 참이면 배포를 마치지 못한 Item의 배정이다. 먼저 깨우고 여분 자리를 쓰게 한다.
+// requested(목표)가 참이면 사람이 직접 요청한 Item의 배정이다. 봇이 찾은 일보다 먼저 보낸다.
 // itemOf(목표)는 그 목표가 속한 Item이다. 먼저 시작한 Item의 배정을 먼저 보낸다.
 // paused()가 값을 돌려주는 동안(새 판본 설치 대기)은 새 배정을 보내지 않고 기다리게 한다.
-export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now, paused=()=>undefined, releasing=()=>false, itemOf=()=>undefined, pc}) {
+export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Date.now, paused=()=>undefined, releasing=()=>false, requested=()=>false, itemOf=()=>undefined, pc}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_capacity_wait(
     scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL, assignment TEXT NOT NULL,
     chat TEXT NOT NULL, tier TEXT NOT NULL, requested_at INTEGER NOT NULL, woken_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0,
@@ -90,12 +91,12 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
     return started;
   }
 
-  // 보내는 순서. 배포를 마치지 못한 Item, 먼저 시작한 Item, 먼저 요청한 배정 순이다.
+  // 보내는 순서. 배포를 마치지 못한 Item, 사람이 요청한 Item, 먼저 시작한 Item, 먼저 요청한 배정 순이다.
   const rank = (row, started) => {
     const item = itemKey(row.scope, row.goal);
-    return {...row, item, urgent:Boolean(releasing(row.scope, row.goal)), first:started.get(item) ?? Infinity};
+    return {...row, item, urgent:Boolean(releasing(row.scope, row.goal)), requested:Boolean(requested(row.scope, row.goal)), first:started.get(item) ?? Infinity};
   };
-  const inOrder = (a, b) => b.urgent - a.urgent || (a.first === b.first ? 0 : a.first - b.first) || a.requested_at - b.requested_at || a.rowid - b.rowid;
+  const inOrder = (a, b) => b.urgent - a.urgent || b.requested - a.requested || (a.first === b.first ? 0 : a.first - b.first) || a.requested_at - b.requested_at || a.rowid - b.rowid;
 
   // 방금 보낸 배정을 더해, 동시에 보낸 두 배정이 한 자리를 함께 쓰지 않게 한다.
   function withHolds(use, skip) {
@@ -165,7 +166,7 @@ export function openWorkCapacity({db, orca, send, limits=capacityLimits, now=Dat
   // 이 배정을 막는 이유를 돌려준다. 막지 않으면 undefined다.
   const blocked = (use, row, {busy, roomy}) => {
     if (!fits(use, row.tier, row.urgent)) return "slots";
-    if (!row.urgent && row.first === Infinity && !use.items.has(row.item) && use.items.size >= limits.items && !roomy) return "items";
+    if (!row.urgent && !row.requested && row.first === Infinity && !use.items.has(row.item) && use.items.size >= limits.items && !roomy) return "items";
     return heldByPc(busy, use, row.role, row.urgent) ? "pc" : undefined;
   };
 
