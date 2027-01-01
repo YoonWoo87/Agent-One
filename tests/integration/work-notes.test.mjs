@@ -83,10 +83,10 @@ test("a card names the files that changed after it was written, and the result t
   got = await f.assign("앨범");
   assert.deepEqual(got.featureCards[0].checkAgain, ["src/upload.ts"]);
 
-  const bad = f.reply("a2", { requiredOutputs: { release: { ...release, fixes: [{ commit: second, tests: "" }], sensitive: ["money"] } } });
+  const bad = f.reply("a2", { requiredOutputs: { release: { ...release, fixes: [{ commit: second, tests: "" }], sensitive: ["money", "secret"] } } });
   const { resultCheck } = await f.notes.check("a2", bad);
   assert.equal(resultCheck.state, "incomplete");
-  assert.deepEqual(resultCheck.sensitive, ["돈"]);
+  assert.deepEqual(resultCheck.sensitive, ["돈", "키·비밀값"]);
   assert.match(resultCheck.problems.join("\n"), /묶음 커밋 .*에 없음\n1번째 수정의 시험 결과가 없음/u);
   assert.deepEqual(await f.notes.check("none", good), {});
   f.reply("a3", { requiredOutputs: { release } }, { noted: false });
