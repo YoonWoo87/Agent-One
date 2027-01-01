@@ -45,6 +45,7 @@ test("the guidance does not promise a further assignment for the next step of on
   const secretary=read("profiles/roles/secretary/SOUL.template.md");
   assert.doesNotMatch(secretary,/다음 단계는 `continueFrom`/);
   assert.match(secretary,/수정 하나는 배정 하나[^\n]*`followUp`[^\n]*`continueFrom`/);
+  assert.match(secretary,/묶음을 기다리지 않[^.]*처음 배정문에 단독 배포 준비까지/);
 });
 
 test("a reply that reached the mailbox counts without collect_role",async t=>{
