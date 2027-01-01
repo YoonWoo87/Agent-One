@@ -143,7 +143,7 @@ test("PMs run on the standard model, review on the deep model, and the secretary
   assert.deepEqual(JSON.parse(readFileSync(join(pm,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:250_000,disableClaudeAiConnectors:true,bashOutputMaxChars:10_000,enabledPlugins:Object.fromEntries(leadPluginsOff.software_pm.map(id=>[id,false])),language:"korean"});
   assert.equal(syncRoleTeam({user:none,home:pm,role:"software_pm",release:next}).model,"verified");
   assert.equal(syncRoleTeam({user:none,home:secretary,role:"secretary",release:next}).model,"updated");
-  assert.deepEqual(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:250_000,disableClaudeAiConnectors:true,language:"korean"});
+  assert.deepEqual(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")),{model:"sonnet",effortLevel:"medium",autoCompactWindow:400_000,disableClaudeAiConnectors:true,language:"korean"});
   assert.equal(syncRoleTeam({user:none,home:secretary,role:"secretary",release:next}).model,"verified");
   assert.equal(syncRoleTeam({user:none,home:secretary,role:"wiki",release:next}).model,"not_lead");
   writeFileSync(table,JSON.stringify({providers:{claude:{standard:{model:"fixture-standard",effort:"medium"},deep:{model:"fixture-deep",effort:"high"}}}}));
@@ -167,10 +167,12 @@ test("PMs run on the standard model, review on the deep model, and the secretary
   assert.ok(leadPluginsOff.quant_pm.includes("cloudflare@claude-plugins-official"));
   assert.ok(!leadPluginsOff.software_pm.includes("understand-anything@understand-anything"));
   assert.ok(leadPluginsOff.ui_ux_pm.includes("understand-anything@understand-anything"));
-  // Agent-One이 예전에 쓴 150K는 새 값으로 바꾸고, 소유자가 고른 다른 숫자는 둔다.
-  writeFileSync(join(secretary,".claude","settings.json"),JSON.stringify({model:"opus",autoCompactWindow:150_000}));
-  assert.equal(syncLeadModel(secretary,"secretary","sonnet").state,"updated");
-  assert.equal(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")).autoCompactWindow,250_000);
+  // Agent-One이 예전에 쓴 150K와 비서의 250K는 새 값으로 바꾸고, 소유자가 고른 다른 숫자는 둔다.
+  for (const earlier of [150_000,250_000]) {
+    writeFileSync(join(secretary,".claude","settings.json"),JSON.stringify({model:"opus",autoCompactWindow:earlier}));
+    assert.equal(syncLeadModel(secretary,"secretary","sonnet").state,"updated");
+    assert.equal(JSON.parse(readFileSync(join(secretary,".claude","settings.json"),"utf8")).autoCompactWindow,400_000);
+  }
   assert.equal(syncLeadModel(secretary,"secretary","sonnet").state,"verified");
   writeFileSync(join(secretary,".claude","settings.json"),JSON.stringify({model:"opus",autoCompactWindow:180_000}));
   assert.equal(syncLeadModel(secretary,"secretary","sonnet").state,"verified");
