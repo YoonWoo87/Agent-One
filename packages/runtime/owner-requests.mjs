@@ -97,6 +97,15 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
   }
   const list = () => ({ state: "listed", requests: opened().map(view) });
 
+  const shippedBefore = (project) => query("SELECT project FROM runtime_release_bundle WHERE scope=?", scope).some((row) => canonical(row.project) === project);
+  // 배포한 적 있는 프로젝트에서 사람이 요청한 수정 없이 다음 배포 자리부터 열면, 할 일 없는 Item이 예정으로 계속 남는다(2027-01-01 Item 354).
+  function refuseBundle(name) {
+    const project = canonical(name);
+    if (!shippedBefore(project) || opened().some((row) => row.project === project && !["later", "shipping", "check"].includes(stageOf(row))) ||
+      query("SELECT 1 FROM runtime_item_board b JOIN runtime_item_origin o ON o.scope=b.scope AND o.item=b.item WHERE b.scope=? AND o.kind='damage'", scope).length) return;
+    return { reason: "nothing_requested", next: "이 프로젝트에 사람이 요청해 고치는 중인 것이 없어 다음 배포를 미리 열지 않습니다. 이 Item은 닫고, 봇이 찾은 것은 issue_board의 목록에만 적으세요. 사람이 요청한 수정이면 owner_requests의 add로 적고 다시 부르고, 소유자가 지금 배포하라고 했으면 ownerAsked를 넣으세요." };
+  }
+
   // Item을 처음 맡길 때만 본다. 이미 시작한 일은 중간에 세우지 않는다.
   function hold(uid, project, notRequested) {
     if (notRequested !== undefined && (!kinds.has(notRequested?.kind) || !line(notRequested.why, 300))) throw Error("notRequested needs kind (damage, found or routine) and why, up to 300 characters");
@@ -107,8 +116,7 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
     const ahead = opened().filter((row) => (chat && row.chat === chat || project && row.project === project) && startable(row));
     if (ahead.length) return { state: "rejected", reason: "owner_request_waiting", requests: ahead.map(view),
       next: "사람이 직접 한 요청 가운데 지금 시작할 수 있는 것이 있습니다. 그 일부터 Item으로 만들어 맡기고 owner_requests의 link로 연결하세요. 지금 맡기려는 Item이 그 요청이면 연결한 뒤 다시 부르고, 적지 않은 요청이면 add로 적으세요. 돈, 자료, 로그인이 잘못되거나 기능을 아예 쓸 수 없는 문제만 notRequested의 damage로 먼저 합니다." };
-    const shipped = project && query("SELECT project FROM runtime_release_bundle WHERE scope=?", scope).some((row) => canonical(row.project) === project);
-    if (!shipped) return remember();
+    if (!project || !shippedBefore(project)) return remember();
     if (!notRequested) return { state: "rejected", reason: "source_required",
       next: "누가 요청한 일인지 적혀 있지 않습니다. 사람이 요청했으면 owner_requests의 add에 그 말과 날짜, 이 Item 번호를 적고 다시 부르세요. 아니면 notRequested에 damage(돈·자료·로그인 문제나 쓸 수 없는 기능), found(봇이 찾은 작은 문제), routine(정기 점검이나 운영) 가운데 하나와 이유를 넣으세요." };
     if (notRequested.kind !== "found") return remember();
@@ -127,5 +135,5 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
 
   const shown = (now = Date.now()) => db.prepare(`SELECT * FROM runtime_owner_request WHERE scope=? AND (outcome IS NULL OR outcome='works' AND settled_at>?)
     ORDER BY outcome IS NOT NULL,asked_at,id`).all(scope, now - shownAfter).map((row) => ({ ...view(row), at: row.asked_at, settledAt: row.settled_at }));
-  return { manage, hold, remind, shown, linked, foundByBots: (uid) => originOf(uid)?.kind === "found" };
+  return { manage, hold, refuseBundle, remind, shown, linked, foundByBots: (uid) => originOf(uid)?.kind === "found" };
 }
