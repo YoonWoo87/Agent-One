@@ -6,7 +6,7 @@ import { openImprovementCycle } from "../../packages/runtime/improvement-cycle.m
 import { openIssueBoard } from "../../packages/runtime/issue-board.mjs";
 
 const day = 24 * 3600_000, start = Date.now() - 200 * day;
-function setup(pausedUntil = 0) {
+function setup() {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE runtime_assignment(scope TEXT,assignment TEXT,role TEXT,reply TEXT,defect TEXT,replied_at INTEGER) STRICT;
     CREATE TABLE runtime_item_time(scope TEXT,state TEXT,started_at INTEGER,seen_at INTEGER,ended_at INTEGER) STRICT`);
@@ -18,7 +18,7 @@ function setup(pausedUntil = 0) {
       .run("a" + n++, JSON.stringify({ disposition: "ready", ...(i < slow && { timeOver: { cause: "tests", note: "느림" } }) }), at + i * 60_000);
     for (let i = 0; i < waited; i++) db.prepare("INSERT INTO runtime_item_time VALUES('s','item',?,?,NULL)").run(at + i, at + i + 3 * 3600_000);
   };
-  return { db, board, weekOf, ...openImprovementCycle({ db, scope: "s", pausedUntil, wayProposals: board.wayProposals, settleProposals: board.settleProposals }) };
+  return { db, board, weekOf, ...openImprovementCycle({ db, scope: "s", wayProposals: board.wayProposals, settleProposals: board.settleProposals }) };
 }
 const pick = { symptom: "over_tests", cause: "전체 시험을 매번 돌린다", change: "바뀐 부분만 돌린다" };
 
@@ -26,13 +26,6 @@ test("a quiet week asks for nothing", () => {
   const f = setup();
   assert.deepEqual(f.report(0, start), []);
   assert.throws(() => f.cycle({ choose: pick }, start), /No cause is due/);
-});
-
-test("nothing is due while the pause lasts, and it starts again by itself", () => {
-  const f = setup(start + 10 * day);
-  f.weekOf(start + 3 * day, 12);
-  assert.deepEqual(f.report(0, start + 6 * day), []);
-  assert.match(f.report(0, start + 10 * day)[0], /고칠 원인 하나를 고를 차례/u);
 });
 
 test("one cause is chosen, applied and judged after four weeks", () => {

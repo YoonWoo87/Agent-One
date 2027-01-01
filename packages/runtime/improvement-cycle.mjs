@@ -16,10 +16,7 @@ export const symptomNames = {
 };
 export const locked = "합격 기준, 검수·승인 규칙, 판정 코드, 비서의 지침, 이 개선 절차는 이 순환에서 바꾸지 않습니다. 바꿔야 풀리면 소유자에게 먼저 묻습니다.";
 
-// 일을 줄이는 바뀐 방식을 2주 동안 재는 사이에는 새로 고치지 않는다(2027-01-01 소유자 결정). 날짜가 지나면 저절로 다시 시작한다.
-const measuring = Date.parse("2027-01-15T00:00+09:00");
-
-export function openImprovementCycle({ db, scope, pausedUntil = measuring, wayProposals = () => [], settleProposals = () => 0 }) {
+export function openImprovementCycle({ db, scope, wayProposals = () => [], settleProposals = () => 0 }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_improvement(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, symptom TEXT NOT NULL, cause TEXT NOT NULL, change TEXT NOT NULL,
     common_cause TEXT, chosen_at INTEGER NOT NULL, applied TEXT, applied_at INTEGER, before_rate REAL, after_rate REAL, judged_at INTEGER, conclusion TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_improvement_extended(scope TEXT NOT NULL, at INTEGER NOT NULL, said TEXT NOT NULL) STRICT`);
@@ -68,7 +65,7 @@ export function openImprovementCycle({ db, scope, pausedUntil = measuring, wayPr
     const all = rounds(), last = all.at(-1);
     if (last && last.applied_at === null) return { step: "apply", last };
     if (all.length >= allowed()) return { step: all.every((row) => row.conclusion !== null) ? "ask_owner" : "waiting" };
-    if (now < pausedUntil || last && now - last.chosen_at < week) return { step: "waiting" };
+    if (last && now - last.chosen_at < week) return { step: "waiting" };
     const { replies, symptoms } = ranked(now);
     return replies >= enough && symptoms.length ? { step: "choose", symptoms } : { step: "waiting" };
   }
@@ -82,7 +79,7 @@ export function openImprovementCycle({ db, scope, pausedUntil = measuring, wayPr
         : row.judged_at > since ? [`${index + 1}회 "${symptomNames[row.symptom]}" 판정: ${row.conclusion} (${compared(row)}).`] : []),
       ...(step === "apply" ? [`${number}회 "${symptomNames[last.symptom]}" 고침이 아직 반영되지 않았습니다(고른 지 ${Math.floor((now - last.chosen_at) / day)}일). 반영됐으면 improvement_cycle의 applied로 적고, 멈췄으면 그 Item을 이어 가세요.`] : []),
       ...(step === "ask_owner" ? [`매주 개선 시범 ${number}회가 끝났습니다. 위 판정과 함께 소유자에게 계속할지 물으세요. 계속하자고 하면 그 말을 improvement_cycle의 extend로 적습니다.`] : []),
-      ...(step === "choose" ? [`이번 주 고칠 원인 하나를 고를 차례입니다(${number + 1}회). 많은 증상: ${symptoms.slice(0, 5).map((one) => `${one.name} ${one.thisWeek}건(지난주 ${one.lastWeek}건)`).join(", ")}. improvement_cycle을 인자 없이 불러 봇들의 제안과 함께 보고, 이 대화에서 choose로 고르세요.`] : []),
+      ...(step === "choose" ? [`이번 주 고칠 원인 하나를 고를 차례입니다(${number + 1}회). 많은 증상: ${symptoms.slice(0, 5).map((one) => `${one.name} ${one.thisWeek}건(지난주 ${one.lastWeek}건)`).join(", ")}. improvement_cycle을 인자 없이 불러 봇들의 제안과 함께 보고, 규칙이나 기능을 더하는 안보다 없애거나 합쳐서 푸는 안을 먼저 이 대화에서 choose로 고르세요.`] : []),
     ];
   }
 
