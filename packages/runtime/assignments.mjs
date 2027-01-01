@@ -7,7 +7,7 @@ import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
-import { handoffFile, handoffRule, workspaceRule, tempRule, operationRule, releaseRule, itemRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
+import { handoffFile, handoffRule, workspaceRule, tempRule, operationRule, releaseRule, itemRule, premiseRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { wakeChat } from "./work-capacity.mjs";
 import { closest, libraryRule, recentWording } from "./shared-memory.mjs";
 import { voiceRule } from "./issue-board.mjs";
@@ -591,6 +591,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectNames(projectRef)[0]),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,tempRule,
+      ...(a.role!=="ot" && a.role!=="audit_pm" && {premiseRule}),
       ...memoryFor?.({role:a.role,goalId:a.goalId,projectRef,text:wording}),
       ...(timeAllotted && {timeAllotted,timeRule}),
       anchor:candidateSha256,separateChat:a.separateChat===true || undefined,continueFrom:a.continueFrom,...carried,...handoff,
