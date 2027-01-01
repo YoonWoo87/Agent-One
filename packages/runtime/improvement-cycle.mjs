@@ -37,6 +37,12 @@ export function openImprovementCycle({ db, scope, wayProposals = () => [], settl
     return { replies: replies.length, found };
   }
   const rate = (from, to, symptom) => { const { replies, found } = count(from, to); return replies ? Math.round(found[symptom] / replies * 1000) / 10 : null; };
+  // 세기 시작하기 전의 주는 0건이라 고치기 전 값을 낮춰 보이게 하므로 뺀다.
+  function rateBefore(at, symptom) {
+    let from = at - judgeAfter;
+    while (at - from > week && !count(from, from + week).found[symptom]) from += week;
+    return rate(from, at, symptom);
+  }
   const allowed = () => trial * (1 + db.prepare("SELECT count(*) AS n FROM runtime_improvement_extended WHERE scope=?").get(scope).n);
 
   function judge(now) {
@@ -46,6 +52,8 @@ export function openImprovementCycle({ db, scope, wayProposals = () => [], settl
     }
   }
   const compared = (row) => `100건당 ${row.before_rate ?? "기록 없음"} → ${row.after_rate ?? "기록 없음"}`;
+  // 담당이 더 살피게 하는 고침은 이의를 늘리면서 실패를 줄일 수 있으므로, 줄지 않았을 때는 다시 맡긴 횟수도 함께 보인다.
+  const reworked = (row) => row.symptom === "rework" ? "" : `, 실패해서 다시 맡김은 100건당 ${rateBefore(row.applied_at, "rework") ?? "기록 없음"} → ${rate(row.applied_at, row.applied_at + judgeAfter, "rework") ?? "기록 없음"}`;
   const ranked = (now) => {
     const last = count(now - week, now), before = count(now - 2 * week, now - week);
     return { replies: last.replies, symptoms: Object.entries(last.found).filter(([, n]) => n).sort((a, b) => b[1] - a[1])
@@ -67,7 +75,7 @@ export function openImprovementCycle({ db, scope, wayProposals = () => [], settl
     const { step, last, symptoms } = state(now), number = rounds().length;
     return [
       ...rounds().flatMap((row, index) => row.judged_at === null ? [] : row.conclusion === null
-        ? [`${index + 1}회 "${symptomNames[row.symptom]}"은 고친 뒤에도 줄지 않았습니다(${compared(row)}). 되돌릴지 둘지 정해 improvement_cycle의 conclude로 적으세요.`]
+        ? [`${index + 1}회 "${symptomNames[row.symptom]}"은 고친 뒤에도 줄지 않았습니다(${compared(row)}${reworked(row)}). 되돌릴지 둘지 정해 improvement_cycle의 conclude로 적으세요.`]
         : row.judged_at > since ? [`${index + 1}회 "${symptomNames[row.symptom]}" 판정: ${row.conclusion} (${compared(row)}).`] : []),
       ...(step === "apply" ? [`${number}회 "${symptomNames[last.symptom]}" 고침이 아직 반영되지 않았습니다(고른 지 ${Math.floor((now - last.chosen_at) / day)}일). 반영됐으면 improvement_cycle의 applied로 적고, 멈췄으면 그 Item을 이어 가세요.`] : []),
       ...(step === "ask_owner" ? [`매주 개선 시범 ${number}회가 끝났습니다. 위 판정과 함께 소유자에게 계속할지 물으세요. 계속하자고 하면 그 말을 improvement_cycle의 extend로 적습니다.`] : []),
@@ -94,7 +102,7 @@ export function openImprovementCycle({ db, scope, wayProposals = () => [], settl
     if (applied) {
       const row = rounds().at(-1);
       if (!row || row.applied_at !== null || !flat(applied.reference, 200)) throw Error("applied needs an unapplied round and the merged pull request or changed instruction");
-      db.prepare("UPDATE runtime_improvement SET applied=?,applied_at=?,before_rate=? WHERE id=?").run(flat(applied.reference, 200), now, rate(now - judgeAfter, now, row.symptom), row.id);
+      db.prepare("UPDATE runtime_improvement SET applied=?,applied_at=?,before_rate=? WHERE id=?").run(flat(applied.reference, 200), now, rateBefore(now, row.symptom), row.id);
     }
     if (conclude) {
       const row = rounds()[conclude.round - 1];
