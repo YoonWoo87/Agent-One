@@ -3780,7 +3780,7 @@ test("A live release that only awaits a phone check hands it to the newer live r
   const carry=followUpItem=>f.manage("record",{results:[{itemNumber,outcome:"carried",note:"휴대폰에서 겹침 표시",...(followUpItem ? {followUpItem} : {})}]});
   const newer=f.add(301,"in_progress");
   assert.equal((await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"})).state,"open");
-  f.sql("INSERT INTO runtime_release_entry SELECT scope,?,'fix-303',303,commit_id,change,post_check,extra,'loaded',loaded_at,NULL,NULL,NULL FROM runtime_release_entry RETURNING item",newer.uid);
+  f.sql("INSERT INTO runtime_release_entry SELECT scope,?,'fix-303',303,commit_id,change,post_check,extra,'loaded',loaded_at,NULL,NULL,NULL,NULL FROM runtime_release_entry RETURNING item",newer.uid);
   assert.equal((await f.call("release_bundle",{action:"lock",itemNumber:301,candidate:f.commit})).state,"locked");
   // 새 배포가 운영에 켜지기 전에는 넘기지 않고, 따로 기다리는 것도 막지 않는다.
   assert.equal((await carry(301)).reason,"carry_target_required");
@@ -3866,6 +3866,27 @@ test("The release Item's chat wakes a day after the first fix or right away when
   assert.equal((await f.manage("ready")).state,"release_requested");
   await pass(); await pass();
   assert.equal(woke(/release_requested/u).length,1);
+});
+
+test("Fixes bots found wait for the next release, and one fix a person asked for or the owner's word ships them",async t => {
+  const f=await bundleFixture(t);
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  await f.manage("open",{project:"여행"});
+  f.release.foundByBots=true;
+  const closed=await f.close();
+  assert.equal(closed.state,"completed",JSON.stringify(closed));
+  assert.match(closed.next,/이것 때문에 배포를 시작하지 않습니다/u);
+  assert.equal(closed.release.items[0].foundByBots,true);
+  const requested=()=>f.sql("SELECT requested_at FROM runtime_release_bundle")[0].requested_at;
+  const held=await f.manage("ready");
+  assert.deepEqual([held.state,held.reason,held.deployBy],["rejected","only_bot_findings",closed.release.deployBy]);
+  assert.equal(requested(),null);
+  assert.equal((await f.manage("ready",{ownerAsked:true})).state,"release_requested");
+  f.sql("UPDATE runtime_release_bundle SET requested_at=NULL RETURNING item");
+  f.sql(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,state,loaded_at)
+    SELECT scope,bundle,'fix-303',303,commit_id,change,post_check,'loaded',loaded_at+1 FROM runtime_release_entry RETURNING item`);
+  assert.equal((await f.manage("ready")).state,"release_requested");
+  assert.ok(requested());
 });
 
 test("A lost close response settles the bundle entry on retry, and fixes of a release Item the owner closed move to the next bundle",async t => {

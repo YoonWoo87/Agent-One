@@ -24,6 +24,8 @@ export function openReleaseBundle({db,scope,transaction}) {
     note TEXT,follow_up INTEGER,PRIMARY KEY(scope,bundle,item)) STRICT`);
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_release_entry') WHERE name='applied_at'").get())
     db.exec("ALTER TABLE runtime_release_entry ADD COLUMN applied_at INTEGER");
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_release_entry') WHERE name='found_by_bots'").get())
+    db.exec("ALTER TABLE runtime_release_entry ADD COLUMN found_by_bots INTEGER");
   const get=uid=>db.prepare("SELECT * FROM runtime_release_bundle WHERE scope=? AND item=?").get(scope,uid);
   const openFor=project=>db.prepare("SELECT * FROM runtime_release_bundle WHERE scope=? AND project=? AND state='open'").get(scope,project);
   const entries=uid=>db.prepare("SELECT * FROM runtime_release_entry WHERE scope=? AND bundle=? ORDER BY loaded_at,rowid").all(scope,uid);
@@ -31,8 +33,9 @@ export function openReleaseBundle({db,scope,transaction}) {
 
   function validate(release) {
     if (!release || !Number.isSafeInteger(release.releaseItem) || release.releaseItem<1 || !commitPattern.test(release.commit ?? "") ||
-        !line(release.change,1000) || !line(release.postDeployCheck,1000) || release.extraWork!==undefined && !line(release.extraWork,500))
-      throw Error("release needs releaseItem, the full 40-character commit, change and postDeployCheck (up to 1000 characters each) and optional extraWork");
+        !line(release.change,1000) || !line(release.postDeployCheck,1000) || release.extraWork!==undefined && !line(release.extraWork,500) ||
+        release.foundByBots!==undefined && typeof release.foundByBots!=="boolean")
+      throw Error("release needs releaseItem, the full 40-character commit, change and postDeployCheck (up to 1000 characters each) and optional extraWork and foundByBots");
   }
 
   // 담당 PM의 회신이 이 커밋을 묶음 브랜치에 합치고 시험을 통과했다고 적은 것만 싣는다. 회신은 불리언을 문자열로 적기도 한다.
@@ -52,10 +55,10 @@ export function openReleaseBundle({db,scope,transaction}) {
   // 닫기 예약과 같은 거래에서 부른다. 닫기가 확인되면 settle이 실린 것으로 바꾼다.
   function reserve(bundle,item,release) {
     if (get(bundle)?.state!=="open") return false;
-    db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,state,loaded_at)
-      VALUES(?,?,?,?,?,?,?,?,'pending',?) ON CONFLICT(scope,bundle,item) DO UPDATE SET commit_id=excluded.commit_id,change=excluded.change,
-      post_check=excluded.post_check,extra=excluded.extra,state='pending',loaded_at=excluded.loaded_at,note=NULL,follow_up=NULL`)
-      .run(scope,bundle,item.uid,item.number,release.commit,release.change.trim(),release.postDeployCheck.trim(),release.extraWork?.trim() ?? null,Date.now());
+    db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,found_by_bots,state,loaded_at)
+      VALUES(?,?,?,?,?,?,?,?,?,'pending',?) ON CONFLICT(scope,bundle,item) DO UPDATE SET commit_id=excluded.commit_id,change=excluded.change,
+      post_check=excluded.post_check,extra=excluded.extra,found_by_bots=excluded.found_by_bots,state='pending',loaded_at=excluded.loaded_at,note=NULL,follow_up=NULL`)
+      .run(scope,bundle,item.uid,item.number,release.commit,release.change.trim(),release.postDeployCheck.trim(),release.extraWork?.trim() ?? null,release.foundByBots ? 1 : 0,Date.now());
     return true;
   }
   const cancelPending=uid=>db.prepare("DELETE FROM runtime_release_entry WHERE scope=? AND item=? AND state='pending'").run(scope,uid);
@@ -168,9 +171,14 @@ export function openReleaseBundle({db,scope,transaction}) {
     const days=Math.floor((now-loaded[0].loaded_at)/day);
     if (days>=1) return {key:`${loaded[0].loaded_at}:${days}`,reason:"release_due",items:loaded.map(row=>row.item_number)};
   }
-  function request(uid) {
+  // 봇이 검수나 확인에서 스스로 찾은 수정만 실렸으면 배포를 따로 시작하지 않는다. 다음 배포에 함께 나가거나 하루 뒤 나간다.
+  // 작은 수정마다 배포하느라 배포 준비와 확인이 하루 배정 비용의 약 41%였다(2027-01-01 소유자 결정).
+  function request(uid,ownerAsked) {
     if (get(uid)?.state!=="open") return {state:"rejected",reason:"not_open_bundle"};
-    if (!entries(uid).some(row=>row.state==="loaded")) return {state:"rejected",reason:"bundle_empty"};
+    const loaded=entries(uid).filter(row=>row.state==="loaded");
+    if (!loaded.length) return {state:"rejected",reason:"bundle_empty"};
+    if (!ownerAsked && loaded.every(row=>row.found_by_bots)) return {state:"rejected",reason:"only_bot_findings",deployBy:new Date(loaded[0].loaded_at+day).toISOString(),
+      next:"봇이 찾은 수정만 실려 있어 지금 배포하지 않습니다. 사람이 요청한 수정이 실리면 함께 나가고, 없으면 deployBy에 Agent-One이 깨웁니다. 소유자가 지금 배포하라고 했을 때만 ownerAsked를 넣어 다시 부르세요."};
     db.prepare("UPDATE runtime_release_bundle SET requested_at=coalesce(requested_at,?) WHERE scope=? AND item=?").run(Date.now(),scope,uid);
     return {state:"release_requested"};
   }
@@ -182,7 +190,7 @@ export function openReleaseBundle({db,scope,transaction}) {
     return {project:bundle.project,state:bundle.state,...(bundle.candidate ? {candidate:bundle.candidate} : {}),
       ...(bundle.state==="open" && first ? {deployBy:new Date(first.loaded_at+day).toISOString()} : {}),
       items:rows.map(row=>({itemNumber:row.item_number,state:row.state,commit:row.commit_id,change:row.change,postDeployCheck:row.post_check,
-        ...(row.extra ? {extraWork:row.extra} : {}),...(row.note ? {note:row.note} : {}),...(row.follow_up ? {followUpItem:row.follow_up} : {})}))};
+        ...(row.extra ? {extraWork:row.extra} : {}),...(row.found_by_bots ? {foundByBots:true} : {}),...(row.note ? {note:row.note} : {}),...(row.follow_up ? {followUpItem:row.follow_up} : {})}))};
   }
   // 닫힌 수정이 아직 배포를 기다리면 그 배포 Item 번호를 돌려준다.
   const waitingIn=uid=>db.prepare(`SELECT b.item_number AS number FROM runtime_release_entry e JOIN runtime_release_bundle b
