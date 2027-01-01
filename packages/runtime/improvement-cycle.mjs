@@ -47,8 +47,8 @@ export function openImprovementCycle({ db, scope, wayProposals = () => [], settl
 
   function judge(now) {
     for (const row of rounds()) if (row.applied_at !== null && row.judged_at === null && now - row.applied_at >= judgeAfter) {
-      const after = rate(row.applied_at, row.applied_at + judgeAfter, row.symptom), reduced = after !== null && row.before_rate !== null && after <= row.before_rate * reducedTo;
-      db.prepare("UPDATE runtime_improvement SET after_rate=?,judged_at=?,conclusion=? WHERE id=?").run(after, now, reduced ? "줄어서 유지" : null, row.id);
+      const before = rateBefore(row.applied_at, row.symptom), after = rate(row.applied_at, row.applied_at + judgeAfter, row.symptom), reduced = after !== null && before !== null && after <= before * reducedTo;
+      db.prepare("UPDATE runtime_improvement SET before_rate=?,after_rate=?,judged_at=?,conclusion=? WHERE id=?").run(before, after, now, reduced ? "줄어서 유지" : null, row.id);
     }
   }
   const compared = (row) => `100건당 ${row.before_rate ?? "기록 없음"} → ${row.after_rate ?? "기록 없음"}`;
