@@ -79,7 +79,7 @@ export function openImprovementCycle({ db, scope, wayProposals = () => [], settl
         : row.judged_at > since ? [`${index + 1}회 "${symptomNames[row.symptom]}" 판정: ${row.conclusion} (${compared(row)}).`] : []),
       ...(step === "apply" ? [`${number}회 "${symptomNames[last.symptom]}" 고침이 아직 반영되지 않았습니다(고른 지 ${Math.floor((now - last.chosen_at) / day)}일). 반영됐으면 improvement_cycle의 applied로 적고, 멈췄으면 그 Item을 이어 가세요.`] : []),
       ...(step === "ask_owner" ? [`매주 개선 시범 ${number}회가 끝났습니다. 위 판정과 함께 소유자에게 계속할지 물으세요. 계속하자고 하면 그 말을 improvement_cycle의 extend로 적습니다.`] : []),
-      ...(step === "choose" ? [`이번 주 고칠 원인 하나를 고를 차례입니다(${number + 1}회). 많은 증상: ${symptoms.slice(0, 5).map((one) => `${one.name} ${one.thisWeek}건(지난주 ${one.lastWeek}건)`).join(", ")}. improvement_cycle을 인자 없이 불러 봇들의 제안과 함께 보고, 이 대화에서 choose로 고르세요.`] : []),
+      ...(step === "choose" ? [`이번 주 고칠 원인 하나를 고를 차례입니다(${number + 1}회). 많은 증상: ${symptoms.slice(0, 5).map((one) => `${one.name} ${one.thisWeek}건(지난주 ${one.lastWeek}건)`).join(", ")}. improvement_cycle을 인자 없이 불러 봇들의 제안과 함께 보고, 규칙이나 기능을 더하는 안보다 없애거나 합쳐서 푸는 안을 먼저 이 대화에서 choose로 고르세요.`] : []),
     ];
   }
 
