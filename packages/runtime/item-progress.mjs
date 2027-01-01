@@ -2003,6 +2003,6 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return {state:item.status,...summary(item)};
   }
 
-  return {requests,collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.find,sampleTime:itemTime.sample,readBoard:board.read,timeReport,noteAssignmentSent,shipsRelease,releasingGoal,itemOfGoal,advance,status,recordOwnDecision,reconcile,reconcileTurn,completeExisting,releaseBundle,transferChat,listStuckChats,projectFor,
+  return {requests,collectAnswers:ownerAnswers.collect,searchAnswers:ownerAnswers.find,sampleTime:itemTime.sample,readBoard:board.read,timeReport,noteAssignmentSent,shipsRelease,releasingGoal,itemOfGoal,itemGoals,advance,status,recordOwnDecision,reconcile,reconcileTurn,completeExisting,releaseBundle,transferChat,listStuckChats,projectFor,
     checkGoalLink,noteProject,revisionRoute,verifyRevisionEvent};
 }
