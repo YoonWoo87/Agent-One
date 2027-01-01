@@ -25,7 +25,9 @@ test("a second implementation assignment on one Item needs a reason",async()=>{
   assert.equal((await f.assign("first")).state,"sent");
   const unreplied=await f.assign("second");
   assert.deepEqual([unreplied.state,unreplied.reason,unreplied.earlier,unreplied.assignmentId],["rejected","one_assignment_per_fix",["first"],"second"]);
-  assert.match(unreplied.next,/followUp/u);
+  assert.match(unreplied.next,/collect_role[\s\S]*reassign_role[\s\S]*supersedes[\s\S]*owner_added/u);
+  for (const reason of ["failed","after_deploy"])
+    assert.equal((await f.assign("second","software_pm",{continueFrom:"first",followUp:{reason,what:"too early"}})).reason,"one_assignment_per_fix",reason);
   assert.notEqual((await f.assign("first")).state,"rejected");
   assert.equal((await f.assign("screen","ui_ux_pm")).reason,"one_assignment_per_fix");
   assert.notEqual((await f.assign("audit","audit_pm")).state,"rejected");
@@ -42,7 +44,19 @@ test("a second implementation assignment on one Item needs a reason",async()=>{
   assert.equal((await f.assign("check","software_pm",check)).state,"sent");
   await f.finish("check");
   assert.equal((await f.assign("check-again","software_pm",{...check,continueFrom:"check"})).reason,"one_assignment_per_fix");
+  assert.equal((await f.assign("rollback","software_pm",{followUp:{reason:"failed",what:"the release was rolled back"}})).state,"sent");
+  await f.finish("rollback");
+  assert.equal((await f.assign("check-again","software_pm",{...check,continueFrom:"rollback"})).state,"sent");
+});
+
+test("only the latest implementation assignment decides, and a person's new request may go while it runs",async()=>{
+  using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-one-latest-"));
+  using f=await setup(directory.path);
+  await f.assign("first");
   assert.equal((await f.assign("asked","software_pm",{followUp:{reason:"owner_added",what:"the person asked for a second marker"}})).state,"sent");
+  await f.finish("first");
+  await f.finish("asked","needs_owner");
+  assert.equal((await f.assign("third")).state,"sent");
 });
 
 test("a blocked reply alone does not hold the next assignment",async()=>{
