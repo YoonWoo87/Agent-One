@@ -153,6 +153,9 @@ test("a project with shared notes has the runner merge and test, and uses the re
   const files=renderTeam("software_pm",readTiers());
   for (const {path,text} of files) assert.match(text,/작업 쪽지\(handoff 폴더의 \.md\) 경로가 있으면 가장 먼저 읽고/u,path);
   const runner=files.find(({path})=>path.endsWith("dev-runner.md"))!.text;
-  assert.match(runner,/model: haiku\n[\s\S]*maxTurns: 40/u);
+  assert.match(runner,/model: haiku\n[\s\S]*maxTurns: 60/u);
+  // 완료 표시 파일의 경로를 잘못 짚은 대기가 한 시간 동안 깨어나지 않았다(2027-01-01 여행 1.42).
+  assert.match(runner,/끝났음을 알리는 파일의 전체 경로/u);
+  assert.match(rule,/background wait end by itself within 10 minutes/u);
   assert.doesNotMatch(runner,/실패한 시험만 다시 돌려 고치고/u);
 });
