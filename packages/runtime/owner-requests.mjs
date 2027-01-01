@@ -19,6 +19,7 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
     note TEXT, outcome TEXT, settled_at INTEGER, UNIQUE(scope,project,words,asked_at)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_origin(scope TEXT NOT NULL, item TEXT NOT NULL, kind TEXT NOT NULL, why TEXT NOT NULL,
     PRIMARY KEY(scope,item)) STRICT`);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_owner_request') WHERE name='name'").get()) db.exec("ALTER TABLE runtime_owner_request ADD COLUMN name TEXT");
   const query = (sql, ...values) => { try { return db.prepare(sql).all(...values); } catch { return []; /* 그 기능의 원장이 없는 설치 */ } };
   const opened = () => db.prepare("SELECT * FROM runtime_owner_request WHERE scope=? AND outcome IS NULL ORDER BY asked_at,id").all(scope);
   const linked = (uid) => Boolean(db.prepare("SELECT 1 FROM runtime_owner_request WHERE scope=? AND item=?").get(scope, uid));
@@ -46,7 +47,7 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
     const state = query("SELECT state FROM runtime_item_time WHERE scope=? AND item=? AND ended_at IS NULL", scope, row.item)[0]?.state;
     return state === undefined || ["planned", "empty"].includes(state);
   }
-  const view = (row) => ({ id: row.id, words: row.words, askedAt: dateOf(row.asked_at), project: row.project, stage: stageOf(row),
+  const view = (row) => ({ id: row.id, ...(row.name ? { name: row.name } : {}), words: row.words, askedAt: dateOf(row.asked_at), project: row.project, stage: stageOf(row),
     ...(row.asked_by ? { askedBy: row.asked_by } : {}), ...(row.item_number ? { itemNumber: row.item_number } : {}), ...(row.note ? { note: row.note } : {}) });
 
   async function target(itemNumber) {
@@ -62,12 +63,12 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
     const find = (id) => { const row = opened().find((entry) => entry.id === id); if (!row) throw Error("Unknown open request id"); return row; };
     if (add) {
       const askedAt = dayStart(add.askedAt);
-      if (!line(add.words, 500) || !line(add.project, 80) || askedAt === undefined || add.askedBy !== undefined && !line(add.askedBy, 40))
-        throw Error("add needs words (the person's own words, up to 500 characters), project, askedAt (YYYY-MM-DD, not in the future) and optional askedBy and itemNumber");
+      if (!line(add.words, 500) || !line(add.name, 40) || !line(add.project, 80) || askedAt === undefined || add.askedBy !== undefined && !line(add.askedBy, 40))
+        throw Error("add needs words (the person's own words, up to 500 characters), name (what was asked, up to 40 characters), project, askedAt (YYYY-MM-DD, not in the future) and optional askedBy and itemNumber");
       const { item, refused } = add.itemNumber === undefined ? {} : await target(add.itemNumber);
       if (refused) return refused;
       const key = [scope, canonical(add.project.trim()), add.words.trim(), askedAt];
-      db.prepare("INSERT INTO runtime_owner_request(scope,project,words,asked_at,chat,asked_by) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING").run(...key, chat, add.askedBy?.trim() ?? null);
+      db.prepare("INSERT INTO runtime_owner_request(scope,project,words,asked_at,chat,asked_by,name) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET name=excluded.name").run(...key, chat, add.askedBy?.trim() ?? null, add.name.trim());
       if (item) link(db.prepare("SELECT id FROM runtime_owner_request WHERE scope=? AND project=? AND words=? AND asked_at=?").get(...key).id, item);
     } else if (join) {
       const row = find(join.id), { item, refused } = await target(join.itemNumber);
