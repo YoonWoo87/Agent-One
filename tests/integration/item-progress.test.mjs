@@ -626,14 +626,17 @@ test("A decision the secretary made alone is noted on an in-progress Item and ke
   assert.equal(f.writes.length,1);
   assert.equal(f.writes[0].body,"비서 결정 — 검수를 통과한 후보를 운영에 배포함 · 이유 — 이전 판으로 복귀할 수 있음");
   assert.equal((await f.call("record_decision",input)).reason,"item_changed");
+  const {expectedVersion,...unread}=input;
+  assert.equal((await f.call("record_decision",unread)).state,"recorded","no version is needed, so the Item is not read first");
+  assert.equal(f.writes.length,2);
   f.item.status="planned";
   const planned=await f.call("record_decision",{...input,expectedVersion:f.item.version});
   assert.equal(planned.commented,false);
-  assert.equal(f.writes.length,1,"a planned Item keeps its status untouched");
+  assert.equal(f.writes.length,2,"a planned Item keeps its status untouched");
   await f.call("record_decision",{...input,expectedVersion:f.item.version,whereToSee:"미리보기 첫 화면"});
   using db=f.openDatabase();
   assert.deepEqual(db.prepare("SELECT item,kind FROM runtime_self_decision ORDER BY rowid").all().map(row=>({...row})),
-    [{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"screen"}]);
+    [{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"decision"},{item:itemNumber,kind:"screen"}]);
 });
 
 test("An owner choice can offer its own options, and only for scope or owner_action",async t => {
@@ -1768,7 +1771,7 @@ test("A timed-out first Item read is rejected as item_unreadable before any writ
   const closed=await f.call("complete_existing_item",{itemNumber,expectedVersion:8});
   assert.equal(closed.state,"rejected");
   assert.equal(closed.reason,"item_unreadable");
-  assert.match(closed.detail,/expectedVersion/u);
+  assert.match(closed.detail,/again shortly/u);
   assert.deepEqual(f.writes,[]);
   assert.equal((await f.call("complete_existing_item",{itemNumber,expectedVersion:8})).state,"completed");
   const done=strandedItem(t);

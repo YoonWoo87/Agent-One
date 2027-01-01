@@ -52,6 +52,8 @@ const text = value => typeof value === "string" && value.trim() && value.isWellF
 const list = value => Array.isArray(value) && value.length <= 10 && value.every(text);
 const linked = (item,id) => item.links.find(link => link.kind === "automation" && link.ref === id);
 const summary = item => ({itemNumber:item.number,version:item.version});
+// 비서가 Item을 쓰기 전마다 판 번호를 얻으려고 다시 읽지 않게, 번호는 적었을 때만 대조한다(2027-01-01, 사흘 동안 읽기 631번 가운데 231번).
+const outdated = (item,expected) => expected!==undefined && item.version!==expected;
 const rejected = (item,reason) => ({state:"rejected",reason,...summary(item),itemStatus:item.status});
 const approvalOptions = ["승인","보류"];
 // 목표 범위 변경 승인 문구(goal_status의 revisionProposal.confirmation)는 40자를 넘어도 선택지로 허용한다.
@@ -503,13 +505,13 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     return undefined;
   }
 
-  // Orca가 시간 안에 답하지 않으면 아직 아무것도 쓰기 전이므로 같은 expectedVersion으로 다시 부르게 한다.
+  // Orca가 시간 안에 답하지 않으면 아직 아무것도 쓰기 전이므로 다시 부르게 한다.
   async function readOrUnreadable(itemNumber, read) {
     try { return await read(itemNumber); }
     catch (error) {
       if (!/^Orca (request timed out|Item lookup unavailable)/u.test(error?.message)) throw error;
       return {state:"rejected",reason:"item_unreadable",itemNumber,
-        detail:"Orca did not return the Item in time and nothing was written. Call this tool again shortly with the same expectedVersion."};
+        detail:"Orca did not return the Item in time and nothing was written. Call this tool again shortly."};
     }
   }
 
@@ -538,7 +540,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const view=await readOrUnreadable(itemNumber,show);
     if (view.state) return view;
     const {item}=view;
-    if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    if (outdated(item,expectedVersion)) return rejected(item,"item_changed");
     if (item.status==="done") return recoverExistingCompletion(item);
     if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
     const unreleased=releases.closeBlocked(item.uid);
@@ -685,7 +687,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       confirmTransfer.run(item.version,scope,item.uid);
       return done();
     }
-    if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    if (outdated(item,expectedVersion)) return rejected(item,"item_changed");
     if (existingItem.get(item.uid)) return rejected(item,"legacy_completion_pending");
     if (!isWorking(item.status) && item.status!=="planned") return rejected(item,"item_state_changed");
     const {running,unread}=await observeWork(item);
@@ -729,7 +731,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       more=true;
     }
     // 앞쪽 64개까지만 훑는다. 더 있으면 빈 목록이 "없음"으로 읽히지 않게 알린다.
-    return {state:"listed",items:found.slice(0,16),...(more || found.length>16 ? {truncated:true} : {}),next:found.length ? "각 Item에서 transfer_item_chat(itemNumber, expectedVersion=version)을 호출하세요. 옮긴 뒤 닫기는 소유자의 닫기 답이 필요합니다." : undefined};
+    return {state:"listed",items:found.slice(0,16),...(more || found.length>16 ? {truncated:true} : {}),next:found.length ? "각 Item에서 transfer_item_chat(itemNumber)을 호출하세요. 옮긴 뒤 닫기는 소유자의 닫기 답이 필요합니다." : undefined};
   }
 
   async function transferRecorded(item,row) {
@@ -1758,7 +1760,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const {itemNumber,expectedVersion,nextActions,attempts,missing,prerequisite,approvalQuestion,approvalKind,approvalReview,failedFollowupId,waitForItem,waitUntil,ownerSteps}=input;
     let askOptions=input.approvalOptions;
     const {item} = await show(itemNumber);
-    if (item.version !== expectedVersion) return rejected(item,"item_changed");
+    if (outdated(item,expectedVersion)) return rejected(item,"item_changed");
     if (!isWorking(item.status) && !["waiting","planned"].includes(item.status)) return rejected(item,"item_state_changed");
     if (!list(nextActions) || !list(attempts))
       throw Error("Invalid Item progress input");
@@ -1920,7 +1922,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     if (whereToSee!==undefined && (!text(whereToSee) || whereToSee.length>200)) throw Error("whereToSee must be one to 200 characters");
     if (undo!==undefined && (!text(undo) || undo.length>300)) throw Error("undo must be one to 300 characters");
     const {item}=await show(itemNumber);
-    if (item.version!==expectedVersion) return rejected(item,"item_changed");
+    if (outdated(item,expectedVersion)) return rejected(item,"item_changed");
     const see=(whereToSee ? " · 볼 곳 — "+whereToSee.trim() : "")+(undo ? " · 뒤집는 방법 — "+undo.trim() : "");
     const line="비서 결정 — "+decision.trim()+" · 이유 — "+reason.trim()+see;
     // 진행 중인 Item에만 댓글을 단다. 예정·대기 Item은 상태 표시가 바뀌지 않게 요약에만 싣는다.
