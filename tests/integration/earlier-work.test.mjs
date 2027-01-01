@@ -33,9 +33,7 @@ test("the next stage is told whom to ask, and the first stage is not", async () 
   const execute = (name, input) => runtime.execute("producer", name, input);
   const goal = { goalId: "fixture-ask", revision: 1, objective: "Check a synthetic marker", requiredTestIds: ["marker"] };
   try {
-    await execute("bind_formal_item", { itemNumber: fixture.item.number, expectedVersion: fixture.item.version,
-      goals: [{ goalId: goal.goalId, projectRef: "Synthetic QA", pmRole: "ui_ux_pm" }] });
-    await execute("register_chat_goal", { ...goal, chatId: fixture.origin });
+    await execute("register_chat_goal", { ...goal, chatId: fixture.origin, projectRef: "Synthetic QA" });
     const design = fixture.job(goal, "ui_ux_pm", "design");
     await execute("assign_role", design);
     assert.equal(fixture.handoff("design").spec.askRule, undefined);
@@ -50,7 +48,7 @@ test("the next stage is told whom to ask, and the first stage is not", async () 
   }
 });
 
-test("a goal registered without a formal Item still gets its project, in the spelling used before", async () => {
+test("a goal gets its project, in the spelling used before", async () => {
   using directory = mkdtempDisposableSync(join(realpathSync.native(tmpdir()), "agent-one-project-"));
   const fixture = createFormalWorkflowFixture(directory.path, "synthetic project");
   const runtime = fixture.open(fixture.origin);

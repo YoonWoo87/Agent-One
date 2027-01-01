@@ -69,14 +69,10 @@ export function openItemBoard({ db, scope, itemGoals, room = readRoom, requests 
   function query(sql, ...values) {
     try { return db.prepare(sql).all(...values); } catch { return []; /* 그 기능의 원장이 없는 설치 */ }
   }
-  // Item에 묶인 목표와, 막힌 원인을 풀려고 따로 맡긴 배정.
+  // Item에 묶인 목표의 배정.
   function assignmentsOf(uid) {
     const columns = "rowid AS id,role,title,chat,sending,sending_at,reply IS NOT NULL AS replied,replied_at";
-    const rows = [...itemGoals(uid).flatMap(({ goal, revision }) => query(`SELECT ${columns} FROM runtime_assignment WHERE scope=? AND goal=? AND revision=?`, scope, goal, revision)),
-      ...query("SELECT assignment,plan FROM runtime_item_repair WHERE scope=? AND item=? AND assigned=1", scope, uid).flatMap(({ assignment, plan }) => {
-        const { goalId, revision } = JSON.parse(plan);
-        return query(`SELECT ${columns} FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND assignment=?`, scope, goalId, revision, assignment);
-      })];
+    const rows = [...itemGoals(uid).flatMap(({ goal, revision }) => query(`SELECT ${columns} FROM runtime_assignment WHERE scope=? AND goal=? AND revision=?`, scope, goal, revision))];
     return [...new Map(rows.filter((row) => row.sending).map((row) => [row.id, row])).values()].sort((a, b) => a.id - b.id);
   }
 

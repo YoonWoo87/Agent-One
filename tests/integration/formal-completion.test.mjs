@@ -31,9 +31,7 @@ test("each project requires its own verified formal PM and independent OT",async
       let approval={};
       if (baseline.revision===2) {
         const previous={...baseline,revision:1};
-        await produce("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-          goals:[{goalId,projectRef:project,pmRole:role}]});
-        await produce("register_chat_goal",{...previous,chatId:fixture.origin});
+        await produce("register_chat_goal",{...previous,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:project});
         const priorPm=fixture.job(previous,role,"pm-prior-revision");
         await produce("assign_role",priorPm);
         fixture.reply(priorPm.assignmentId);
@@ -160,12 +158,6 @@ test("each project requires its own verified formal PM and independent OT",async
         const nativeTask=id=>db.prepare("SELECT native_task FROM runtime_assignment WHERE goal=? AND assignment=?").get(goalId,id).native_task;
         assert.equal(tasks.find(t=>t.id===nativeTask(supplemental.assignmentId)).status,"completed");
         assert.equal(tasks.find(t=>t.id===nativeTask(original.assignmentId)).status,"blocked");
-        db.prepare(`INSERT INTO runtime_item_repair(scope,item,item_number,bot,chat,checkpoint,assignment,details,plan,assigned,collected)
-          SELECT scope,?,?,bot,chat,?,?,?,?,1,1 FROM runtime_origin WHERE goal=? AND revision=?`)
-          .run(fixture.item.uid,fixture.item.number,"past-repair",supplemental.assignmentId,'{"reviewFailure":null}',
-            JSON.stringify({goalId,revision:baseline.revision}),goalId,baseline.revision);
-        db.exec(`CREATE TRIGGER reject_historical_repair_write BEFORE UPDATE ON runtime_item_repair
-          WHEN OLD.checkpoint='past-repair' BEGIN SELECT RAISE(ABORT,'Historical Item repair changed'); END`);
         // The native update committed but its acknowledgement was lost before local settlement.
         db.prepare("UPDATE runtime_assignment SET task_settled=0 WHERE goal=? AND assignment=?").run(goalId,supplemental.assignmentId);
         fixture.interruptTaskList();
@@ -187,32 +179,17 @@ test("each project requires its own verified formal PM and independent OT",async
   });
 });
 
-test("one Item closes only after all four bound project leads and independent OT reports are verified",async()=>{
+test("four goals of one Item are each reported in one secretary reply, and a changed report does not count",async()=>{
   using directory=mkdtempDisposableSync(join(realpathSync.native(tmpdir()),"agent-one-formal-item-"));
   const fixture=createFormalWorkflowFixture(directory.path,"synthetic-installation");
   const runtime=fixture.open(fixture.origin);
-  let viewer=fixture.open();
+  const viewer=fixture.open();
   const produce=(action,args)=>runtime.execute("producer",action,args);
-  const itemKey=()=>({itemNumber:fixture.item.number,expectedVersion:fixture.item.version});
-  const complete=()=>produce("complete_formal_item",itemKey());
-  const target=({goalId,role,project})=>({goalId,pmRole:role,projectRef:project});
   const reports=[];
-  let closed;
-  fixture.onWake(async text=>{
-    assert.match(text,/item_progress.*complete_formal_item/);
-    const nativeTurn=fixture.open(fixture.origin);
-    try {
-      const {version}=await nativeTurn.execute("producer","item_progress",{itemNumber:fixture.item.number});
-      closed=await nativeTurn.execute("producer","complete_formal_item",{itemNumber:fixture.item.number,expectedVersion:version});
-    } finally {nativeTurn.close();}
-  });
   try {
-    const bound=await produce("bind_formal_item",{...itemKey(),goals:projects.map(target)});
-    assert.equal(bound.state,"bound");
-    assert.equal(bound.goals.length,4);
-    for (const [index,{goalId,objective,role,project}] of projects.entries()) {
+    for (const {goalId,objective,role,project} of projects) {
       const goal={goalId,revision:1,objective,requiredTestIds:["required"]};
-      await produce("register_chat_goal",{...goal,chatId:fixture.origin});
+      await produce("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:project});
       const progress={...goal,summary:"Accepted project decision for "+project,next:"Verify "+goalId,evidence:"synthetic-reference"};
       await produce("record_project_progress",progress);
       const scopedBrief=await produce("read_project_progress",{goalId});
@@ -222,13 +199,6 @@ test("one Item closes only after all four bound project leads and independent OT
       const file={path:"proof.txt",base64:Buffer.from(objective).toString("base64")};
       const {candidate}=await produce("submit",{...goal,files:[file]});
       const finish=()=>produce("finish",{...candidate,unresolved:0});
-      if (index===0) {
-        const secondary=fixture.job(goal,"audit_pm","secondary-pm");
-        await produce("assign_role",secondary);
-        fixture.reply(secondary.assignmentId);
-        assert.equal((await produce("collect_role",secondary)).outputReview.state,"present");
-        assert.equal((await finish()).reason,"formal-pm");
-      }
       const pm={...fixture.job(goal,role,goalId+"-pm"),taskTitle:"Confirm the result"};
       await produce("assign_role",pm);
       const handoff=fixture.handoff(pm.assignmentId);
@@ -255,58 +225,25 @@ test("one Item closes only after all four bound project leads and independent OT
       assert.equal(accepted.decision.state,"accepted");
       assert.equal(accepted.formalProof.pm.role,role);
       assert.equal(accepted.formalProof.projectRef,project);
-      if (index===projects.length-2) {
-        const pending=await complete();
-        assert.equal(pending.state,"blocked");
-        assert.equal(pending.missing.find(row=>row.goalId===projects.at(-1).goalId).reason,"goal_unregistered");
-        assert.equal(fixture.itemWrites.length,0);
-      }
       assert.ok(accepted.report.chatReplyBlock.includes(accepted.report.chatReply));
       reports.push({candidate,block:accepted.report.chatReplyBlock});
     }
-    assert.equal((await complete()).missing.filter(row=>row.reason==="official_report_unverified").length,4);
+    const delivered=async()=>{
+      const all=[];
+      for (const {candidate} of reports) all.push((await produce("finish",{...candidate,unresolved:0})).report);
+      return all.filter(report=>report.delivery==="verified" && report.chatReplyBlock===undefined).length;
+    };
+    assert.equal(await delivered(),0);
     fixture.confirmReport(reports[0].block.replace("Agent-One 공식 수락\n","Agent-One 공식 수락 (변조)\n"));
     await viewer.reconcileWakes();
-    assert.equal((await complete()).missing.filter(row=>row.reason==="official_report_unverified").length,4);
-    assert.equal(fixture.readyWakes.length,0);
+    assert.equal(await delivered(),0);
     // 수락 ID·후보 해시를 본문에 보이던 예전 블록으로 여러 목표를 한 응답에 보고한 경우도 도착으로 인식한다.
     const legacyBlock=({candidate,block})=>block.replace(/^(<!-- Agent-One report (\S+) -->)\nAgent-One 공식 수락\n(.*)$/mu,
       (_,open,ref,objective)=>`${open}\nAgent-One 공식 수락 ${ref}\n${objective}\n후보 ${candidate.candidateSha256}`);
     assert.ok(reports.every(report=>legacyBlock(report)!==report.block));
     fixture.confirmReport(reports.map((report,i)=>i%2 ? report.block : legacyBlock(report)).join("\n\n"));
-    const assigned=fixture.item.assignee;
-    fixture.item.assignee={...assigned,botId:"other-secretary"};
     await viewer.reconcileWakes();
-    assert.equal(fixture.readyWakes.length,0);
-    assert.equal(fixture.itemWrites.length,0);
-    fixture.item.assignee=assigned;
-    viewer.close();
-    viewer=fixture.open();
-    fixture.interruptNextWake();
-    await Promise.all([viewer.reconcileWakes(),viewer.reconcileWakes()]);
-    assert.equal(fixture.readyWakes.length,1);
-    assert.equal(fixture.readyWakes[0].target,"orca_session_id:"+fixture.origin);
-    assert.equal(fixture.itemWrites.length,0);
-    viewer.close();
-    viewer=fixture.open();
-    fixture.recoveryDue();
-    await viewer.reconcileWakes();
-    assert.deepEqual(fixture.retriedWakes,[fixture.readyWakes[0].requestId]);
-    assert.equal(fixture.item.status,"done");
-    for (const {candidate} of reports) {
-      const verified=await produce("finish",{...candidate,unresolved:0});
-      assert.equal(verified.report.delivery,"verified");
-      assert.equal(verified.report.chatReplyBlock,undefined);
-    }
-    assert.equal(closed.state,"completed");
-    assert.deepEqual(closed.goals.map(({goalId,pmRole,projectRef})=>({goalId,pmRole,projectRef})).sort((a,b)=>a.goalId.localeCompare(b.goalId)),
-      projects.map(target).sort((a,b)=>a.goalId.localeCompare(b.goalId)));
-    assert.equal(fixture.item.status,"done");
-    assert.equal(fixture.itemWrites.length,1);
-    assert.deepEqual(await complete(),closed);
-    await viewer.reconcileWakes();
-    assert.equal(fixture.readyWakes.length,1);
-    assert.equal(fixture.itemWrites.length,1);
+    assert.equal(await delivered(),4);
   } finally {viewer.close();runtime.close();}
 });
 
@@ -325,9 +262,7 @@ test("software PM distinguishes an earlier goal candidate from drafts and unrela
     return (await produce("collect_role",assignment)).outputReview.state;
   }
   try {
-    await produce("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-      goals:[baseline,other].map(g=>({goalId:g.goalId,projectRef:"Documents",pmRole:"software_pm"}))});
-    for (const goal of [other,baseline]) await produce("register_chat_goal",{...goal,chatId:fixture.origin});
+    for (const goal of [other,baseline]) await produce("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Documents"});
     const foreign=await produce("submit",{...other,files:files("Other goal")});
     const first=await produce("submit",{...baseline,files:files("Initial edition")});
     const revision={...baseline,revision:2,objective:"Check the revised document"};

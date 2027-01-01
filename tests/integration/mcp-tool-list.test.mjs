@@ -5,9 +5,9 @@ import test from "node:test";
 
 const moduleUrl = new URL("../../packages/runtime/mcp.mjs", import.meta.url).href;
 
-function listTools(role, checkpointCapture = false) {
+function listTools(role) {
   const child = spawnSync(process.execPath, ["--input-type=module", "--eval",
-    `import { serveTools } from ${JSON.stringify(moduleUrl)}; await serveTools({ hasLibrarian: false, checkpointCapture: ${checkpointCapture} }, ${JSON.stringify(role)});`], {
+    `import { serveTools } from ${JSON.stringify(moduleUrl)}; await serveTools({ hasLibrarian: false }, ${JSON.stringify(role)});`], {
     input: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n',
     encoding: "utf8",
   });
@@ -43,21 +43,16 @@ test("evaluator tools/list never carries the secretary's Item chat transfer", ()
 
 // 설치 점검(platform/windows/setup.ps1)의 기대 목록은 판본의 mcp.mjs에서 나온다. 그래서 도구가 실수로 빠져도 기대 목록이 함께 줄어 점검이 알아채지 못한다.
 // 아래 고정 목록이 그 구멍을 막는다. 도구를 일부러 더하거나 빼면 이 목록도 같은 PR에서 함께 고친다(PR 183 검수 권고).
-const producerTools = ["advance_item", "assign_rework", "assign_role", "bind_formal_item", "collect_role", "complete_existing_item", "complete_formal_item",
-  "evidence", "finish", "goal_status", "improvement_cycle", "issue_board", "item_progress", "link_followup", "list_experiences", "list_stuck_item_chats", "nas_deploy_preflight", "nas_deploy_status", "nas_deploy_submit", "nas_operation_list", "nas_operation_run", "nas_script_run", "owner_answers", "owner_checks", "owner_profile", "owner_requests",
-  "propose_experience", "read_project_progress", "reassign_role", "record_decision", "record_project_progress", "register_chat_goal", "register_goal", "register_nas_operation", "release_bundle", "replace_candidate",
-  "replay_archive", "resume_item_wait", "search", "submit", "transfer_item_chat", "wait_role", "withdraw_experience", "work_notes"];
-const evaluatorTools = ["evidence", "inspect", "ot", "read_project_progress", "verify_experience"];
-const names = (role, checkpointCapture) => listTools(role, checkpointCapture).map((tool) => tool.name).sort();
+const producerTools = ["advance_item", "assign_rework", "assign_role", "collect_role", "complete_existing_item",   "evidence", "finish", "goal_status", "improvement_cycle", "issue_board", "item_progress", "link_followup", "list_stuck_item_chats", "nas_deploy_preflight", "nas_deploy_status", "nas_deploy_submit", "nas_operation_list", "nas_operation_run", "nas_script_run", "owner_answers", "owner_checks", "owner_profile", "owner_requests",
+  "read_project_progress", "reassign_role", "record_decision", "record_project_progress", "register_chat_goal", "register_nas_operation", "release_bundle", "replace_candidate",
+  "search", "submit", "transfer_item_chat", "wait_role", "work_notes"];
+const evaluatorTools = ["evidence", "inspect", "ot", "read_project_progress"];
+const names = (role) => listTools(role).map((tool) => tool.name).sort();
 
 test("the producer tool list is exactly the fixed list, so a dropped tool fails here", () => {
-  assert.deepEqual(names("producer", false), producerTools);
-});
-
-test("the producer adds only the two checkpoint tools when checkpoint capture is on", () => {
-  assert.deepEqual(names("producer", true), [...producerTools, "checkpoint", "replay_checkpoint"].sort());
+  assert.deepEqual(names("producer"), producerTools);
 });
 
 test("the evaluator tool list is exactly the fixed list", () => {
-  assert.deepEqual(names("evaluator", false), evaluatorTools);
+  assert.deepEqual(names("evaluator"), evaluatorTools);
 });

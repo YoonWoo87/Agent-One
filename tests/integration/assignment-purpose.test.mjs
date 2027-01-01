@@ -14,31 +14,21 @@ async function open(t) {
   const call=(name,input)=>runtime.execute("producer",name,input);
   const goal={goalId:"travel-release",revision:1,objective:"Release the travel features",
     requiredTestIds:["features-work-in-production","ot:reopen"]};
-  await call("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-    goals:[{goalId:goal.goalId,projectRef:"Travel",pmRole:"software_pm"}]});
-  await call("register_chat_goal",{...goal,chatId:fixture.origin});
-  const repair=(missing,extra)=>{
-    const {assignmentId,...remediation}=fixture.job(goal,"software_pm");
-    return call("advance_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,nextActions:[],wakeId:"",
-      attempts:["Checked the failure"],missing,prerequisite:"A verified result",remediation:{...remediation,...extra}});
-  };
+  await call("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Travel"});
   const finish=async id=>{
     const {goalId,revision}=goal;
     fixture.reply(id,{},undefined,"blocked");
     await call("collect_role",{goalId,revision,assignmentId:id});
   };
-  return {fixture,call,goal,repair,finish};
+  return {fixture,call,goal,finish};
 }
 
 test("work that serves no completion criterion is refused before any handoff",async t=>{
-  const {fixture,call,goal,repair}=await open(t);
+  const {fixture,call,goal}=await open(t);
   const job={...fixture.job(goal,"software_pm","browser-trial"),instructions:"Build a signed NAS browser trial controller"};
   await assert.rejects(call("assign_role",{...job,criteria:undefined}),/requiredTestIds the work serves: features-work-in-production/);
   await assert.rejects(call("assign_role",{...job,criteria:[]}),/separate Item/);
   await assert.rejects(call("assign_role",{...job,criteria:["signed-nas-trial"]}),/owner-approved goal revision/);
-  const refused=await repair("The NAS browser trial is not registered",{criteria:["signed-nas-trial"]});
-  assert.equal(refused.reason,"repair_purpose_unverified");
-  assert.match(refused.detail,/separate Item/);
   assert.equal(fixture.tasks.length,0);
 });
 
@@ -58,25 +48,23 @@ test("the specialist receives the criteria and the rule against added prerequisi
 });
 
 test("a third repair of the same criterion needs a new judgment about the failing step",async t=>{
-  const {fixture,call,goal,repair,finish}=await open(t);
-  const first=await repair("Deployment stopped once");
-  assert.equal(first.state,"repair_assigned");
-  await finish(first.assignmentId);
+  const {fixture,call,goal,finish}=await open(t);
+  assert.equal((await call("assign_role",fixture.job(goal,"software_pm","review"))).state,"sent");
+  await finish("review");
   const follow=(id,supersedes)=>({...fixture.job(goal,"software_pm",id),supersedes,separateChat:true});
-  assert.equal((await call("reassign_role",follow("second",first.assignmentId))).state,"sent");
+  assert.equal((await call("reassign_role",follow("first","review"))).state,"sent");
+  await finish("first");
+  assert.equal((await call("reassign_role",follow("second","first"))).state,"sent");
   await finish("second");
-  const refused=await repair("Deployment stopped again");
-  assert.equal(refused.reason,"repair_purpose_unverified");
-  assert.match(refused.detail,/whether the failing step is required at all/);
   const next=follow("third","second");
   await assert.rejects(call("reassign_role",next),/2 repairs already targeted features-work-in-production/);
-  assert.equal(fixture.tasks.length,2);
+  assert.equal(fixture.tasks.length,3);
   const reassessment="The owner asked for the release. Two repairs changed the trial tool; database permissions were the cause.";
   assert.equal((await call("reassign_role",{...next,reassessment})).state,"sent");
   assert.equal(fixture.handoff("third").spec.reassessment,reassessment);
   await finish("third");
   await assert.rejects(call("reassign_role",{...follow("fourth","third"),reassessment}),/3 repairs already targeted/);
-  assert.equal(fixture.tasks.length,3);
+  assert.equal(fixture.tasks.length,4);
 });
 
 test("a pass starts a new repair count and a failure outside the required tests stays with its rework",async t=>{

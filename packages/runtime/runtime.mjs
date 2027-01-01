@@ -94,13 +94,12 @@ export function openRuntime(config, directory, dependencies = {}) {
   const latestGoal = goalId => db.prepare("SELECT revision,value FROM core_goal WHERE owner=? AND project=? AND goal=? ORDER BY revision DESC LIMIT 1")
     .get(ownerId,projectId,goalId);
   const writeProgress = progress => updateProjectProgress(briefDirectory,ownerId,projectId,
-    {...progress,projectRef:workNotes.canonical(items.formalProjectFor(progress.goalId))});
+    {...progress,projectRef:workNotes.canonical(items.projectFor(progress.goalId))});
   const experiences = new ExperienceLedger(path,ledger);
   const sharedMemory = openSharedMemory({db,scope,projectNames:workNotes.names,wiki:()=>librarian && archive.wiki && !libraryPaused()
     ? {list:async()=>(await wikiFor().list({libraryId})).files,read:path=>wikiFor().read({libraryId,path})} : undefined});
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,sendWake:dependencies.sendWake,
-    projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
-    nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction,memoryFor:sharedMemory.forAssignment,notesFor:workNotes.forAssignment,projectNames:workNotes.names,libraryChat:()=>libraryCuration.askAddress(),
+    projectRefFor:goalId=>items.projectFor(goalId),nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction,memoryFor:sharedMemory.forAssignment,notesFor:workNotes.forAssignment,projectNames:workNotes.names,libraryChat:()=>libraryCuration.askAddress(),
     shipsRelease:goalId=>items.shipsRelease(goalId)});
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
@@ -127,30 +126,13 @@ export function openRuntime(config, directory, dependencies = {}) {
     timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,memoryReport:sharedMemory.report,cycleReport:improvement.report,
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
   const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,listFinding:issueBoard.listFinding,canonicalProject:workNotes.canonical,reviewOperationAsk:nasScript.reviewAsk,
-    transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
-    sendRecovery:dependencies.sendItemRecovery,chatStopped:dependencies.chatStopped,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
-    pendingAssignments:assignments.pendingAssignments,observePending:assignments.observePending,
+    transaction,latestGoal,legacyItemCompletions:config.legacyItemCompletions,
+    sendRecovery:dependencies.sendItemRecovery,chatStopped:dependencies.chatStopped,pendingAssignments:assignments.pendingAssignments,observePending:assignments.observePending,
     unfinishedAssignments:assignments.unfinishedDetails,
     // 목표가 새 판본으로 바뀐 뒤에는 예전 판본이 기다리던 자리가 이 Item을 붙잡지 않게 최신 판본만 본다.
     capacityWaits:(goals,chat)=>capacity.waitingFor({scope,goals:goals.filter(({goal,revision})=>latestGoal(goal)?.revision===revision),chat}),
     observeProtectedWait:nasDeployment.observeWait,
-    nasQueued:nasDeployment.queuedFor,
-    canContinueRepair:assignments.canContinue,linkUndelivered:assignments.linkUndelivered,linkedBlockedOt:assignments.linkedBlockedOt,
-    recoverSettledHandoff:assignments.recoverSettledHandoff,
-    resumeStoppedTask:assignments.resumeStoppedTask,
-    recoverPreparedTask:assignments.recoverPreparedTask,
-    currentRecoveryCandidate({goalId,revision,candidateSha256}) {
-      const current=edition(goalId,revision);
-      const candidate={goalId,revision,candidateSha256,ownerId};
-      return current?.request.manifest.candidateSha256===candidateSha256 &&
-        archiveReceiptMatches(current.request,archive.sink,current.receipt) &&
-        ledger.isCurrentArchiveCandidate(producer,candidate) && !ledger.readReport(producer,candidate);
-    },
-    repairRoute({goalId,revision,role,skill,chatId,botId}) {
-      const origin=originFor(goalId,revision);
-      if (origin?.chatId!==chatId || origin.botId!==botId || ["secretary","technical_research"].includes(role)) return false;
-      try { return Object.hasOwn(assignments.binding(role).skills ?? {},skill); } catch { return false; }
-    }});
+    nasQueued:nasDeployment.queuedFor});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -234,8 +216,6 @@ export function openRuntime(config, directory, dependencies = {}) {
   }
   function registerGoal({goalId,revision,objective,requiredTestIds}, originChat, authorization) {
     transaction(()=>{
-      items.requireBoundGoalOrigin(goalId,originChat);
-      if (revision!==latestGoal(goalId)?.revision) items.requireGoalOpenForChange(goalId);
       if (originChat) {
         const prior=originFor(goalId,revision);
         if (prior && (prior.botId!==originChat.botId || prior.chatId!==originChat.chatId)) throw Error("Origin changed");
@@ -269,31 +249,6 @@ export function openRuntime(config, directory, dependencies = {}) {
     } catch {
       return {...result,projectProgress:"unavailable"};
     }
-  }
-  function formalGoal(goalId,botId,chatId) {
-    const revision=latestGoal(goalId)?.revision;
-    if (!revision) return {reason:"goal_unregistered"};
-    const origin=originFor(goalId,revision);
-    if (origin?.botId!==botId || origin.chatId!==chatId) return {revision,reason:"goal_origin_changed"};
-    const current=edition(goalId,revision);
-    if (!current || !archiveReceiptMatches(current.request,archive.sink,current.receipt))
-      return {revision,reason:"candidate_archive_unverified"};
-    const {candidateSha256}=current.request.manifest;
-    const candidate={ownerId,goalId,revision,candidateSha256};
-    if (!ledger.isCurrentArchiveCandidate(producer,candidate)) return {revision,reason:"candidate_changed"};
-    const accepted=ledger.readReport(producer,candidate)?.report;
-    if (!accepted) return {revision,reason:"goal_unaccepted"};
-    const proof=formalProofFor(candidate);
-    if (proof?.candidateSha256!==candidateSha256 || !proof.pm?.assignmentId
-      || !proof.ot?.assignmentId || proof.ot.verdict!=="PASS" || !proof.ot.evidenceIds?.length)
-      return {revision,reason:"formal_role_proof_missing"};
-    const receipt=db.prepare(`SELECT r.receipt FROM core_report_outbox r JOIN core_candidate c ON c.sequence=r.candidate
-      WHERE c.owner=? AND c.project=? AND c.goal=? AND c.revision=? AND c.hash=? AND r.state='verified' AND r.route=?`)
-      .get(ownerId,projectId,goalId,revision,candidateSha256,JSON.stringify(["orca_session_id:"+chatId,"assistant-reply"]));
-    if (!receipt?.receipt?.startsWith("chat:"+chatId+":") || !/^[a-f0-9]{64}$/u.test(receipt.receipt.split(":").at(-1)))
-      return {revision,reason:"official_report_unverified"};
-    return {revision,candidateSha256,acceptanceRef:accepted.acceptanceRef,reportReceipt:receipt.receipt,
-      projectRef:proof.projectRef,pmRole:proof.pm.role,pmAssignmentId:proof.pm.assignmentId,otAssignmentId:proof.ot.assignmentId};
   }
   function recordFinishProgress(candidate, blocker) {
     const {goalId,revision,candidateSha256}=candidate;
@@ -442,7 +397,6 @@ export function openRuntime(config, directory, dependencies = {}) {
     const serialized = JSON.stringify(request);
     const event = {...candidate, eventId:idempotencyKey, kind:"archive.requested"};
     transaction(() => {
-      items.requireBoundGoalOrigin(goalId,originFor(goalId,revision));
       ledger.recordGoal(producer,{ownerId,goalId,revision,objective,requiredTestIds,archiveRequired:true},revision-1);
       if (previous !== undefined) {
         const old = row(goalId, revision);
@@ -606,9 +560,6 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     return recorded;
   }
-  async function collectArrived(goalId,revision) {
-    for (const {a,result} of await assignments.collectArrived(goalId,revision)) await items.noteRepairCollected(a,result);
-  }
   async function execute(role, action, input) {
     if (role==="producer") {
       if (action==="advance_item") return items.advance(input);
@@ -631,10 +582,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="register_nas_operation") return nasScript.registerOperation(input);
       if (action==="nas_operation_run") return nasScript.runOperation(input);
       if (action==="nas_operation_list") return nasScript.listOperations(input.project);
-      if (action==="resume_item_wait") return items.resume(input);
-      if (action==="bind_formal_item") return items.bindFormal(input);
       if (action==="owner_requests") return items.requests.manage(input);
-      if (action==="complete_formal_item") return items.requests.remind([input.itemNumber],await items.completeFormal(input));
       if (action==="complete_existing_item") return items.requests.remind([input.itemNumber],await items.completeExisting(input));
       if (action==="release_bundle") return items.requests.remind((input.results ?? []).filter(result=>result?.outcome==="applied").map(result=>result.itemNumber),await items.releaseBundle(input));
       if (action==="transfer_item_chat") return items.transferChat(input);
@@ -651,13 +599,13 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (action==="read_project_progress" && ["producer","evaluator"].includes(role)) {
       const goalId=input?.goalId;
       if (goalId!==undefined && (!validArchiveReference(goalId) || !latestGoal(goalId))) throw Error("Unknown goal");
-      const projectRef=goalId===undefined ? undefined : items.formalProjectFor(goalId);
+      const projectRef=goalId===undefined ? undefined : items.projectFor(goalId);
       const revoked=db.prepare(`SELECT g.goal AS goalId,g.revision,g.value FROM core_goal g JOIN runtime_editions e
         ON e.scope=? AND e.goal=g.goal AND e.revision=g.revision AND e.revoked=1
         WHERE g.owner=? AND g.project=? AND NOT EXISTS (SELECT 1 FROM core_goal n WHERE n.owner=g.owner
           AND n.project=g.project AND n.goal=g.goal AND n.revision>g.revision)`).all(scope,ownerId,projectId);
       for (const goal of revoked) {
-        if (items.formalProjectFor(goal.goalId)===projectRef)
+        if (items.projectFor(goal.goalId)===projectRef)
           recordRevocationProgress(goal.goalId,goal.revision,JSON.parse(goal.value).objective);
       }
       return {projectId,...(projectRef && {projectRef}),brief:readProjectBrief(briefDirectory,ownerId,projectId,workNotes.canonical(projectRef))};
@@ -676,7 +624,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     if (action==="assign_role" && role==="producer") {
       const {notRequested,...rest}=input;
-      const held=items.requests.hold(items.itemOfGoal(scope,input.goalId),items.formalProjectFor(input.goalId),notRequested);
+      const held=items.requests.hold(items.itemOfGoal(scope,input.goalId),items.projectFor(input.goalId),notRequested);
       if (held) return {...held,assignmentId:input.assignmentId};
       input=rest;
     }
@@ -701,28 +649,10 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (action==="link_followup" && role==="producer") return assignments.linkFollowup(input);
     if (["wait_role","collect_role"].includes(action) && role==="producer") {
       const result=await (action==="wait_role" ? assignments.wait(input) : assignments.collect(input));
-      if (!assignments.isHistoricalStalePm(input)) await items.noteRepairCollected(input,result);
       const ownerScripts=result.reply ? nasScript.ownerScripts(result.reply) : [];
       if (result.reply) Object.assign(result,issueBoard.raisedBy(input.assignmentId),screenNext(result.reply),await workNotes.check(input.assignmentId,result.reply));
       return ownerScripts.length ? {...result,ownerScripts,
         ownerScriptsNext:"이 스크립트들은 소유자 승인이 필요합니다. 배포 승인을 물을 때 prerequisite에 함께 적어 한 번에 물으세요."} : result;
-    }
-    if (action==="list_experiences" && role==="producer") {
-      const {botId}=assignments.binding(input.role);
-      return {experiences:experiences.listCurrent(producer,{ownerId,roleId:input.role,botId})};
-    }
-    if (["propose_experience","verify_experience","withdraw_experience"].includes(action)) {
-      const {botId}=assignments.binding(input.role);
-      const identity={ownerId,roleId:input.role,botId};
-      const key={...identity,id:input.id};
-      if (action==="verify_experience" && role==="evaluator") experiences.verify(evaluator,key,input.evidenceId);
-      else if (action==="withdraw_experience" && role==="producer") experiences.withdraw(producer,key,input.reason);
-      else if (action==="propose_experience" && role==="producer") {
-        const source={ownerId,goalId:input.goalId,revision:input.revision,candidateSha256:input.candidateSha256};
-        if (!ledger.isCurrentArchiveCandidate(producer,source)) throw Error("Stale experience source");
-        experiences.propose(producer,identity,{...key,state:"candidate",scope:{kind:"project",projectId},statement:input.statement,source});
-      } else throw Error("Experience action unavailable");
-      return {state:"recorded"};
     }
     if (action==="register_chat_goal" && role==="producer") {
       const {goalId,revision,objective,requiredTestIds,chatId}=input;
@@ -757,7 +687,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (action==="goal_status" && role==="producer") {
       const latest = latestGoal(input.goalId);
       if (!latest) throw new Error("Unknown goal");
-      await collectArrived(input.goalId,latest.revision);
+      await assignments.collectArrived(input.goalId,latest.revision);
       const active = row(input.goalId,latest.revision);
       const candidate = active && JSON.parse(active.request).manifest.candidateSha256;
       const history = db.prepare(`SELECT c.hash,e.value FROM core_candidate c JOIN core_evidence e ON c.sequence=e.candidate
@@ -853,21 +783,20 @@ export function openRuntime(config, directory, dependencies = {}) {
     }
     if (action==="finish" && role==="producer") {
       if (nativeSession && originFor(goalId,revision)?.chatId!==nativeSession) throw Error("Use the registered secretary chat");
-      const expectedPm=items.formalPMFor(goalId);
       if (!ledger.readReport(producer,candidate)) {
-        await collectArrived(goalId,revision);
+        await assignments.collectArrived(goalId,revision);
         const unfinished=assignments.unfinished(goalId,revision);
         if (unfinished.length) return {state:"blocked",reason:"role-outputs",assignments:unfinished,
           details:assignments.unfinishedDetails(goalId,revision),...recordFinishProgress(candidate,"role-outputs")};
-        if (!assignments.pmProof(candidate,expectedPm)) return {state:"blocked",reason:"formal-pm",...recordFinishProgress(candidate,"formal-pm")};
+        if (!assignments.pmProof(candidate)) return {state:"blocked",reason:"formal-pm",...recordFinishProgress(candidate,"formal-pm")};
         ledger.recordDefectReview(producer,candidate,input.unresolved);
       }
       let ot;
       const decision=await ledger.evaluate(producer,candidate,{...current,port:archive},links(current.request),
         ()=>{
-          const pm=assignments.pmProof(candidate,expectedPm);
+          const pm=assignments.pmProof(candidate);
           if (row(goalId,revision)?.revoked || !pm || !ot || assignments.unfinished(goalId,revision).length) return false;
-          const projectRef=items.formalProjectFor(goalId);
+          const projectRef=items.projectFor(goalId);
           db.prepare("INSERT INTO runtime_formal_completion VALUES(?,?,?,?,?)")
             .run(...candidateKey(candidate),JSON.stringify({candidateSha256,projectRef,pm,ot:ot.proof}));
           return true;
@@ -929,13 +858,12 @@ export function openRuntime(config, directory, dependencies = {}) {
     if (!assignments.length || !value || typeof value!=="object" || Array.isArray(value)) return value;
     return {...value,slotOpened:{assignments,next:"자리가 나서 보류했던 배정을 보낼 수 있습니다. 지금 하던 일보다 먼저 같은 배정 ID로 다시 보내세요. 이 알림은 승인이나 완료 근거가 아닙니다."}};
   }
-  return {execute:executeWithSlots, checkpointCapture, hasLibrarian: Boolean(librarian), recordLoad:capacity.recordLoad, reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
+  return {execute:executeWithSlots, hasLibrarian: Boolean(librarian), recordLoad:capacity.recordLoad, reconcileWakes,reconcileItemTurn:(...args)=>updatePending() ? [] : items.reconcileTurn(...args),
     close(){experiences.close();ledger.close();},
     revoke(goal, revision) {
       const revoked = transaction(() => {
         const latest=latestGoal(goal);
         const current=revision===latest?.revision;
-        if (current) items.requireGoalOpenForChange(goal);
         const result = db.prepare("UPDATE runtime_editions SET revoked=1 WHERE scope=? AND goal=? AND revision=?")
           .run(scope, goal, revision);
         clearOriginals.run(scope, goal, revision);
