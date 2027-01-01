@@ -103,6 +103,9 @@ aside,.formfoot,.actions,dialog{overflow-wrap:anywhere}
   #fontPopover{margin:100px 12px auto auto}
 }
 
+#itemsLink{display:inline-flex;align-items:center;min-height:40px;padding:4px 12px;border-radius:8px;background:light-dark(#b8f5d0,#173f2a);color:light-dark(#111,#f2f4f2);font-weight:700;text-decoration:none}
+#itemsLink[hidden]{display:none}
+
 #phoneTabs{display:none}
 [data-active-layout=phone] body{height:min(100dvh,var(--phone-height,100dvh))}
 [data-active-layout=phone] .bar{

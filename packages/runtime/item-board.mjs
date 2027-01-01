@@ -187,7 +187,7 @@ const style = `
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans KR","Malgun Gothic",system-ui,sans-serif;overflow-x:clip;word-break:keep-all;overflow-wrap:anywhere}
 .in{max-width:1280px;margin:auto;padding-left:max(clamp(16px,3vw,40px),env(safe-area-inset-left));padding-right:max(clamp(16px,3vw,40px),env(safe-area-inset-right))}
 header{background:var(--on);padding-top:env(safe-area-inset-top)}header .in{padding-block:16px;display:flex;flex-wrap:wrap;gap:4px 24px;align-items:baseline;justify-content:space-between}
-h1{font-size:24px;line-height:1.2;margin:0}header div div{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}header p{margin:0;font-size:14px}.old{font-weight:700;color:var(--alert)}
+h1{font-size:24px;line-height:1.2;margin:0}header div div{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}header p{margin:0;font-size:14px}.back{display:none;color:inherit;font-weight:700;padding:6px 10px;border:2px solid;border-radius:8px;text-decoration:none}.app .back{display:block}.old{font-weight:700;color:var(--alert)}
 #sum{border-bottom:1px solid var(--line)}#sum .in{padding-block:20px;display:flex;flex-wrap:wrap;gap:12px 32px;align-items:center;justify-content:space-between}
 .me{display:flex;gap:14px;align-items:center}.me>b{font-size:40px;line-height:1}.me strong{display:block;font-size:18px;line-height:1.3}
 .n{display:flex;gap:24px;margin:0}.n div{display:flex;gap:6px;align-items:baseline}.n dt{font-size:15px}.n dd{margin:0;font-size:26px;font-weight:700;line-height:1}
@@ -254,11 +254,11 @@ ${waiting.length ? `<div class="side">${waiting.map((card) => `<div>${chip(card.
   const fold = (id, title, requests, state) => requests.length ? `<details class="more" id="${id}"><summary>${title} ${requests.length}</summary><ul>${requests.map((request) => requestRow({ ...request, id: `${request.id}-${id}`, asked: date(request.at), by: request.askedBy, state })).join("")}</ul></details>` : "";
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>아이템 대시보드</title>
 <link rel="manifest" href="items/app.webmanifest" crossorigin="use-credentials"><link rel="icon" href="items/icon.png"><link rel="apple-touch-icon" href="items/icon.png"><meta name="apple-mobile-web-app-title" content="아이템"><meta name="theme-color" content="#b8f5d0" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#173f2a" media="(prefers-color-scheme: dark)"><style nonce="${nonce}">${style}</style></head><body><div id="page">
-<header><div class="in"><div><h1>아이템 대시보드</h1><p id="checked"${stale ? ' class="old"' : ""}>${checked}</p></div>${spare ? `<p class="room">${spare}</p>` : ""}</div></header>
+<header><div class="in"><div><a class="back" href="/">‹ 대화</a><h1>아이템 대시보드</h1><p id="checked"${stale ? ' class="old"' : ""}>${checked}</p></div>${spare ? `<p class="room">${spare}</p>` : ""}</div></header>
 ${asks.length ? `<div id="me"><div class="in"><div class="me"><b>${asks.length}</b><strong>내 차례</strong></div><div class="q">${asks.map(questionHtml).join("")}</div></div></div>` : ""}
 <div id="sum"><div class="in">${asks.length ? "" : '<div class="me"><b>0</b><div><strong>내 차례</strong>지금 하실 일이 없습니다.</div></div>'}<dl class="n">${["go", "wait", "plan"].map((status) => `<div><dt>${names[status]}</dt><dd>${count(status)}</dd></div>`).join("")}</dl></div></div>
 <main class="in">${lanes.map(lane).join("")}</main>
-<footer class="in">${fold("check", "끝났지만 되는지 확인이 남은 요청", unconfirmed, "확인 남음")}${fold("works", "되는 것을 확인한 요청", works, "✓ 확인됨")}${fold("later", "뒤로 미룬 요청", later, "")}</footer></div><script nonce="${nonce}">${refresh}navigator.serviceWorker?.register("items/worker.js", { scope: "items" }).catch(() => {});</script></body></html>`;
+<footer class="in">${fold("check", "끝났지만 되는지 확인이 남은 요청", unconfirmed, "확인 남음")}${fold("works", "되는 것을 확인한 요청", works, "✓ 확인됨")}${fold("later", "뒤로 미룬 요청", later, "")}</footer></div><script nonce="${nonce}">${refresh}if(location.hash==="#app")document.documentElement.classList.add("app");navigator.serviceWorker?.register("items/worker.js", { scope: "items" }).catch(() => {});</script></body></html>`;
 }
 
 // 휴대폰 홈 화면에 추가하면 주소창 없이 열리게 하는 앱 정보.

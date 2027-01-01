@@ -608,4 +608,6 @@ setInterval(async()=>{
   try{if(chat==="new")await resolvePending(epoch);else{await retryNaming();await thread(epoch);}}catch{if(epoch===generation)feedback("대화 상태를 확인할 수 없습니다.");}
   finally{polling=false;}
 },7000);
+// 아이템 대시보드가 같은 주소에서 열리는 PC에서만 가는 단추를 보인다.
+fetch("/agent-one-i02/items",{method:"HEAD"}).then(reply=>{el("itemsLink").hidden=!reply.ok;}).catch(()=>{});
 start();
