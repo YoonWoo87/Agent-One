@@ -885,5 +885,5 @@ export function openRuntime(config, directory, dependencies = {}) {
       const original=createOriginalViewer({authenticate,resolve:async (_,loc)=>published(loc.sourceId,loc.revision,loc.manifestSha256),
       allowsRead:async (actor,e)=>actor.ownerId===ownerId && actor.projectId===projectId && actor.principalId===producerId && Boolean(published(e.sourceId,e.request.manifest.revision,e.request.manifest.manifestSha256)),
       sourceArchive:()=>archive});
-      return request=>/^\/items(?:\/app\.webmanifest|\/icon\.png)?$/u.test(new URL(request.url).pathname) ? itemPage(request) : original(request);}};
+      return request=>/^\/items(?:\/(?:app\.webmanifest|icon(?:-192)?\.png|worker\.js))?$/u.test(new URL(request.url).pathname) ? itemPage(request) : original(request);}};
 }
