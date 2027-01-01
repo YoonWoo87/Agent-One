@@ -108,6 +108,8 @@ test("only the owner can open the page",async()=>{
   assert.equal(reply.status,200);
   const html=await reply.text();
   assert.ok(html.includes(`<script nonce="${nonce}">`));
+  // 대화 앱에서 들어왔을 때만 돌아가는 단추를 보인다.
+  assert.match(html,/<a class="back" href="\/">[\s\S]*location\.hash==="#app"/u);
   // 휴대폰 홈 화면에 추가하는 데 쓰는 파일도 소유자에게만 준다.
   assert.match(html,/<link rel="manifest" href="items\/app\.webmanifest"/u);
   assert.match(reply.headers.get("content-security-policy"),/img-src 'self'; manifest-src 'self'/u);
