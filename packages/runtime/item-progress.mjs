@@ -802,10 +802,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // 비서가 스스로 닫은 것은 하루 요약에 싣는다. 요약 기록이 실패해도 닫기는 그대로다.
       if (receipt.state==="completed" && basis!==undefined && answer!=="close")
         try { recordDecision({item:item.number,kind:"close",text:(release ? `다음 배포(Item ${release.releaseItem})에 포함 · ` : "")+basis}); } catch { /* 요약에서만 빠진다. */ }
-      const leaving=receipt.state==="completed" && bundle && releases.lockedFor(releases.get(bundle.uid).project);
+      const leaving=receipt.state==="completed" && bundle && !release.foundByBots && releases.lockedFor(releases.get(bundle.uid).project);
       return receipt.state==="completed" && bundle ? {...receipt,release:{releaseItem:release.releaseItem,...releases.view(bundle.uid)},
         next:(leaving ? `배포 Item ${leaving}이 잠긴 채 아직 열려 있습니다. 그 배포가 아직 나가지 않았거나 다시 배포할 예정이면, 이 수정도 함께 나가게 그 Item의 대화에서 release_bundle의 lock을 새 커밋과 takeIn으로 다시 부르세요. ` : "")+
-          "소유자에게는 \"검증 끝, 다음 배포에 포함\"이라고 보고하세요. 이 프로젝트에 진행 중인 수정이 더 없으면 release_bundle의 ready로 배포 Item을 깨우세요. 남아 있으면 첫 수정이 실린 지 24시간 뒤 Agent-One이 깨웁니다."} : receipt;
+          "소유자에게는 \"검증 끝, 다음 배포에 포함\"이라고 보고하세요. "+(release.foundByBots ? "봇이 찾은 수정이라 이것 때문에 배포를 시작하지 않습니다. 다음 배포에 함께 나가고, 없으면 첫 수정이 실린 지 24시간 뒤 Agent-One이 깨웁니다." :
+          "사람이 요청한 수정이 이 프로젝트에 더 진행 중이지 않으면 release_bundle의 ready로 배포 Item을 깨우세요. 봇이 찾은 수정은 기다리지 않습니다. 남아 있으면 첫 수정이 실린 지 24시간 뒤 Agent-One이 깨웁니다.")} : receipt;
     }
     if (moved.error.itemStatus==="done") {
       const current=await show(itemNumber).catch(()=>undefined);
@@ -828,11 +829,11 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
   }
 
   // 배포 묶음을 열고, 배포할 때 잠그고, 실린 수정의 운영 결과를 적는다. ready만 다른 Item의 대화에서도 부를 수 있다.
-  async function releaseBundle({action,itemNumber,project,candidate,takeIn,results}) {
+  async function releaseBundle({action,itemNumber,project,candidate,takeIn,results,ownerAsked}) {
     if (action==="ready") {
       const target=await recoveryItem({item_number:itemNumber});
       if (!target || target.owner?.botId!==secretary().botId) throw Error("Orca Item outside this secretary");
-      return {...releases.request(target.uid),releaseItem:itemNumber};
+      return {...releases.request(target.uid,ownerAsked===true),releaseItem:itemNumber};
     }
     const {item}=await show(itemNumber);
     const reply=result=>({...summary(item),...result,...(releases.get(item.uid) ? {release:releases.view(item.uid)} : {})});
