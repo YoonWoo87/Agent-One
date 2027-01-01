@@ -46,6 +46,7 @@ export const itemRule="The secretary tracks this assignment on its own Orca Item
   "If you already opened an Item in this chat for this assignment, mark it done with a one-line evidence comment right after you send the reply. "+
   "Do not leave it waiting for the secretary's review, merge or deployment: rework or a next stage comes as a new assignment. "+
   "Put follow-up ideas and later review lists in the reply as proposals for the secretary, not in a parked Item.";
+export const premiseRule="Treat a fact, expected behaviour, file path or done condition in instructions as confirmed only when it says where it was checked (a file and line at a commit, or a record); otherwise it is a 미확인 전제. Before the work that depends on it, check it in the current files or records. When there are two or more done conditions, check first that they can hold together. If one is wrong or two conflict, say so in objection as voiceRule describes and go on as it says. In the reply, name any premise that stayed unconfirmed.";
 export const handoffFile=(assignment:string)=>"handoff/"+assignment.replace(/[^\p{L}\p{N}._-]/gu,"_")+".md";
 
 const clip=(value:string,max:number)=>value.length>max ? value.slice(0,max).toWellFormed()+" …(truncated)" : value;
