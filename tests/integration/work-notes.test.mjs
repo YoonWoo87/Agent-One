@@ -75,7 +75,7 @@ test("a card names the files that changed after it was written, and the result t
   const good = f.reply("a1", { requiredOutputs: { release }, cards: [f.card("내용")] });
   const checked = await f.notes.check("a1", good);
   assert.deepEqual(checked.resultCheck, { state: "ok", sensitive: [] });
-  assert.match(checked.resultNext, /독립 검수와 배포 전 전체 시험 없이/u);
+  assert.match(checked.resultNext, /독립 검수와 전체 시험 없이 바로 배포/u);
   let got = await f.assign("앨범");
   assert.equal(got.featureCards[0].checkAgain, undefined);
   assert.deepEqual([got.repositoryState.commit, got.repositoryState.branch], [first, "next"]);

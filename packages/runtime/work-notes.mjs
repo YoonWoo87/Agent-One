@@ -136,7 +136,7 @@ export function openWorkNotes({ db, scope, git = runGit }) {
     return { resultCheck: { state: problems.length ? "incomplete" : "ok", ...(problems.length && { problems }), sensitive: touched },
       resultNext: problems.length ? "결과표에서 빠졌거나 맞지 않는 칸만 PM에게 한 번에 되물으세요. 다른 부분은 다시 확인하지 않습니다."
         : "결과표가 저장소의 커밋과 맞습니다. PM이 본 파일, 변경분, 시험을 다시 열지 말고 이 표로 묶음에 싣고 닫으세요. " + (touched.length
-          ? `${touched.join(", ")}이(가) 바뀌었으므로 배포 전에 전체 시험과 독립 검수를 한 번 합니다.` : "민감한 변경이 없으므로 독립 검수와 배포 전 전체 시험 없이 배포하고, 전체 시험은 그날 밤 한 번 맡기세요.") };
+          ? `${touched.join(", ")}이(가) 바뀌었으므로 배포 전에 독립 검수를 한 번 합니다. 전체 시험은 로그인·권한, 돈 계산, DB 구조를 실제로 바꿨을 때만 한 번 하고, 아니면 바뀐 부분의 시험만 합니다.` : "민감한 변경이 없으므로 독립 검수와 전체 시험 없이 바로 배포하세요.") };
   }
 
   // 바뀐 장을 하루 한 번 도서관 노트로 옮긴다. 판본이 바뀌면 다시 맡긴다.
