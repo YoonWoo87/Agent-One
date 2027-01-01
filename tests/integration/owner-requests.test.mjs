@@ -37,7 +37,7 @@ test("a request outlives its Item and its release, and closes only once it works
   f.releases.open({uid:"i300",number:300},"여행");
   f.load(300,1); f.status.set(1,"done"); f.sample();
   assert.deepEqual(f.stage(),["next"]);
-  const settle=outcome=>f.requests.manage({settle:{id:1,outcome,checked:"휴대폰에서 봄"}});
+  const settle=outcome=>f.requests.manage({settle:{id:1,outcome,from:"첫 화면에서 검색을 누름",checked:"휴대폰에서 봄"}});
   assert.equal((await settle("works")).reason,"not_in_production");
   f.releases.lock("i300",commit); assert.deepEqual(f.stage(),["shipping"]);
   f.releases.record("i300",[{itemNumber:1,outcome:"applied",note:"운영 확인"}]);
@@ -48,9 +48,11 @@ test("a request outlives its Item and its release, and closes only once it works
   f.status.set(2,"in_progress"); await f.requests.manage({link:{id:1,itemNumber:2}});
   f.sample(); assert.equal((await settle("works")).reason,"not_in_production");
   f.status.set(2,"done"); f.sample();
+  for (const from of [undefined," ","x".repeat(301)])
+    assert.equal((await f.requests.manage({settle:{id:1,outcome:"works",from,checked:"휴대폰에서 봄"}})).reason,"walk_required");
   assert.deepEqual((await settle("works")).requests,[]);
   const html=renderItemBoard(f.board.read(),Date.now());
-  assert.match(html,/✓ 확인됨[\s\S]*12월 15일 요청\n여행지 사진이 나오게 해줘\n휴대폰에서 봄/u);
+  assert.match(html,/✓ 확인됨[\s\S]*12월 15일 요청\n여행지 사진이 나오게 해줘\n첫 화면에서 검색을 누름 → 휴대폰에서 봄/u);
   assert.equal(f.requests.shown(Date.now()+8*86_400_000).length,0);
 });
 

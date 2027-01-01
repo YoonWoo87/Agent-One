@@ -5,6 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
+import { releaseRule } from "../../packages/core/assignment-continuity.mts";
 import {mailTime} from "../../packages/runtime/assignments.mjs";
 import {createFormalWorkflowFixture} from "./formal-workflow-fixture.mjs";
 
@@ -30,6 +31,11 @@ async function open(t) {
   };
   return {fixture,call,goal,job,at,status,link,sql,query};
 }
+
+test("release rules ask for one walk from the first action to the last result",()=>{
+  assert.match(releaseRule,/once from the first thing a person does to the last result[^.]*release\.tests/);
+  assert.match(releaseRule,/postDeployCheck \([^)]*first presses or sends to the last result/);
+});
 
 test("a reply that reached the mailbox counts without collect_role",async t=>{
   const {fixture,call,goal,job,status}=await open(t);
