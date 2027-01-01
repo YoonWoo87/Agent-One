@@ -73,19 +73,6 @@ test("a lost send is retried with the same request and list", async () => {
   assert.doesNotMatch(retried[3], /Item 99/u);
 });
 
-test("a check only the owner can do is shown for a week and never needs an answer", async () => {
-  const f = setup();
-  f.orca.chats.push({ id: "news1", closed: false, title: SUBJECT });
-  const now = Date.now();
-  const { open } = f.digest.ownerChecks({ itemNumber: 12, add: "휴대폰에서 알림이 오는지" });
-  assert.equal(f.digest.ownerChecks({ itemNumber: 12, add: "휴대폰에서 알림이 오는지" }).open.length, 1, "the same check is not listed twice");
-  assert.equal((await f.digest.tick(now + 1)).state, "sent");
-  assert.match(f.sent()[0][3], /확인 1 · Item 12 · 휴대폰에서 알림이 오는지/u);
-  assert.equal((await f.digest.tick(now + 8 * day)).state, "idle", "an unanswered check is dropped after a week");
-  assert.equal(f.digest.ownerChecks({ settle: { id: open[0].id, result: "됨" } }).open.length, 0);
-  assert.equal(f.digest.ownerChecks({ settle: { id: open[0].id, result: "됨" } }).state, "check_not_found");
-});
-
 test("where the time went is sent even on a day without a decision", async () => {
   const f = setup();
   f.orca.chats.push({ id: "news1", closed: false, title: SUBJECT });
@@ -118,12 +105,12 @@ test("repeated decisions become one line with a count", () => {
 
 test("a busy day fits in one digest, and unanswered words are answered before they are shown", () => {
   const long = "가".repeat(300), rows = [{ item: 1, kind: "screen", text: long }, ...Array.from({ length: 30 }, (_, index) => ({ item: index + 2, kind: "decision", text: long }))];
-  const text = digestMessage(rows, "2026-12-28", [], [], ["소유자의 말 3 · 왜 이렇게 오래 걸려 · 비서가 아직 답하지 않음"]);
+  const text = digestMessage(rows, "2026-12-28", [], ["소유자의 말 3 · 왜 이렇게 오래 걸려 · 비서가 아직 답하지 않음"]);
   assert.match(text, /스무 줄 안으로/u);
   assert.ok(text.includes(`Item 1 · 화면(먼저 만듦) · ${long}`), "a screen keeps where to see it");
   assert.ok(text.includes(`Item 2 · 결정 · ${"가".repeat(140)}…`));
   assert.match(text, /answer로 먼저 답하고/u);
-  assert.doesNotMatch(digestMessage(rows.slice(0, 3), "2026-12-28", [], [], ["제안 1 · 고침"]), /스무 줄|먼저 답하고/u);
+  assert.doesNotMatch(digestMessage(rows.slice(0, 3), "2026-12-28", [], ["제안 1 · 고침"]), /스무 줄|먼저 답하고/u);
 });
 
 test("a hundred decisions go out in one day", async () => {
@@ -136,7 +123,7 @@ test("a hundred decisions go out in one day", async () => {
 });
 
 test("the weekly fix and changed ways of working reach the digest only when there are any", () => {
-  const text = digestMessage([], "2027-01-04", [], [], [], ["확인 필요 3 · 결론부터 쓴다"], ["이번 주 고칠 원인 하나를 고를 차례입니다(1회)."]);
+  const text = digestMessage([], "2027-01-04", [], [], ["확인 필요 3 · 결론부터 쓴다"], ["이번 주 고칠 원인 하나를 고를 차례입니다(1회)."]);
   assert.match(text, /매주 개선입니다[\s\S]*1회[\s\S]*작업 방식[\s\S]*확인 필요 3/u);
   assert.doesNotMatch(digestMessage([], "2027-01-04"), /매주 개선|작업 방식/u);
 });

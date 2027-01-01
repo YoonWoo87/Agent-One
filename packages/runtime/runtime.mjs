@@ -574,7 +574,6 @@ export function openRuntime(config, directory, dependencies = {}) {
         for (const {from,to} of joined) mergeProjectBrief(briefDirectory,ownerId,projectId,from,to);
         return result;
       }
-      if (action==="owner_checks") return decisionDigest.ownerChecks(input);
       if (action==="nas_deploy_preflight") return nasDeployment.preflight(input);
       if (action==="nas_deploy_submit") return nasDeployment.submit(input);
       if (action==="nas_deploy_status") return nasDeployment.status(input);
