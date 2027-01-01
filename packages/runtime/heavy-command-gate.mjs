@@ -26,10 +26,10 @@ export const gateLimits = Object.freeze({
 });
 const heavyMemory = 1024 ** 3;
 
-// 시험 파일을 세 개까지 직접 지정한 짧은 시험은 차례를 기다리지 않는다. 파일을 많이 적은 시험은 전체 시험처럼 줄을 선다.
+// 시험 파일을 열 개까지 직접 지정한 시험은 차례를 기다리지 않는다(2027-01-01 실측 4~10개 파일 9~21초). 더 많이 적은 시험은 전체 시험처럼 줄을 선다.
 const targeted = args => {
   const files = args.replace(/["']/gu, "").split(/\s+/u).filter(testFile).length;
-  return files > 0 && files <= 3;
+  return files > 0 && files <= 10;
 };
 const testFile = word => !word.startsWith("-") && !word.includes("*") && /(?:[._-](?:test|spec)\.[cm]?[jt]sx?|(?:^|[\\/])test_[^\\/]*\.py)(?::\S*)?$/iu.test(word);
 
@@ -193,7 +193,7 @@ export const waitingReason = ({running, ahead, short}) => short ? "아직 실행
   [short.memory !== undefined && `메모리(남은 ${gigabytes(short.memory)}, 필요 ${gigabytes(gateLimits.roomyMemory)})`,
     short.disk !== undefined && `디스크(남은 ${gigabytes(short.disk)}, 필요 ${gigabytes(gateLimits.imageDisk)})`].filter(Boolean).join("와 ") +
   " 여유가 모자랍니다. 다른 일을 먼저 하고, 30분쯤 뒤에 같은 명령을 그대로 다시 실행하세요. 여유를 만들려고 파일을 지우거나 다른 프로그램을 끄지 말고, NAS에서 대신 만들지 마세요." : `아직 실행하지 않았습니다. PC에서 무거운 작업 ${running}개가 돌고 있고 앞에 ${ahead}개가 기다립니다. ` +
-  "이 명령의 결과가 필요 없는 일이 있으면 먼저 하고, 없으면 같은 명령을 그대로 다시 실행해 이어서 기다리세요. 기다린 순서는 유지됩니다. " +
+  "뒤에서 돌도록 예약된 것도 아니라서 결과 파일은 생기지 않습니다. 이 명령의 결과가 필요 없는 일이 있으면 먼저 하고, 없으면 같은 명령을 그대로 다시 실행해 이어서 기다리세요. 기다린 순서는 유지됩니다. " +
   "차례를 피하려고 명령을 바꾸거나 시험 범위를 줄이지 말고, 실패나 막힘으로 보고하지 마세요.";
 
 // Claude Code는 거절된 명령을 화면에 hook error로 보여 준다. 차례 대기는 오류가 아니므로 명령을 이 안내를 출력하는 것으로 바꿔 정상으로 끝낸다.
