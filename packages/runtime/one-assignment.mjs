@@ -3,6 +3,9 @@ const implementers = ["software_pm", "ui_ux_pm"];
 const reasons = ["failed", "owner_added", "after_deploy"];
 const parsed = (reply) => { try { return JSON.parse(reply); } catch { return undefined; } };
 
+// 배정을 시키는 안내가 도구 거절에 막히지 않게 덧붙인다.
+export const followUpNote = " 구현 배정이 이미 있으면 assign_role의 followUp에 까닭(failed, owner_added, after_deploy)을 넣으세요. 앞 배정이 회신 전이면 owner_added만 되고, 이어받기는 reassign_role의 supersedes로 합니다.";
+
 export function openOneAssignment({ db, scope, itemOfGoal, itemGoals }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment_followup_reason(scope TEXT NOT NULL, goal TEXT NOT NULL, revision INTEGER NOT NULL,
     assignment TEXT NOT NULL, reason TEXT NOT NULL, what TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(scope,goal,revision,assignment)) STRICT`);

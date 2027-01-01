@@ -47,9 +47,9 @@ test("running work is counted from processes without idle daemons or helper chil
 
 test("a test run that names many files waits like a full run",()=>{
   const files=n=>Array.from({length:n},(_,i)=>`src/f${i}.test.ts`).join(" ");
-  assert.equal(isHeavyCommand("npx vitest run "+files(3)),false);
-  assert.equal(isHeavyCommand("npx vitest run "+files(4)),true);
-  assert.equal(heavyProcesses([{pid:1,parent:0,name:"node.exe",command:"node vitest/vitest.mjs run "+files(4),memory:0}]).length,1);
+  assert.equal(isHeavyCommand("npx vitest run "+files(10)),false);
+  assert.equal(isHeavyCommand("npx vitest run "+files(11)),true);
+  assert.equal(heavyProcesses([{pid:1,parent:0,name:"node.exe",command:"node vitest/vitest.mjs run "+files(11),memory:0}]).length,1);
 });
 
 function fixture(t) {
@@ -234,6 +234,7 @@ test("waiting for a turn is a normal notice in Claude Code shells and a refusal 
     assert.deepEqual(Object.keys(updatedInput),["command","description"]);
     // 따옴표 하나로 감싼 글만 출력하고 원래 명령은 남지 않는다.
     assert.match(updatedInput.command,/^echo '[^']*아직 실행하지 않았습니다[^']*'$/u);
+    assert.match(updatedInput.command,/예약된 것도 아니라서/u);
     assert.doesNotMatch(updatedInput.command,/npm test/u);
   }
   assert.equal(claude("Monitor").permissionDecision,"deny");
