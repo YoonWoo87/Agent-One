@@ -1,6 +1,6 @@
 // 봇이 회신에 적은 이의와 제안, 소유자의 불만 한마디를 안건으로 모으고 비서의 답과 함께 하루 요약에 싣는다.
 const day = 24 * 60 * 60_000;
-// 안건이 답 없이 쌓이지 않게 최근 것만 다룬다.
+// 안건이 답 없이 쌓이지 않게 최근 것만 다룬다. 봇이 찾은 작은 문제(task)는 고칠 때까지 목록에 남긴다.
 const kept = 14 * day, perReply = 3, perDigest = 40, proposalsPerDigest = 100;
 const flat = (value, size) => typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, size).toWellFormed() : "";
 const parsed = (value) => { try { return JSON.parse(value); } catch { return undefined; } };
@@ -20,7 +20,7 @@ export function openIssueBoard({ db, scope, chat = null }) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_issue') WHERE name='shown_at'").get()) db.exec("ALTER TABLE runtime_issue ADD COLUMN shown_at INTEGER");
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_issue') WHERE name='about'").get()) db.exec("ALTER TABLE runtime_issue ADD COLUMN about TEXT");
   const insert = db.prepare("INSERT INTO runtime_issue(scope,kind,source,role,text,evidence,at,about) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING");
-  const recent = db.prepare("SELECT * FROM runtime_issue WHERE scope=? AND at>? ORDER BY id");
+  const recent = db.prepare("SELECT * FROM runtime_issue WHERE scope=? AND (at>? OR about='task' AND verdict IS NULL) ORDER BY id");
   const open = (row) => row.kind !== "proposal" && row.verdict === null;
   const view = (row) => ({ id: row.id, kind: kinds[row.kind], from: row.kind === "owner" ? "소유자" : `${row.role} · ${row.source}`, text: row.text,
     ...(row.evidence ? { evidence: row.evidence } : {}), ...(row.verdict ? { answer: verdicts[row.verdict], reason: row.reason } : {}), ...(row.owner_said ? { ownerSaid: row.owner_said } : {}) });
@@ -38,6 +38,9 @@ export function openIssueBoard({ db, scope, chat = null }) {
         if (flat(text?.text ?? text, 300)) insert.run(scope, "proposal", assignment, role, flat(text?.text ?? text, 300), null, replied_at, ["way", "task"].includes(text?.kind) ? text.kind : null);
     }
   }
+
+  // 비서가 일로 만들려던 봇의 작은 발견도 같은 목록에 남긴다.
+  const listFinding = (source, found) => insert.run(scope, "proposal", source, "secretary", flat(found, 300), null, Date.now(), "task");
 
   // 회신을 모은 비서에게 그 배정의 답하지 않은 이의를 바로 보여 준다.
   // 답하지 않은 소유자의 말은 그 말을 들은 대화에 함께 보여, 적어만 두고 하루 요약까지 묻히지 않게 한다.
@@ -68,7 +71,9 @@ export function openIssueBoard({ db, scope, chat = null }) {
   function list() {
     scan();
     const rows = recent.all(scope, Date.now() - kept);
-    return { open: rows.filter(open).map(view), proposals: rows.filter((row) => row.kind === "proposal" && !row.verdict).slice(-20).map(view) };
+    const proposals = rows.filter((row) => row.kind === "proposal" && !row.verdict), found = proposals.filter((row) => row.about === "task");
+    return { open: rows.filter(open).map(view), proposals: proposals.filter((row) => row.about !== "task").slice(-20).map(view),
+      findings: found.slice(-40).map(view), ...(found.length > 40 ? { olderFindings: found.length - 40 } : {}) };
   }
 
   // 지난 요약 뒤 새로 올라왔거나 답이 달린 안건. 답하지 않은 이의는 답할 때까지 매번 싣는다.
@@ -91,5 +96,5 @@ export function openIssueBoard({ db, scope, chat = null }) {
   const wayProposals = () => { scan(); return recent.all(scope, Date.now() - kept).filter(openWay).slice(-100).map(({ id, role, text }) => ({ id, role, text })); };
   const settleProposals = (ids, verdict, reason) => (Array.isArray(ids) ? ids : []).filter((id) =>
     db.prepare("UPDATE runtime_issue SET verdict=?,reason=?,answered_at=? WHERE scope=? AND id=? AND kind='proposal' AND verdict IS NULL").run(verdict, reason, Date.now(), scope, id).changes).length;
-  return { scan, raisedBy, board, report, wayProposals, settleProposals };
+  return { scan, listFinding, raisedBy, board, report, wayProposals, settleProposals };
 }

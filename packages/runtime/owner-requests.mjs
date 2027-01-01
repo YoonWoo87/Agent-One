@@ -13,16 +13,16 @@ function dayStart(text) {
   return at <= Date.now() && dateOf(at) === text ? at : undefined;
 }
 
-export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem, canonical = (project) => project }) {
+export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem, canonical = (project) => project, listFinding = () => {} }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_owner_request(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, chat TEXT, project TEXT NOT NULL,
     words TEXT NOT NULL, asked_by TEXT, asked_at INTEGER NOT NULL, item TEXT, item_number INTEGER, linked_at INTEGER, later TEXT,
     note TEXT, outcome TEXT, settled_at INTEGER, UNIQUE(scope,project,words,asked_at)) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_item_origin(scope TEXT NOT NULL, item TEXT NOT NULL, kind TEXT NOT NULL, why TEXT NOT NULL,
-    round TEXT, PRIMARY KEY(scope,item)) STRICT`);
+    PRIMARY KEY(scope,item)) STRICT`);
   const query = (sql, ...values) => { try { return db.prepare(sql).all(...values); } catch { return []; /* 그 기능의 원장이 없는 설치 */ } };
   const opened = () => db.prepare("SELECT * FROM runtime_owner_request WHERE scope=? AND outcome IS NULL ORDER BY asked_at,id").all(scope);
   const linked = (uid) => Boolean(db.prepare("SELECT 1 FROM runtime_owner_request WHERE scope=? AND item=?").get(scope, uid));
-  const originOf = (uid) => db.prepare("SELECT kind,round FROM runtime_item_origin WHERE scope=? AND item=?").get(scope, uid);
+  const originOf = (uid) => db.prepare("SELECT kind FROM runtime_item_origin WHERE scope=? AND item=?").get(scope, uid);
   const assignmentsOf = (uid) => itemGoals(uid).flatMap(({ goal, revision }) =>
     query("SELECT reply FROM runtime_assignment WHERE scope=? AND goal=? AND revision=?", scope, goal, revision));
 
@@ -102,24 +102,20 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
     if (notRequested !== undefined && (!kinds.has(notRequested?.kind) || !line(notRequested.why, 300))) throw Error("notRequested needs kind (damage, found or routine) and why, up to 300 characters");
     if (!uid || linked(uid) || query("SELECT 1 FROM runtime_release_bundle WHERE scope=? AND item=?", scope, uid).length || assignmentsOf(uid).length) return;
     project = canonical(project);
-    const remember = (round = null) => { if (notRequested) db.prepare("INSERT OR REPLACE INTO runtime_item_origin VALUES(?,?,?,?,?)").run(scope, uid, notRequested.kind, notRequested.why.trim(), round); };
+    const remember = () => { if (notRequested) db.prepare("INSERT OR REPLACE INTO runtime_item_origin(scope,item,kind,why) VALUES(?,?,?,?)").run(scope, uid, notRequested.kind, notRequested.why.trim()); };
     if (notRequested?.kind === "damage") return remember();
     const ahead = opened().filter((row) => (chat && row.chat === chat || project && row.project === project) && startable(row));
     if (ahead.length) return { state: "rejected", reason: "owner_request_waiting", requests: ahead.map(view),
-      next: "사람이 직접 한 요청 가운데 지금 시작할 수 있는 것이 있습니다. 그 일부터 Item으로 만들어 맡기고 owner_requests의 link로 연결하세요. 지금 맡기려는 Item이 그 요청이면 연결한 뒤 다시 부르고, 적지 않은 요청이면 add로 적으세요. 돈이나 자료가 잘못되거나 운영이 멈춘 문제만 notRequested의 damage로 먼저 합니다." };
-    const shipped = project && query("SELECT item,item_number AS number,project,candidate FROM runtime_release_bundle WHERE scope=? ORDER BY rowid DESC", scope).filter((row) => canonical(row.project) === project);
-    if (!shipped?.length) return remember();
+      next: "사람이 직접 한 요청 가운데 지금 시작할 수 있는 것이 있습니다. 그 일부터 Item으로 만들어 맡기고 owner_requests의 link로 연결하세요. 지금 맡기려는 Item이 그 요청이면 연결한 뒤 다시 부르고, 적지 않은 요청이면 add로 적으세요. 돈, 자료, 로그인이 잘못되거나 기능을 아예 쓸 수 없는 문제만 notRequested의 damage로 먼저 합니다." };
+    const shipped = project && query("SELECT project FROM runtime_release_bundle WHERE scope=?", scope).some((row) => canonical(row.project) === project);
+    if (!shipped) return remember();
     if (!notRequested) return { state: "rejected", reason: "source_required",
-      next: "누가 요청한 일인지 적혀 있지 않습니다. 사람이 요청했으면 owner_requests의 add에 그 말과 날짜, 이 Item 번호를 적고 다시 부르세요. 아니면 notRequested에 damage(돈·자료·운영 장애), found(봇이 찾은 작은 수정), routine(정기 점검이나 운영) 가운데 하나와 이유를 넣으세요." };
-    const last = notRequested.kind === "found" && shipped.find((row) => row.candidate);
-    if (!last) return remember();
-    // 사람이 요청한 수정이 나간 배포마다, 봇이 찾은 것을 고치는 Item은 하나만 만든다. 앞 배포에서 넘어온 확인은 세지 않는다.
-    const asked = query(`SELECT 1 FROM runtime_release_entry e WHERE scope=? AND bundle=? AND coalesce(found_by_bots,0)=0 AND state<>'excluded' AND NOT EXISTS
-      (SELECT 1 FROM runtime_release_entry p WHERE p.scope=e.scope AND p.item=e.item AND p.bundle<>e.bundle AND p.state='carried')`, scope, last.item).length;
-    const used = db.prepare("SELECT 1 FROM runtime_item_origin WHERE scope=? AND round=? AND item<>?").get(scope, last.item, uid);
-    if (!asked || used) return { state: "rejected", reason: "one_round_per_release", releaseItem: last.number,
-      next: "봇이 찾은 작은 수정은 배포마다 한 번만 고칩니다. 이 내용은 프로젝트의 열린 배포 Item에 record_decision으로 한 줄만 적고 이 Item은 닫으세요. 다음에 사람이 요청한 수정을 할 때 같은 화면이면 그 배정에 함께 넣습니다." };
-    remember(last.item);
+      next: "누가 요청한 일인지 적혀 있지 않습니다. 사람이 요청했으면 owner_requests의 add에 그 말과 날짜, 이 Item 번호를 적고 다시 부르세요. 아니면 notRequested에 damage(돈·자료·로그인 문제나 쓸 수 없는 기능), found(봇이 찾은 작은 문제), routine(정기 점검이나 운영) 가운데 하나와 이유를 넣으세요." };
+    if (notRequested.kind !== "found") return remember();
+    // 봇이 찾은 작은 문제를 고치고 배포하는 일이 다시 새 문제와 배포를 낳았다(2027-01-01 소유자 결정). 일로 만들지 않고 목록에만 남긴다.
+    listFinding(uid, notRequested.why);
+    return { state: "rejected", reason: "found_goes_to_list",
+      next: "봇이 찾은 작은 문제는 고치는 일로 만들지 않습니다. 적은 이유를 issue_board의 목록에 남겼으니 이 Item은 닫으세요. 사람이 요청한 수정이 같은 화면을 고칠 때 그 배정에 함께 넣습니다. 돈, 자료, 로그인이 잘못되거나 기능을 아예 쓸 수 없는 문제면 damage로 다시 부르세요." };
   }
 
   // 수정 Item이 닫히거나 운영에서 확인됐을 때, 아직 열려 있는 요청을 비서에게 알려 준다.
