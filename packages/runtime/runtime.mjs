@@ -100,7 +100,8 @@ export function openRuntime(config, directory, dependencies = {}) {
     ? {list:async()=>(await wikiFor().list({libraryId})).files,read:path=>wikiFor().read({libraryId,path})} : undefined});
   const assignments = openAssignments({db, config, scope, producer, experiences, call:callOrca, originFor,sendWake:dependencies.sendWake,
     projectRefFor:goalId=>items.formalProjectFor(goalId),beforeAssignmentSend:(input,options)=>items.verifyRepairSend(input,options),
-    nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction,memoryFor:sharedMemory.forAssignment,notesFor:workNotes.forAssignment,projectNames:workNotes.names,libraryChat:()=>libraryCuration.askAddress()});
+    nativeSession,terminalHandle,briefDirectory,hasDocumentedOtEvidence,transaction,memoryFor:sharedMemory.forAssignment,notesFor:workNotes.forAssignment,projectNames:workNotes.names,libraryChat:()=>libraryCuration.askAddress(),
+    shipsRelease:goalId=>items.shipsRelease(goalId)});
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
   const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending,
@@ -125,7 +126,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
     timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,memoryReport:sharedMemory.report,cycleReport:improvement.report,
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
-  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,canonicalProject:workNotes.canonical,reviewOperationAsk:nasScript.reviewAsk,
+  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,listFinding:issueBoard.listFinding,canonicalProject:workNotes.canonical,reviewOperationAsk:nasScript.reviewAsk,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,chatStopped:dependencies.chatStopped,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
     pendingAssignments:assignments.pendingAssignments,observePending:assignments.observePending,
@@ -613,7 +614,6 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="advance_item") return items.advance(input);
       if (action==="item_progress") return items.status(input);
       if (action==="record_decision") return items.recordOwnDecision(input);
-      if (action==="finish_track") return items.finishTrack(input);
       if (action==="issue_board") return issueBoard.board(input);
       if (action==="owner_answers") { const ownerProfile=sharedMemory.profileFor(); return {...await items.searchAnswers(input.query),...(ownerProfile.length && {ownerProfile})}; }
       if (action==="improvement_cycle") return improvement.cycle(input);
@@ -681,7 +681,7 @@ export function openRuntime(config, directory, dependencies = {}) {
       input=rest;
     }
     if (["assign_role","reassign_role","assign_rework"].includes(action) && role==="producer") {
-      const held=items.trackHold(input.goalId,input.role) ?? await admitAssignment(input);
+      const held=await admitAssignment(input);
       if (held) return held;
     }
     if (action==="assign_role" && role==="producer") return sendAssignment({...input,defect:undefined,supersedes:undefined});

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {DatabaseSync} from "node:sqlite";
 import {openOwnerRequests} from "../../packages/runtime/owner-requests.mjs";
+import {openIssueBoard} from "../../packages/runtime/issue-board.mjs";
 import {openReleaseBundle} from "../../packages/runtime/release-bundle.mjs";
 import {openItemBoard,renderItemBoard} from "../../packages/runtime/item-board.mjs";
 
@@ -14,7 +15,8 @@ function setup(t) {
     CREATE TABLE runtime_item_time(scope TEXT,item TEXT,state TEXT,detail TEXT,started_at INTEGER,seen_at INTEGER,ended_at INTEGER)`);
   const status=new Map(), itemGoals=uid=>[{goal:uid,revision:1}];
   const releases=openReleaseBundle({db,scope:"s",transaction:change=>change()});
-  const requests=openOwnerRequests({db,scope:"s",chat:"secretary",itemGoals,canonical:name=>name==="travel" ? "여행" : name,
+  const issues=openIssueBoard({db,scope:"s"});
+  const requests=openOwnerRequests({db,scope:"s",listFinding:issues.listFinding,chat:"secretary",itemGoals,canonical:name=>name==="travel" ? "여행" : name,
     readItem:async number=>status.has(number) ? {uid:"i"+number,number,status:status.get(number)} : undefined});
   const board=openItemBoard({db,scope:"s",itemGoals,room:()=>({usage:[]}),requests:requests.shown});
   // 5분마다 하는 Item 확인을 흉내 낸다.
@@ -23,7 +25,7 @@ function setup(t) {
   const load=(bundle,number,foundByBots=false)=>{ releases.reserve("i"+bundle,{uid:"i"+number,number},{commit,change:"바뀜",postDeployCheck:"확인",foundByBots}); releases.settle("i"+number); };
   const add=(words,itemNumber)=>requests.manage({add:{words,askedAt:"2026-12-15",project:"travel",...(itemNumber && {itemNumber})}});
   const stage=()=>requests.shown().map(entry=>entry.stage);
-  return {db,status,releases,requests,board,sample,assign,load,add,stage};
+  return {db,status,releases,requests,issues,board,sample,assign,load,add,stage};
 }
 
 test("a request outlives its Item and its release, and closes only once it works in production",async t=>{
@@ -69,21 +71,20 @@ test("work a bot found cannot start before a request that could start now",async
   await f.requests.manage({postpone:{id:2,ownerSaid:"다음 달에 하자"}}); assert.equal(hold(9),undefined);
 });
 
-test("small fixes bots found get one Item per release that carried a request",async t=>{
-  const f=setup(t), hold=(number,kind="found")=>f.requests.hold("i"+number,"여행",kind ? {kind,why:"확인 중 찾음"} : undefined)?.reason;
-  const ship=(bundle,...entries)=>{ f.releases.open({uid:"i"+bundle,number:bundle},"여행"); for (const [number,found] of entries) f.load(bundle,number,found);
-    assert.equal(f.releases.lock("i"+bundle,commit).state,"locked"); };
-  assert.equal(hold(10,null),undefined);
-  ship(300,[1,false]);
-  assert.equal(hold(10,null),"source_required");
-  assert.equal(hold(10),undefined); assert.equal(hold(10),undefined);
+test("small faults bots found go onto the list instead of becoming work, except damage",async t=>{
+  const f=setup(t), hold=(number,kind="found",why="확인 중 찾음")=>f.requests.hold("i"+number,"travel",kind ? {kind,why} : undefined)?.reason;
+  // 배포 묶음을 쓰지 않는 프로젝트는 그대로 둔다.
+  assert.equal(hold(10,null),undefined); assert.equal(hold(10),undefined);
   assert.ok(f.requests.foundByBots("i10"));
-  assert.equal(hold(11),"one_round_per_release");
+  f.releases.open({uid:"i300",number:300},"여행");
+  assert.equal(hold(11,null),"source_required");
+  assert.equal(hold(11,"found","달력 글자가 잘림"),"found_goes_to_list");
+  assert.equal(hold(11,"found","달력 글자가 잘림"),"found_goes_to_list");
+  const old=Date.now()-30*86_400_000;
+  f.db.prepare("UPDATE runtime_issue SET at=?").run(old);
+  const [finding,...rest]=f.issues.board({}).findings;
+  assert.deepEqual([finding.text,rest.length],["달력 글자가 잘림",0]);
+  assert.deepEqual(f.issues.board({answer:{id:finding.id,verdict:"accept",reason:"요청과 함께 고침"}}).findings,[]);
   assert.equal(hold(11,"damage"),undefined); assert.equal(hold(12,"routine"),undefined);
-  ship(301,[10,true]);
-  assert.equal(hold(13),"one_round_per_release");
-  // 앞 배포에서 넘어온 확인은 새 요청이 나간 것으로 세지 않는다.
-  assert.equal(f.releases.record("i300",[{itemNumber:1,outcome:"carried",note:"휴대폰",followUpItem:301}],()=>true).state,"recorded");
-  assert.equal(hold(13),"one_round_per_release");
-  ship(302,[2,false]); assert.equal(hold(13),undefined);
+  f.assign(13,"{}"); assert.equal(hold(13),undefined);
 });

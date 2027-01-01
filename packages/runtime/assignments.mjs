@@ -7,7 +7,7 @@ import { createProfilePorts } from "../profile-binding/profile-ports.mts";
 import { checkRoleOutputs, prepareRoleRun } from "../profile-binding/role-run.mts";
 import { formatRoleSubject, formatSessionName, readProjectBrief } from "./project-session.mjs";
 import { openAssignmentPurpose } from "../core/assignment-purpose.mts";
-import { handoffFile, handoffRule, workspaceRule, tempRule, operationRule, releaseRule, itemRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
+import { handoffFile, handoffRule, workspaceRule, tempRule, operationRule, releaseRule, releaseRunRule, itemRule, askRule, earlierWork, neverSent, openAssignmentFollowups, previousWork } from "../core/assignment-continuity.mts";
 import { wakeChat } from "./work-capacity.mjs";
 import { closest, libraryRule, recentWording } from "./shared-memory.mjs";
 import { voiceRule } from "./issue-board.mjs";
@@ -41,7 +41,7 @@ export function validateAssignmentInput(a) {
 }
 
 export function openAssignments({db, config, scope, call, producer, experiences, originFor, projectRefFor, nativeSession, terminalHandle,
-  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake, memoryFor, libraryChat,
+  briefDirectory, beforeAssignmentSend, hasDocumentedOtEvidence, transaction, sendWake, memoryFor, libraryChat, shipsRelease,
   notesFor, projectNames=ref=>[ref].filter(Boolean)}) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_assignment(
     scope TEXT, goal TEXT, revision INTEGER, assignment TEXT, role TEXT, bot TEXT, title TEXT, body TEXT,
@@ -587,7 +587,7 @@ export function openAssignments({db, config, scope, call, producer, experiences,
     const team=notes ? compactTeamRule(a.role) : teamRule(a.role), timeAllotted=allotTime(db,scope,a);
     const earlier=formalPmRoles.includes(a.role) ? earlierWork(db,scope,a.goalId,projectNames(projectRef),a.role) : [];
     const library=formalPmRoles.includes(a.role) ? libraryChat?.() : undefined;
-    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier}),...((earlier.length || library) && {askRule}),...(library && {libraryChat:library,libraryRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(team && {teamRule:team}),...(notes && {teamNote:handoffFile(a.assignmentId),...notes})} : {};
+    const handoff=formalPmRoles.includes(a.role) ? {...(earlier.length && {earlierWork:earlier}),...((earlier.length || library) && {askRule}),...(library && {libraryChat:library,libraryRule}),handoffFile:handoffFile(a.assignmentId),handoffRule,workspaceRule,operationRule,releaseRule,...(shipsRelease?.(a.goalId) && {releaseRunRule}),...(team && {teamRule:team}),...(notes && {teamNote:handoffFile(a.assignmentId),...notes})} : {};
     const body=JSON.stringify({projectBrief:readProjectBrief(briefDirectory,producer.ownerId,producer.projectId,projectNames(projectRef)[0]),
       projectRef,goal:registered,assignment:a.assignmentId,correlationId:randomUUID(),instructions:a.instructions,...purpose,defect:a.defect,replyTo,stageRecord,sessionName,
       terminalCoordinator:!nativeSession && origin ? terminalHandle : undefined,itemRule,voiceRule,tempRule,
