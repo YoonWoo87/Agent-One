@@ -39,8 +39,12 @@ test("running work is counted from processes without idle daemons or helper chil
     item(8,0,"claude.exe","claude",2*GB),
     item(9,0,"node.exe","node vitest/vitest.mjs run src/a.test.ts"),
     item(10,0,"node.exe","\"node\" \"C:\\app\\node_modules\\.bin\\\\..\\typescript\\bin\\tsc\" --noEmit"),
+    item(11,0,"node.exe","node C:\\app\\node_modules\\next\\dist\\server\\lib\\start-server.js",2.6*GB),
+    item(12,0,"node.exe","node C:\\app\\node_modules\\next\\dist\\bin\\next dev --port 13027",2*GB),
+    item(13,0,"node","node /app/node_modules/.bin/vite --port 5173",2*GB),
+    item(14,0,"node.exe","node C:\\app\\node_modules\\vite\\bin\\vite.js build",2*GB),
   ]);
-  assert.deepEqual(found.map(({pid})=>pid),[1,5,6,10]);
+  assert.deepEqual(found.map(({pid})=>pid),[1,5,6,10,14]);
   assert.deepEqual(parseUnixProcesses("  12   3 2048 /usr/bin/node a.js --test\n\n"),
     [{pid:12,parent:3,memory:2048*1024,command:"/usr/bin/node a.js --test",name:"node"}]);
 });

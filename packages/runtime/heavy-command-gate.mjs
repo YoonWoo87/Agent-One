@@ -75,6 +75,8 @@ export const isDeployCommand = command => typeof command === "string" && marked(
 // 줄은 요청한 시각 순서다. 배포 빌드는 이만큼 앞선 시각으로 적어, 먼저 온 다른 명령보다 앞에 선다.
 const deployLead = 2 ** 42;
 
+const previewServer = /[\\/]next(?:\.js)?\s+(?:dev|start)\b|[\\/]next[\\/]dist[\\/]server[\\/]lib[\\/]start-server\.js|[\\/]vite(?:\.js)?(?:\s+(?:dev|serve|preview)\b|\s+-|\s*$)/u;
+
 // 이미 도는 무거운 작업을 센다. 시작 명령을 놓쳤거나 봇 밖에서 시작한 큰 계산은 메모리 크기로 알아본다.
 export function heavyProcesses(processes, {bySize = true} = {}) {
   const runs = ({name, command = "", memory}) => {
@@ -83,7 +85,8 @@ export function heavyProcesses(processes, {bySize = true} = {}) {
     const text = command.replace(/["']/gu, "");
     // Gradle과 Kotlin의 상주 프로세스는 일하지 않아도 메모리를 잡고 있다.
     if (/GradleDaemon|KotlinCompileDaemon|kotlin-compiler-embeddable/u.test(text)) return false;
-    if (bySize && memory >= heavyMemory) return true;
+    // 켜 둔 화면 미리보기 서버도 마찬가지다. 2027-01-01에는 CPU를 쓰지 않는 미리보기 하나(2.6GB)가 다른 대화의 타입 검사를 막았다.
+    if (bySize && memory >= heavyMemory && !previewServer.test(text)) return true;
     if (/gradle-wrapper\.jar|GradleWrapperMain|gradle-launcher/u.test(text)) return true;
     if (/[\\/]typescript[\\/](?:bin[\\/]tsc|lib[\\/]_?tsc\.js)(?:\s|$)/u.test(text)) return true;
     if (/[\\/]vite(?:\.js)?\s+build\b|[\\/]next(?:\.js)?\s+build\b/u.test(text)) return true;
