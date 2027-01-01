@@ -9,7 +9,7 @@ const day = 24 * 3600_000;
 const onByDefault = false;
 const cardSize = 2000, keptSize = 4000, perAssignment = 3, perCuration = 8, idle = 60 * day;
 const commitPattern = /^[a-f0-9]{40}$/u;
-export const sensitiveKinds = { money: "돈", login: "로그인", permission: "권한", database: "DB", deletion: "삭제" };
+export const sensitiveKinds = { money: "돈", login: "로그인", permission: "권한", database: "DB", deletion: "삭제", secret: "키·비밀값" };
 
 const flat = (value, size) => typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, size).toWellFormed() : "";
 const plain = (value) => String(value ?? "").normalize("NFC").replace(/\s+/gu, "").toLowerCase();

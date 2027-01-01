@@ -1,6 +1,7 @@
 // 독립 검수가 다시 볼 때 지난 검수 뒤 바뀐 파일을 알려 주고, 결함을 한 번에 모두 적게 한다.
 const listed = 200;
-export const firstReviewRule = "List every defect you can find in this one review with how to reproduce it. Do not stop at the first failure: each extra round costs a new fix, a new candidate and a new review.";
+export const firstReviewRule = "List every defect you can find in this one review with how to reproduce it. Do not stop at the first failure: each extra round costs a new fix, a new candidate and a new review. " +
+  "In retest_conditions name only changes to money, login, permissions, the database, deletion, how keys or secrets are handled or stored, or what the change does to production. A changed file or hash alone is not a reason for another review.";
 export const againReviewRule = "changedSinceReview compares this candidate with the last one that was independently reviewed for this goal. Read and test the added, changed and removed files, whatever they can affect, and every ID in otEvaluation.testIds. " +
   "Files not listed are identical to the reviewed ones and need no second reading. If a listed file is a bundle, patch or commit pointer, compare what it holds with the same file of the earlier candidate. " +
   "This narrows reading only. The verdict still covers the whole candidate, evidence must come from the current candidate, and anything required without current evidence is UNPROVEN. " +
