@@ -3698,8 +3698,12 @@ test("A release Item closes only after it is locked and every fix has a producti
   assert.equal(f.bundle.status,"in_progress");
   assert.equal(locked.version,f.bundle.version);
   // 잠근 뒤에는 다음 묶음을 열 수 있고, 잠근 묶음에는 더 싣지 못한다.
+  // 사람이 요청해 고치는 것이 없으면 다음 묶음을 미리 열지 않는다(2027-01-01 Item 354).
   f.add(301);
-  assert.equal((await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"})).state,"open");
+  const next=()=>f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"});
+  assert.equal((await next()).reason,"nothing_requested");
+  await f.call("owner_requests",{add:{words:"다음 수정도 해줘",askedAt:"2026-12-20",project:"여행"}});
+  assert.equal((await next()).state,"open");
   f.item.status="in_progress";
   assert.equal((await f.close()).reason,"release_not_open");
   f.item.status="done";
@@ -3713,7 +3717,7 @@ test("A release Item closes only after it is locked and every fix has a producti
 });
 
 // 2027-01-01: 운영에 켜지고 휴대폰 확인만 남은 여행 배포 Item 5개가 저마다 사흘 뒤까지 기다렸다.
-test("A live release that only awaits a phone check hands it to the newer live release and closes",async t => {
+test("A live release does not stay open for the owner's phone and can hand its check to a newer live release",async t => {
   const f=await bundleFixture(t);
   f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
   await f.manage("open",{project:"여행"});
@@ -3722,6 +3726,7 @@ test("A live release that only awaits a phone check hands it to the newer live r
   const phone=()=>f.call("advance_item",{...lookAgain(48,"소유자의 휴대폰 확인"),itemNumber:300,expectedVersion:f.bundle.version});
   const carry=followUpItem=>f.manage("record",{results:[{itemNumber,outcome:"carried",note:"휴대폰에서 겹침 표시",...(followUpItem ? {followUpItem} : {})}]});
   const newer=f.add(301,"in_progress");
+  await f.call("owner_requests",{add:{words:"다음 수정도 해줘",askedAt:"2026-12-20",project:"여행"}});
   assert.equal((await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"})).state,"open");
   f.sql("INSERT INTO runtime_release_entry SELECT scope,?,'fix-303',303,commit_id,change,post_check,extra,'loaded',loaded_at,NULL,NULL,NULL,NULL FROM runtime_release_entry RETURNING item",newer.uid);
   assert.equal((await f.call("release_bundle",{action:"lock",itemNumber:301,candidate:f.commit})).state,"locked");
@@ -3731,14 +3736,15 @@ test("A live release that only awaits a phone check hands it to the newer live r
 
   const live=await f.call("release_bundle",{action:"record",itemNumber:301,results:[{itemNumber:303,outcome:"applied",note:"운영에서 확인"}]});
   assert.deepEqual(live.olderReleases,[{releaseItem:300,items:[itemNumber]}]);
-  const refused=await phone();
-  assert.deepEqual([refused.reason,refused.releaseItem],["carry_to_newer_release",301]);
   for (const wrong of [undefined,300,303]) assert.equal((await carry(wrong)).reason,"carry_target_required");
   assert.equal((await carry(301)).state,"recorded");
   assert.equal((await f.call("complete_existing_item",{itemNumber:300,expectedVersion:f.bundle.version,basis:"남은 확인을 301로 넘김"})).state,"completed");
   const kept=(await f.call("item_progress",{itemNumber:301})).release.items.find(entry=>entry.itemNumber===itemNumber);
   assert.deepEqual([kept.state,kept.postDeployCheck],["loaded","배포 Item 300에서 넘어온 확인: 휴대폰에서 겹침 표시"]);
   assert.equal((await f.call("complete_existing_item",{itemNumber:301,expectedVersion:newer.version,basis:"끝"})).reason,"release_unfinished");
+  // 켜진 배포는 더 새 배포가 없어도 소유자의 휴대폰을 기다리며 열어 두지 않는다(2027-01-01 Item 350).
+  const refused=await f.call("advance_item",{...lookAgain(48,"소유자의 휴대폰 확인"),itemNumber:301,expectedVersion:newer.version});
+  assert.equal(refused.reason,"release_is_live",JSON.stringify(refused));
 });
 
 // 배포가 하루 넘게 밀린 사이 끝난 수정이 다음 묶음으로만 가서 한 번 더 배포해야 했다(2026-12-27 Item 270·276).
@@ -3750,6 +3756,7 @@ test("Fixes finished after the lock ship with a release that has not gone out or
   assert.equal((await f.manage("lock",{candidate:f.commit,takeIn:[303]})).reason,"not_in_next_bundle");
   assert.equal((await f.manage("lock",{candidate:f.commit})).state,"locked");
   f.add(301); f.add(303,"in_progress"); f.add(304,"in_progress");
+  await f.call("owner_requests",{add:{words:"다음 수정도 해줘",askedAt:"2026-12-20",project:"여행"}});
   await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"});
   await f.call("register_chat_goal",{goalId:"next-goal",revision:1,objective:"Next",requiredTestIds:["proof"],chatId,itemNumber:301});
   f.report({commit:later,testsPassed:true,tests:"13 passed"});
