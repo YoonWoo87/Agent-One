@@ -242,7 +242,8 @@ test("waiting for a turn is a normal notice in Claude Code shells and a refusal 
 });
 
 test("the real process list of this OS is readable and includes this test",()=>{
-  const own=listProcesses().find(({pid})=>pid===process.pid);
+  // Windows 검사 서버는 시험이 몰리면 목록을 읽는 데 평소에도 20초쯤 걸리고 45초를 넘긴 적이 있다.
+  const own=listProcesses({timeout:180_000}).find(({pid})=>pid===process.pid);
   assert.equal(own.parent,process.ppid);
   assert.match(own.name,/^node/u);
   assert.match(own.command,/heavy-command-gate\.test\.mjs/u);
