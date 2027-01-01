@@ -95,8 +95,8 @@ export function openItemBoard({ db, scope, itemGoals, canonical = (project) => p
       return { row, time, state: time?.state, sent, working, bundle, active: sent.filter((entry) => working.includes(entry.chat) && !entry.replied), entries: bundle ? entriesOf(row.item) : [],
         project: bundle?.project ?? asked.find((request) => request.itemNumber === row.item_number)?.project ?? canonical(projectOf(row.item)) ?? "그 밖의 일" };
     });
-    // 실린 것이 없는 묶음은 아직 알릴 것이 없다.
-    const cards = all.filter((card) => card.bundle?.state !== "open" || card.entries.length);
+    // 실린 것도 맡긴 일도 없는 묶음은 아직 알릴 것이 없다.
+    const cards = all.filter((card) => card.bundle?.state !== "open" || card.entries.length || card.sent.length);
     // 비서 대화가 일하는 것은 대화의 사실이다. 그 대화의 Item이 하나일 때만 그 Item의 일로 본다.
     const secretaryOnly = (card) => card.state === "work" && !card.working.length;
     const shared = (card) => all.filter((other) => secretaryOnly(other) && other.row.chat === card.row.chat).length > 1;
@@ -136,7 +136,7 @@ export function openItemBoard({ db, scope, itemGoals, canonical = (project) => p
       const own = mine(number).map((request) => show(request, request.stage === "works" ? entryStates.applied : request.stage === "check" ? "확인 남음" : "확인 전"));
       const carried = entries.map((entry) => ({ entry, requests: mine(entry.item_number) }));
       const requested = carried.flatMap(({ entry, requests: from }) => from.map((request) => show(request, request.stage === "works" ? entryStates.applied : entry.state === "applied" ? "확인 남음" : stateOf(entry))));
-      const others = carried.filter((part) => !part.requests.length).map(({ entry }) => ({ name: plain(entry.title, project) || cut(entry.change, 60), state: stateOf(entry) }));
+      const others = carried.filter((part) => !part.requests.length && !(own.length && part.entry.item_number === number)).map(({ entry }) => ({ name: plain(entry.title, project) || cut(entry.change, 60), state: stateOf(entry) }));
       return { requests: [...own, ...requested], fixes: others };
     }
     function cardView(card) {
