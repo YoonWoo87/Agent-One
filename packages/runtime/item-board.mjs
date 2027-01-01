@@ -258,13 +258,18 @@ ${waiting.length ? `<div class="side">${waiting.map((card) => `<div>${chip(card.
 ${asks.length ? `<div id="me"><div class="in"><div class="me"><b>${asks.length}</b><strong>내 차례</strong></div><div class="q">${asks.map(questionHtml).join("")}</div></div></div>` : ""}
 <div id="sum"><div class="in">${asks.length ? "" : '<div class="me"><b>0</b><div><strong>내 차례</strong>지금 하실 일이 없습니다.</div></div>'}<dl class="n">${["go", "wait", "plan"].map((status) => `<div><dt>${names[status]}</dt><dd>${count(status)}</dd></div>`).join("")}</dl></div></div>
 <main class="in">${lanes.map(lane).join("")}</main>
-<footer class="in">${fold("check", "끝났지만 되는지 확인이 남은 요청", unconfirmed, "확인 남음")}${fold("works", "되는 것을 확인한 요청", works, "✓ 확인됨")}${fold("later", "뒤로 미룬 요청", later, "")}</footer></div><script nonce="${nonce}">${refresh}</script></body></html>`;
+<footer class="in">${fold("check", "끝났지만 되는지 확인이 남은 요청", unconfirmed, "확인 남음")}${fold("works", "되는 것을 확인한 요청", works, "✓ 확인됨")}${fold("later", "뒤로 미룬 요청", later, "")}</footer></div><script nonce="${nonce}">${refresh}navigator.serviceWorker?.register("items/worker.js", { scope: "items" }).catch(() => {});</script></body></html>`;
 }
 
 // 휴대폰 홈 화면에 추가하면 주소창 없이 열리게 하는 앱 정보.
 const manifest = JSON.stringify({ name: "아이템 대시보드", short_name: "아이템", lang: "ko", start_url: "../items", scope: "../items", display: "standalone", background_color: "#b8f5d0", theme_color: "#b8f5d0",
-  icons: [{ src: "icon.png", sizes: "512x512", type: "image/png", purpose: "any" }, { src: "icon.png", sizes: "512x512", type: "image/png", purpose: "maskable" }] });
+  icons: [{ src: "icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" }, { src: "icon.png", sizes: "512x512", type: "image/png", purpose: "any" }, { src: "icon.png", sizes: "512x512", type: "image/png", purpose: "maskable" }] });
 const icon = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAgAAAAIAAgMAAACJFjxpAAAACVBMVEW49dAPekIRERE7M4KGAAAA70lEQVR42u3cOw6AIBBAQTVeEQ4Jl7SgNIjEQsGZ0l9e3GZj4bIAAAAAAAAAAAAAAAAAAAAAAAAAAH+39t8SLs7l7qdtb78BAQIECBAgQIAAAQIECBAgQIAAAQIECBAgQMBeP5VOR+LNh/bcaQQCBAgQIECAAAFf3gkfitUF0QgECBAgQIAAAQNvRGW5yc0rjECAAAECBAgQIGDenbB8+ArNK5IRCBAgQIAAAQKm3Yi6JCMQIECAAAECBAgYJMD/iAQIECBAgAABAgQIECBAgAABAgQIECBAgAABAAAAAAAAAAAAAAAAAAAAAAAAAAAHGEMK3RwJXb8AAAAASUVORK5CYII=", "base64");
+const smallIcon = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAMAAAADAAgMAAAAvsoSUAAAACVBMVEW49dAPekIRERE7M4KGAAAAhElEQVR42u3WMQ5AMBiG4Y+YHKXnkcZodooexSjiEE7hEnYrW6vB0EEt7zOheSP52wgJAAAAQA7Fw6PGX27LbbVMfQMBAUFQhXSUJO1dtF4PkqTVMdZM+/BmdTKOKcXq6Zj9jek5Sz8Fu20vJ9V2TOmbj4CZmFJywF8lAUHOAAAAAEAeJ5JeEY7RKAI+AAAAAElFTkSuQmCC", "base64");
+// 삼성 인터넷은 서비스 워커가 있어야 주소창에 앱 설치를 보인다. 아무것도 저장하지 않고 늘 새로 받아 온다.
+const worker = 'self.addEventListener("fetch", (event) => { if (event.request.mode === "navigate") event.respondWith(fetch(event.request)); });';
+const assets = { "app.webmanifest": [manifest, "application/manifest+json"], "icon.png": [icon, "image/png"], "icon-192.png": [smallIcon, "image/png"],
+  "worker.js": [worker, "text/javascript; charset=utf-8", { "Service-Worker-Allowed": "/" }] };
 
 // 원문 뷰어와 같은 소유자 확인을 거친 요청에만 답한다.
 export function itemBoardPage({ authenticate, allows, read }) {
@@ -273,10 +278,10 @@ export function itemBoardPage({ authenticate, allows, read }) {
     if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405, headers: { ...headers, Allow: "GET, HEAD" } });
     const caller = await authenticate(request);
     if (!caller || !allows(caller)) return new Response(null, { status: 401, headers });
-    const { pathname } = new URL(request.url), asset = pathname.endsWith("/app.webmanifest") ? [manifest, "application/manifest+json"] : pathname.endsWith("/icon.png") ? [icon, "image/png"] : undefined;
-    if (asset) return new Response(request.method === "HEAD" ? null : asset[0], { headers: { ...headers, "Content-Type": asset[1] } });
+    const asset = assets[/^\/items\/(.+)$/u.exec(new URL(request.url).pathname)?.[1]];
+    if (asset) return new Response(request.method === "HEAD" ? null : asset[0], { headers: { ...headers, "Content-Type": asset[1], ...asset[2] } });
     const nonce = randomBytes(16).toString("base64"), body = renderItemBoard(read(), Date.now(), nonce);
     return new Response(request.method === "HEAD" ? null : body, { headers: { ...headers, "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
+      "Content-Security-Policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
   };
 }

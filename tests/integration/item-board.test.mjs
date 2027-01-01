@@ -113,9 +113,16 @@ test("only the owner can open the page",async()=>{
   assert.match(reply.headers.get("content-security-policy"),/img-src 'self'; manifest-src 'self'/u);
   assert.equal((await ask("other","GET","/icon.png")).status,401);
   const app=await (await ask("owner","GET","/app.webmanifest")).json(), at="https://example.invalid/items/app.webmanifest";
-  assert.deepEqual([app.display,new URL(app.start_url,at).pathname,new URL(app.icons[0].src,at).pathname],["standalone","/items","/items/icon.png"]);
+  assert.deepEqual([app.display,new URL(app.start_url,at).pathname,new URL(app.icons[0].src,at).pathname],["standalone","/items","/items/icon-192.png"]);
   const icon=Buffer.from(await (await ask("owner","GET","/icon.png")).arrayBuffer());
   assert.deepEqual([icon.toString("latin1",1,4),icon.readUInt32BE(16),icon.readUInt32BE(20)],["PNG",512,512]);
+  const small=Buffer.from(await (await ask("owner","GET","/icon-192.png")).arrayBuffer());
+  assert.deepEqual([small.readUInt32BE(16),small.readUInt32BE(20)],[192,192]);
+  // 삼성 인터넷의 설치 표시에 필요한 서비스 워커. 화면 전체를 맡되 아무것도 저장하지 않는다.
+  const worker=await ask("owner","GET","/worker.js");
+  assert.deepEqual([worker.status,worker.headers.get("service-worker-allowed")],[200,"/"]);
+  assert.doesNotMatch(await worker.text(),/caches/u);
+  assert.equal((await ask("other","GET","/worker.js")).status,401);
 });
 
 test("a question comes first with the recommended answer",async t=>{
