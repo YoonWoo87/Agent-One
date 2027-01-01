@@ -16,9 +16,7 @@ test("rework on the same candidate and failure reuses the recorded assignment", 
   const goal={goalId:"fixture-rework",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
   const files=text=>[{path:"result.txt",base64:Buffer.from(text).toString("base64")}];
   try {
-    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"software_pm"}]});
-    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Synthetic QA"});
     const {candidate}=await execute("submit",{...goal,files:files("missing")});
     const failure={...candidate,id:"first-failure",testId:"marker",sourceRef:"result.txt",
       expected:"marker",observed:"missing",verdict:"FAIL"};
@@ -149,9 +147,7 @@ test("a reply in a busy Run is collected even when the full mailbox exceeds Orca
   const execute=(name,input)=>runtime.execute("producer",name,input);
   const goal={goalId:"fixture-busy-run",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
   try {
-    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
-    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Synthetic QA"});
     const review=fixture.job(goal,"ui_ux_pm","busy-review");
     await execute("assign_role",review);
     // 이 Run에는 이미 오래된 메일이 많다. 500개를 한 번에 읽으면 응답이 4MB를 넘는다.
@@ -176,9 +172,7 @@ test("a failed mailbox read is unknown, not sent, and calling collect_role again
   const execute=(name,input)=>runtime.execute("producer",name,input);
   const goal={goalId:"fixture-mailbox-timeout",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
   try {
-    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
-    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Synthetic QA"});
     const review=fixture.job(goal,"ui_ux_pm","mailbox-timeout-review");
     await execute("assign_role",review);
     fixture.reply(review.assignmentId);
@@ -204,9 +198,7 @@ for (const [kind,age,expected] of [["old",30*60_000,1],["just arrived",60_000,0]
     const execute=(name,input)=>runtime.execute("producer",name,input);
     const goal={goalId:"fixture-uncollected",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
     try {
-      await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-        goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
-      await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+      await execute("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Synthetic QA"});
       const review=fixture.job(goal,"ui_ux_pm","uncollected-review");
       await execute("assign_role",review);
       // 시각이 같아야 충돌이다. 따로 재면 1ms 차이로 나중 회신이 선택돼 시험이 가끔 실패한다.
@@ -235,9 +227,7 @@ test("an objection in a reply reaches the secretary with the result and stays un
   const execute=(name,input)=>runtime.execute("producer",name,input);
   const goal={goalId:"fixture-objection",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
   try {
-    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
-    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Synthetic QA"});
     const work=fixture.job(goal,"ui_ux_pm","objection-work");
     await execute("assign_role",work);
     assert.match(fixture.handoff("objection-work").spec.voiceRule,/You may disagree/);
@@ -270,9 +260,7 @@ for (const [kind,role,times,state] of [
   const execute=(name,input)=>runtime.execute("producer",name,input);
   const goal={goalId:"fixture-two-replies",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
   try {
-    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
-    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Synthetic QA"});
     const work=fixture.job(goal,role,"two-replies");
     await execute("assign_role",work);
     const base=Date.now()-600_000;
@@ -322,9 +310,7 @@ test("an assignment cut off by an Orca timeout before it is recorded says so and
   const execute=(name,input)=>runtime.execute("producer",name,input);
   const goal={goalId:"fixture-assign-timeout",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
   try {
-    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
-    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Synthetic QA"});
     const review=fixture.job(goal,"ui_ux_pm","assign-timeout-review");
     fixture.interruptBeforeNative("task-create",()=>{ throw Error("Orca request timed out"); });
     const lost=await execute("assign_role",review);
@@ -348,9 +334,7 @@ test("newer assignments without a reply do not hide an older uncollected reply",
   const execute=(name,input)=>runtime.execute("producer",name,input);
   const goal={goalId:"fixture-uncollected-old",revision:1,objective:"Check a synthetic marker",requiredTestIds:["marker"]};
   try {
-    await execute("bind_formal_item",{itemNumber:fixture.item.number,expectedVersion:fixture.item.version,
-      goals:[{goalId:goal.goalId,projectRef:"Synthetic QA",pmRole:"ui_ux_pm"}]});
-    await execute("register_chat_goal",{...goal,chatId:fixture.origin});
+    await execute("register_chat_goal",{...goal,chatId:fixture.origin,itemNumber:fixture.item.number,projectRef:"Synthetic QA"});
     const old=fixture.job(goal,"ui_ux_pm","old-review");
     await execute("assign_role",old);
     // 회신 없는 새 배정 기록 8건을 그대로 복제해 만든다.

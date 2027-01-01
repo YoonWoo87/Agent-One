@@ -463,9 +463,6 @@ $results=foreach($role in $names.Keys){
             $text+='간단한 검색은 직접 처리하고, 여러 판본이나 상충 출처를 비교해야 하면 '+$names.wiki+
                 '에 라이브러리 ID와 질의를 전달한다. 판본·근거·한계와 원문 링크를 돌려받아 보고한다.'+[Environment]::NewLine
         }
-        if($libraryUpgrade -and $config.checkpointCapture -ne $false){
-            $text+='승인된 프로젝트에서 결정 확정과 중간 판본 수신 시, 다음 단계로 넘어가기 전에 허용된 요약·파일만 checkpoint로 보관한다. 같은 사건의 재시도에는 동일 ID를 사용하고 held 상태는 replay_checkpoint로 이어간다. 시험 로그 원문이나 다른 앱 자료는 자동 첨부하지 않는다.'+[Environment]::NewLine
-        }
     } elseif($role -eq 'ot'){
         $text+=[Environment]::NewLine+'독립 판정은 봇 전용 agent-one-ot 도구를 사용한다. 생산자와 다른 봇으로 현재 후보와 원본을 검토하고 독립 판정 근거를 기록한다.'+[Environment]::NewLine
     } elseif($role -eq 'wiki'){
@@ -611,35 +608,17 @@ $results=foreach($role in $names.Keys){
 $readiness=[ordered]@{report='verified'; producerMcp='pending'; evaluatorMcp='pending'; librarianMcp='disabled'; viewer='pending'}
 $status='skills_pending'
 if(!$results.unavailableSkills){
-    $producerTools=@('submit','replay_archive','search','evidence','finish')
-    $evaluatorTools=@('inspect','evidence','ot')
+    # 판본의 mcp.mjs가 역할에 주는 도구가 기대 목록이다.
+    $producerTools=@()
+    $evaluatorTools=@()
+    $mcpText=[IO.File]::ReadAllText((Join-Path $release 'packages/runtime/mcp.mjs'))
+    foreach($declared in [regex]::Matches($mcpText,'(?m)^\s*([a-z_]+):\["(producer|evaluator|both)"')){
+        $name=$declared.Groups[1].Value
+        $owner=$declared.Groups[2].Value
+        if($owner -cne 'evaluator'){$producerTools+=$name}
+        if($owner -cne 'producer'){$evaluatorTools+=$name}
+    }
     if(Test-Path -LiteralPath (Join-Path $release 'packages/runtime/assignments.mjs') -PathType Leaf){
-        $producerTools+=@('register_goal','register_chat_goal','goal_status','assign_role','assign_rework',
-            'wait_role','collect_role','replace_candidate','propose_experience','withdraw_experience')
-        $mcpText=[IO.File]::ReadAllText((Join-Path $release 'packages/runtime/mcp.mjs'))
-        if($mcpText -match '(?m)^\s*reassign_role:'){ $producerTools+='reassign_role' }
-        if($mcpText -match '(?m)^\s*link_followup:'){ $producerTools+='link_followup' }
-        if($mcpText -match '(?m)^\s*list_experiences:'){ $producerTools+='list_experiences' }
-        if(Test-Path -LiteralPath (Join-Path $release 'packages/runtime/item-progress.mjs') -PathType Leaf){
-            $producerTools+=@('advance_item','item_progress','resume_item_wait')
-            if($mcpText -match '(?m)^\s*bind_formal_item:'){
-                $producerTools+=@('bind_formal_item','complete_formal_item')
-            }
-        }
-        if($mcpText -match '(?m)^\s*read_project_progress:'){
-            $producerTools+=@('read_project_progress','record_project_progress')
-            $evaluatorTools+='read_project_progress'
-        }
-        $evaluatorTools+='verify_experience'
-        # 판본의 mcp.mjs가 역할에 주는 도구를 모두 기대 목록에 넣는다. 손으로 적은 목록이 판본보다 늦으면 새 도구 하나로 맞춤이 매번 실패했다.
-        foreach($declared in [regex]::Matches($mcpText,'(?m)^\s*([a-z_]+):\["(producer|evaluator|both)"')){
-            $name=$declared.Groups[1].Value
-            $owner=$declared.Groups[2].Value
-            # 체크포인트 도구는 아래에서 체크포인트 수집이 켜졌을 때만 넣는다.
-            if($name -cin @('checkpoint','replay_checkpoint')){continue}
-            if($owner -cne 'evaluator' -and $producerTools -cnotcontains $name){$producerTools+=$name}
-            if($owner -cne 'producer' -and $evaluatorTools -cnotcontains $name){$evaluatorTools+=$name}
-        }
         if(!$config.Contains('roleProfiles')){
             $config.roleProfiles=@(foreach($result in $results){
                 $bot=$selected[$result.role]
@@ -683,7 +662,6 @@ if(!$results.unavailableSkills){
             if($switched.Count -or $skillChanges){Write-PrivateConfig $config $true}
         }
     }
-    if($libraryUpgrade -and $config.checkpointCapture -ne $false){$producerTools+=@('checkpoint','replay_checkpoint')}
     $librarianTools=@('search','read_original')
     if($mcpText -match '(?m)^\s*wiki_write:'){$librarianTools+=@('wiki_list','wiki_read','wiki_write')}
     foreach($check in @(@('producer',$producerTools),@('evaluator',$evaluatorTools))){

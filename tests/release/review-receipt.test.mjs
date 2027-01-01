@@ -33,8 +33,8 @@ test("the secretary cannot launch workers for a formal review or mark the Item d
   for(const command of ["orca agent launch --agent codex","orca worktree create --agent codex",
     "orca orchestration dispatch --inject --task synthetic"])assert.match(hook(command),/assign_role/);
   assert.equal(hook("orca worktree list"),null);
-  assert.match(hook('orca bot item done 69'),/complete_formal_item/);
-  assert.match(hook('orca bot item set 69 --status=done'),/complete_formal_item/);
+  assert.match(hook('orca bot item done 69'),/complete_existing_item/);
+  assert.match(hook('orca bot item set 69 --status=done'),/complete_existing_item/);
   assert.equal(hook('orca orchestration worker-start --help'),null);
   assert.equal(hook('orca bot item show 69'),null);
   assert.match(secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"collaboration.spawn_agent"}),/PM/);
@@ -46,8 +46,8 @@ test("the secretary and an unknown role are kept from closing their own Item dir
     if(role)writeFileSync(join(dir.path,"SOUL.md"),"# SOUL\n\nAgent-One 역할 ID: "+role+"\n");
     return secretaryPolicy({hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:cmd}},dir.path);
   };
-  assert.match(hook(undefined,"orca bot item done 170"),/complete_formal_item/);
-  assert.match(hook("secretary","orca bot item set 170 --status done"),/complete_formal_item/);
+  assert.match(hook(undefined,"orca bot item done 170"),/complete_existing_item/);
+  assert.match(hook("secretary","orca bot item set 170 --status done"),/complete_existing_item/);
   for(const role of ["ot","wiki","technical_research"]){
     assert.equal(hook(role,"orca bot item done 170"),null,role);
     assert.equal(hook(role,"orca bot item set 170 --status done --comment closed"),null,role);
@@ -63,8 +63,8 @@ test("a role outside the closing list cannot close its own Item directly",()=>{
   };
   // 알 수 없는 값, 비서를 닮은 값, PM 역할은 허용 목록에 없으므로 막힌다.
   for(const role of ["foo","secretary_x","secretary2","software_pm","audit_pm","ui_ux_pm","quant_pm"]){
-    assert.match(hook(role,"orca bot item done 170"),/complete_formal_item/,role);
-    assert.match(hook(role,"orca bot item set 170 --status=done"),/complete_formal_item/,role);
+    assert.match(hook(role,"orca bot item done 170"),/complete_existing_item/,role);
+    assert.match(hook(role,"orca bot item set 170 --status=done"),/complete_existing_item/,role);
   }
 });
 
@@ -108,7 +108,7 @@ test("Claude Code and Antigravity inputs reach the same secretary policy",()=>{
   for(const run of [command=>claude("Bash",command),command=>claude("PowerShell",command),command=>antigravity("run_command",command)]){
     assert.match(run("orca bot item set 137 --status waiting"),/advance_item/);
     assert.match(run("orca orchestration worker-start --item 69"),/assign_role/);
-    assert.match(run("orca bot item done 69"),/complete_formal_item/);
+    assert.match(run("orca bot item done 69"),/complete_existing_item/);
     assert.equal(run("orca bot item show 69"),null);
   }
   for(const tool of ["Agent","Task","Workflow"])assert.match(claude(tool),/PM/);

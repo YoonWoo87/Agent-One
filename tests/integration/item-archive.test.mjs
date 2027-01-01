@@ -68,7 +68,6 @@ test("closed secretary Items are archived once per version and found by library 
   Date.now = () => now;
   const runtime = openRuntime(profiled(scratch.path), scratch.path, { archive, environment: "windows-native", callOrca: orca.call, updatePending: () => false });
   try {
-    assert.equal(runtime.checkpointCapture, true);
     await runtime.reconcileWakes();
     const query = { libraryId: "library", text: "저장 전에 화면" };
     assert.deepEqual((await runtime.execute("producer", "search", query)).results, []);
@@ -108,7 +107,6 @@ test("owners can turn library checkpoints off and Items stay unarchived", async 
   const runtime = openRuntime(profiled(scratch.path, { checkpointCapture: false }), scratch.path,
     { archive, environment: "windows-native", callOrca: orca.call, updatePending: () => false });
   try {
-    assert.equal(runtime.checkpointCapture, false);
     await runtime.reconcileWakes();
     assert.equal(orca.calls.filter((entry) => entry.includes("--status done")).length, 0);
     await assert.rejects(runtime.execute("producer", "checkpoint",

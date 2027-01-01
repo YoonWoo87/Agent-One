@@ -1,6 +1,5 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { sha256 } from "../../contracts/archive-v1.mts";
 import { createFilesystemArchivePort } from "../../packages/library/filesystem-archive.mts";
 import { openRuntime } from "../../packages/runtime/runtime.mjs";
@@ -22,15 +21,12 @@ export function createFormalWorkflowFixture(directory,projectId) {
   const tasks=[],handoffs=[],mail=[],handoffAttempts=[];
   const item={uid:"fixture-formal-item",number:30,version:1,lastEventId:"e1",status:"in_progress",owner:{botId:botId("secretary")},
     assignee:{kind:"bot",botId:botId("secretary")},chat:{id:origin},links:[]};
-  const itemWrites=[], itemEvents=[];
-  let nextItemWrite, nextTaskUpdate, nextHandoff, beforeNative, loseTaskList;
-  const readyWakes=[], retriedWakes=[];
+  const itemEvents=[];
+  let nextHandoff, beforeNative, loseTaskList;
   const assistantReports=[];
   let historyRead, workerChats;
   let loseHandoff=false;
   let historySequence=0;
-  let continueSecretary;
-  let interruptWake=false;
   let provider;
   const callOrca=async(args,bytes)=>{
     const arg=name=>args[args.indexOf(name)+1];
@@ -43,27 +39,11 @@ export function createFormalWorkflowFixture(directory,projectId) {
         return {ok:true,result:workerChats ? await workerChats(chats) : {chats}};
       }
       case "item":{
-        if (args[2]==="show" && Number(args[3])===item.number) {
+        if (args[2]==="show" && [String(item.number),item.uid].includes(args[3])) {
           const after=args.includes("--after") ? Number(arg("--after").slice(1)) : 0;
           return {ok:true,result:{item:structuredClone(item),events:itemEvents.filter(e=>Number(e.id.slice(1))>after)}};
         }
-        if (args[2]!=="set" || args[3]!==item.uid || Number(arg("--expected-version"))!==item.version)
-          return {ok:false,error:{code:"item_changed"}};
-        const fault=nextItemWrite;
-        nextItemWrite=undefined;
-        if (fault==="conflict") {
-          item.lastEventId="e"+ ++item.version;
-          itemEvents.push({id:item.lastEventId,kind:"commented",actor:{kind:"owner"},data:{text:"Owner comment"}});
-          return {ok:false,error:{code:"item_changed"}};
-        }
-        item.status=arg("--status").replace("-","_");
-        item.version++;
-        item.lastEventId="e"+item.version;
-        itemWrites.push({status:item.status,comment:Buffer.from(bytes).toString()});
-        itemEvents.push({id:item.lastEventId,kind:"commented",actor:{kind:"bot",botId:item.owner.botId,chatId:origin},
-          data:{text:itemWrites.at(-1).comment}});
-        if (fault==="lost_receipt") throw Error("Fixture write receipt lost");
-        return {ok:true,result:{item:structuredClone(item),eventId:item.lastEventId}};
+        return {ok:false,error:{code:"item_changed"}};
       }
       case "rename":handoffs.find(h=>h.id===arg("--session")).title=arg("--name");return {ok:true};
       case "task-create":{
@@ -73,12 +53,8 @@ export function createFormalWorkflowFixture(directory,projectId) {
       }
       case "task-update":{
         const task=tasks.find(task=>task.id===arg("--id"));
-        const fault=nextTaskUpdate;
-        nextTaskUpdate=undefined;
-        if (fault==="before") throw Error("Fixture Task update response lost before its effect");
         task.status=arg("--status");
         task.result=arg("--result");
-        if (fault==="after") throw Error("Fixture Task update response lost after its effect");
         return {ok:true,result:{task}};
       }
       case "task-list":
@@ -88,13 +64,6 @@ export function createFormalWorkflowFixture(directory,projectId) {
         }
         return {ok:true,id:"read-tasks-"+ ++historySequence,result:{tasks}};
       case "send":{
-        if (args[0]==="agent") {
-          const wake=readyWakes.find(row=>row.requestId===arg("--retry-request")&&row.target===args[2]&&row.text===args[3]);
-          if (!wake) throw Error("Unknown wake receipt");
-          retriedWakes.push(wake.requestId);
-          await continueSecretary?.(wake.text);
-          return {ok:true,result:{receipt:{orcaSessionId:origin,requestId:wake.requestId}}};
-        }
         const subject=arg("--subject"), body=Buffer.from(bytes).toString(), messageId="msg_formal"+mail.length;
         const type=arg("--type");
         if (type==="handoff") handoffAttempts.push(arg("--task-id"));
@@ -139,16 +108,6 @@ export function createFormalWorkflowFixture(directory,projectId) {
   function job(goal,role,assignmentId=role) {
     return {goalId:goal.goalId,revision:goal.revision,role,assignmentId,skill:skills[role],criteria:[goal.requiredTestIds[0]],instructions:goal.objective};
   }
-  async function sendItemRecovery({target,text,requestId,prepare,begin}) {
-    if (target!=="orca_session_id:"+origin || !await prepare() || !begin()) return null;
-    readyWakes.push({target,text,requestId});
-    if (interruptWake) {
-      interruptWake=false;
-      throw Error("Wake admitted before the connection closed");
-    }
-    await continueSecretary?.(text);
-    return {ok:true,result:{receipt:{orcaSessionId:origin,requestId}}};
-  }
   const wakes=[];
   async function sendWake({target,text,requestId,begin}) {
     if (!begin()) return null;
@@ -167,24 +126,9 @@ export function createFormalWorkflowFixture(directory,projectId) {
       await callback();
     };
     return openRuntime(config,directory,{archive,sendWake,callOrca:callAsCoordinator,environment:"macos-native",nativeSession,
-      terminalHandle:nativeSession ? undefined : sender,sendItemRecovery});
+      terminalHandle:nativeSession ? undefined : sender});
   }
-  function ownerDecision(question,prerequisite,answer="승인") {
-    const at=Date.now();
-    const secretary={kind:"bot",botId:item.owner.botId,chatId:origin}, owner={kind:"owner"};
-    function event(kind,actor,data) {
-      item.lastEventId="e"+ ++item.version;
-      itemEvents.push({id:item.lastEventId,kind,actor,data,at});
-      return item.lastEventId;
-    }
-    event("commented",secretary,{ask:{context:"선행 조건 — "+prerequisite,
-      questions:[{prompt:question,options:[{label:"승인"},{label:"보류"}]}]}});
-    event("status",secretary,{from:"in_progress",to:"needs_you"});
-    const receipt=event("commented",owner,{requestId:"fixture-owner-decision",answers:[answer]});
-    event("status",owner,{from:"needs_you",to:"in_progress",cause:"answer"});
-    return receipt;
-  }
-  return {open,job,reply,handoff,origin,item,itemWrites,readyWakes,wakes,retriedWakes,tasks,mail,handoffAttempts,
+  return {open,job,reply,handoff,origin,item,wakes,tasks,mail,handoffAttempts,
     ownerComment(text){
       item.lastEventId="e"+ ++item.version;
       itemEvents.push({id:item.lastEventId,kind:"commented",actor:{kind:"owner"},data:{text},at:Date.now()});
@@ -192,19 +136,10 @@ export function createFormalWorkflowFixture(directory,projectId) {
     },
     onHistoryRead:callback=>{historyRead=callback;},
     onWorkerChats:callback=>{workerChats=callback;},
-    interruptItemWrite:fault=>{nextItemWrite=fault;},
     loseNextHandoff:()=>{loseHandoff=true;},
-    interruptTaskUpdate:fault=>{nextTaskUpdate=fault;},
     interruptTaskList:()=>{loseTaskList=true;},
     interruptHandoff:()=>{nextHandoff=true;},
     interruptBeforeNative:(operation,callback)=>{beforeNative={operation,callback};},
-    ownerDecision,
-    onWake:callback=>{continueSecretary=callback;},
     provider:value=>{provider=value;},
-    interruptNextWake:()=>{interruptWake=true;},
-    recoveryDue:()=>{
-      using db=new DatabaseSync(join(directory,"runtime.sqlite"));
-      db.exec("UPDATE runtime_item_recovery SET checked_at=0");
-    },
     confirmReport:text=>assistantReports.push({kind:"message",role:"assistant",text})};
 }

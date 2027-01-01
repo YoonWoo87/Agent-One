@@ -113,9 +113,9 @@ export function secretaryPolicy(input,home,now=Date.now()) {
       return "정식 업무는 등록된 PM에게 assign_role로 맡기고 원래 배정의 회신을 확인하세요.";
     const item=segment.match(/(?:^|[\s/\\])orca(?:-dev)?(?:\.exe|\.cmd|\.ps1)?\s+bot\s+item\s+(done|set)\b(.*)/iu);
     if(item && (item[1].toLowerCase()==="done" || /(?:^|\s)--status(?:=|\s+)done(?:\s|$)/iu.test(item[2]))) {
-      // 허용 목록에 없는 역할(비서, 알 수 없는 값, 읽지 못한 역할)은 모두 정식 완료 경로로 보낸다.
+      // 허용 목록에 없는 역할(비서, 알 수 없는 값, 읽지 못한 역할)은 모두 근거를 확인하는 도구로 보낸다.
       if(home===undefined || !closerRoles.has(roleOf(home)))
-        return "정식 Item은 complete_formal_item으로 모든 프로젝트의 공식 보고를 확인하세요. 고친 것을 배포 묶음에 실을 때는 정식 Item도 complete_existing_item에 release를 넣어 닫습니다. 정식 업무가 아닌 Item은 완료 근거를 basis와 evidence에 넣어 complete_existing_item으로 닫으세요.";
+        return "Item은 완료 근거를 basis와 evidence에 넣어 complete_existing_item으로 닫으세요. 고친 것을 배포 묶음에 실을 때는 release도 넣습니다.";
       if(/(?:^|\s)--force(?:=|\s|$)/iu.test(item[2]))
         return "열린 PR·실행 중 워커·활성 대기가 연결된 Item은 --force로 닫지 않습니다. 연결된 일을 마치거나 정리한 뒤 닫고, 정리할 수 없으면 담당 PM이나 비서에게 회신으로 넘기세요.";
     }

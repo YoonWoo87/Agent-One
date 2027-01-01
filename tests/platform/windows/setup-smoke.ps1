@@ -45,13 +45,10 @@ import { readFileSync } from "node:fs";
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const mode = process.argv[3];
 const names = {
-    producer: ["submit","replay_archive","search","evidence","finish","register_goal","register_chat_goal","goal_status",
-        "assign_role","assign_rework","reassign_role","link_followup","wait_role","collect_role","replace_candidate","propose_experience","withdraw_experience","list_experiences",
-        "advance_item","item_progress","resume_item_wait","bind_formal_item","complete_formal_item","read_project_progress","record_project_progress","nas_deploy_status"],
-    evaluator: ["inspect","evidence","ot","verify_experience","read_project_progress"],
+    producer: ["submit","search","evidence","finish","register_chat_goal","goal_status","assign_role","collect_role","read_project_progress","nas_deploy_status"],
+    evaluator: ["inspect","evidence","ot","read_project_progress"],
     librarian: ["search","read_original"],
 };
-if (config.checkpointCapture !== false) names.producer.push("checkpoint", "replay_checkpoint");
 if (mode === "doctor") {
     console.log(JSON.stringify({orca:"reachable",smb:"matched",reportInbox:"readable"}));
 } else {
@@ -65,7 +62,9 @@ if (mode === "doctor") {
     Write-Text (Join-Path $source 'packages/library/checkpoints.mjs') '// 이 배포 시험의 체크포인트 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/assignments.mjs') '// 이 배포 시험의 역할 배정 지원 표식이다.'
     Write-Text (Join-Path $source 'packages/runtime/item-progress.mjs') '// 이 배포 시험의 Item 전환 지원 표식이다.'
-    Write-Text (Join-Path $source 'packages/runtime/mcp.mjs') "const tools = {`n  reassign_role: true,`n  link_followup: true,`n  list_experiences: true,`n  bind_formal_item: true,`n  read_project_progress: true,`n  nas_deploy_status:[`"producer`",`"판본에만 새로 생긴 도구`"],`n};"
+    $declared=@{producer=@('submit','search','finish','register_chat_goal','goal_status','assign_role','collect_role','nas_deploy_status');
+        evaluator=@('inspect','ot');both=@('evidence','read_project_progress')}
+    Write-Text (Join-Path $source 'packages/runtime/mcp.mjs') ("const tools = {`n"+(@(foreach($owner in $declared.Keys){foreach($name in $declared[$owner]){'  '+$name+':["'+$owner+'","배포 시험의 도구"],'}}) -join "`n")+"`n};")
     Copy-Item -LiteralPath (Join-Path $repo 'packages/runtime/orca-wait-command-hook.mjs') -Destination (Join-Path $source 'packages/runtime')
     Write-Text (Join-Path $source 'packages/profile-binding/team-agents.mts') ([IO.File]::ReadAllText((Join-Path $repo 'packages/profile-binding/team-agents.mts')))
     Write-Text (Join-Path $source 'packages/profile-binding/team-sync.mts') ([IO.File]::ReadAllText((Join-Path $repo 'packages/profile-binding/team-sync.mts')))
@@ -246,8 +245,8 @@ exit 0
         if($role -eq 'wiki' -and (!$body.Contains('기존 설치 메모') -or !$body.Contains('<!-- Agent-One role wiki '))){
             throw 'Legacy role instructions were not adopted with the external note'
         }
-        if($role -eq 'secretary' -and (!$body.Contains('사용자가 추가한 메모') -or !$body.Contains('checkpoint로 보관'))){
-            throw 'The owner note or updated checkpoint setting was lost'
+        if($role -eq 'secretary' -and !$body.Contains('사용자가 추가한 메모')){
+            throw 'The owner note was lost'
         }
         if([regex]::Matches($body,'## Agent-One 역할 스킬 실행 조건').Count -ne 1){throw "Duplicate role instructions for $role"}
     }
