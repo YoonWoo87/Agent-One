@@ -13,6 +13,7 @@ const deployed = new Set(["succeeded", "deployed"]), deployEnded = new Set([...d
 const roles = { secretary: "비서", software_pm: "개발 PM", ui_ux_pm: "디자인 PM", quant_pm: "퀀트 PM", audit_pm: "감사 PM", ot: "검수 봇", technical_research: "기술조사 봇", wiki: "도서관 봇" };
 const spanNames = { assigned: "맡긴 봇이 움직이지 않음", owner: "내 답을 기다림", slot: "실행 자리나 NAS 차례를 기다림", bundle: "실을 수정을 모음", hold: "정한 시각이나 외부 일을 기다림", planned: "시작 전", empty: "맡긴 봇 없음" };
 export const steps = ["접수", "작업", "검수", "배포", "확인"];
+const requestStages = { new: "아직 시작하지 않음", next: "고침 끝, 다음 배포에 나감", shipping: "배포하고 확인하는 중", out: "배포에서 빠져 다시 고쳐야 함", check: "끝났지만 되는지 아직 확인하지 않음", later: "뒤로 미루심", works: "되는 것을 확인함" };
 const groups = [
   ["me", "내 차례", "답하거나 확인하시면 이어집니다."],
   ["still", "움직임 없음", "맡긴 봇이 없거나, 맡긴 뒤 움직임이 보이지 않습니다. 비서가 다시 확인합니다."],
@@ -43,7 +44,7 @@ export function readRoom({ dataDir = orcaData(), pc = readPc } = {}) {
   return { usage, freeMemory: pc().freeMemory };
 }
 
-export function openItemBoard({ db, scope, itemGoals, room = readRoom }) {
+export function openItemBoard({ db, scope, itemGoals, room = readRoom, requests = () => [] }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_item_board(
     scope TEXT NOT NULL, item TEXT NOT NULL, item_number INTEGER NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL,
     wait TEXT NOT NULL, question TEXT NOT NULL, chat TEXT NOT NULL, working TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(scope,item)) STRICT;
@@ -157,7 +158,15 @@ export function openItemBoard({ db, scope, itemGoals, room = readRoom }) {
         reason: groupOf.get(card) === "me" && !owner ? waitText(card).reason : undefined };
     }
 
-    return { room: { ...room(), seats: more.seats }, checkedAt: board.length ? Math.max(...board.map((row) => row.seen_at))
+    // 요청은 Item이 닫혀도 확인할 때까지 남으므로 열린 Item 묶음과 따로 보인다.
+    const asked = requests(now).map((request) => {
+      const card = cards.find((entry) => entry.row.item_number === request.itemNumber), done = request.stage === "works";
+      const at = request.stage !== "open" ? requestStages[request.stage] : card ? `${steps[card.step]} 단계 · ${nameOf[groupOf.get(card)]}` : "방금 연결함";
+      return { words: request.words, number: request.itemNumber, done, by: request.askedBy, asked: `${new Date(request.at).getMonth() + 1}월 ${new Date(request.at).getDate()}일 요청`,
+        text: done ? `${at} · ${request.note}` : request.stage === "new" && request.note ? `다시 고칠 차례 · ${request.note}` : at };
+    });
+
+    return { asked, room: { ...room(), seats: more.seats }, checkedAt: board.length ? Math.max(...board.map((row) => row.seen_at))
         : query("SELECT at FROM runtime_item_time_check WHERE scope=?", scope)[0]?.at,
       groups: groups.map(([id, name, about]) => ({ id, name, about, items: cards.filter((card) => groupOf.get(card) === id)
         .map((card) => ({ number: card.row.item_number, title: card.row.title, step: card.step, ...line(card), ...detail(card), history: history(card) })) })) };
@@ -186,7 +195,7 @@ ol{list-style:none;display:grid;grid-template-columns:repeat(5,1fr);gap:3px;marg
 ol li::before{content:"";display:block;height:8px;background:var(--off);margin-bottom:3px}
 ol .d::before{background:var(--sub)}ol .n{color:var(--ink);font-weight:700}ol .n::before{background:var(--ink)}#go .n::before{background:light-dark(#19a35b,#4fe093)}
 #me{background:light-dark(#111,#f2f4f2);color:light-dark(#fff,#111);padding:1px 0 22px;--sub:light-dark(#c4c9c6,#4c524f);--line:light-dark(#444,#c5cac7);--off:light-dark(#3c3f3d,#d3d7d5);--ink:light-dark(#fff,#111)}
-ul{margin:0 0 14px;padding:0;list-style:none;font-size:15px}ul li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;padding:3px 0}time{color:var(--sub)}
+ul{margin:0 0 14px;padding:0;list-style:none;font-size:15px}ul li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;padding:3px 0}time{color:var(--sub)}#asked li{padding:9px 0;border-top:1px solid var(--line)}
 .q{white-space:pre-wrap;margin:0 0 10px;font-size:15px}.q b{display:block}.room{font-size:14px;margin-top:4px}
 .ask{margin:0 0 12px}.ask ul{margin:4px 0 0}.ask li{display:block;padding:5px 0 5px 12px;border-left:3px solid var(--line)}.ask .r{border-color:var(--ink);font-weight:700}
 .same>summary{grid-template-columns:minmax(0,1fr)}.same>details{margin-left:16px}.same>details:last-child{border-bottom:0}footer{color:var(--sub);font-size:14px;padding:24px 0 40px}
@@ -216,7 +225,7 @@ function together(items) {
   return [...sets.values()];
 }
 
-export function renderItemBoard({ checkedAt, room, groups: shown }, now = Date.now(), nonce = "") {
+export function renderItemBoard({ checkedAt, room, asked = [], groups: shown }, now = Date.now(), nonce = "") {
   const listed = shown.filter((group) => group.items.length || group.id !== "still");
   const stale = !checkedAt || now - checkedAt > staleAfter;
   const checked = !checkedAt ? "아직 확인한 기록이 없습니다." : stale ? `${when(checkedAt, now)} 뒤로 새로 확인하지 못했습니다. 지금 상태와 다를 수 있습니다.` : `${clock(checkedAt)}에 확인한 상태 · 5분마다 새로 확인`;
@@ -224,10 +233,12 @@ export function renderItemBoard({ checkedAt, room, groups: shown }, now = Date.n
 <ol>${steps.map((step, index) => `<li${index < item.step ? ' class="d"' : index === item.step ? ' class="n" aria-current="step"' : ""}>${step}</li>`).join("")}</ol></summary>${(item.asks ?? []).map((ask) => `<div class="ask"><b>${escapeHtml(ask.question)}</b><ul>${ask.replies.map((reply) => `<li${reply.recommended ? ' class="r"' : ""}>${escapeHtml(reply.label)}${reply.recommended ? " (추천)" : ""}</li>`).join("")}</ul></div>`).join("")}${item.question ? `<p class="q">${escapeHtml(item.question)}</p>` : ""}${item.goal ? `<p class="q"><b>이해한 목표</b>${escapeHtml(item.goal)}</p>` : ""}
 <ul>${item.history.map((entry) => `<li><time>${escapeHtml(entry.time)}</time><span>${escapeHtml(entry.text)}</span></li>`).join("") || "<li><span></span><span>최근 이틀 동안 바뀐 것이 없습니다.</span></li>"}</ul></details>`;
   const set = (items) => items.length === 1 ? card(items[0]) : `<details class="same" id="g${items[0].number}"><summary><div><div class="t">${escapeHtml(items[0].reason)}</div><div class="w">Item ${items.length}개가 같은 이유로 기다림 · ${items.map((item) => item.number).join(", ")}</div></div></summary>${items.map(card).join("")}</details>`;
+  const waiting = asked.filter((entry) => !entry.done).length;
+  const requested = asked.length ? `<section id="asked"><div class="in"><h2>직접 요청하신 것</h2><p>앱이나 운영에서 되는 것을 확인할 때까지 여기 남습니다.</p><ul>${asked.map((entry) => `<li><time>${escapeHtml(entry.asked)}${entry.by ? `<br>${escapeHtml(entry.by)}` : ""}</time><div><div class="t">${entry.number ? `<span>${entry.number}</span>` : ""}${escapeHtml(entry.words)}</div><div class="w">${entry.done ? "✓ " : ""}${escapeHtml(entry.text)}</div></div></li>`).join("")}</ul></div></section>` : "";
   const spare = roomLine(room, now);
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>아이템 대시보드</title><style nonce="${nonce}">${style}</style></head><body><div id="page">
-<header><div class="in"><h1>아이템 대시보드</h1><p id="checked"${stale ? ' class="old"' : ""}>${checked}</p>${spare ? `<p class="room">${spare}</p>` : ""}<nav>${listed.map((group) => `<a href="#${group.id}"><b>${together(group.items).length}</b>${group.name}</a>`).join("")}</nav></div></header>
-<main>${listed.filter((group) => group.items.length).map((group) => `<section id="${group.id}"><div class="in"><h2>${group.name}</h2><p>${group.about}</p>${together(group.items).map(set).join("")}</div></section>`).join("")}</main>
+<header><div class="in"><h1>아이템 대시보드</h1><p id="checked"${stale ? ' class="old"' : ""}>${checked}</p>${spare ? `<p class="room">${spare}</p>` : ""}<nav>${asked.length ? `<a href="#asked"><b>${waiting}</b>요청</a>` : ""}${listed.map((group) => `<a href="#${group.id}"><b>${together(group.items).length}</b>${group.name}</a>`).join("")}</nav></div></header>
+<main>${requested}${listed.filter((group) => group.items.length).map((group) => `<section id="${group.id}"><div class="in"><h2>${group.name}</h2><p>${group.about}</p>${together(group.items).map(set).join("")}</div></section>`).join("")}</main>
 <div class="in"><footer>Item을 누르면 목표와 최근 이틀의 경과가 펴집니다. 이유가 같은 내 차례는 한 장으로 묶어 셉니다. 단계는 마지막에 맡긴 봇과 배포 기록으로 정합니다.</footer></div></div><script nonce="${nonce}">${refresh}</script></body></html>`;
 }
 

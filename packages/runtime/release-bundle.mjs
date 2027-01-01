@@ -142,8 +142,8 @@ export function openReleaseBundle({db,scope,transaction}) {
           ...(reason==="carry_target_required" ? {next:"아직 확인하지 못한 수정만, 같은 프로젝트에서 이 묶음 뒤에 배포돼 이미 운영에 켜진 배포 Item으로 넘깁니다. 그 번호를 followUpItem에, 남은 확인을 note에 적으세요."} : {})};
       }
       for (const {itemNumber,outcome,note,followUpItem} of results) {
-        if (outcome==="carried") db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,state,loaded_at)
-          SELECT scope,?,item,item_number,commit_id,change,?,extra,'loaded',loaded_at FROM runtime_release_entry WHERE scope=? AND bundle=? AND item_number=?`)
+        if (outcome==="carried") db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,found_by_bots,state,loaded_at)
+          SELECT scope,?,item,item_number,commit_id,change,?,extra,found_by_bots,'loaded',loaded_at FROM runtime_release_entry WHERE scope=? AND bundle=? AND item_number=?`)
           .run(later(uid).find(next=>next.item_number===followUpItem).item,`배포 Item ${bundle.item_number}에서 넘어온 확인: ${note.trim()}`,scope,uid,itemNumber);
         db.prepare(`UPDATE runtime_release_entry SET applied_at=CASE WHEN ?<>'applied' THEN NULL WHEN state='applied' THEN applied_at ELSE ? END,
           state=?,note=?,follow_up=? WHERE scope=? AND bundle=? AND item_number=?`)

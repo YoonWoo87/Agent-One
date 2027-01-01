@@ -104,7 +104,8 @@ export function openRuntime(config, directory, dependencies = {}) {
   // While a new release waits to be installed, new assignments and wakes are held so the bots can stop at a checkpoint.
   const updatePending = dependencies.updatePending ?? (() => activeDrain(directory));
   const capacity = openWorkCapacity({db, orca:callOrca, send:dependencies.sendWake, paused:updatePending,
-    releasing:(goalScope,goalId)=>items.releasingGoal(goalScope,goalId), itemOf:(goalScope,goalId)=>items.itemOfGoal(goalScope,goalId), pc:dependencies.readPc ?? readPc});
+    releasing:(goalScope,goalId)=>items.releasingGoal(goalScope,goalId),
+    requested:(goalScope,goalId)=>goalScope===scope && items.requests.linked(items.itemOfGoal(goalScope,goalId) ?? ""), itemOf:(goalScope,goalId)=>items.itemOfGoal(goalScope,goalId), pc:dependencies.readPc ?? readPc});
   // Holds a new assignment while the shared subscription already runs the limit, and records who to wake.
   const admission = input => ({scope,goalId:input.goalId,revision:input.revision,assignmentId:input.assignmentId,
     tier:input.tier,role:input.role,chat:originFor(input.goalId,input.revision)?.chatId ?? nativeSession});
@@ -124,7 +125,7 @@ export function openRuntime(config, directory, dependencies = {}) {
   const decisionDigest = openDecisionDigest({db, scope, call:callOrca, ...(dependencies.sendItemRecovery && {send:dependencies.sendItemRecovery}),
     timeReport:(since,now)=>items.timeReport(since,now),issueReport:issueBoard.report,memoryReport:sharedMemory.report,cycleReport:improvement.report,
     secretaryBot:()=>{ try { return assignments.binding("secretary").botId; } catch { return undefined; } }});
-  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,reviewOperationAsk:nasScript.reviewAsk,
+  const items = openItemProgress({db,scope,call:callOrca,nativeSession,secretary:()=>assignments.binding("secretary"),recordDecision:decisionDigest.record,canonicalProject:workNotes.canonical,reviewOperationAsk:nasScript.reviewAsk,
     transaction,latestGoal,formalGoal,legacyItemCompletions:config.legacyItemCompletions,
     sendRecovery:dependencies.sendItemRecovery,chatStopped:dependencies.chatStopped,assignRepair:assignments.assign,checkPurpose:assignments.checkPurpose,observeRepair:assignments.observeRepair,
     pendingAssignments:assignments.pendingAssignments,observePending:assignments.observePending,
@@ -632,9 +633,10 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="nas_operation_list") return nasScript.listOperations(input.project);
       if (action==="resume_item_wait") return items.resume(input);
       if (action==="bind_formal_item") return items.bindFormal(input);
-      if (action==="complete_formal_item") return items.completeFormal(input);
-      if (action==="complete_existing_item") return items.completeExisting(input);
-      if (action==="release_bundle") return items.releaseBundle(input);
+      if (action==="owner_requests") return items.requests.manage(input);
+      if (action==="complete_formal_item") return items.requests.remind([input.itemNumber],await items.completeFormal(input));
+      if (action==="complete_existing_item") return items.requests.remind([input.itemNumber],await items.completeExisting(input));
+      if (action==="release_bundle") return items.requests.remind((input.results ?? []).filter(result=>result?.outcome==="applied").map(result=>result.itemNumber),await items.releaseBundle(input));
       if (action==="transfer_item_chat") return items.transferChat(input);
       if (action==="list_stuck_item_chats") return items.listStuckChats();
     }
@@ -671,6 +673,12 @@ export function openRuntime(config, directory, dependencies = {}) {
         if (nativeSession && originFor(goalId,revision)?.chatId!==nativeSession) throw Error("Use the registered secretary chat");
         return {state:"recorded",goalId,revision,brief:writeProgress({goalId,revision,summary,next,evidence})};
       });
+    }
+    if (action==="assign_role" && role==="producer") {
+      const {notRequested,...rest}=input;
+      const held=items.requests.hold(items.itemOfGoal(scope,input.goalId),items.formalProjectFor(input.goalId),notRequested);
+      if (held) return {...held,assignmentId:input.assignmentId};
+      input=rest;
     }
     if (["assign_role","reassign_role","assign_rework"].includes(action) && role==="producer") {
       const held=items.trackHold(input.goalId,input.role) ?? await admitAssignment(input);

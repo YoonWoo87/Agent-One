@@ -3889,6 +3889,24 @@ test("Fixes bots found wait for the next release, and one fix a person asked for
   assert.ok(requested());
 });
 
+test("An Item's first assignment says who asked for it, and closing the Item leaves the person's request open",async t => {
+  const f=await bundleFixture(t);
+  await f.manage("open",{project:"여행"});
+  const assign=(input={})=>f.call("assign_role",{goalId:"bundle-goal",revision:1,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build",...input});
+  await f.call("owner_requests",{add:{words:"사진이 나오게 해줘",askedAt:"2026-12-15",project:"여행"}});
+  const held=await assign({notRequested:{kind:"found",why:"확인 중 찾음"}});
+  assert.deepEqual([held.reason,held.requests[0].words],["owner_request_waiting","사진이 나오게 해줘"]);
+  assert.equal((await f.call("owner_requests",{link:{id:1,itemNumber}})).requests[0].itemNumber,itemNumber);
+  const sent=await assign();
+  assert.ok(["sent","waiting"].includes(sent.state),JSON.stringify(sent));
+  f.sql("DELETE FROM runtime_assignment RETURNING goal");
+  f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
+  const closed=await f.close();
+  assert.equal(closed.state,"completed",JSON.stringify(closed));
+  assert.deepEqual(closed.ownerRequests.map(entry=>[entry.itemNumber,entry.stage]),[[itemNumber,"next"]]);
+  assert.equal((await f.call("owner_requests",{settle:{id:1,outcome:"works",checked:"봤음"}})).reason,"not_in_production");
+});
+
 test("A lost close response settles the bundle entry on retry, and fixes of a release Item the owner closed move to the next bundle",async t => {
   const f=await bundleFixture(t);
   f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
