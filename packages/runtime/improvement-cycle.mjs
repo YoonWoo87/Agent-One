@@ -16,7 +16,10 @@ export const symptomNames = {
 };
 export const locked = "합격 기준, 검수·승인 규칙, 판정 코드, 비서의 지침, 이 개선 절차는 이 순환에서 바꾸지 않습니다. 바꿔야 풀리면 소유자에게 먼저 묻습니다.";
 
-export function openImprovementCycle({ db, scope, wayProposals = () => [], settleProposals = () => 0 }) {
+// 일을 줄이는 바뀐 방식을 2주 동안 재는 사이에는 새로 고치지 않는다(2027-01-01 소유자 결정). 날짜가 지나면 저절로 다시 시작한다.
+const measuring = Date.parse("2027-01-15T00:00+09:00");
+
+export function openImprovementCycle({ db, scope, pausedUntil = measuring, wayProposals = () => [], settleProposals = () => 0 }) {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_improvement(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, symptom TEXT NOT NULL, cause TEXT NOT NULL, change TEXT NOT NULL,
     common_cause TEXT, chosen_at INTEGER NOT NULL, applied TEXT, applied_at INTEGER, before_rate REAL, after_rate REAL, judged_at INTEGER, conclusion TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS runtime_improvement_extended(scope TEXT NOT NULL, at INTEGER NOT NULL, said TEXT NOT NULL) STRICT`);
@@ -65,7 +68,7 @@ export function openImprovementCycle({ db, scope, wayProposals = () => [], settl
     const all = rounds(), last = all.at(-1);
     if (last && last.applied_at === null) return { step: "apply", last };
     if (all.length >= allowed()) return { step: all.every((row) => row.conclusion !== null) ? "ask_owner" : "waiting" };
-    if (last && now - last.chosen_at < week) return { step: "waiting" };
+    if (now < pausedUntil || last && now - last.chosen_at < week) return { step: "waiting" };
     const { replies, symptoms } = ranked(now);
     return replies >= enough && symptoms.length ? { step: "choose", symptoms } : { step: "waiting" };
   }

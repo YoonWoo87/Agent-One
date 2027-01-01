@@ -142,8 +142,8 @@ export function openReleaseBundle({db,scope,transaction}) {
           ...(reason==="carry_target_required" ? {next:"아직 확인하지 못한 수정만, 같은 프로젝트에서 이 묶음 뒤에 배포돼 이미 운영에 켜진 배포 Item으로 넘깁니다. 그 번호를 followUpItem에, 남은 확인을 note에 적으세요."} : {})};
       }
       for (const {itemNumber,outcome,note,followUpItem} of results) {
-        if (outcome==="carried") db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,state,loaded_at)
-          SELECT scope,?,item,item_number,commit_id,change,?,extra,'loaded',loaded_at FROM runtime_release_entry WHERE scope=? AND bundle=? AND item_number=?`)
+        if (outcome==="carried") db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,found_by_bots,state,loaded_at)
+          SELECT scope,?,item,item_number,commit_id,change,?,extra,found_by_bots,'loaded',loaded_at FROM runtime_release_entry WHERE scope=? AND bundle=? AND item_number=?`)
           .run(later(uid).find(next=>next.item_number===followUpItem).item,`배포 Item ${bundle.item_number}에서 넘어온 확인: ${note.trim()}`,scope,uid,itemNumber);
         db.prepare(`UPDATE runtime_release_entry SET applied_at=CASE WHEN ?<>'applied' THEN NULL WHEN state='applied' THEN applied_at ELSE ? END,
           state=?,note=?,follow_up=? WHERE scope=? AND bundle=? AND item_number=?`)
@@ -161,24 +161,25 @@ export function openReleaseBundle({db,scope,transaction}) {
     if (waiting.length) return {items:waiting,next:"실린 수정마다 운영에서 확인하고 release_bundle의 record로 결과를 적은 뒤 닫으세요. 확인만 남았고 뒤에 나간 배포가 이미 켜졌으면 carried로 그 배포 Item에 넘기고 닫으세요."};
   }
 
-  // 첫 수정이 실린 지 하루가 지났거나 지금 배포하기로 했으면 배포 Item의 대화를 깨운다. 잠그지 않으면 하루에 한 번 다시 알린다.
+  const isRequested=row=>row.state==="loaded" && !row.found_by_bots;
+  // 사람이 요청한 첫 수정이 실린 지 하루가 지났거나 지금 배포하기로 했으면 배포 Item의 대화를 깨운다. 잠그지 않으면 하루에 한 번 다시 알린다.
   function due(uid,now) {
     const bundle=get(uid);
     if (bundle?.state!=="open") return;
     const loaded=entries(uid).filter(row=>row.state==="loaded");
     if (!loaded.length) return;
     if (bundle.requested_at) return {key:`now:${bundle.requested_at}:${Math.floor((now-bundle.requested_at)/day)}`,reason:"release_requested",items:loaded.map(row=>row.item_number)};
-    const days=Math.floor((now-loaded[0].loaded_at)/day);
-    if (days>=1) return {key:`${loaded[0].loaded_at}:${days}`,reason:"release_due",items:loaded.map(row=>row.item_number)};
+    const first=loaded.find(isRequested), days=first ? Math.floor((now-first.loaded_at)/day) : 0;
+    if (days>=1) return {key:`${first.loaded_at}:${days}`,reason:"release_due",items:loaded.map(row=>row.item_number)};
   }
-  // 봇이 검수나 확인에서 스스로 찾은 수정만 실렸으면 배포를 따로 시작하지 않는다. 다음 배포에 함께 나가거나 하루 뒤 나간다.
+  // 봇이 검수나 확인에서 스스로 찾은 수정만 실렸으면 배포를 따로 시작하지 않는다. 사람이 요청한 수정의 다음 배포에 함께 나간다.
   // 작은 수정마다 배포하느라 배포 준비와 확인이 하루 배정 비용의 약 41%였다(2027-01-01 소유자 결정).
   function request(uid,ownerAsked) {
     if (get(uid)?.state!=="open") return {state:"rejected",reason:"not_open_bundle"};
     const loaded=entries(uid).filter(row=>row.state==="loaded");
     if (!loaded.length) return {state:"rejected",reason:"bundle_empty"};
-    if (!ownerAsked && loaded.every(row=>row.found_by_bots)) return {state:"rejected",reason:"only_bot_findings",deployBy:new Date(loaded[0].loaded_at+day).toISOString(),
-      next:"봇이 찾은 수정만 실려 있어 지금 배포하지 않습니다. 사람이 요청한 수정이 실리면 함께 나가고, 없으면 deployBy에 Agent-One이 깨웁니다. 소유자가 지금 배포하라고 했을 때만 ownerAsked를 넣어 다시 부르세요."};
+    if (!ownerAsked && !loaded.some(isRequested)) return {state:"rejected",reason:"only_bot_findings",
+      next:"봇이 찾은 수정만 실려 있어 지금 배포하지 않습니다. 사람이 요청한 수정이 실리면 함께 나갑니다. 기다리는 동안 할 일은 없습니다. 소유자가 지금 배포하라고 했을 때만 ownerAsked를 넣어 다시 부르세요."};
     db.prepare("UPDATE runtime_release_bundle SET requested_at=coalesce(requested_at,?) WHERE scope=? AND item=?").run(Date.now(),scope,uid);
     return {state:"release_requested"};
   }
@@ -186,7 +187,7 @@ export function openReleaseBundle({db,scope,transaction}) {
   function view(uid) {
     const bundle=get(uid);
     if (!bundle) return;
-    const rows=entries(uid), first=rows.find(row=>row.state==="loaded");
+    const rows=entries(uid), first=rows.find(isRequested);
     return {project:bundle.project,state:bundle.state,...(bundle.candidate ? {candidate:bundle.candidate} : {}),
       ...(bundle.state==="open" && first ? {deployBy:new Date(first.loaded_at+day).toISOString()} : {}),
       items:rows.map(row=>({itemNumber:row.item_number,state:row.state,commit:row.commit_id,change:row.change,postDeployCheck:row.post_check,
