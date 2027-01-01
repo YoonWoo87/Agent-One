@@ -109,8 +109,8 @@ export function parseUnixProcesses(text) {
   });
 }
 
-export function listProcesses() {
-  const options = {encoding:"utf8", windowsHide:true, timeout:45_000, maxBuffer:32 * 1024 ** 2, stdio:["ignore", "pipe", "ignore"]};
+export function listProcesses({timeout = 45_000} = {}) {
+  const options = {encoding:"utf8", windowsHide:true, timeout, maxBuffer:32 * 1024 ** 2, stdio:["ignore", "pipe", "ignore"]};
   if (!windows) return parseUnixProcesses(execFileSync("ps", ["-axo", "pid=,ppid=,rss=,command="], options));
   const script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ConvertTo-Json -Compress @(Get-CimInstance Win32_Process " +
     "-Filter \"Name='node.exe' OR Name LIKE 'python%' OR Name='java.exe' OR Name='cargo.exe' OR Name='rustc.exe' OR Name='ruby.exe' OR Name LIKE 'docker%' OR Name='cmd.exe' OR Name='bash.exe'\" | " +

@@ -33,8 +33,8 @@ export const teams:Record<string,Member[]>={
       work:"관련 파일과 줄 번호를 찾는다. 원인을 단정하지 않는다."},
     {name:"dev-builder",tier:"standard",writes:true,tools:build,use:"원인과 변경 범위가 정해진 구현, 수정, 시험 작성에 쓴다.",
       work:"실패하는 시험을 먼저 확인하고 최소 범위로 고친 뒤 관련 시험을 실행한다."},
-    {name:"dev-runner",tier:"light",turns:40,writes:true,tools:build,use:"끝난 수정을 묶음 브랜치에 합치고, 정해 준 시험과 타입 검사를 돌리고, 화면을 캡처할 때 쓴다. 코드를 고치지 않는다.",
-      work:"정해 준 순서대로 합치고 시험하고 캡처한다. 충돌이 나거나 시험이 실패하면 고치지 말고 합치기를 취소한 뒤 충돌한 파일이나 실패한 시험 이름과 원문 경로를 돌려준다. 결과는 작업 쪽지에 커밋, 명령, 통과 수, 캡처 경로로 적는다."},
+    {name:"dev-runner",tier:"light",turns:60,writes:true,tools:build,use:"끝난 수정을 묶음 브랜치에 합치고, 정해 준 시험과 타입 검사를 돌리고, 화면을 캡처할 때 쓴다. 코드를 고치지 않는다.",
+      work:"정해 준 순서대로 합치고 시험하고 캡처한다. 충돌이 나거나 시험이 실패하면 고치지 말고 합치기를 취소한 뒤 충돌한 파일이나 실패한 시험 이름과 원문 경로를 돌려준다. 결과는 작업 쪽지에 커밋, 명령, 통과 수, 캡처 경로로 적는다. 시험이 아직 도는데 답해야 하면 기록 파일과 끝났음을 알리는 파일의 전체 경로를 적는다."},
     {name:"dev-reviewer",tier:"standard",tools:run,use:"구현을 만들지 않은 시각에서 변경분의 결함을 찾을 때 쓴다. 공식 독립 검수를 대신하지 않는다.",
       work:"파일을 바꾸지 않는다. 변경분과 기준을 대조해 재현 조건이 있는 결함만 적는다."},
     {name:"dev-investigator",tier:"deep",tools:run,use:"deep 배정이거나 선임연구원이 원인을 찾지 못한 문제 하나에 쓴다. 풀 질문 한 줄과 앞선 시도의 결과를 함께 준다.",
@@ -122,7 +122,7 @@ export function compactTeamRule(role:string) {
   return note+"You split the work and answer; members do it. "+
     `1) Read featureCards and repositoryState first, and send ${scout} only for what they do not answer. `+
     `2) Give each independent fix to one ${builder}, at most three at the same time and never two on one file. When that fix needs another change, continue the same member (SendMessage, or this chat's own way to continue a subagent) instead of starting a new one. `+
-    `3) Have ${runner} merge the finished fixes into the bundle branch, run the related tests and the type check once, and capture changed screens. It does not repair: send a conflict or failure to the ${builder} who made that fix. `+
+    `3) Have ${runner} merge the finished fixes into the bundle branch, run the related tests and the type check once, and capture changed screens. It does not repair: send a conflict or failure to the ${builder} who made that fix. When a run is still going after a member answered, take the path of its finish marker from the script that writes it, and let each background wait end by itself within 10 minutes so you look at the log again; a wait on a wrong path never wakes you. `+
     "4) Fill in the result table from the note and reply. Do not open the files again to confirm what a member already showed with a commit and a test result. "+
     `Use ${reviewer} only when release.sensitive is not empty. Use ${investigator} for one question the ${builder} could not settle, or when the assignment tier is deep, and ${chief} only when the tier is critical or ${investigator} could not settle it. `+
     "An instruction to finish the work in this chat means no extra Orca worker; subagents stay in this chat. In the handoff, name each member you used and what it returned in one line. If a member returns 이견과 근거, check it, and put what holds in objection. "+
