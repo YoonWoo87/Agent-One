@@ -2864,7 +2864,7 @@ test("A release Item closes only after it is locked and every fix has a producti
   f.add(301);
   const next=()=>f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"});
   assert.equal((await next()).reason,"nothing_requested");
-  await f.call("owner_requests",{add:{words:"다음 수정도 해줘",askedAt:"2026-12-20",project:"여행"}});
+  await f.call("owner_requests",{add:{name:"다음 수정",words:"다음 수정도 해줘",askedAt:"2026-12-20",project:"여행"}});
   assert.equal((await next()).state,"open");
   f.item.status="in_progress";
   assert.equal((await f.close()).reason,"release_not_open");
@@ -2889,7 +2889,7 @@ test("Fixes finished after the lock ship with a release that has not gone out or
   assert.equal((await f.manage("lock",{candidate:f.commit,takeIn:[303]})).reason,"not_in_next_bundle");
   assert.equal((await f.manage("lock",{candidate:f.commit})).state,"locked");
   f.add(301); f.add(303,"in_progress"); f.add(304,"in_progress");
-  await f.call("owner_requests",{add:{words:"다음 수정도 해줘",askedAt:"2026-12-20",project:"여행"}});
+  await f.call("owner_requests",{add:{name:"다음 수정",words:"다음 수정도 해줘",askedAt:"2026-12-20",project:"여행"}});
   await f.call("release_bundle",{action:"open",itemNumber:301,project:"여행"});
   await f.call("register_chat_goal",{goalId:"next-goal",revision:1,objective:"Next",requiredTestIds:["proof"],chatId,itemNumber:301});
   f.report({commit:later,testsPassed:true,tests:"13 passed"});
@@ -2992,7 +2992,7 @@ test("An Item's first assignment says who asked for it, and closing the Item lea
   const f=await bundleFixture(t);
   await f.manage("open",{project:"여행"});
   const assign=(input={})=>f.call("assign_role",{goalId:"bundle-goal",revision:1,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build",...input});
-  await f.call("owner_requests",{add:{words:"사진이 나오게 해줘",askedAt:"2026-12-15",project:"여행"}});
+  await f.call("owner_requests",{add:{name:"사진",words:"사진이 나오게 해줘",askedAt:"2026-12-15",project:"여행"}});
   const held=await assign({notRequested:{kind:"found",why:"확인 중 찾음"}});
   assert.deepEqual([held.reason,held.requests[0].words],["owner_request_waiting","사진이 나오게 해줘"]);
   assert.equal((await f.call("owner_requests",{link:{id:1,itemNumber}})).requests[0].itemNumber,itemNumber);

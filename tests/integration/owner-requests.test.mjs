@@ -23,7 +23,7 @@ function setup(t) {
   const sample=()=>board.save([...status].filter(([,state])=>state!=="done").map(([number,state])=>({uid:"i"+number,number,status:state,title:"업무 "+number})),()=>[],Date.now()+1000);
   const assign=(number,reply=null)=>db.prepare("INSERT INTO runtime_assignment(scope,goal,revision,assignment,sending,reply) VALUES('s',?,1,'a',1,?)").run("i"+number,reply);
   const load=(bundle,number,foundByBots=false)=>{ releases.reserve("i"+bundle,{uid:"i"+number,number},{commit,change:"바뀜",postDeployCheck:"확인",foundByBots}); releases.settle("i"+number); };
-  const add=(words,itemNumber)=>requests.manage({add:{words,askedAt:"2026-12-15",project:"travel",...(itemNumber && {itemNumber})}});
+  const add=(words,itemNumber)=>requests.manage({add:{name:words.slice(0,40),words,askedAt:"2026-12-15",project:"travel",...(itemNumber && {itemNumber})}});
   const stage=()=>requests.shown().map(entry=>entry.stage);
   return {db,status,releases,requests,issues,board,sample,assign,load,add,stage};
 }
@@ -50,7 +50,7 @@ test("a request outlives its Item and its release, and closes only once it works
   f.status.set(2,"done"); f.sample();
   assert.deepEqual((await settle("works")).requests,[]);
   const html=renderItemBoard(f.board.read(),Date.now());
-  assert.match(html,/직접 요청하신 것[\s\S]*12월 15일 요청[\s\S]*여행지 사진이 나오게 해줘[\s\S]*✓ 되는 것을 확인함 · 휴대폰에서 봄/u);
+  assert.match(html,/✓ 확인됨[\s\S]*12월 15일 요청\n여행지 사진이 나오게 해줘\n휴대폰에서 봄/u);
   assert.equal(f.requests.shown(Date.now()+8*86_400_000).length,0);
 });
 

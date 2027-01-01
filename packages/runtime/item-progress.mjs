@@ -310,7 +310,7 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
     const item=await recoveryItem({item_number:number}).catch(()=>undefined);
     return item?.owner?.botId===secretary().botId ? item : undefined;
   }});
-  const board=openItemBoard({db,scope,itemGoals,requests:requests.shown});
+  const board=openItemBoard({db,scope,itemGoals,canonical:canonicalProject,requests:requests.shown});
   const itemTime=openItemTime({db,scope,call,onSample:board.save,bot:()=>secretary().botId,readers:{assignees:openAssignees,
     waitedItem:item=>item.status==="waiting" ? itemWait.exec(item.wait?.text ?? "")?.[1] : undefined,
     slot:item=>Boolean(capacityWaits(itemGoals(item.uid),item.chat?.id).length || nasQueued(item)),

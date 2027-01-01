@@ -26,6 +26,9 @@ export function openReleaseBundle({db,scope,transaction}) {
     db.exec("ALTER TABLE runtime_release_entry ADD COLUMN applied_at INTEGER");
   if (!db.prepare("SELECT 1 FROM pragma_table_info('runtime_release_entry') WHERE name='found_by_bots'").get())
     db.exec("ALTER TABLE runtime_release_entry ADD COLUMN found_by_bots INTEGER");
+  // 아이템 대시보드가 닫힌 Item도 이름으로 보이게 적어 둔다.
+  for (const table of ["runtime_release_bundle","runtime_release_entry"])
+    if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name='title'`).get()) db.exec(`ALTER TABLE ${table} ADD COLUMN title TEXT`);
   const get=uid=>db.prepare("SELECT * FROM runtime_release_bundle WHERE scope=? AND item=?").get(scope,uid);
   const openFor=project=>db.prepare("SELECT * FROM runtime_release_bundle WHERE scope=? AND project=? AND state='open'").get(scope,project);
   const entries=uid=>db.prepare("SELECT * FROM runtime_release_entry WHERE scope=? AND bundle=? ORDER BY loaded_at,rowid").all(scope,uid);
@@ -55,10 +58,10 @@ export function openReleaseBundle({db,scope,transaction}) {
   // 닫기 예약과 같은 거래에서 부른다. 닫기가 확인되면 settle이 실린 것으로 바꾼다.
   function reserve(bundle,item,release) {
     if (get(bundle)?.state!=="open") return false;
-    db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,found_by_bots,state,loaded_at)
-      VALUES(?,?,?,?,?,?,?,?,?,'pending',?) ON CONFLICT(scope,bundle,item) DO UPDATE SET commit_id=excluded.commit_id,change=excluded.change,
-      post_check=excluded.post_check,extra=excluded.extra,found_by_bots=excluded.found_by_bots,state='pending',loaded_at=excluded.loaded_at,note=NULL,follow_up=NULL`)
-      .run(scope,bundle,item.uid,item.number,release.commit,release.change.trim(),release.postDeployCheck.trim(),release.extraWork?.trim() ?? null,release.foundByBots ? 1 : 0,Date.now());
+    db.prepare(`INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,extra,found_by_bots,title,state,loaded_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?) ON CONFLICT(scope,bundle,item) DO UPDATE SET commit_id=excluded.commit_id,change=excluded.change,
+      post_check=excluded.post_check,extra=excluded.extra,found_by_bots=excluded.found_by_bots,title=excluded.title,state='pending',loaded_at=excluded.loaded_at,note=NULL,follow_up=NULL`)
+      .run(scope,bundle,item.uid,item.number,release.commit,release.change.trim(),release.postDeployCheck.trim(),release.extraWork?.trim() ?? null,release.foundByBots ? 1 : 0,item.title ?? null,Date.now());
     return true;
   }
   const cancelPending=uid=>db.prepare("DELETE FROM runtime_release_entry WHERE scope=? AND item=? AND state='pending'").run(scope,uid);
@@ -78,7 +81,7 @@ export function openReleaseBundle({db,scope,transaction}) {
     if (previous && !previousClosed) return {state:"rejected",reason:"bundle_exists",releaseItem:previous.item_number};
     transaction(()=>{
       if (previous) setState.run("done",scope,previous.item);
-      db.prepare("INSERT INTO runtime_release_bundle(scope,item,item_number,project,state) VALUES(?,?,?,?,'open')").run(scope,item.uid,item.number,project);
+      db.prepare("INSERT INTO runtime_release_bundle(scope,item,item_number,project,state,title) VALUES(?,?,?,?,'open',?)").run(scope,item.uid,item.number,project,item.title ?? null);
       // 소유자가 Orca에서 배포 Item을 직접 닫았으면 아직 나가지 않은 수정을 새 묶음으로 옮긴다.
       if (previous) db.prepare("UPDATE runtime_release_entry SET bundle=? WHERE scope=? AND bundle=? AND state IN ('pending','loaded')").run(item.uid,scope,previous.item);
     });
