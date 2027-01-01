@@ -2206,7 +2206,7 @@ test("A large Item's progress carries split advice, and a small one does not",as
   add(25,40);
   const big=(await f.call("item_progress",{itemNumber})).split;
   assert.equal(big.assignments,40);
-  assert.match(big.next,/작은 수정은 새 Item 하나로 모으고 큰 기능은 따로 새 Item/u);
+  assert.match(big.next,/작은 수정은 다음 배포 Item 하나로 모으고 큰 기능은 따로 새 Item/u);
 });
 
 // 비서가 카드 대신 댓글로 확인 값을 적어 물었고 소유자가 Item 댓글로 "승인"이라고만 답한 경우(2026-12-19 Item 180 모양).
@@ -2845,6 +2845,30 @@ test("A verified fix closes into the open release bundle only with the PM's comm
   assert.match(f.writes.at(-1).body,/검증 끝, 다음 배포\(Item 300\)에 포함 · 아직 운영에는 반영되지 않음/u);
   assert.deepEqual(closed.release.items.map(entry=>[entry.itemNumber,entry.state]),[[itemNumber,"loaded"]]);
   assert.match(f.sql("SELECT text FROM runtime_self_decision")[0].text,/^다음 배포\(Item 300\)에 포함/u);
+});
+
+test("Small fixes made inside the release Item ship from its own reply, without separate Items",async t => {
+  const f=await bundleFixture(t);
+  await f.manage("open",{project:"여행"});
+  const own="release-goal";
+  await f.call("register_chat_goal",{goalId:own,revision:1,objective:"Fix and ship",requiredTestIds:["proof"],chatId,itemNumber:300});
+  const snapshot=JSON.stringify({lock:{requiredOutputs:[],candidate:{ownerId:"owner",projectId:"project",goalId:own,revision:1,candidateSha256:"d".repeat(64)}}});
+  const reply=(id,release)=>f.sql("INSERT INTO runtime_assignment(scope,goal,revision,assignment,role,body,snapshot,reply) VALUES(?,?,1,?,'software_pm','{}',?,?) RETURNING assignment",
+    JSON.stringify(["owner","project","library"]),own,id,snapshot,JSON.stringify({disposition:"ready",requiredOutputs:{release}}));
+  reply("failed",{commit:f.commit,testsPassed:false});
+  assert.equal((await f.manage("lock",{candidate:f.commit})).reason,"bundle_empty");
+  reply("first",{commit:f.commit,testsPassed:true,change:"뒤로가기 수정",postDeployCheck:"뒤로가기 한 번"});
+  f.report({commit:f.commit,testsPassed:true});
+  assert.equal((await f.call("complete_existing_item",{itemNumber:300,expectedVersion:f.bundle.version,basis:"시험 통과",release:f.release})).reason,"release_item_itself");
+  const locked=await f.manage("lock",{candidate:f.commit});
+  assert.deepEqual([locked.state,locked.release.items.map(entry=>[entry.itemNumber,entry.state,entry.change])],["locked",[[300,"loaded","뒤로가기 수정"]]]);
+  const again="b".repeat(40);
+  reply("second",{commit:again,testsPassed:"true",change:{text:"형식이 다른 회신"}});
+  assert.deepEqual((await f.manage("lock",{candidate:again})).release.items.map(entry=>entry.commit),[again]);
+  const finish=()=>f.call("complete_existing_item",{itemNumber:300,expectedVersion:f.bundle.version,basis:"운영 확인 끝"});
+  assert.deepEqual((await finish()).items,[300]);
+  assert.equal((await f.manage("record",{results:[{itemNumber:300,outcome:"applied",note:"운영에서 확인"}]})).state,"recorded");
+  assert.equal((await finish()).state,"completed");
 });
 
 test("A release Item closes only after it is locked and every fix has a production result",async t => {

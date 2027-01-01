@@ -44,15 +44,16 @@ export function openReleaseBundle({db,scope,transaction}) {
   // 담당 PM의 회신이 이 커밋을 묶음 브랜치에 합치고 시험을 통과했다고 적은 것만 싣는다. 회신은 불리언을 문자열로 적기도 한다.
   function ready(goals,commit) {
     const find=value=>{
-      if (!value || typeof value!=="object") return false;
-      return !Array.isArray(value) && value.commit===commit && [true,"true"].includes(value.testsPassed) || Object.values(value).some(find);
+      if (!value || typeof value!=="object") return;
+      if (!Array.isArray(value) && value.commit===commit && [true,"true"].includes(value.testsPassed)) return value;
+      for (const part of Object.values(value)) { const found=find(part); if (found) return found; }
     };
     let rows=[];
     try {
       const select=db.prepare("SELECT reply FROM runtime_assignment WHERE scope=? AND goal=? AND revision=? AND instr(reply,?)>0");
       rows=goals.flatMap(({goal,revision})=>select.all(scope,goal,revision,commit));
-    } catch { return false; }
-    return rows.some(({reply})=>{ try { return find(JSON.parse(reply)); } catch { return false; } });
+    } catch { return; }
+    for (const {reply} of rows) { try { const found=find(JSON.parse(reply)); if (found) return found; } catch { /* 다음 회신을 본다. */ } }
   }
 
   // 닫기 예약과 같은 거래에서 부른다. 닫기가 확인되면 settle이 실린 것으로 바꾼다.
@@ -89,7 +90,8 @@ export function openReleaseBundle({db,scope,transaction}) {
   }
 
   // 배포가 밀리거나 다시 배포할 때, 잠근 뒤 끝나 다음 묶음에 실린 수정도 함께 내보낸다. 두고 갈 때는 takeIn을 빈 목록으로 밝힌다(2026-12-27 Item 270·276).
-  function lock(uid,candidate,takeIn) {
+  // 작은 수정은 배포 Item 안에서 바로 고친다. 실린 Item이 없으면 그 Item의 담당이 회신한 커밋을 배포 Item 자신의 수정 한 건으로 적는다(2027-01-01 소유자 결정).
+  function lock(uid,candidate,takeIn,goals=[]) {
     if (!commitPattern.test(candidate ?? "")) throw Error("candidate must be the full 40-character commit to deploy");
     if (takeIn!==undefined && (!Array.isArray(takeIn) || takeIn.length>50 || !takeIn.every(number=>Number.isSafeInteger(number) && number>0)))
       throw Error("takeIn lists up to 50 Item numbers");
@@ -105,7 +107,13 @@ export function openReleaseBundle({db,scope,transaction}) {
         next:"잠근 뒤 끝난 수정이 다음 묶음에 있습니다. 함께 내보낼 수정이 들어간 묶음 브랜치 커밋을 candidate로, 그 Item 번호를 takeIn으로 넣어 다시 부르고 새로 들어간 부분만 다시 시험하세요. 이 배포를 크게 늦추는 수정만 빼고, 모두 두고 가려면 takeIn을 빈 목록으로 넣으세요."};
       const unknown=(takeIn ?? []).filter(number=>!finished.includes(number));
       if (unknown.length) return {state:"rejected",reason:"not_in_next_bundle",items:unknown};
-      if (!takeIn?.length && !rows.some(row=>row.state!=="excluded")) return {state:"rejected",reason:"bundle_empty"};
+      if (!takeIn?.length && rows.every(row=>row.item===uid || row.state==="excluded")) {
+        const own=ready(goals,candidate), text=(value,instead)=>(typeof value==="string" && value.trim() || instead).slice(0,1000);
+        if (own) db.prepare(`INSERT OR REPLACE INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,found_by_bots,state,loaded_at)
+          VALUES(?,?,?,?,?,?,?,0,'loaded',?)`).run(scope,uid,uid,bundle.item_number,candidate,text(own.change,"이 배포 Item에서 고친 것"),text(own.postDeployCheck,"요청한 기능을 운영에서 한 번 써 보기"),Date.now());
+        else if (!rows.some(row=>row.state!=="excluded")) return {state:"rejected",reason:"bundle_empty",
+          next:"실린 수정이 없습니다. 이 배포 Item에서 직접 고쳤으면 담당 PM 회신의 requiredOutputs.release에 이 40자 커밋(commit)과 testsPassed true가 있어야 합니다. collect_role로 회신을 모은 뒤 그 커밋으로 다시 부르세요."};
+      }
       for (const row of later) if (takeIn.includes(row.item_number))
         db.prepare("UPDATE OR REPLACE runtime_release_entry SET bundle=? WHERE scope=? AND bundle=? AND item=?").run(uid,scope,next.item,row.item);
       if (later.length && later.every(row=>takeIn.includes(row.item_number)))
