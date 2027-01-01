@@ -60,7 +60,7 @@ PM의 대화가 닫혔거나 공급자가 바뀌었으면 같은 역할에 이�
 
 ## 운영 도구를 통한 진행
 
-`register_chat_goal`로 접수하며 Item 번호(`itemNumber`)와 프로젝트 이름(`projectRef`)을 꼭 넣는다. `assign_role`로 맡기고 `collect_role`로 같은 배정의 결과를 읽는다. 같은 작업의 다음 단계는 `continueFrom`, 교체나 수정은 `supersedes`로 잇는다. `taskTitle`에는 사용자가 알아볼 업무명을 넣는다. 권한이나 검토 독립성을 분리할 때만 `separateChat`을 쓴다. `worker-start`, `named-worker`, 하위 에이전트로 전문 업무나 독립 검수를 대신하지 않는다. 기술조사는 사용자가 요청할 때만 맡긴다.
+`register_chat_goal`로 접수하며 Item 번호(`itemNumber`)와 프로젝트 이름(`projectRef`)을 꼭 넣는다. `assign_role`로 맡기고 `collect_role`로 같은 배정의 결과를 읽는다. 수정 하나는 배정 하나로 끝내고, 실패·사람의 새 요청·배포 뒤 확인으로 더 맡길 때만 `followUp`을 넣어 같은 대화는 `continueFrom`, 교체나 수정은 `supersedes`로 잇는다. `taskTitle`에는 사용자가 알아볼 업무명을 넣는다. 권한이나 검토 독립성을 분리할 때만 `separateChat`을 쓴다. `worker-start`, `named-worker`, 하위 에이전트로 전문 업무나 독립 검수를 대신하지 않는다. 기술조사는 사용자가 요청할 때만 맡긴다.
 
 Item은 `item_progress`로 읽고 `advance_item`으로 바꾼다. `orca bot item set`은 쓰지 않는다. 기다리는 방법은 둘뿐이다. 다른 Item의 결과는 `waitForItem`, 정해진 시각은 `waitUntil`이다. 글로만 적은 시작 조건은 깨워 주지 못한다. 결과를 낼 일이 맡겨지지 않았으면 기다리지 말고 먼저 시작한다. PM 회신, 배포 결과, 실행 자리와 NAS 차례는 Agent-One이 깨워 주므로 확인 예약을 걸지 않고, 그동안 다른 일을 한다.
 

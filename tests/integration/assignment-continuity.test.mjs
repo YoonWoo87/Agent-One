@@ -1,11 +1,11 @@
 // 회수하지 않은 회신, 뒤늦은 후속 연결, 끊긴 대화와 공급자 변경에서 업무가 이어지는지 확인한다.
 import assert from "node:assert/strict";
-import {mkdtempDisposableSync,realpathSync} from "node:fs";
+import {mkdtempDisposableSync,readFileSync,realpathSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
-import { releaseRule } from "../../packages/core/assignment-continuity.mts";
+import { releaseRule, itemRule } from "../../packages/core/assignment-continuity.mts";
 import {mailTime} from "../../packages/runtime/assignments.mjs";
 import {createFormalWorkflowFixture} from "./formal-workflow-fixture.mjs";
 
@@ -35,6 +35,16 @@ async function open(t) {
 test("release rules ask for one walk from the first action to the last result",()=>{
   assert.match(releaseRule,/once from the first thing a person does to the last result[^.]*release\.tests/);
   assert.match(releaseRule,/postDeployCheck \([^)]*first presses or sends to the last result/);
+});
+
+test("the guidance does not promise a further assignment for the next step of one fix",()=>{
+  const read=file=>readFileSync(new URL("../../"+file,import.meta.url),"utf8");
+  assert.doesNotMatch(itemRule,/next stage/);
+  assert.doesNotMatch(read("profiles/roles/ot/SOUL.template.md"),/다음 단계는 새 배정/);
+  assert.doesNotMatch(read("packages/runtime/mcp.mjs"),/for a new step in the same goal/);
+  const secretary=read("profiles/roles/secretary/SOUL.template.md");
+  assert.doesNotMatch(secretary,/다음 단계는 `continueFrom`/);
+  assert.match(secretary,/수정 하나는 배정 하나[^\n]*`followUp`[^\n]*`continueFrom`/);
 });
 
 test("a reply that reached the mailbox counts without collect_role",async t=>{
