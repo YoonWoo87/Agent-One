@@ -124,6 +124,7 @@ test("a successor with other criteria or another role cannot be linked, and olde
   await call("goal_status",{goalId:goal.goalId});
   await assert.rejects(link("blocked","screens"),/does not serve these criteria: works/);
   await call("assign_role",job("review",{},"audit_pm"));
+  assert.equal(fixture.handoff("review").spec.premiseRule,undefined);
   fixture.reply("review",{},undefined,"blocked");
   await call("collect_role",at("review"));
   await call("assign_role",job("own",{separateChat:true}));
@@ -206,6 +207,7 @@ test("a closed chat continues in a new chat with the specialist's handoff",async
   assert.match(first.spec.operationRule,/Never run writes to the NAS[\s\S]*operationScripts[\s\S]*sha256/u);
   assert.match(first.spec.operationRule,/operationTemplates[\s\S]*\{\{AGENT_ONE_CANDIDATE\}\}/u);
   assert.match(first.spec.itemRule,/Do not open a new Item[\s\S]*mark it done/u);
+  assert.match(first.spec.premiseRule,/미확인 전제[\s\S]*hold together/u);
   assert.equal(first.spec.previousWork,undefined);
   fixture.reply("first");
   const sent=JSON.parse(fixture.mail.at(-1).body);
