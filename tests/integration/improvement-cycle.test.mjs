@@ -46,6 +46,19 @@ test("one cause is chosen, applied and judged after four weeks", () => {
   assert.equal(f.cycle({}, judged).rounds[0].conclusion, "줄어서 유지");
 });
 
+// 이의는 12월 26일부터 세기 시작해, 그 전 회신까지 나누면 고치기 전 값이 낮아졌다(2027-01-01).
+test("weeks before a symptom was first counted do not lower the value before the fix", () => {
+  const f = setup(), now = start + 28 * day;
+  for (let i = 0; i < 3; i++) f.weekOf(start + (1 + 7 * i) * day, 0);
+  f.weekOf(start + 22 * day, 12);
+  f.cycle({ choose: pick }, now);
+  f.cycle({ applied: { reference: "PR 1" } }, now);
+  // 고치기 전 판이 적어 둔 낮은 값도 판정할 때 다시 센다.
+  f.db.exec("UPDATE runtime_improvement SET before_rate=5");
+  f.weekOf(now + day, 15);
+  assert.match(f.report(now, now + 29 * day)[0], /100건당 20 → 25, 실패해서 다시 맡김은 100건당 0 → 0/u);
+});
+
 test("a fix that did not help waits for a decision, and a third fix of one symptom needs the common cause", () => {
   const f = setup();
   let now = start;

@@ -856,6 +856,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
         if (!current) return {...rejected(item,"release_unreadable"),releaseItem:previous.item_number};
         previousClosed=current.uid!==previous.item || closedItem(current.status);
       }
+      if (!previous && !releases.get(item.uid) && ownerAsked!==true && typeof project==="string") {
+        const refused=requests.refuseBundle(project.trim());
+        if (refused) return {...rejected(item,refused.reason),...refused};
+      }
       return reply(releases.open(item,project,previousClosed));
     }
     if (action!=="lock") throw Error("action must be open, ready, lock or record");
@@ -2243,10 +2247,10 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       if (!isWorking(item.status) || waitForItem!==undefined || wakeId || nextActions.length || externalBlock!==undefined || remediation!==undefined ||
           approvalQuestion!==undefined || failedFollowupId!==undefined || undeliveredLinks!==undefined || resumeBlockedTask!==undefined)
         return rejected(item,"invalid_wait_until");
-      // 휴대폰 확인만 남은 지난 배포는 따로 기다리지 않고 더 새 배포가 이어받는다.
-      const newer=waitUntil.source?.producer==="owner" && releases.carryTo(item.uid,waits.live);
-      if (newer) return {...rejected(item,"carry_to_newer_release"),releaseItem:newer,
-        next:`더 새 배포(Item ${newer})가 이미 운영에 켜져 있습니다. 따로 기다리지 말고 release_bundle의 record에서 아직 확인하지 못한 수정을 carried로 적어(followUpItem은 ${newer}, note는 남은 확인) 넘긴 뒤 이 Item을 닫으세요. 확인은 새 판에서 한 번만 합니다.`};
+      // 운영에 켜진 배포는 소유자의 휴대폰을 기다리며 열어 두지 않는다. 그 대기가 배포마다 쌓여 여행 일이 끝나지 않았다(2027-01-01 Item 350).
+      if (waitUntil.source?.producer==="owner" && releases.get(item.uid)?.state==="locked" && waits.live(item.uid))
+        return {...rejected(item,"release_is_live"),
+          next:"이 배포는 이미 운영에 켜져 있습니다. 소유자의 휴대폰이나 답을 기다리며 열어 두지 않습니다. 웹, API, 시험 계정으로 볼 수 있는 것만 지금 확인하세요. 남은 것은 release_bundle의 record에 applied로 적고 note에 '휴대폰에서는 확인 전'이라고 남긴 뒤 이 Item을 닫으세요. 사람이 한 요청은 owner_requests에 열린 채로 남으니, 소유자가 볼 것만 한 번에 모아 짧게 알리세요."};
       const refusal=waits.refuseUntil(input,capacityWaits(itemGoals(item.uid),item.chat?.id).length>0,item.uid);
       if (refusal) return {...rejected(item,refusal.reason),...refusal};
       const {activeWorkers,unknown}=await observeDispatches(item);

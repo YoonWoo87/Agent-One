@@ -199,3 +199,26 @@ test("a hidden comment question is sent once to the Item's chat to post it as a 
   assert.deepEqual(answered.delivered,[]);
   assert.equal(shows.length,2);
 });
+
+test("a GitHub reply Orca did not wake the Item for is found once, and the owner's own comment is not a reply",()=>{
+  using dir=mkdtempDisposableSync(join(tmpdir(),"item-health-"));
+  const statePath=join(dir.path,"item-health.json"), sent=[], at=NOW-3*H;
+  const waits=(number,subject)=>item(number,{status:"waiting",wait:{text:"Agent-One [automation:w] 답 대기",at},
+    links:[{kind:"automation",ref:"w",active:true,on:[{source:"github",event:"comment",subject}]}]});
+  const comment=(id,user,created)=>({id,user:{id:user},created_at:new Date(created).toISOString(),html_url:`https://example.test/${id}`});
+  const comments={181:[comment(1,7,at-H),comment(2,7,at+H),comment(3,1,at+2*H)],182:[comment(4,7,at-H),comment(5,1,at+H)]};
+  const run=(file,args)=>{
+    const key=args.slice(0,3).join(" ");
+    if (file==="gh" && args[1]==="user") return JSON.stringify({id:1});
+    if (file==="gh") return JSON.stringify(comments[/^repositories\/20\/issues\/(\d+)\/comments\?/u.exec(args[1])[1]]);
+    if (key==="bot list --json") return JSON.stringify({ok:true,result:{bots:[{id:SECRETARY,name:"Agent-One BISEO"}]}});
+    if (key==="bot chats --bot") return JSON.stringify({ok:true,result:{chats:[{id:"travel",lastActivityAt:NOW}]}});
+    if (key==="bot item list") return JSON.stringify({ok:true,result:{items:[waits(314,"github:10:20:181"),waits(331,"github:10:20:182")]}});
+    if (args[0]==="agent") { sent.push(args[3]); return JSON.stringify({ok:true,result:{status:"accepted"}}); }
+    throw new Error("unexpected "+args.join(" "));
+  };
+  const check=now=>checkItems({statePath,tag:"v2",botId:SECRETARY,orca:"orca",gh:"gh",run,now,chatStopped:()=>false}).delivered.map(row=>[row.item,row.rule]);
+  assert.deepEqual(check(NOW),[[314,"reply_missed"]]);
+  assert.match(sent[0],/https:\/\/example\.test\/2\)/u);
+  assert.deepEqual(check(NOW+LIMITS.run),[]);
+});

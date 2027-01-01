@@ -117,7 +117,6 @@ export function openReleaseBundle({db,scope,transaction}) {
   const later=uid=>db.prepare(`SELECT n.item,n.item_number FROM runtime_release_bundle o JOIN runtime_release_bundle n ON n.scope=o.scope AND n.project=o.project
     WHERE o.scope=? AND o.item=? AND o.state='locked' AND n.state='locked' AND n.rowid>o.rowid ORDER BY n.rowid DESC`).all(scope,uid);
   const unchecked=uid=>entries(uid).filter(row=>row.state==="loaded").map(row=>row.item_number);
-  const carryTo=(uid,isLive)=>unchecked(uid).length ? later(uid).find(row=>isLive(row.item))?.item_number : undefined;
   const carryFrom=uid=>db.prepare(`SELECT o.item,o.item_number FROM runtime_release_bundle o JOIN runtime_release_bundle n ON n.scope=o.scope AND n.project=o.project
     WHERE n.scope=? AND n.item=? AND n.state='locked' AND o.state='locked' AND o.rowid<n.rowid ORDER BY o.rowid`).all(scope,uid)
     .map(row=>({releaseItem:row.item_number,items:unchecked(row.item)})).filter(row=>row.items.length);
@@ -202,5 +201,5 @@ export function openReleaseBundle({db,scope,transaction}) {
   // 어떤 방법으로 배포했든, 그 시각 뒤에 운영에서 확인된 첫 수정의 시각.
   const appliedSince=(uid,at)=>db.prepare("SELECT min(applied_at) AS at FROM runtime_release_entry WHERE scope=? AND bundle=? AND state='applied' AND applied_at>?").get(scope,uid,at).at;
 
-  return {lockedFor,appliedSince,get,openFor,validate,ready,reserve,cancelPending,settle,open,lock,record,carryTo,carryFrom,closeBlocked,due,request,view,waitingIn};
+  return {lockedFor,appliedSince,get,openFor,validate,ready,reserve,cancelPending,settle,open,lock,record,carryFrom,closeBlocked,due,request,view,waitingIn};
 }
