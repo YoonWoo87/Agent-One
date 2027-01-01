@@ -200,7 +200,8 @@ test("four goals of one Item are each reported in one secretary reply, and a cha
       const {candidate}=await produce("submit",{...goal,files:[file]});
       const finish=()=>produce("finish",{...candidate,unresolved:0});
       const pm={...fixture.job(goal,role,goalId+"-pm"),taskTitle:"Confirm the result"};
-      await produce("assign_role",pm);
+      // 한 Item의 목표마다 사람이 따로 요청한 일이다.
+      await produce("assign_role",{...pm,followUp:{reason:"owner_added",what:objective}});
       const handoff=fixture.handoff(pm.assignmentId);
       assert.equal(handoff.spec.projectRef,project);
       assert.ok(handoff.spec.projectBrief.includes(progress.summary));
@@ -257,7 +258,7 @@ test("software PM distinguishes an earlier goal candidate from drafts and unrela
   const files=text=>[{path:"document.txt",base64:Buffer.from(text).toString("base64")}];
   async function pmReply(goal,id,reference) {
     const assignment={...fixture.job(goal,"software_pm",id),separateChat:true};
-    await produce("assign_role",assignment);
+    await produce("assign_role",{...assignment,followUp:{reason:"owner_added",what:"Check another reference"}});
     fixture.reply(id,{candidate_id:reference});
     return (await produce("collect_role",assignment)).outputReview.state;
   }

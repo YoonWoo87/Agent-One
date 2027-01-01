@@ -80,9 +80,7 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
     } else if (settle) {
       const row = find(settle.id);
       if (!["works", "not_working", "withdrawn"].includes(settle.outcome) || !line(settle.checked, 300)) throw Error("settle needs outcome (works, not_working or withdrawn) and checked, what was seen in production or the words that withdrew it");
-      if (settle.outcome === "works" && !line(settle.from, 300)) return { state: "rejected", reason: "walk_required",
-        next: "사람이 처음 누르거나 보낸 곳부터 마지막 결과까지 운영에서 한 번 이어서 해 본 뒤, from에 시작한 곳(300자 이내)을 checked에 본 결과를 적어 다시 부르세요." };
-      const note = settle.outcome === "works" ? `${settle.from.trim()} → ${settle.checked.trim()}` : settle.checked.trim();
+      const note = settle.outcome === "works" && line(settle.from, 300) ? `${settle.from.trim()} → ${settle.checked.trim()}` : settle.checked.trim();
       if (settle.outcome === "not_working") {
         // 같은 Item은 이미 끝났으므로 연결을 풀어 다시 시작할 요청으로 돌린다.
         db.prepare("UPDATE runtime_owner_request SET item=NULL,item_number=NULL,linked_at=NULL,note=? WHERE id=?").run(note, row.id);
@@ -93,6 +91,8 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
         if (row.item && !item) return (await target(row.item_number)).refused ?? { state: "rejected", reason: "item_unreadable" };
         if (["new", "next", "shipping", "out"].includes(stage) || !item || !closed(item.status)) return { state: "rejected", reason: "not_in_production", request: view(row),
           next: "이 요청을 한 Item이 끝나고 그 수정이 운영에 켜진 것을 확인한 뒤에만 닫습니다. 배포 묶음에 실렸으면 release_bundle의 record로 운영 결과를 먼저 적으세요." };
+        if (settle.outcome === "works" && !line(settle.from, 300)) return { state: "rejected", reason: "walk_required",
+          next: "사람이 처음 누르거나 보낸 곳부터 마지막 결과까지 운영에서 한 번 이어서 해 본 뒤, from에 시작한 곳(300자 이내)을 checked에 본 결과를 적어 다시 부르세요." };
       }
       db.prepare("UPDATE runtime_owner_request SET outcome=?,note=?,settled_at=? WHERE id=?").run(settle.outcome, note, Date.now(), row.id);
     }
