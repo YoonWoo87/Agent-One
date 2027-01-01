@@ -36,11 +36,14 @@ foreach($path in @($dashboard,$production,$database,$config)) {
     }
 }
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-$statusLines=tailscale status --json --peers=false
-if($LASTEXITCODE -ne 0){throw 'Tailscale status query failed'}
-try{$status=ConvertFrom-Json -InputObject ($statusLines -join "`n") -ErrorAction Stop}
-catch{throw 'Could not decode the local Tailscale status'}
-if($status.BackendState -ne 'Running' -or !$status.Self.DNSName){throw 'Tailscale must be online'}
+# PC를 켠 직후에는 Tailscale이 아직 연결 중이므로 5분까지 기다린다.
+$status=$null
+for($attempt=0;$attempt -lt 60 -and !($status -and $status.BackendState -eq 'Running' -and $status.Self.DNSName);$attempt++){
+    if($attempt){Start-Sleep -Seconds 5}
+    try{$status=ConvertFrom-Json -InputObject ((tailscale status --json --peers=false) -join "`n") -ErrorAction Stop}
+    catch{$status=$null}
+}
+if(!$status -or $status.BackendState -ne 'Running' -or !$status.Self.DNSName){throw 'Tailscale must be online'}
 $hostName=$status.Self.DNSName.TrimEnd('.')
 $legacyOrigin="https://${hostName}:$httpsPort"
 $serveLines=tailscale serve status --json
