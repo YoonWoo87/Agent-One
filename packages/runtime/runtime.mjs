@@ -1,6 +1,7 @@
 // 양쪽 설치물이 같은 운영 원장과 보관·보고 흐름을 실행한다.
 import { openAssignments } from "./assignments.mjs";
 import { openItemProgress } from "./item-progress.mjs";
+import { openOneAssignment } from "./one-assignment.mjs";
 import { openNasDeployment } from "./nas-deployment.mjs";
 import { openNasScript } from "./nas-script.mjs";
 import { openWorkCapacity, readPc } from "./work-capacity.mjs";
@@ -133,6 +134,7 @@ export function openRuntime(config, directory, dependencies = {}) {
     capacityWaits:(goals,chat)=>capacity.waitingFor({scope,goals:goals.filter(({goal,revision})=>latestGoal(goal)?.revision===revision),chat}),
     observeProtectedWait:nasDeployment.observeWait,
     nasQueued:nasDeployment.queuedFor});
+  const oneAssignment = openOneAssignment({db,scope,itemOfGoal:items.itemOfGoal,itemGoals:items.itemGoals});
   const row = (goal, revision) => db.prepare("SELECT * FROM runtime_editions WHERE scope=? AND goal=? AND revision=?").get(scope,goal,revision);
   const edition = (goal, revision, manifest) => {
     let record = row(goal, revision);
@@ -622,8 +624,9 @@ export function openRuntime(config, directory, dependencies = {}) {
       });
     }
     if (action==="assign_role" && role==="producer") {
-      const {notRequested,...rest}=input;
-      const held=items.requests.hold(items.itemOfGoal(scope,input.goalId),items.projectFor(input.goalId),notRequested);
+      const {notRequested,followUp,...rest}=input;
+      const held=items.requests.hold(items.itemOfGoal(scope,input.goalId),items.projectFor(input.goalId),notRequested)
+        ?? oneAssignment.hold(rest,followUp);
       if (held) return {...held,assignmentId:input.assignmentId};
       input=rest;
     }

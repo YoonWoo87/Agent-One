@@ -1,10 +1,11 @@
 // 회수하지 않은 회신, 뒤늦은 후속 연결, 끊긴 대화와 공급자 변경에서 업무가 이어지는지 확인한다.
 import assert from "node:assert/strict";
-import {mkdtempDisposableSync,realpathSync} from "node:fs";
+import {mkdtempDisposableSync,readFileSync,realpathSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
+import { releaseRule, itemRule } from "../../packages/core/assignment-continuity.mts";
 import {mailTime} from "../../packages/runtime/assignments.mjs";
 import {createFormalWorkflowFixture} from "./formal-workflow-fixture.mjs";
 
@@ -30,6 +31,29 @@ async function open(t) {
   };
   return {fixture,call,goal,job,at,status,link,sql,query};
 }
+
+test("release rules ask for one walk from the first action to the last result",()=>{
+  assert.match(releaseRule,/once from the first thing a person does to the last result[^.]*release\.tests/);
+  assert.match(releaseRule,/postDeployCheck \([^)]*first presses or sends to the last result/);
+});
+
+test("the guidance does not promise a further assignment for the next step of one fix",()=>{
+  const read=file=>readFileSync(new URL("../../"+file,import.meta.url),"utf8");
+  assert.doesNotMatch(itemRule,/next stage/);
+  assert.doesNotMatch(read("profiles/roles/ot/SOUL.template.md"),/다음 단계는 새 배정/);
+  assert.doesNotMatch(read("packages/runtime/mcp.mjs"),/for a new step in the same goal/);
+  const secretary=read("profiles/roles/secretary/SOUL.template.md");
+  assert.doesNotMatch(secretary,/다음 단계는 `continueFrom`/);
+  assert.match(secretary,/수정 하나는 배정 하나[^\n]*`followUp`[^\n]*`continueFrom`/);
+  assert.match(secretary,/배포 Item 뒤에 서지 않[^.]*첫 배정에서 배포 준비까지[^.]*승인 기준은 같다/);
+  for (const [sentence,reason] of [[/작은 요청은 목록에 더해[^\n]*?한 번 더 맡긴다[^.]*\./,"owner_added"],[/배포 뒤 확인은 같은 대화에[^.]*\./,"after_deploy"],
+    [/`takeIn`으로 함께 내보낸다[^.]*\./,"owner_added"],[/그 Item에서 고쳐 다시 배포한다[^.]*\./,"failed"]])
+    assert.match(secretary.match(sentence)?.[0] ?? "",new RegExp("`"+reason+"`"),reason);
+  const progress=read("packages/runtime/item-progress.mjs");
+  for (const guidance of ["실패한 단계의 원인을 해결할 담당","남은 일이 있으면 담당을 배정해","직접 이어가거나 담당을 배정","개발 PM 배정 하나로 지금 맡기세요","assign_role로 배정하세요","남은 일을 나누거나 방법을 바꿔","따로 할 수 있는 일이 있으면 지금 배정"])
+    assert.match(progress.split("\n").find(line=>line.includes(guidance)) ?? "",/followUpNote/,guidance);
+  assert.doesNotMatch(progress,/다음 단계 준비/);
+});
 
 test("a reply that reached the mailbox counts without collect_role",async t=>{
   const {fixture,call,goal,job,status}=await open(t);
