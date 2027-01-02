@@ -157,5 +157,7 @@ test("a project with shared notes has the runner merge and test, and uses the re
   // 완료 표시 파일의 경로를 잘못 짚은 대기가 한 시간 동안 깨어나지 않았다(2027-01-01 여행 1.42).
   assert.match(runner,/끝났음을 알리는 파일의 전체 경로/u);
   assert.match(rule,/background wait end by itself within 10 minutes/u);
+  // 담당이 sleep으로 기다려 끝난 팀원의 답을 5분씩 늦게 보았다(2027-01-02 여행 372).
+  assert.match(rule,/end the turn: their answer wakes you at once/u);
   assert.doesNotMatch(runner,/실패한 시험만 다시 돌려 고치고/u);
 });
