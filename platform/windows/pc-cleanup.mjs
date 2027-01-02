@@ -57,7 +57,14 @@ function walk(root, visit, at = root) {
 const realFolder = (path) => { try { return realpathSync.native(path); } catch { return resolve(path); } };
 const sameFolder = (a, b) => realFolder(a).toLowerCase() === realFolder(b).toLowerCase();
 
-const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+// NAS의 큰 파일을 한 번의 읽기로 요청하면 연결 제한 시간을 넘겨 실패하므로 4 MiB씩 나눠 읽는다.
+function sha256(path) {
+  const hash = createHash("sha256");
+  const chunk = Buffer.allocUnsafe(4 * 1024 * 1024);
+  const fd = openSync(path, "r");
+  try { for (let read; (read = readSync(fd, chunk, 0, chunk.length, null)) > 0;) hash.update(chunk.subarray(0, read)); } finally { closeSync(fd); }
+  return hash.digest("hex");
+}
 
 export function newestChange(root) {
   // 폴더 자체의 시각은 옮기거나 정리할 때도 바뀌므로 파일 시각만 본다.
@@ -243,17 +250,18 @@ export function archiveFolder(source, destination, written = () => {}) {
       return !existsSync(restored) || sha256(restored) !== file.sha256;
     }).concat(dirs.filter((dir) => !existsSync(join(restore, ...dir.split("/")))).map((dir) => ({ path: dir })));
     if (bad.length) throw Object.assign(new Error(`restore check failed for ${bad.length} of ${manifest.length} files`), { code: "RESTORE_MISMATCH" });
+    const receipt = { state: "full_restore_verified", source, archive, files: manifest.length,
+      bytes: manifest.reduce((sum, file) => sum + file.bytes, 0), archive_bytes: statSync(partial).size, sha256: sha256(partial), at: new Date().toISOString() };
+    renameSync(partial, archive);
+    writeFileSync(join(destination, "MANIFEST.json"), JSON.stringify(manifest));
+    writeFileSync(join(destination, "receipt.json"), JSON.stringify(receipt, null, 2));
+    return receipt;
   } catch (error) {
+    // 영수증까지 쓰지 못하면 이번에 만든 것을 모두 치운다. 남겨 두면 다시 시도할 때마다 NAS에 사본이 쌓인다.
     // 치우다가 나는 오류가 원래 오류를 가리지 않게 한다. 비어 있지 않은 폴더는 둔다.
-    try { rmSync(partial, { force: true }); rmdirSync(destination); } catch { /* 남은 것은 다음 보관 이름과 겹치지 않는다. */ }
+    try { for (const path of [partial, archive, join(destination, "MANIFEST.json"), join(destination, "receipt.json")]) rmSync(path, { force: true }); rmdirSync(destination); } catch { /* 남은 것은 다음 보관 이름과 겹치지 않는다. */ }
     throw error;
   } finally { try { rmSync(restore, { recursive: true, force: true }); } catch { /* 임시 폴더가 남아도 결과는 그대로다. */ } }
-  renameSync(partial, archive);
-  writeFileSync(join(destination, "MANIFEST.json"), JSON.stringify(manifest));
-  const receipt = { state: "full_restore_verified", source, archive, files: manifest.length,
-    bytes: manifest.reduce((sum, file) => sum + file.bytes, 0), archive_bytes: statSync(archive).size, sha256: sha256(archive), at: new Date().toISOString() };
-  writeFileSync(join(destination, "receipt.json"), JSON.stringify(receipt, null, 2));
-  return receipt;
 }
 
 // 안에 git 저장소(.git 폴더나 파일)가 있으면 보관본에 .git이 빠지므로 지우면 커밋하지 않은 기록을 잃는다.
