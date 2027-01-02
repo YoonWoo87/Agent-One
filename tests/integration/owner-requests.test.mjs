@@ -43,6 +43,8 @@ test("a request outlives its Item and its release, and closes only once it works
   f.releases.record("i300",[{itemNumber:1,outcome:"applied",note:"운영 확인"}]);
   assert.deepEqual(f.stage(),["check"]);
   assert.equal(f.requests.remind([1],{state:"recorded"}).ownerRequests[0].itemNumber,1);
+  // 다른 Item을 닫을 때도 앞서 끝난 Item의 확인 남은 요청을 다시 알려 준다.
+  assert.equal(f.requests.remind([9],{state:"completed"}).ownerRequests[0].itemNumber,1);
   assert.equal((await settle("not_working")).state,"reopened");
   assert.deepEqual(f.stage(),["new"]);
   f.status.set(2,"in_progress"); await f.requests.manage({link:{id:1,itemNumber:2}});
