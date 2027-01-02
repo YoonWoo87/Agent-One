@@ -42,17 +42,18 @@ test("a request outlives its Item and its release, and closes only once it works
   f.releases.lock("i300",commit); assert.deepEqual(f.stage(),["shipping"]);
   f.releases.record("i300",[{itemNumber:1,outcome:"applied",note:"운영 확인"}]);
   assert.deepEqual(f.stage(),["check"]);
-  assert.equal(f.requests.remind([1],{state:"recorded"}).ownerRequests[0].itemNumber,1);
-  // 다른 Item을 닫을 때도 앞서 끝난 Item의 확인 남은 요청을 다시 알려 준다.
-  assert.equal(f.requests.remind([9],{state:"completed"}).ownerRequests[0].itemNumber,1);
+  // 운영에 켠 배포 Item이 열려 있는 동안 확인을 끝낸다. 닫힌 뒤에는 깨울 곳이 없다.
+  assert.deepEqual(f.requests.unchecked("i300").map(row=>row.id),[1]);
+  assert.deepEqual(f.requests.unchecked("i9"),[]);
   assert.equal((await settle("not_working")).state,"reopened");
   assert.deepEqual(f.stage(),["new"]);
   f.status.set(2,"in_progress"); await f.requests.manage({link:{id:1,itemNumber:2}});
-  f.sample(); assert.equal((await settle("works")).reason,"not_in_production");
-  f.status.set(2,"done"); f.sample();
+  f.sample(); assert.deepEqual(f.requests.unchecked("i2").map(row=>row.id),[1]);
   for (const from of [undefined," ","x".repeat(301)])
     assert.equal((await f.requests.manage({settle:{id:1,outcome:"works",from,checked:"휴대폰에서 봄"}})).reason,"walk_required");
   assert.deepEqual((await settle("works")).requests,[]);
+  assert.deepEqual(f.requests.unchecked("i2"),[]);
+  f.status.set(2,"done"); f.sample();
   const html=renderItemBoard(f.board.read(),Date.now());
   assert.match(html,/✓ 확인됨[\s\S]*12월 15일 요청\n여행지 사진이 나오게 해줘\n첫 화면에서 검색을 누름 → 휴대폰에서 봄/u);
   assert.equal(f.requests.shown(Date.now()+8*86_400_000).length,0);
@@ -73,6 +74,28 @@ test("work a bot found cannot start before a request that could start now",async
   f.assign(1); assert.equal(hold(9),undefined);
   await f.add("달력 연결"); assert.equal(hold(9),"owner_request_waiting");
   await f.requests.manage({postpone:{id:2,ownerSaid:"다음 달에 하자"}}); assert.equal(hold(9),undefined);
+});
+
+test("a request done inside the release Item itself is settled there, only after the release is live",async t=>{
+  const f=setup(t), settle=()=>f.requests.manage({settle:{id:1,outcome:"works",from:"메뉴를 누름",checked:"답이 나옴"}});
+  f.status.set(300,"in_progress"); await f.add("메뉴가 나오게 해줘",300); f.sample();
+  f.releases.open({uid:"i300",number:300},"여행");
+  assert.equal((await settle()).reason,"not_in_production");
+  f.db.exec("INSERT INTO runtime_release_entry(scope,bundle,item,item_number,commit_id,change,post_check,state,loaded_at) VALUES('s','i300','i300',300,'c','바뀜','확인','loaded',1)");
+  f.releases.lock("i300",commit);
+  assert.equal((await settle()).reason,"not_in_production");
+  f.releases.record("i300",[{itemNumber:300,outcome:"applied",note:"운영 확인"}]);
+  assert.deepEqual(f.requests.unchecked("i300").map(row=>row.id),[1]);
+  assert.deepEqual((await settle()).requests,[]);
+});
+
+test("a request whose Item was closed without the check goes before work bots found",async t=>{
+  const f=setup(t);
+  f.status.set(1,"done"); await f.add("동료도 배포하게 해줘",1); f.sample();
+  f.db.exec("UPDATE runtime_owner_request SET linked_at=1");
+  f.status.set(5,"in_progress"); f.sample();
+  assert.deepEqual(f.stage(),["check"]);
+  assert.equal(f.requests.hold("i9","여행",{kind:"routine",why:"정기 점검"}).reason,"owner_request_waiting");
 });
 
 test("small faults bots found go onto the list instead of becoming work, except damage",async t=>{
