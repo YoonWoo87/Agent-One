@@ -24,7 +24,13 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node release/changelog.mjs require-entry HEAD^1
-      - run: node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
+      # dev 대상 PR은 바뀐 파일과 관련된 시험만 돌린다. 전체 시험은 main에 낼 때 한 번 한다(2027-01-02 소유자 결정).
+      - name: Tests related to the change
+        if: github.base_ref == 'dev'
+        run: node release/related-tests.mjs HEAD^1
+      - name: Full test suite
+        if: github.base_ref != 'dev'
+        run: node --test "contracts/fixtures/*.test.mts" "tests/**/*.test.mts" "tests/**/*.test.mjs"
       - name: Windows viewer setup smoke test
         if: runner.os == 'Windows'
         shell: pwsh
