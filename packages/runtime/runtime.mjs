@@ -584,8 +584,8 @@ export function openRuntime(config, directory, dependencies = {}) {
       if (action==="nas_operation_run") return nasScript.runOperation(input);
       if (action==="nas_operation_list") return nasScript.listOperations(input.project);
       if (action==="owner_requests") return items.requests.manage(input);
-      if (action==="complete_existing_item") return items.requests.remind([input.itemNumber],await items.completeExisting(input));
-      if (action==="release_bundle") return items.requests.remind((input.results ?? []).filter(result=>result?.outcome==="applied").map(result=>result.itemNumber),await items.releaseBundle(input));
+      if (action==="complete_existing_item") return items.completeExisting(input);
+      if (action==="release_bundle") return items.releaseBundle(input);
       if (action==="transfer_item_chat") return items.transferChat(input);
       if (action==="list_stuck_item_chats") return items.listStuckChats();
     }

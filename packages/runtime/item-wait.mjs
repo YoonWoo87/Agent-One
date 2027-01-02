@@ -60,6 +60,9 @@ export function openItemWait({db,scope,releases,deployedSince,repliedSince,worke
         next:"waitUntil의 at에 다시 볼 시각을 시간대까지 적은 형식(예 2026-12-29T09:05:00+09:00, 7일 안)으로, what에 무엇을 기다리는지를, remainingWork에 이 Item에 남은 일과 그 일이 정말 그때까지 시작할 수 없는지(needsResult)를 적으세요."};
     const early=workFirst(remainingWork,slotWaiting);
     if (early) return early;
+    // 텔레그램 메뉴를 누가 쓴 기록을 세 번 이어 기다렸다(2027-01-02 Item 361). 그 시각이 된다고 생기는 결과가 아니다.
+    if (waitUntil.happensBy!=="schedule") return {reason:"nobody_will_do_it",
+      next:"누가 써 봐야 생기는 결과는 시각을 정해 기다리지 않습니다. 시험 계정으로 지금 직접 해 보고 결과를 적으세요. 소유자의 기기나 계정으로만 할 수 있으면 approvalQuestion과 approvalKind owner_action으로 지금 한 번 물으세요. 예약 작업, 장 시작, 날짜처럼 그 시각에 저절로 생기는 결과면 happensBy를 schedule로 적으세요."};
     if (missed(uid,now)>=3) return {reason:"result_never_came",
       next:"이 Item은 새로 한 일 없이 세 번 기다렸지만 결과가 오지 않았습니다. 날짜만 다시 미루지 않습니다. 그 결과를 내는 일이 없으면 지금 배정하고, 할 수 없으면 그 결과 없이 정해 record_decision으로 남기세요."};
   }

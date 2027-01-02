@@ -560,6 +560,9 @@ export function openItemProgress({db,scope,call,nativeSession,secretary,transact
       // 비서 판단으로 닫을 때는 소유자가 열어 두라고 했거나 아직 답하지 않은 질문이 있으면 멈춘다.
       if (answer==="keep") return rejected(item,"owner_kept_open");
       if (item.question) return rejected(item,"owner_question_open");
+      const waiting=release ? [] : requests.unchecked(item.uid);
+      if (waiting.length) return {...rejected(item,"request_unchecked"),requests:waiting,
+        next:"사람이 한 요청이 되는지 아직 확인하지 않았습니다. 누가 쓰기를 기다리지 말고 시험 계정으로 운영에서 처음부터 끝까지 한 번 해 본 뒤 owner_requests의 settle로 닫고 다시 부르세요. 안 되면 not_working으로 적고 이어서 고치고, 다른 Item이 이어 맡으면 link로 그 Item에 옮기세요. 소유자의 기기나 계정으로만 할 수 있으면 advance_item의 approvalQuestion과 approvalKind owner_action으로 지금 한 번 물으세요."};
       const unproven=checkEvidence(item,evidence ?? [],release);
       if (unproven) return unproven;
       approved=true;

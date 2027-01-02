@@ -2644,7 +2644,7 @@ for (const [name,prepare,wakes] of [
 
 // 2026-12-28: 진행 중 10개 가운데 8개가 휴대폰 확인이나 내일 아침 자동 작업을 기다리고 있었고, 비서는 30분에서 4시간마다 헛되이 깨어났다.
 const lookAgain=(hours,what,work=[{work:"결과를 확인하고 닫기",needsResult:true}])=>({...noWake,waitResult:undefined,
-  waitUntil:{at:new Date(Date.now()+hours*60*60_000).toISOString(),what},remainingWork:work});
+  waitUntil:{at:new Date(Date.now()+hours*60*60_000).toISOString(),what,happensBy:"schedule"},remainingWork:work});
 test("An Item that waits for tomorrow's job shows as waiting and wakes once at that time",async t=>{
   t.mock.timers.enable({apis:["Date"],now:Date.now()});
   const f=fixture(t);
@@ -2735,6 +2735,9 @@ test("A timed wait is refused while work can start now, for an unusable time and
   const early=await f.call("advance_item",lookAgain(16,"V3 자동 작업",work));
   assert.equal(early.reason,"independent_work_first");
   assert.deepEqual(early.startNow,["다음 수정 구현"]);
+  // 2027-01-02 Item 361은 텔레그램 메뉴를 누가 쓴 기록을 10:00, 21:00, 19:00으로 미루며 기다렸다.
+  const use=lookAgain(3,"텔레그램 메뉴를 쓴 기록이 있는지 운영에서 읽기"); use.waitUntil.happensBy="use";
+  assert.equal((await f.call("advance_item",use)).reason,"nobody_will_do_it");
   for (const hours of [-1,24*8]) assert.equal((await f.call("advance_item",lookAgain(hours,"V3 자동 작업"))).reason,"wait_until_required");
   assert.equal((await f.call("advance_item",{...lookAgain(1,"V3"),waitUntil:{at:"2026-12-29 09:05",what:"V3"}})).reason,"wait_until_required");
   assert.equal((await f.call("advance_item",{...lookAgain(1,"V3"),waitForItem:212})).reason,"invalid_wait_until");
@@ -3015,7 +3018,7 @@ test("Fixes bots found wait for the next release, and one fix a person asked for
   assert.ok(requested());
 });
 
-test("An Item's first assignment says who asked for it, and closing the Item leaves the person's request open",async t => {
+test("An Item's first assignment says who asked for it, and the release Item cannot close before the person's request is checked",async t => {
   const f=await bundleFixture(t);
   await f.manage("open",{project:"여행"});
   const assign=(input={})=>f.call("assign_role",{goalId:"bundle-goal",revision:1,role:"software_pm",assignmentId:"build-1",skill:"tdd",criteria:["proof"],instructions:"Build",...input});
@@ -3029,8 +3032,16 @@ test("An Item's first assignment says who asked for it, and closing the Item lea
   f.report({commit:f.commit,testsPassed:true,tests:"12 passed"});
   const closed=await f.close();
   assert.equal(closed.state,"completed",JSON.stringify(closed));
-  assert.deepEqual(closed.ownerRequests.map(entry=>[entry.itemNumber,entry.stage]),[[itemNumber,"next"]]);
-  assert.equal((await f.call("owner_requests",{settle:{id:1,outcome:"works",checked:"봤음"}})).reason,"not_in_production");
+  const settle=()=>f.call("owner_requests",{settle:{id:1,outcome:"works",from:"첫 화면을 엶",checked:"사진이 나옴"}});
+  assert.equal((await settle()).reason,"not_in_production");
+  // 2027-01-02: 요청 셋이 Item만 닫힌 채 확인되지 않고 남았다. 닫힌 Item은 아무도 깨우지 않는다.
+  await f.manage("lock",{candidate:f.commit});
+  await f.manage("record",{results:[{itemNumber,outcome:"applied",note:"운영에 켜짐"}]});
+  const end=()=>f.call("complete_existing_item",{itemNumber:f.releaseItem,basis:"운영에서 확인함"});
+  const early=await end();
+  assert.deepEqual([early.reason,early.requests[0].id],["request_unchecked",1]);
+  assert.deepEqual((await settle()).requests,[]);
+  assert.equal((await end()).state,"completed");
 });
 
 test("A lost close response settles the bundle entry on retry, and fixes of a release Item the owner closed move to the next bundle",async t => {

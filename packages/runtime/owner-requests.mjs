@@ -42,7 +42,7 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
   // 소유자의 답, 정한 시각, 다른 Item을 기다리거나 이미 누가 맡은 요청은 지금 시작할 수 있는 일이 아니다.
   function startable(row) {
     const stage = stageOf(row);
-    if (["new", "out"].includes(stage)) return true;
+    if (["new", "out", "check"].includes(stage)) return true;
     if (stage !== "open" || assignmentsOf(row.item).some(({ reply }) => reply === null)) return false;
     const state = query("SELECT state FROM runtime_item_time WHERE scope=? AND item=? AND ended_at IS NULL", scope, row.item)[0]?.state;
     return state === undefined || ["planned", "empty"].includes(state);
@@ -82,15 +82,16 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
       if (!["works", "not_working", "withdrawn"].includes(settle.outcome) || !line(settle.checked, 300)) throw Error("settle needs outcome (works, not_working or withdrawn) and checked, what was seen in production or the words that withdrew it");
       const note = settle.outcome === "works" && line(settle.from, 300) ? `${settle.from.trim()} → ${settle.checked.trim()}` : settle.checked.trim();
       if (settle.outcome === "not_working") {
-        // 같은 Item은 이미 끝났으므로 연결을 풀어 다시 시작할 요청으로 돌린다.
+        // 연결을 풀어 다시 시작할 요청으로 돌린다.
         db.prepare("UPDATE runtime_owner_request SET item=NULL,item_number=NULL,linked_at=NULL,note=? WHERE id=?").run(note, row.id);
-        return { ...list(), state: "reopened", next: "요청은 그대로 열려 있습니다. 이어서 고칠 Item을 만들어 link로 연결하고 바로 시작하세요." };
+        return { ...list(), state: "reopened", next: "요청은 그대로 열려 있습니다. 이어서 고칠 Item을 link로 연결하고 바로 시작하세요." };
       }
       if (settle.outcome === "works") {
         const stage = stageOf(row), item = row.item && await readItem(row.item_number);
         if (row.item && !item) return (await target(row.item_number)).refused ?? { state: "rejected", reason: "item_unreadable" };
-        if (["new", "next", "shipping", "out"].includes(stage) || !item || !closed(item.status)) return { state: "rejected", reason: "not_in_production", request: view(row),
-          next: "이 요청을 한 Item이 끝나고 그 수정이 운영에 켜진 것을 확인한 뒤에만 닫습니다. 배포 묶음에 실렸으면 release_bundle의 record로 운영 결과를 먼저 적으세요." };
+        const unlocked = query("SELECT 1 FROM runtime_release_bundle WHERE scope=? AND item=? AND state='open'", scope, row.item).length;
+        if (["new", "next", "shipping", "out"].includes(stage) || !item || unlocked && !closed(item.status)) return { state: "rejected", reason: "not_in_production", request: view(row),
+          next: "이 요청의 수정이 운영에 켜진 것을 확인한 뒤에만 닫습니다. 배포 묶음에 실렸으면 release_bundle의 record로 운영 결과를 먼저 적으세요." };
         if (settle.outcome === "works" && !line(settle.from, 300)) return { state: "rejected", reason: "walk_required",
           next: "사람이 처음 누르거나 보낸 곳부터 마지막 결과까지 운영에서 한 번 이어서 해 본 뒤, from에 시작한 곳(300자 이내)을 checked에 본 결과를 적어 다시 부르세요." };
       }
@@ -118,7 +119,7 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
     if (notRequested?.kind === "damage") return remember();
     const ahead = opened().filter((row) => (chat && row.chat === chat || project && row.project === project) && startable(row));
     if (ahead.length) return { state: "rejected", reason: "owner_request_waiting", requests: ahead.map(view),
-      next: "사람이 직접 한 요청 가운데 지금 시작할 수 있는 것이 있습니다. 그 일부터 Item으로 만들어 맡기고 owner_requests의 link로 연결하세요. 지금 맡기려는 Item이 그 요청이면 연결한 뒤 다시 부르고, 적지 않은 요청이면 add로 적으세요. 돈, 자료, 로그인이 잘못되거나 기능을 아예 쓸 수 없는 문제만 notRequested의 damage로 먼저 합니다." };
+      next: "사람이 직접 한 요청 가운데 지금 시작할 수 있는 것이 있습니다. stage가 check면 끝난 일의 확인만 남은 것이니 지금 운영에서 해 보고 settle로 닫으세요. 나머지는 그 일부터 Item으로 만들어 맡기고 owner_requests의 link로 연결하세요. 지금 맡기려는 Item이 그 요청이면 연결한 뒤 다시 부르고, 적지 않은 요청이면 add로 적으세요. 돈, 자료, 로그인이 잘못되거나 기능을 아예 쓸 수 없는 문제만 notRequested의 damage로 먼저 합니다." };
     if (!project || !shippedBefore(project)) return remember();
     if (!notRequested) return { state: "rejected", reason: "source_required",
       next: "누가 요청한 일인지 적혀 있지 않습니다. 사람이 요청했으면 owner_requests의 add에 그 말과 날짜, 이 Item 번호를 적고 다시 부르세요. 아니면 notRequested에 damage(돈·자료·로그인 문제나 쓸 수 없는 기능), found(봇이 찾은 작은 문제), routine(정기 점검이나 운영) 가운데 하나와 이유를 넣으세요." };
@@ -129,15 +130,12 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
       next: "봇이 찾은 작은 문제는 고치는 일로 만들지 않습니다. 적은 이유를 issue_board의 목록에 남겼으니 이 Item은 닫으세요. 사람이 요청한 수정이 같은 화면을 고칠 때 그 배정에 함께 넣습니다. 돈, 자료, 로그인이 잘못되거나 기능을 아예 쓸 수 없는 문제면 damage로 다시 부르세요." };
   }
 
-  // 수정 Item이 닫히거나 운영에서 확인됐을 때, 아직 열려 있는 요청을 비서에게 알려 준다.
-  // 앞서 끝난 Item의 확인 남은 요청도 함께 준다. 그 Item은 닫혀서 다시 깨울 일이 없다(2027-01-02 Item 314·362).
-  function remind(numbers, result) {
-    const requests = opened().filter((row) => numbers.includes(row.item_number) || chat && row.chat === chat && stageOf(row) === "check").map(view);
-    return !["completed", "recorded"].includes(result?.state) || !requests.length ? result : { ...result, ownerRequests: requests,
-      ownerRequestsNext: "사람이 한 요청은 아직 열려 있습니다. 운영 화면이나 앱에서 요청한 대로 되는지 확인한 뒤 owner_requests의 settle로 닫고, 안 되면 not_working으로 적고 이어서 고치세요." };
-  }
+  // 이 Item이 직접 했거나 이 배포가 운영에 켠 요청 가운데 되는지 확인하지 않은 것. 닫힌 Item은 아무도 다시 깨우지 않으므로,
+  // 확인은 Item이 열려 있는 동안 끝낸다(2027-01-02 요청 1·23·28이 Item만 닫힌 채 남았다).
+  const unchecked = (uid) => opened().filter((row) => !row.later && (row.item === uid ||
+    query("SELECT 1 FROM runtime_release_entry WHERE scope=? AND bundle=? AND item=? AND state='applied'", scope, uid, row.item).length)).map(view);
 
   const shown = (now = Date.now()) => db.prepare(`SELECT * FROM runtime_owner_request WHERE scope=? AND (outcome IS NULL OR outcome='works' AND settled_at>?)
     ORDER BY outcome IS NOT NULL,asked_at,id`).all(scope, now - shownAfter).map((row) => ({ ...view(row), at: row.asked_at, settledAt: row.settled_at }));
-  return { manage, hold, refuseBundle, remind, shown, linked, foundByBots: (uid) => originOf(uid)?.kind === "found" };
+  return { manage, hold, refuseBundle, unchecked, shown, linked, foundByBots: (uid) => originOf(uid)?.kind === "found" };
 }
