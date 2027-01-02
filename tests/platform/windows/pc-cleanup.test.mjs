@@ -3,8 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -530,4 +531,44 @@ test("a damaged copy that cannot be removed from the NAS still stops the run", w
   const archive = (source, destination) => archiveFolder(source, destination, (path) => { rmSync(path); mkdirSync(join(path, "stuck"), { recursive: true }); });
   const result = await openFor(at, { archive }).run();
   assert.deepEqual([result.removed, result.stopped], [0, "restore_mismatch"]);
+});
+
+// pc-cleanup.mjs가 가져다 쓰는 node:fs 함수를 시험 동안만 바꾼다.
+function replaceFs(t, name, make) {
+  const real = fs[name];
+  const restore = () => { fs[name] = real; syncBuiltinESMExports(); };
+  t.after(restore);
+  fs[name] = make(real);
+  syncBuiltinESMExports();
+  return restore;
+}
+
+test("the finished archive is hashed in pieces, because one huge read from the NAS times out", (t) => {
+  const { repo, archiveRoot } = fixture(t);
+  const path = addWork(repo, "AO-P-7-FIX-1");
+  writeFileSync(join(path, "big.bin"), randomBytes(9 * 1024 * 1024));
+  const restore = replaceFs(t, "readFileSync", (real) => (file, ...rest) => {
+    if (/\.tar\.gz(\.partial)?$/u.test(String(file))) throw Object.assign(new Error("UNKNOWN: unknown error, read"), { code: "UNKNOWN" });
+    return real(file, ...rest);
+  });
+  const receipt = archiveFolder(path, join(archiveRoot, "out"));
+  restore();
+  assert.equal(receipt.sha256, createHash("sha256").update(readFileSync(receipt.archive)).digest("hex"));
+});
+
+for (const [step, name, fails] of [
+  ["the rename reports an error after it was done", "renameSync", () => true],
+  ["the file list cannot be written", "writeFileSync", (file) => /MANIFEST\.json$/u.test(file)],
+  ["the receipt cannot be written", "writeFileSync", (file) => /receipt\.json$/u.test(file)],
+]) test(`a failure at the end leaves no copy behind, so trying again does not pile up copies: ${step}`, (t) => {
+  const { repo, archiveRoot } = fixture(t);
+  const path = addWork(repo, "AO-P-7-FIX-1");
+  const restore = replaceFs(t, name, (real) => (file, ...rest) => {
+    real(file, ...rest);
+    if (fails(String(file))) throw Object.assign(new Error(`UNKNOWN: unknown error, ${name}`), { code: "UNKNOWN" });
+  });
+  assert.throws(() => archiveFolder(path, join(archiveRoot, "out")), /UNKNOWN/u);
+  restore();
+  assert.deepEqual(readdirSync(archiveRoot), []);
+  assert.equal(archiveFolder(path, join(archiveRoot, "out")).state, "full_restore_verified");
 });
