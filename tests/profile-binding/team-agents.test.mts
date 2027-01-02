@@ -156,6 +156,8 @@ test("a project with shared notes has the runner merge and test, and uses the re
   assert.match(runner,/model: haiku\n[\s\S]*maxTurns: 60/u);
   // 완료 표시 파일의 경로를 잘못 짚은 대기가 한 시간 동안 깨어나지 않았다(2027-01-01 여행 1.42).
   assert.match(runner,/끝났음을 알리는 파일의 전체 경로/u);
+  // 배포 준비에 15분을 주어 마지막 단계에서 멈추고 처음부터 다시 돌렸다(2027-01-02 여행 371).
+  assert.match(runner,/timeout을 가장 길게/u);
   assert.match(rule,/background wait end by itself within 10 minutes/u);
   // 담당이 sleep으로 기다려 끝난 팀원의 답을 5분씩 늦게 보았다(2027-01-02 여행 372).
   assert.match(rule,/end the turn: their answer wakes you at once/u);
