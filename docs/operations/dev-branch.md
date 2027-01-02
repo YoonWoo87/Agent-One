@@ -9,7 +9,7 @@
 ## 평소 수정
 
 - 작업 브랜치는 `dev`에서 만들고 PR은 `dev` 대상으로 올린다.
-- CI는 `dev` 대상 PR에서 Windows 검사만 돈다(`verify.yml`의 Windows 시험, `release-assets.yml`의 `windows` 빌드). Mac 작업은 건너뛴다.
+- CI는 `dev` 대상 PR에서 Windows 검사만 돈다(`verify.yml`의 Windows 시험, `release-assets.yml`의 `windows` 빌드). Mac 작업은 건너뛴다. 시험은 바뀐 파일을 가져다 쓰거나 이름으로 읽는 것만 `release/related-tests.mjs`가 골라 돌리고, 전체 시험은 main에 낼 때 한 번 한다(2027-01-02 소유자 결정). 작업하면서도 `node release/related-tests.mjs origin/dev`로 같은 시험만 돌린다(커밋한 변경 기준).
 - [GitHub 자동 처리](github-autopilot.md)는 Windows 검사가 통과하고 충돌이 없으면 검수 표식 없이 `--match-head-commit`으로 일반 병합하고 브랜치를 지운다. 검사 실패와 충돌은 지금처럼 개발 PM을 한 번 깨운다.
 - 사용자가 느낄 변경은 지금처럼 `changes/<브랜치 이름>.md`에 한 줄을 적는다. 출시 때 한꺼번에 변경 기록으로 옮겨진다.
 - `dev`에 푸시될 때마다 `release-assets.yml`이 Windows와 Mac 패키지를 만든다. dev 채널 PC가 이 산출물을 받는다.
