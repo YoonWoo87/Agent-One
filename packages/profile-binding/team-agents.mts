@@ -114,7 +114,8 @@ export function compactTeamRule(role:string) {
   const members=Object.hasOwn(teams,role) ? teams[role] : [], full=teamRule(role);
   if (!full) return undefined;
   const note="handoffFile is the shared note of this assignment. Write in it which files and lines were found, what was decided and why, what not to touch, and test commands with their results. "+
-    "Start every instruction to a member with its absolute path and tell the member to read it first, not to search again for what it holds, and to add what it found. Never paste the same background into several instructions. ";
+    "Start every instruction to a member with its absolute path and tell the member to read it first, not to search again for what it holds, and to add what it found. Never paste the same background into several instructions. "+
+    "If your subagent tool does not know a member by name, start a subagent and tell it to read .claude/agents/<member>.md in your bot folder first and work as that member. ";
   const runner=members.find(m=>m.turns)?.name;
   if (!runner) return note+full;
   const [scout,builder,reviewer]=[members.find(m=>m.tier==="light"),members.find(m=>m.writes),members.find(m=>!m.writes && m.tier==="standard")].map(m=>m!.name);
