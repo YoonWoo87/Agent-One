@@ -130,8 +130,9 @@ export function openOwnerRequests({ db, scope, chat = null, itemGoals, readItem,
   }
 
   // 수정 Item이 닫히거나 운영에서 확인됐을 때, 아직 열려 있는 요청을 비서에게 알려 준다.
+  // 앞서 끝난 Item의 확인 남은 요청도 함께 준다. 그 Item은 닫혀서 다시 깨울 일이 없다(2027-01-02 Item 314·362).
   function remind(numbers, result) {
-    const requests = opened().filter((row) => numbers.includes(row.item_number)).map(view);
+    const requests = opened().filter((row) => numbers.includes(row.item_number) || chat && row.chat === chat && stageOf(row) === "check").map(view);
     return !["completed", "recorded"].includes(result?.state) || !requests.length ? result : { ...result, ownerRequests: requests,
       ownerRequestsNext: "사람이 한 요청은 아직 열려 있습니다. 운영 화면이나 앱에서 요청한 대로 되는지 확인한 뒤 owner_requests의 settle로 닫고, 안 되면 not_working으로 적고 이어서 고치세요." };
   }
