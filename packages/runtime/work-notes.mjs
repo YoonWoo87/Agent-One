@@ -5,8 +5,8 @@ import { isAbsolute } from "node:path";
 import { promisify } from "node:util";
 
 const day = 24 * 3600_000;
-// 켜고 끈 적이 없는 프로젝트의 기본값. 여행과 V3에서 효과를 확인한 뒤 켠다(2026-12-31 소유자 결정).
-const onByDefault = false;
+// 켜고 끈 적이 없는 프로젝트의 기본값. 여행과 V3에서 재 본 뒤 켰다(2027-01-02 소유자 결정).
+const onByDefault = true;
 const cardSize = 2000, keptSize = 4000, perAssignment = 3, perCuration = 8, idle = 60 * day;
 const commitPattern = /^[a-f0-9]{40}$/u;
 export const sensitiveKinds = { money: "돈", login: "로그인", permission: "권한", database: "DB", deletion: "삭제", secret: "키·비밀값" };

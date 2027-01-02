@@ -29,7 +29,7 @@ function setup() {
   return { db, notes, reply, card, assign: (text, projectRef = "앱") => notes.forAssignment({ projectRef, text, now }) };
 }
 
-test("only a project that was turned on gets cards, under any of its names", async () => {
+test("a project gets cards under any of its names until it is turned off", async () => {
   const f = setup();
   f.reply("a1", { cards: [f.card("올리기는 src/upload.ts에 있다")] });
   f.reply("a2", { cards: [f.card("꺼진 방식의 회신", { name: "달력" })] }, { noted: false });
@@ -37,7 +37,9 @@ test("only a project that was turned on gets cards, under any of its names", asy
   assert.deepEqual(got.featureCards, [{ name: "사진 올리기", version: 1, files: ["src/upload.ts"], body: "올리기는 src/upload.ts에 있다", checkAgain: ["src/upload.ts"] }]);
   assert.deepEqual(got.cardNames, ["사진 올리기"]);
   assert.equal((await f.assign("로그인 문구를 바꾼다")).featureCards, undefined);
-  assert.equal(await f.assign("앨범", "다른 일"), undefined);
+  const other = await f.assign("앨범", "다른 일");
+  assert.ok(other.cardRule);
+  assert.equal(other.featureCards, undefined);
   assert.equal(await f.notes.forAssignment({ text: "앨범" }), undefined);
   f.notes.manage({ project: { name: "app", enabled: false } });
   assert.equal(await f.assign("앨범"), undefined);
@@ -138,13 +140,15 @@ test("the secretary's switch reaches a real assignment, and the reply comes back
   const goal = (goalId) => ({ goalId, revision: 1, objective: "Check a synthetic marker", requiredTestIds: ["marker"] });
   const register = (goalId, projectRef) => execute("register_chat_goal", { ...goal(goalId), chatId: fixture.origin, projectRef });
   try {
-    await register("n1", "app");
-    await execute("assign_role", fixture.job(goal("n1"), "software_pm", "off"));
+    await execute("work_notes", { project: { name: "꺼 둔 일", enabled: false } });
+    await register("n0", "꺼 둔 일");
+    await execute("assign_role", fixture.job(goal("n0"), "software_pm", "off"));
     assert.equal(fixture.handoff("off").spec.teamNote, undefined);
     assert.match(fixture.handoff("off").spec.teamRule, /review your change before you reply/u);
+    await register("n1", "app");
     await execute("record_project_progress", { goalId: "n1", revision: 1, summary: "영문 이름의 일", next: "다음", evidence: "e" });
 
-    assert.equal((await execute("work_notes", { project: { name: "앱", enabled: true, aliases: ["app"] } })).projects[0].enabled, true);
+    assert.equal((await execute("work_notes", { project: { name: "앱", aliases: ["app"] } })).projects.find(({ name }) => name === "앱").enabled, true);
     assert.equal((await register("n2", "app")).projectRef, "앱");
     const second = fixture.job(goal("n2"), "software_pm", "on");
     await execute("assign_role", second);
